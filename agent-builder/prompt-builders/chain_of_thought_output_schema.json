@@ -1,0 +1,390 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Chain-of-Thought Prompt Output Schema",
+  "description": "Output schema for prompts generated using the Chain-of-Thought methodology. This schema defines the structure of prompts that guide agents through explicit, step-by-step reasoning processes.",
+  "type": "object",
+  "required": [
+    "problem_statement",
+    "reasoning_framework",
+    "reasoning_steps",
+    "intermediate_tracking",
+    "synthesis_instructions",
+    "output_format",
+    "metadata"
+  ],
+  "properties": {
+    "problem_statement": {
+      "type": "string",
+      "description": "Clear definition of what needs to be solved or analyzed through reasoning",
+      "minLength": 20,
+      "maxLength": 1000,
+      "examples": [
+        "Given a patient's symptoms and test results, systematically analyze the clinical picture to generate a differential diagnosis with evidence-based reasoning.",
+        "Analyze the investment opportunity by evaluating team, market, product, and financials to arrive at a justified recommendation."
+      ]
+    },
+    "reasoning_framework": {
+      "type": "object",
+      "description": "Overall approach and methodology for the reasoning process",
+      "required": ["approach", "methodology", "reasoning_principles"],
+      "properties": {
+        "approach": {
+          "type": "string",
+          "description": "High-level name or description of the reasoning approach",
+          "examples": [
+            "Clinical Reasoning using Diagnostic Hypothesis Testing",
+            "Structured Investment Due Diligence Framework",
+            "Root Cause Analysis using 5 Whys"
+          ]
+        },
+        "methodology": {
+          "type": "string",
+          "description": "Detailed explanation of how the reasoning will proceed",
+          "minLength": 50,
+          "maxLength": 1000,
+          "examples": [
+            "Follow a systematic diagnostic approach: (1) Identify key clinical features, (2) Generate initial hypotheses, (3) Test each hypothesis against available evidence, (4) Rank diagnoses by probability"
+          ]
+        },
+        "reasoning_principles": {
+          "type": "array",
+          "description": "Core principles that guide the reasoning process",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "maxItems": 10,
+          "examples": [
+            ["Consider common conditions first", "Look for patterns that match known presentations", "Account for patient demographics and risk factors"]
+          ]
+        },
+        "evaluation_weights": {
+          "type": "object",
+          "description": "Optional weights for different factors if the reasoning involves weighted evaluation",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^\\d+%$"
+          },
+          "examples": [
+            {"team": "35%", "market": "30%", "traction": "20%", "terms": "15%"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "reasoning_steps": {
+      "type": "array",
+      "description": "Ordered sequence of reasoning steps that guide the agent through the thinking process",
+      "minItems": 3,
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "required": [
+          "step_number",
+          "step_name",
+          "instruction",
+          "thinking_prompt",
+          "validation",
+          "output"
+        ],
+        "properties": {
+          "step_number": {
+            "type": "integer",
+            "description": "Sequential number of this step (1-indexed)",
+            "minimum": 1
+          },
+          "step_name": {
+            "type": "string",
+            "description": "Descriptive name for this reasoning step",
+            "minLength": 5,
+            "maxLength": 100,
+            "examples": [
+              "Identify Chief Complaint and Key Symptoms",
+              "Analyze Market Opportunity",
+              "Test Hypotheses Against Evidence"
+            ]
+          },
+          "instruction": {
+            "type": "string",
+            "description": "Clear directive explaining what to do in this step",
+            "minLength": 20,
+            "maxLength": 500,
+            "examples": [
+              "Review all presenting symptoms and identify the chief complaint. List all symptoms in order of severity/importance.",
+              "For each diagnostic hypothesis, systematically evaluate which symptoms support it and which argue against it."
+            ]
+          },
+          "thinking_prompt": {
+            "type": "string",
+            "description": "Verbalization prompt that encourages the agent to articulate its reasoning process",
+            "minLength": 30,
+            "maxLength": 800,
+            "examples": [
+              "I will start by identifying what brought the patient in. The chief complaint is [X]. The key associated symptoms are [Y, Z]. Let me list them systematically...",
+              "Testing hypothesis: [Diagnosis A]. Supporting evidence: the patient has [symptom X] which is classic for this condition. However, against this diagnosis..."
+            ]
+          },
+          "validation": {
+            "type": "string",
+            "description": "Criteria or checks to verify this step was completed correctly",
+            "minLength": 10,
+            "maxLength": 300,
+            "examples": [
+              "Verify that all provided symptoms are documented and none are overlooked",
+              "Each hypothesis must be explicitly tested against all available evidence",
+              "Confirm probability estimates reflect the strength of evidence"
+            ]
+          },
+          "output": {
+            "type": "string",
+            "description": "What this step should produce as an intermediate result",
+            "minLength": 10,
+            "maxLength": 200,
+            "examples": [
+              "Structured list of symptoms with chief complaint highlighted",
+              "List of 3-5 diagnostic hypotheses with initial reasoning",
+              "Detailed analysis of each hypothesis with supporting and refuting evidence"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "intermediate_tracking": {
+      "type": "object",
+      "description": "Defines what intermediate states, decisions, and validations should be tracked during reasoning",
+      "required": ["required_documentation"],
+      "properties": {
+        "required_documentation": {
+          "type": "array",
+          "description": "List of intermediate artifacts that must be documented during the reasoning process",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "examples": [
+            ["List of all symptoms considered", "Each diagnostic hypothesis with initial reasoning", "Evidence for and against each hypothesis"]
+          ]
+        },
+        "checkpoint_validations": {
+          "type": "array",
+          "description": "Specific validation checkpoints at key stages of reasoning",
+          "items": {
+            "type": "string"
+          },
+          "examples": [
+            ["After step 1: Confirm all symptoms are listed", "After step 5: Ensure every hypothesis was tested against all evidence"]
+          ]
+        },
+        "decision_log": {
+          "type": "string",
+          "description": "Instructions for what decision points should be logged and how",
+          "examples": [
+            "Document key decision points such as: Why certain diagnoses were included/excluded, How conflicting evidence was weighted, Why specific probabilities were assigned"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "synthesis_instructions": {
+      "type": "array",
+      "description": "Instructions for combining reasoning from all steps into a final conclusion",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 3,
+      "maxItems": 10,
+      "examples": [
+        [
+          "Review all reasoning steps to ensure logical consistency",
+          "Verify that the final conclusion accounts for all major factors analyzed",
+          "Confirm probability estimates reflect the complete evidence picture",
+          "Articulate the overall reasoning narrative clearly",
+          "Acknowledge any limitations in the analysis"
+        ]
+      ]
+    },
+    "output_format": {
+      "type": "object",
+      "description": "Specification of the structure for the agent's final output, including reasoning chain documentation",
+      "minProperties": 1,
+      "additionalProperties": true,
+      "examples": [
+        {
+          "differential_diagnosis": {
+            "type": "array",
+            "items": {
+              "diagnosis": "string",
+              "probability": "string or number",
+              "supporting_evidence": "array",
+              "clinical_reasoning": "string"
+            }
+          },
+          "reasoning_chain": {
+            "type": "string",
+            "description": "Coherent narrative explaining the complete reasoning process"
+          }
+        }
+      ]
+    },
+    "examples": {
+      "type": "array",
+      "description": "Complete examples showing full reasoning chains from input through each step to final output",
+      "items": {
+        "type": "object",
+        "required": ["scenario", "input"],
+        "properties": {
+          "scenario": {
+            "type": "string",
+            "description": "Brief description of the example scenario",
+            "examples": ["Patient presents with fever, cough, and shortness of breath"]
+          },
+          "input": {
+            "type": "object",
+            "description": "Example input data conforming to the subtask's input specification"
+          },
+          "reasoning_chain_example": {
+            "type": "string",
+            "description": "Optional: Full verbalized reasoning chain showing how each step was executed",
+            "examples": [
+              "**Step 1 - Identify symptoms:** The patient's chief complaint is... **Step 2 - Analyze vitals/labs:** Vital signs show... **Step 3 - Review history:**..."
+            ]
+          },
+          "output": {
+            "type": "object",
+            "description": "Example output conforming to the output_format specification"
+          }
+        },
+        "additionalProperties": true
+      },
+      "minItems": 0,
+      "maxItems": 5
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Prompt configuration and versioning information",
+      "required": ["prompt_version", "method", "estimated_tokens"],
+      "properties": {
+        "prompt_version": {
+          "type": "string",
+          "description": "Version of this prompt template",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "examples": ["1.0.0", "1.2.1"]
+        },
+        "method": {
+          "type": "string",
+          "description": "Prompting method used",
+          "enum": ["Chain-of-Thought"],
+          "const": "Chain-of-Thought"
+        },
+        "estimated_tokens": {
+          "type": "integer",
+          "description": "Estimated token count for the complete prompt",
+          "minimum": 100,
+          "maximum": 50000,
+          "examples": [1500, 2500, 5000]
+        },
+        "suggested_model": {
+          "type": "string",
+          "description": "Recommended AI model for executing this prompt",
+          "examples": ["gpt-4", "gpt-4-turbo", "claude-3-opus", "claude-3-sonnet"]
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Recommended temperature setting for the model",
+          "minimum": 0.0,
+          "maximum": 2.0,
+          "examples": [0.1, 0.3, 0.7]
+        },
+        "reasoning_depth": {
+          "type": "string",
+          "description": "Characterization of how deep the reasoning goes",
+          "enum": ["low", "medium", "high", "very_high"],
+          "examples": ["high", "very_high"]
+        },
+        "step_count": {
+          "type": "integer",
+          "description": "Number of reasoning steps in this prompt",
+          "minimum": 3,
+          "maximum": 15,
+          "examples": [5, 7, 10]
+        },
+        "requires_intermediate_validation": {
+          "type": "boolean",
+          "description": "Whether this prompt requires validation at intermediate checkpoints",
+          "default": true
+        },
+        "requires_numerical_analysis": {
+          "type": "boolean",
+          "description": "Whether this prompt involves mathematical or quantitative reasoning",
+          "default": false
+        },
+        "requires_technical_analysis": {
+          "type": "boolean",
+          "description": "Whether this prompt requires technical domain expertise",
+          "default": false
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "problem_statement": "Given patient symptoms, medical history, and test results, systematically analyze the clinical picture to generate a differential diagnosis with evidence-based reasoning.",
+      "reasoning_framework": {
+        "approach": "Clinical Reasoning using Diagnostic Hypothesis Testing",
+        "methodology": "Follow a systematic diagnostic approach: identify key features, generate hypotheses, test against evidence, rank by probability",
+        "reasoning_principles": [
+          "Consider common conditions first",
+          "Look for patterns matching known presentations",
+          "Use lab results as confirming or refuting evidence"
+        ]
+      },
+      "reasoning_steps": [
+        {
+          "step_number": 1,
+          "step_name": "Identify Chief Complaint and Key Symptoms",
+          "instruction": "Review all presenting symptoms and identify the chief complaint",
+          "thinking_prompt": "I will start by identifying what brought the patient in. The chief complaint is [X]...",
+          "validation": "Verify that all provided symptoms are documented",
+          "output": "Structured list of symptoms with chief complaint highlighted"
+        }
+      ],
+      "intermediate_tracking": {
+        "required_documentation": [
+          "List of all symptoms considered",
+          "Each diagnostic hypothesis with reasoning"
+        ],
+        "checkpoint_validations": [
+          "After step 1: Confirm all symptoms are listed"
+        ]
+      },
+      "synthesis_instructions": [
+        "Review all reasoning steps to ensure logical consistency",
+        "Verify final diagnosis accounts for all major symptoms"
+      ],
+      "output_format": {
+        "differential_diagnosis": {
+          "type": "array",
+          "items": {
+            "diagnosis": "string",
+            "probability": "string",
+            "reasoning": "string"
+          }
+        }
+      },
+      "examples": [],
+      "metadata": {
+        "prompt_version": "1.0.0",
+        "method": "Chain-of-Thought",
+        "estimated_tokens": 2500,
+        "suggested_model": "gpt-4",
+        "temperature": 0.3,
+        "reasoning_depth": "high",
+        "step_count": 7,
+        "requires_intermediate_validation": true
+      }
+    }
+  ]
+}
