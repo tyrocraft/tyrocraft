@@ -1,0 +1,302 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TaskClarifierOutput",
+  "description": "Schema for task clarifier assistant output",
+  "type": "object",
+  "required": [
+    "task_specification",
+    "readiness_assessment",
+    "metadata"
+  ],
+  "properties": {
+    "task_specification": {
+      "type": "object",
+      "required": [
+        "task_summary",
+        "task_description",
+        "end_to_end_flow",
+        "context",
+        "clarification_history"
+      ],
+      "properties": {
+        "task_summary": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 200,
+          "description": "One-sentence high-level description of the task"
+        },
+        "task_description": {
+          "type": "string",
+          "minLength": 50,
+          "description": "Detailed description ready for task decomposer, including all context and requirements"
+        },
+        "end_to_end_flow": {
+          "type": "object",
+          "required": [
+            "input",
+            "processing",
+            "output"
+          ],
+          "properties": {
+            "input": {
+              "type": "object",
+              "required": [
+                "source",
+                "format",
+                "description",
+                "example"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "description": "Where the input data comes from (e.g., 'user upload', 'database', 'API', 'file system')"
+                },
+                "format": {
+                  "type": "string",
+                  "description": "Format of input data (e.g., 'CSV', 'JSON', 'text', 'images', 'Excel')"
+                },
+                "description": {
+                  "type": "string",
+                  "description": "What the input data contains"
+                },
+                "example": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional example of input data"
+                }
+              }
+            },
+            "processing": {
+              "type": "object",
+              "required": [
+                "operations",
+                "complexity_estimate",
+                "key_transformations"
+              ],
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "description": "High-level operations to perform (e.g., 'analyze', 'extract', 'transform', 'generate')"
+                },
+                "complexity_estimate": {
+                  "type": "string",
+                  "enum": [
+                    "simple",
+                    "moderate",
+                    "complex"
+                  ],
+                  "description": "Estimated overall complexity"
+                },
+                "key_transformations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Main data transformations or processing steps"
+                }
+              }
+            },
+            "output": {
+              "type": "object",
+              "required": [
+                "destination",
+                "format",
+                "description",
+                "success_criteria"
+              ],
+              "properties": {
+                "destination": {
+                  "type": "string",
+                  "description": "Where the output goes (e.g., 'file', 'presentation', 'report', 'API', 'email')"
+                },
+                "format": {
+                  "type": "string",
+                  "description": "Format of output (e.g., 'PPTX', 'PDF', 'JSON', 'markdown', 'dashboard')"
+                },
+                "description": {
+                  "type": "string",
+                  "description": "What the output contains"
+                },
+                "success_criteria": {
+                  "type": "string",
+                  "description": "How to determine if the output is successful"
+                }
+              }
+            }
+          }
+        },
+        "context": {
+          "type": "object",
+          "required": [
+            "domain",
+            "audience",
+            "tone",
+            "constraints"
+          ],
+          "properties": {
+            "domain": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Domain or industry context (e.g., 'financial analysis', 'customer support', 'healthcare')"
+            },
+            "audience": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Target audience (e.g., 'executives', 'developers', 'customers', 'internal team')"
+            },
+            "tone": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Required tone (e.g., 'formal', 'casual', 'technical', 'friendly')"
+            },
+            "constraints": {
+              "type": "object",
+              "required": [
+                "time_sensitivity",
+                "accuracy_requirements",
+                "token_budget",
+                "other"
+              ],
+              "properties": {
+                "time_sensitivity": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Time constraints (e.g., 'real-time', 'batch processing', 'ad-hoc')"
+                },
+                "accuracy_requirements": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Accuracy/quality requirements (e.g., 'mission-critical', 'best-effort', 'high precision needed')"
+                },
+                "token_budget": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "tight",
+                    "moderate",
+                    "generous",
+                    null
+                  ],
+                  "description": "Token/cost budget constraint"
+                },
+                "other": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Other constraints or requirements"
+                }
+              }
+            }
+          }
+        },
+        "clarification_history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "question",
+              "answer",
+              "reasoning"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "Question asked by the clarifier"
+              },
+              "answer": {
+                "type": "string",
+                "description": "User's response"
+              },
+              "reasoning": {
+                "type": "string",
+                "description": "Why this question was important for understanding the task"
+              }
+            }
+          },
+          "description": "History of clarification questions and answers"
+        }
+      }
+    },
+    "readiness_assessment": {
+      "type": "object",
+      "required": [
+        "is_complete",
+        "completeness_score",
+        "missing_elements",
+        "confidence"
+      ],
+      "properties": {
+        "is_complete": {
+          "type": "boolean",
+          "description": "Whether the task specification is complete enough for decomposition"
+        },
+        "completeness_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Completeness score (0-100) based on available information"
+        },
+        "missing_elements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Elements still missing or unclear (empty if complete)"
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "description": "Confidence level in the task specification"
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "required": [
+        "conversation_turns",
+        "clarification_timestamp",
+        "clarifier_version"
+      ],
+      "properties": {
+        "conversation_turns": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of conversation turns to reach task specification"
+        },
+        "clarification_timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 timestamp when clarification completed"
+        },
+        "clarifier_version": {
+          "type": "string",
+          "pattern": "^v[0-9]+\\.[0-9]+$",
+          "description": "Version of clarifier that produced this output"
+        }
+      }
+    }
+  }
+}

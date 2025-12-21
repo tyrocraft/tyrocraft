@@ -1,0 +1,451 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Zero-Shot Direct Prompt Output Schema",
+  "description": "Schema for prompts generated using the Zero-Shot Direct methodology",
+  "type": "object",
+  "required": [
+    "instruction",
+    "inputs",
+    "outputs",
+    "constraints",
+    "success_criteria",
+    "error_handling",
+    "validation_rules",
+    "metadata"
+  ],
+  "properties": {
+    "instruction": {
+      "type": "string",
+      "description": "Clear, direct task instruction stating exactly what needs to be done",
+      "minLength": 10,
+      "maxLength": 500,
+      "examples": [
+        "Analyze the provided email text and classify its overall sentiment as positive, negative, or neutral.",
+        "Translate the provided text from the source language to the target language while preserving meaning and tone.",
+        "Validate the provided user registration data against all validation rules and return specific error messages for any failures."
+      ]
+    },
+    "inputs": {
+      "type": "object",
+      "description": "Specification of all expected inputs with their types, constraints, and requirements",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type", "description", "required"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Data type of the input",
+            "enum": [
+              "string",
+              "number",
+              "integer",
+              "boolean",
+              "array",
+              "object"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "description": "Clear description of what this input represents"
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether this input is required"
+          },
+          "format": {
+            "type": "string",
+            "description": "Specific format requirements (e.g., 'email', 'ISO 639-1 code', 'YYYY-MM-DD')"
+          },
+          "constraints": {
+            "type": "array",
+            "description": "List of constraints that apply to this input",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_values": {
+            "type": "array",
+            "description": "Enumerated list of valid values (if applicable)",
+            "items": true
+          },
+          "minimum": {
+            "type": "number",
+            "description": "Minimum value (for numbers)"
+          },
+          "maximum": {
+            "type": "number",
+            "description": "Maximum value (for numbers)"
+          },
+          "minLength": {
+            "type": "integer",
+            "description": "Minimum length (for strings or arrays)"
+          },
+          "maxLength": {
+            "type": "integer",
+            "description": "Maximum length (for strings or arrays)"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Regular expression pattern (for strings)"
+          },
+          "items": {
+            "type": "object",
+            "description": "Schema for array items (if type is array)"
+          },
+          "properties": {
+            "type": "object",
+            "description": "Schema for object properties (if type is object)"
+          }
+        }
+      }
+    },
+    "outputs": {
+      "type": "object",
+      "description": "Specification of all required outputs with their types, constraints, and requirements",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type", "description", "required"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Data type of the output",
+            "enum": [
+              "string",
+              "number",
+              "integer",
+              "boolean",
+              "array",
+              "object"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "description": "Clear description of what this output represents"
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether this output is required"
+          },
+          "format": {
+            "type": "string",
+            "description": "Specific format requirements"
+          },
+          "constraints": {
+            "type": "array",
+            "description": "List of constraints that apply to this output",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_values": {
+            "type": "array",
+            "description": "Enumerated list of valid values (if applicable)",
+            "items": true
+          },
+          "minimum": {
+            "type": "number",
+            "description": "Minimum value (for numbers)"
+          },
+          "maximum": {
+            "type": "number",
+            "description": "Maximum value (for numbers)"
+          },
+          "minLength": {
+            "type": "integer",
+            "description": "Minimum length (for strings or arrays)"
+          },
+          "maxLength": {
+            "type": "integer",
+            "description": "Maximum length (for strings or arrays)"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Regular expression pattern (for strings)"
+          },
+          "items": {
+            "type": "object",
+            "description": "Schema for array items (if type is array)"
+          },
+          "properties": {
+            "type": "object",
+            "description": "Schema for object properties (if type is object)"
+          }
+        }
+      }
+    },
+    "constraints": {
+      "type": "array",
+      "description": "List of all constraints, rules, and requirements that must be followed during task execution",
+      "items": {
+        "type": "string",
+        "minLength": 5,
+        "maxLength": 500
+      },
+      "minItems": 1,
+      "examples": [
+        [
+          "Classify based on the overall tone of the entire email",
+          "If sentiment is ambiguous or mixed, choose 'neutral'",
+          "Confidence should reflect actual certainty, not default to high values"
+        ],
+        [
+          "Preserve the meaning and intent of the original text",
+          "Handle idioms by translating to equivalent expressions, not literal translations",
+          "Do not translate proper nouns unless they have standard translations"
+        ]
+      ]
+    },
+    "success_criteria": {
+      "type": "array",
+      "description": "Measurable criteria that define successful task completion",
+      "items": {
+        "type": "string",
+        "minLength": 5,
+        "maxLength": 300
+      },
+      "minItems": 1,
+      "examples": [
+        [
+          "Sentiment is one of the three allowed values",
+          "Confidence score is within valid range (0.0-1.0)",
+          "Classification reflects the overall email tone"
+        ],
+        [
+          "Translation accurately conveys the original meaning",
+          "Text is fluent and natural in the target language",
+          "Formatting (paragraphs, line breaks) is maintained"
+        ]
+      ]
+    },
+    "error_handling": {
+      "type": "object",
+      "description": "Definitions of error conditions and their handling procedures",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["condition", "response"],
+        "properties": {
+          "condition": {
+            "type": "string",
+            "description": "Description of when this error occurs"
+          },
+          "response": {
+            "type": "string",
+            "description": "What the agent should do or return when this error occurs"
+          }
+        }
+      },
+      "examples": [
+        {
+          "empty_input": {
+            "condition": "email_text is empty or null",
+            "response": "Return error: 'Input email_text is required and cannot be empty'"
+          },
+          "invalid_language_code": {
+            "condition": "source_language or target_language is not a valid ISO 639-1 code",
+            "response": "Return error: 'Invalid language code. Must be ISO 639-1 format (e.g., en, es, fr)'"
+          }
+        }
+      ]
+    },
+    "validation_rules": {
+      "type": "array",
+      "description": "List of validation rules that must be checked before returning output",
+      "items": {
+        "type": "string",
+        "minLength": 5,
+        "maxLength": 300
+      },
+      "minItems": 1,
+      "examples": [
+        [
+          "sentiment must be one of: 'positive', 'negative', 'neutral'",
+          "confidence must be a number between 0.0 and 1.0",
+          "Both sentiment and confidence must be present in output",
+          "Output must be valid JSON"
+        ],
+        [
+          "Check name is non-empty and 2-100 characters long",
+          "Validate email matches pattern: ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$",
+          "Check password length >= 8 characters"
+        ]
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Metadata about the generated prompt",
+      "required": [
+        "prompt_version",
+        "method",
+        "estimated_tokens",
+        "suggested_model",
+        "complexity_level"
+      ],
+      "properties": {
+        "prompt_version": {
+          "type": "string",
+          "description": "Version of the prompt",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "examples": ["1.0.0", "1.1.0"]
+        },
+        "method": {
+          "type": "string",
+          "description": "Prompting method used",
+          "const": "Zero-Shot"
+        },
+        "estimated_tokens": {
+          "type": "integer",
+          "description": "Estimated token count for the prompt",
+          "minimum": 50,
+          "maximum": 10000,
+          "examples": [150, 250, 500]
+        },
+        "suggested_model": {
+          "type": "string",
+          "description": "Recommended AI model for executing this prompt",
+          "examples": [
+            "gpt-4",
+            "gpt-4-turbo",
+            "claude-3-opus",
+            "claude-3-sonnet",
+            "claude-3-haiku"
+          ]
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Recommended temperature setting",
+          "minimum": 0.0,
+          "maximum": 2.0,
+          "examples": [0.0, 0.3, 0.5, 0.7, 1.0]
+        },
+        "max_tokens": {
+          "type": "integer",
+          "description": "Recommended maximum tokens for response",
+          "minimum": 100,
+          "maximum": 100000,
+          "examples": [500, 1000, 2000]
+        },
+        "complexity_level": {
+          "type": "string",
+          "description": "Complexity level of the task",
+          "enum": ["low", "medium", "high"]
+        },
+        "deterministic": {
+          "type": "boolean",
+          "description": "Whether the task should produce identical outputs for identical inputs",
+          "default": false
+        },
+        "requires_tools": {
+          "type": "boolean",
+          "description": "Whether the task requires external tools or APIs",
+          "default": false
+        },
+        "tools": {
+          "type": "array",
+          "description": "List of required tools (if requires_tools is true)",
+          "items": {
+            "type": "string"
+          }
+        },
+        "domain": {
+          "type": "string",
+          "description": "Business domain or industry context",
+          "examples": [
+            "finance",
+            "healthcare",
+            "customer_support",
+            "software_development",
+            "language_services"
+          ]
+        },
+        "quality_threshold": {
+          "type": "number",
+          "description": "Minimum acceptable quality score (0.0 to 1.0)",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "notes": {
+          "type": "string",
+          "description": "Additional notes or recommendations about the prompt"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "instruction": "Analyze the provided email text and classify its overall sentiment as positive, negative, or neutral. Provide a confidence score between 0 and 1 indicating how certain you are of the classification.",
+      "inputs": {
+        "email_text": {
+          "type": "string",
+          "description": "The complete text content of the email to be analyzed",
+          "required": true,
+          "constraints": [
+            "Non-empty string",
+            "Maximum length: 10,000 characters"
+          ]
+        }
+      },
+      "outputs": {
+        "sentiment": {
+          "type": "string",
+          "description": "The classified sentiment of the email",
+          "required": true,
+          "allowed_values": ["positive", "negative", "neutral"],
+          "constraints": [
+            "Must be exactly one of: positive, negative, neutral",
+            "Lowercase only"
+          ]
+        },
+        "confidence": {
+          "type": "number",
+          "description": "Confidence score for the sentiment classification",
+          "required": true,
+          "constraints": [
+            "Must be between 0.0 and 1.0 (inclusive)",
+            "Round to 2 decimal places"
+          ]
+        }
+      },
+      "constraints": [
+        "Classify based on the overall tone of the entire email",
+        "Consider context and implied meaning, not just individual words",
+        "If sentiment is ambiguous or mixed, choose 'neutral'",
+        "Confidence should reflect actual certainty, not default to high values"
+      ],
+      "success_criteria": [
+        "Sentiment is one of the three allowed values",
+        "Confidence score is within valid range (0.0-1.0)",
+        "Classification reflects the overall email tone",
+        "Output format is valid JSON with both required fields"
+      ],
+      "error_handling": {
+        "empty_input": {
+          "condition": "email_text is empty or null",
+          "response": "Return error: 'Input email_text is required and cannot be empty'"
+        },
+        "too_long": {
+          "condition": "email_text exceeds 10,000 characters",
+          "response": "Return error: 'Input exceeds maximum length of 10,000 characters'"
+        }
+      },
+      "validation_rules": [
+        "sentiment must be one of: 'positive', 'negative', 'neutral'",
+        "confidence must be a number between 0.0 and 1.0",
+        "Both sentiment and confidence must be present in output",
+        "Output must be valid JSON"
+      ],
+      "metadata": {
+        "prompt_version": "1.0.0",
+        "method": "Zero-Shot",
+        "estimated_tokens": 150,
+        "suggested_model": "gpt-4",
+        "temperature": 0.3,
+        "complexity_level": "low",
+        "deterministic": false
+      }
+    }
+  ]
+}

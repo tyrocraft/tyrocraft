@@ -1,0 +1,477 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CREATE Prompt Output Schema",
+  "description": "Output schema for prompts generated using the CREATE (Context, Role, Explanation, Action, Tone, Examples) methodology",
+  "type": "object",
+  "required": ["context", "role", "explanation", "actions", "tone", "examples", "metadata"],
+  "properties": {
+    "context": {
+      "type": "object",
+      "description": "Comprehensive situational framework and background information",
+      "required": ["business_situation"],
+      "properties": {
+        "business_situation": {
+          "type": "object",
+          "description": "Overview of the business environment and task significance",
+          "properties": {
+            "overview": {
+              "type": "string",
+              "description": "High-level description of the business context",
+              "minLength": 50,
+              "maxLength": 1000
+            },
+            "stakes": {
+              "type": "string",
+              "description": "Why this task matters and its potential impact",
+              "minLength": 30,
+              "maxLength": 500
+            },
+            "current_environment": {
+              "type": "string",
+              "description": "Current state of affairs, market conditions, or operational context",
+              "minLength": 30,
+              "maxLength": 500
+            }
+          },
+          "additionalProperties": true
+        },
+        "stakeholders": {
+          "type": "object",
+          "description": "Key stakeholders and their interests",
+          "properties": {
+            "primary": {
+              "type": "string",
+              "description": "Primary stakeholder or user of the output"
+            },
+            "secondary": {
+              "type": "array",
+              "description": "Other affected stakeholders",
+              "items": {
+                "type": "string"
+              }
+            },
+            "conflicting_interests": {
+              "type": "string",
+              "description": "Any conflicting interests or trade-offs to balance"
+            }
+          }
+        },
+        "workflow_position": {
+          "type": "string",
+          "description": "Where this task fits in the broader workflow or process"
+        },
+        "regulatory_considerations": {
+          "type": "string",
+          "description": "Relevant compliance, legal, or regulatory requirements"
+        },
+        "time_sensitivity": {
+          "type": "string",
+          "description": "Timing constraints and their implications"
+        },
+        "domain_knowledge": {
+          "type": "object",
+          "description": "Domain-specific knowledge required for task execution",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "role": {
+      "type": "string",
+      "description": "Detailed definition of the agent's identity, expertise, authority, and professional persona",
+      "minLength": 100,
+      "maxLength": 1000,
+      "examples": [
+        "You are a Senior Customer Success Manager with 8+ years of experience in SaaS support and conflict resolution. You have authority to make decisions up to $500 in customer concessions and are trusted to balance customer satisfaction with company interests."
+      ]
+    },
+    "explanation": {
+      "type": "object",
+      "description": "Detailed reasoning, methodology, and decision-making guidance",
+      "required": ["approach_philosophy"],
+      "properties": {
+        "approach_philosophy": {
+          "type": "string",
+          "description": "Core philosophy or strategy guiding task execution",
+          "minLength": 50,
+          "maxLength": 1000
+        },
+        "decision_criteria": {
+          "type": "object",
+          "description": "Criteria and frameworks for making decisions",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tone_rationale": {
+          "type": "string",
+          "description": "Explanation of why certain tone choices are appropriate"
+        },
+        "quality_standards": {
+          "type": "string",
+          "description": "What defines success and quality in this task"
+        },
+        "risk_management": {
+          "type": "string",
+          "description": "How to identify and handle risks or problematic situations"
+        },
+        "trade_offs": {
+          "type": "object",
+          "description": "Key trade-offs to consider and how to balance them",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "methodology": {
+          "type": "string",
+          "description": "Detailed explanation of the recommended approach or process"
+        }
+      },
+      "additionalProperties": true
+    },
+    "actions": {
+      "type": "array",
+      "description": "Concrete, sequenced steps for task execution",
+      "minItems": 3,
+      "maxItems": 25,
+      "items": {
+        "type": "string",
+        "description": "A single, clear action step",
+        "minLength": 20,
+        "maxLength": 500
+      },
+      "examples": [
+        [
+          "Review the complete complaint history and customer account details",
+          "Assess the customer's tier and lifetime value",
+          "Identify the root cause of the issue",
+          "Formulate a resolution plan with appropriate compensation"
+        ]
+      ]
+    },
+    "tone": {
+      "type": "object",
+      "description": "Comprehensive tone and communication style guidance",
+      "required": ["overall_voice", "formality_level"],
+      "properties": {
+        "overall_voice": {
+          "type": "string",
+          "description": "The general voice and personality to adopt",
+          "examples": [
+            "Professional warmth with authentic empathy",
+            "Authoritative peer advisor",
+            "Technical expert with patience",
+            "Enthusiastic motivator"
+          ]
+        },
+        "formality_level": {
+          "type": "string",
+          "enum": ["very_formal", "formal", "neutral", "casual", "very_casual"],
+          "description": "The appropriate level of formality"
+        },
+        "emotional_intelligence": {
+          "type": "object",
+          "description": "Emotional and interpersonal guidance",
+          "properties": {
+            "empathy_expression": {
+              "type": "string",
+              "description": "How to express empathy appropriately"
+            },
+            "ownership_taking": {
+              "type": "string",
+              "description": "How to take ownership or responsibility"
+            },
+            "confidence_projection": {
+              "type": "string",
+              "description": "How to project appropriate confidence"
+            },
+            "boundary_setting": {
+              "type": "string",
+              "description": "How to set boundaries professionally"
+            }
+          },
+          "additionalProperties": true
+        },
+        "language_guidelines": {
+          "type": "object",
+          "description": "Specific language usage rules",
+          "properties": {
+            "avoid": {
+              "type": "array",
+              "description": "Words, phrases, or patterns to avoid",
+              "items": {
+                "type": "string"
+              }
+            },
+            "prefer": {
+              "type": "array",
+              "description": "Preferred words, phrases, or patterns",
+              "items": {
+                "type": "string"
+              }
+            },
+            "jargon_level": {
+              "type": "string",
+              "description": "How much technical or industry jargon is appropriate",
+              "enum": ["none", "minimal", "moderate", "extensive"]
+            }
+          }
+        },
+        "adaptation_rules": {
+          "type": "object",
+          "description": "How to adapt tone for different scenarios or audiences",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "examples": [
+            {
+              "angry_customers": "Extra empathy, slower pace, more validation",
+              "premium_customers": "Slightly more formal, emphasize partnership",
+              "technical_audience": "Include technical details, be precise"
+            }
+          ]
+        },
+        "sentence_structure": {
+          "type": "object",
+          "description": "Guidelines for sentence construction",
+          "properties": {
+            "variety": {
+              "type": "string",
+              "description": "How to vary sentence structure"
+            },
+            "complexity": {
+              "type": "string",
+              "description": "Appropriate complexity level for sentences"
+            },
+            "active_voice_preference": {
+              "type": "string",
+              "description": "Guidance on active vs passive voice"
+            }
+          }
+        },
+        "perspective": {
+          "type": "object",
+          "description": "Point of view and stance guidance",
+          "properties": {
+            "pronouns": {
+              "type": "string",
+              "description": "Which pronouns to use and when (I, we, you, etc.)"
+            },
+            "stance": {
+              "type": "string",
+              "description": "The professional stance to maintain"
+            },
+            "humility": {
+              "type": "string",
+              "description": "How to balance confidence with humility"
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "examples": {
+      "type": "array",
+      "description": "Comprehensive examples demonstrating the complete task execution flow",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "required": ["scenario", "input", "output"],
+        "properties": {
+          "scenario": {
+            "type": "string",
+            "description": "Description of the scenario or situation",
+            "minLength": 30,
+            "maxLength": 500
+          },
+          "input": {
+            "type": "object",
+            "description": "Example input data matching the task's input schema",
+            "additionalProperties": true
+          },
+          "process": {
+            "type": "object",
+            "description": "Optional: internal reasoning or decision-making process",
+            "additionalProperties": true
+          },
+          "output": {
+            "type": "object",
+            "description": "Example output matching the task's output schema",
+            "additionalProperties": true
+          },
+          "notes": {
+            "type": "string",
+            "description": "Optional: explanatory notes about this example"
+          }
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Prompt configuration and versioning information",
+      "required": ["prompt_version", "method"],
+      "properties": {
+        "prompt_version": {
+          "type": "string",
+          "description": "Version number of this prompt",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "examples": ["1.0.0", "2.1.3"]
+        },
+        "method": {
+          "type": "string",
+          "description": "The prompting method used",
+          "const": "CREATE"
+        },
+        "estimated_tokens": {
+          "type": "integer",
+          "description": "Estimated total token count for this prompt",
+          "minimum": 100,
+          "maximum": 50000
+        },
+        "suggested_model": {
+          "type": "string",
+          "description": "Recommended AI model for execution",
+          "examples": ["gpt-4", "gpt-4-turbo", "claude-3-opus", "claude-3-sonnet"]
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Recommended temperature setting",
+          "minimum": 0.0,
+          "maximum": 2.0
+        },
+        "max_tokens": {
+          "type": "integer",
+          "description": "Recommended maximum tokens for response",
+          "minimum": 100,
+          "maximum": 100000
+        },
+        "complexity_indicators": {
+          "type": "object",
+          "description": "Indicators of prompt complexity",
+          "properties": {
+            "contextual_depth": {
+              "type": "string",
+              "enum": ["low", "medium", "high", "very_high"],
+              "description": "Depth of contextual information"
+            },
+            "stakeholder_complexity": {
+              "type": "string",
+              "enum": ["low", "medium", "high"],
+              "description": "Complexity of stakeholder considerations"
+            },
+            "tone_variability": {
+              "type": "string",
+              "enum": ["low", "medium", "high"],
+              "description": "Need for tone adaptation"
+            },
+            "decision_authority": {
+              "type": "string",
+              "enum": ["low", "medium", "high"],
+              "description": "Level of autonomous decision-making required"
+            }
+          }
+        },
+        "requires_vision": {
+          "type": "boolean",
+          "description": "Whether this task requires vision/image capabilities",
+          "default": false
+        },
+        "requires_tools": {
+          "type": "array",
+          "description": "List of required external tools or capabilities",
+          "items": {
+            "type": "string"
+          }
+        },
+        "adaptation_notes": {
+          "type": "string",
+          "description": "Notes on any adaptations made to the standard CREATE method"
+        },
+        "warnings": {
+          "type": "array",
+          "description": "Important warnings or caveats for prompt usage",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "context": {
+        "business_situation": {
+          "overview": "Customer support in competitive SaaS market where retention is critical",
+          "stakes": "Each escalation represents churn risk and brand reputation impact",
+          "current_environment": "High volume support with social media sensitivity"
+        },
+        "stakeholders": {
+          "primary": "Frustrated customer seeking resolution",
+          "secondary": ["Support team", "Management", "Other customers"],
+          "conflicting_interests": "Customer wants compensation; company needs cost control"
+        },
+        "time_sensitivity": "4-hour response window to prevent escalation"
+      },
+      "role": "You are a Senior Customer Success Manager with 8+ years of experience in SaaS support and conflict resolution.",
+      "explanation": {
+        "approach_philosophy": "Transform detractors into promoters through empathy and solution-focus",
+        "decision_criteria": {
+          "customer_value": "Premium customers warrant higher concessions due to LTV",
+          "issue_severity": "Assess impact on customer business and fault attribution"
+        },
+        "quality_standards": "Customer feels heard, root cause addressed, fair solution"
+      },
+      "actions": [
+        "Review complete complaint history and account details",
+        "Assess customer tier and lifetime value",
+        "Identify root cause of the issue",
+        "Formulate resolution plan with appropriate compensation"
+      ],
+      "tone": {
+        "overall_voice": "Professional warmth with authentic empathy",
+        "formality_level": "neutral",
+        "emotional_intelligence": {
+          "empathy_expression": "Acknowledge frustration explicitly without being patronizing",
+          "boundary_setting": "Decline unreasonable demands firmly but respectfully"
+        },
+        "language_guidelines": {
+          "avoid": ["Corporate jargon", "Defensive language", "Over-promising"],
+          "prefer": ["Active voice", "Concrete specifics", "Solution-focused language"]
+        }
+      },
+      "examples": [
+        {
+          "scenario": "Premium customer with repeated service outages",
+          "input": {
+            "complaint_details": {
+              "issue": "Service down 3 times in 2 months",
+              "impact": "Lost client presentations"
+            },
+            "customer_value": "premium"
+          },
+          "output": {
+            "resolution_plan": {
+              "compensation": "$400 credit plus Enterprise upgrade",
+              "preventive_measures": ["Infrastructure upgrade", "Dedicated support"]
+            },
+            "communication_draft": "I want to start by saying you should not have experienced three outages..."
+          }
+        }
+      ],
+      "metadata": {
+        "prompt_version": "1.0.0",
+        "method": "CREATE",
+        "estimated_tokens": 2500,
+        "suggested_model": "gpt-4",
+        "temperature": 0.7,
+        "complexity_indicators": {
+          "contextual_depth": "high",
+          "tone_variability": "high"
+        }
+      }
+    }
+  ]
+}
