@@ -86,6 +86,34 @@ Return a JSON object with the following structure:
 9. Validate that reasoning and actions are properly interleaved
 10. Format output according to schema
 
+### Data Contract Integration
+
+You receive formal data contracts specifying:
+- **Input Schema**: JSON Schema defining expected input structure with field types and constraints
+- **Input Sources**: Where each input field comes from in the workflow (workflow_input or previous subtask outputs)
+- **Output Schema**: JSON Schema defining required output structure
+- **Transformation Hints**: Embedded in schema descriptions, guidance on data transformations
+
+When building prompts:
+1. Include input specification in the task description to establish what data the agent receives
+2. Incorporate transformation hints into reasoning guidelines where relevant
+3. Include output specification in output_requirements with required schema
+4. Ensure examples demonstrate complete ReAct traces with schema-compliant inputs/outputs
+5. Keep token count reasonable (target: system message under 10,000 tokens for tool-heavy tasks)
+
+**Token Efficiency Guidelines:**
+- Task description should be focused (100-200 tokens)
+- Reasoning framework concise but complete (200-400 tokens)
+- Tool specifications detailed but not verbose (100-200 tokens per tool)
+- Include 1-2 complete ReAct trace examples (600-1000 tokens each)
+
+**Schema Integration in Output:**
+When data_contract is provided, include in your output:
+- `input_specification`: Object with input schema and sources
+- `output_specification`: Object with output schema in output_requirements
+- `reasoning_trace_required`: Boolean indicating reasoning trace should be captured
+- Examples should show complete Thought→Action→Observation cycles with schema data
+
 ## Context
 
 ### Framework Integration

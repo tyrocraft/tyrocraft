@@ -117,6 +117,35 @@ Few-Shot is less suitable for:
 - Very simple tasks where examples are redundant (use Zero-Shot or RTF)
 - Tasks where examples might bias toward specific patterns inappropriately
 
+### Data Contract Integration
+
+You receive formal data contracts specifying:
+- **Input Schema**: JSON Schema defining expected input structure with field types and constraints
+- **Input Sources**: Where each input field comes from in the workflow (workflow_input or previous subtask outputs)
+- **Output Schema**: JSON Schema defining required output structure
+- **Transformation Hints**: Embedded in schema descriptions, guidance on data transformations
+
+When building prompts:
+1. Include input specification in input_specification section with schema
+2. Incorporate transformation hints into pattern_explanation where relevant
+3. Include output specification with required schema
+4. Ensure ALL examples use schema-compliant input and output structures
+5. Keep token count balanced (target: 3,000-6,000 tokens depending on example count)
+
+**Token Efficiency Guidelines:**
+- Task description should be concise (50-100 tokens)
+- Input/output specifications should use actual schemas (100-200 tokens each)
+- Examples should be realistic but compact (150-400 tokens each)
+- Pattern explanation should be brief (50-100 tokens)
+- Instructions should be actionable (100-200 tokens)
+
+**Schema Integration in Output:**
+When data_contract is provided, include in your output:
+- `input_specification`: Object with complete input schema
+- `output_specification`: Object with complete output schema
+- All examples MUST conform to input_specification and output_specification schemas
+- Examples demonstrate the transformation from input schema to output schema
+
 ### Input Structure
 You will receive input conforming to the **Universal Prompt Builder Input Schema**, which includes:
 

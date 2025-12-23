@@ -1,362 +1,251 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Few-Shot Prompt Builder Output Schema",
-  "description": "Output structure for prompts generated using the Few-Shot methodology",
+  "description": "Output schema for Few-Shot prompts with orchestration metadata for runtime execution",
   "type": "object",
-  "required": [
-    "task_description",
-    "input_specification",
-    "output_specification",
-    "examples",
-    "instructions",
-    "constraints",
-    "success_criteria",
-    "metadata"
-  ],
+  "required": ["prompt", "orchestration"],
   "properties": {
-    "task_description": {
-      "type": "string",
-      "description": "Clear, concise description of what the task accomplishes",
-      "minLength": 10,
-      "maxLength": 500,
-      "examples": [
-        "Create compelling, professional product descriptions from product specifications.",
-        "Classify customer email replies into categories based on satisfaction and needs."
-      ]
-    },
-    "input_specification": {
+    "prompt": {
       "type": "object",
-      "description": "Detailed specification of expected inputs",
-      "minProperties": 1,
-      "additionalProperties": {
-        "type": "object",
-        "required": ["type", "description", "required"],
-        "properties": {
-          "type": {
-            "type": "string",
-            "description": "Data type of the input",
-            "enum": ["string", "number", "integer", "boolean", "array", "object"]
-          },
-          "description": {
-            "type": "string",
-            "description": "Explanation of what this input represents"
-          },
-          "required": {
-            "type": "boolean",
-            "description": "Whether this input is required"
-          },
-          "constraints": {
-            "type": "array",
-            "description": "Validation rules and constraints for this input",
-            "items": {
-              "type": "string"
-            }
-          },
-          "allowed_values": {
-            "type": "array",
-            "description": "Enumerated list of valid values (for categorical inputs)",
-            "items": {
-              "type": "string"
-            }
-          },
-          "properties": {
-            "type": "object",
-            "description": "For object types, specification of nested properties"
-          },
-          "items": {
-            "type": "object",
-            "description": "For array types, specification of array item structure"
-          }
-        }
-      }
-    },
-    "output_specification": {
-      "type": "object",
-      "description": "Detailed specification of required outputs",
-      "minProperties": 1,
-      "additionalProperties": {
-        "type": "object",
-        "required": ["type", "description"],
-        "properties": {
-          "type": {
-            "type": "string",
-            "description": "Data type of the output",
-            "enum": ["string", "number", "integer", "boolean", "array", "object"]
-          },
-          "description": {
-            "type": "string",
-            "description": "Explanation of what this output represents"
-          },
-          "required": {
-            "type": "boolean",
-            "description": "Whether this output is required",
-            "default": true
-          },
-          "constraints": {
-            "type": "array",
-            "description": "Format requirements and constraints for this output",
-            "items": {
-              "type": "string"
-            }
-          },
-          "allowed_values": {
-            "type": "array",
-            "description": "Enumerated list of valid output values",
-            "items": {
-              "type": "string"
-            }
-          },
-          "definitions": {
-            "type": "object",
-            "description": "For categorical outputs, definitions of each category"
-          },
-          "items": {
-            "type": "object",
-            "description": "For array types, specification of array item structure"
-          }
-        }
-      }
-    },
-    "examples": {
-      "type": "array",
-      "description": "Curated examples demonstrating the task pattern",
-      "minItems": 3,
-      "maxItems": 8,
-      "items": {
-        "type": "object",
-        "required": ["input", "output"],
-        "properties": {
-          "input": {
-            "type": "object",
-            "description": "Example input matching the input_specification structure"
-          },
-          "output": {
-            "type": "object",
-            "description": "Example output matching the output_specification structure"
-          },
-          "explanation": {
-            "type": "string",
-            "description": "Optional explanation of this specific example"
-          }
-        }
-      }
-    },
-    "pattern_explanation": {
-      "type": "string",
-      "description": "Explanation of the underlying pattern demonstrated in examples",
-      "minLength": 20,
-      "maxLength": 1000,
-      "examples": [
-        "Product descriptions follow a structure: opening hook, core features as benefits, supporting features, closing with outcome. Tone is professional but approachable, using active verbs and focusing on customer value.",
-        "Categorization depends on both explicit statements and implicit tone. Pay attention to language intensity, sentiment, and explicit indicators."
-      ]
-    },
-    "instructions": {
-      "type": "array",
-      "description": "Step-by-step instructions for applying the learned pattern",
-      "minItems": 3,
-      "items": {
-        "type": "string",
-        "description": "Individual instruction step",
-        "minLength": 10
-      },
-      "examples": [
-        [
-          "Read the product specifications carefully to understand all features",
-          "Craft an opening sentence that hooks the reader by addressing their need",
-          "Transform technical features into customer benefits",
-          "Maintain a professional yet engaging tone"
-        ]
-      ]
-    },
-    "constraints": {
-      "type": "array",
-      "description": "Rules, limitations, and requirements that must be followed",
-      "minItems": 1,
-      "items": {
-        "type": "string",
-        "description": "Individual constraint",
-        "minLength": 5
-      },
-      "examples": [
-        [
-          "Description must be 50-100 words",
-          "Maintain professional yet engaging tone",
-          "Focus on benefits and value, not just features",
-          "Key highlights must be 3-4 items"
-        ]
-      ]
-    },
-    "success_criteria": {
-      "type": "array",
-      "description": "Measurable criteria that define successful task completion",
-      "minItems": 1,
-      "items": {
-        "type": "string",
-        "description": "Individual success criterion",
-        "minLength": 5
-      },
-      "examples": [
-        [
-          "Description is within 50-100 word range",
-          "Tone is professional and engaging",
-          "Features are translated into customer benefits",
-          "3-4 key highlights are provided"
-        ]
-      ]
-    },
-    "metadata": {
-      "type": "object",
-      "description": "Metadata about the generated prompt",
-      "required": [
-        "prompt_version",
-        "method",
-        "estimated_tokens",
-        "example_count"
-      ],
+      "description": "Complete system message for LLM execution",
+      "required": ["system_message"],
       "properties": {
-        "prompt_version": {
-          "type": "string",
-          "description": "Version of the prompt template",
-          "pattern": "^\\d+\\.\\d+\\.\\d+$",
-          "examples": ["1.0.0", "2.1.0"]
+        "system_message": {
+          "type": "object",
+          "description": "Structured Few-Shot system prompt",
+          "required": ["task_description", "examples"],
+          "properties": {
+            "task_description": {
+              "type": "string",
+              "description": "Clear, concise description of the task (50-100 tokens)",
+              "minLength": 10,
+              "maxLength": 500
+            },
+            "pattern_explanation": {
+              "type": "string",
+              "description": "Brief explanation of the pattern demonstrated in examples (50-100 tokens)"
+            },
+            "input_specification": {
+              "type": "object",
+              "description": "Expected input data structure from data contract",
+              "properties": {
+                "description": {"type": "string"},
+                "schema": {"type": "object"},
+                "sources": {"type": "object"}
+              }
+            },
+            "output_specification": {
+              "type": "object",
+              "description": "Required output data structure",
+              "properties": {
+                "description": {"type": "string"},
+                "schema": {"type": "object"}
+              }
+            },
+            "examples": {
+              "type": "array",
+              "description": "Demonstration examples (3-6 recommended)",
+              "minItems": 2,
+              "maxItems": 10,
+              "items": {
+                "type": "object",
+                "required": ["input", "output"],
+                "properties": {
+                  "input": {"description": "Example input matching input_specification"},
+                  "output": {"description": "Expected output matching output_specification"},
+                  "explanation": {"type": "string", "description": "Optional - why this example matters"}
+                }
+              }
+            },
+            "instructions": {
+              "type": "array",
+              "description": "Additional guidance for applying the pattern",
+              "items": {"type": "string"}
+            },
+            "constraints": {
+              "type": "array",
+              "description": "Rules that must be followed",
+              "items": {"type": "string"}
+            }
+          }
         },
-        "method": {
-          "type": "string",
-          "description": "Prompting method used",
-          "const": "Few-Shot"
-        },
-        "estimated_tokens": {
-          "type": "integer",
-          "description": "Estimated token count for the prompt",
-          "minimum": 100,
-          "maximum": 50000,
-          "examples": [800, 1200, 1500]
-        },
-        "suggested_model": {
-          "type": "string",
-          "description": "Recommended AI model for execution",
-          "examples": ["gpt-4", "gpt-4-turbo", "claude-3-opus", "claude-sonnet-4"]
-        },
-        "temperature": {
-          "type": "number",
-          "description": "Recommended temperature setting",
-          "minimum": 0.0,
-          "maximum": 2.0,
-          "examples": [0.3, 0.5, 0.7, 1.0]
-        },
-        "complexity_level": {
-          "type": "string",
-          "description": "Task complexity level",
-          "enum": ["low", "medium", "high"]
-        },
-        "example_count": {
-          "type": "integer",
-          "description": "Number of examples provided",
-          "minimum": 3,
-          "maximum": 8
-        },
-        "deterministic": {
-          "type": "boolean",
-          "description": "Whether the task should produce deterministic outputs"
-        },
-        "max_tokens": {
-          "type": "integer",
-          "description": "Recommended maximum tokens for response",
-          "minimum": 100,
-          "maximum": 100000
-        },
-        "top_p": {
-          "type": "number",
-          "description": "Nucleus sampling parameter",
-          "minimum": 0.0,
-          "maximum": 1.0
+        "user_message_template": {
+          "type": "null",
+          "description": "Not used - actual input data passed at runtime as pure JSON"
         }
-      },
-      "additionalProperties": true
+      }
+    },
+    "orchestration": {
+      "type": "object",
+      "required": ["model_requirements", "execution_config", "metadata"],
+      "properties": {
+        "model_requirements": {
+          "type": "object",
+          "required": ["capabilities", "reasoning_depth"],
+          "properties": {
+            "capabilities": {
+              "type": "array",
+              "items": {"type": "string", "enum": ["vision", "function_calling", "tool_use", "code_execution", "web_search", "file_handling", "multimodal_output", "long_context"]}
+            },
+            "reasoning_depth": {"type": "string", "enum": ["basic", "intermediate", "advanced", "expert"]},
+            "min_context_window": {"type": "integer", "minimum": 2048, "maximum": 200000},
+            "structured_output_required": {"type": "boolean", "default": true}
+          }
+        },
+        "execution_config": {
+          "type": "object",
+          "properties": {
+            "temperature": {"type": "number", "minimum": 0.0, "maximum": 2.0},
+            "max_tokens": {"type": "integer", "minimum": 100, "maximum": 100000},
+            "stop_sequences": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "quality_requirements": {
+          "type": "object",
+          "properties": {
+            "validation_rules": {"type": "array", "items": {"type": "object"}},
+            "error_handling": {
+              "type": "object",
+              "properties": {
+                "strategy": {"type": "string", "enum": ["retry", "fallback", "escalate", "fail"]},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 5}
+              }
+            }
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "required": ["prompt_version", "method", "estimated_tokens"],
+          "properties": {
+            "prompt_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+            "method": {"type": "string", "const": "Few-Shot"},
+            "estimated_tokens": {"type": "integer", "minimum": 100, "maximum": 50000},
+            "complexity_level": {"type": "string", "enum": ["low", "medium", "high"]},
+            "example_count": {"type": "integer", "minimum": 2, "maximum": 10},
+            "task_id": {"type": "string"},
+            "workflow_id": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "created_at": {"type": "string", "format": "date-time"}
+          }
+        }
+      }
     }
   },
-  "additionalProperties": false,
   "examples": [
     {
-      "task_description": "Create compelling product descriptions from product specifications. Transform technical details into engaging marketing copy.",
-      "input_specification": {
-        "product_specs": {
-          "type": "object",
-          "description": "Product details and specifications",
-          "required": true,
-          "properties": {
-            "name": {"type": "string"},
-            "category": {"type": "string"},
-            "features": {"type": "array"},
-            "price": {"type": "number"}
-          }
-        }
-      },
-      "output_specification": {
-        "description": {
-          "type": "string",
-          "description": "Marketing product description",
-          "constraints": [
-            "50-100 words",
-            "Professional yet engaging tone"
-          ]
-        },
-        "key_highlights": {
-          "type": "array",
-          "description": "Key selling points",
-          "constraints": [
-            "3-4 highlights",
-            "Each 5-10 words"
-          ]
-        }
-      },
-      "examples": [
-        {
-          "input": {
-            "product_specs": {
-              "name": "EcoBlend Pro Blender",
-              "category": "Kitchen Appliances",
-              "features": ["1200W motor", "BPA-free", "10 speeds"],
-              "price": 129.99
+      "prompt": {
+        "system_message": {
+          "task_description": "Classify customer support emails by intent and urgency based on the message content.",
+          "pattern_explanation": "Analyze the email for keywords and tone to determine intent (question, complaint, request, feedback) and urgency (high, medium, low).",
+          "input_specification": {
+            "description": "You will receive customer email data:",
+            "schema": {
+              "type": "object",
+              "required": ["email_body"],
+              "properties": {
+                "email_body": {"type": "string"},
+                "subject": {"type": "string"},
+                "customer_tier": {"type": "string"}
+              }
             }
           },
-          "output": {
-            "description": "Transform your kitchen with the EcoBlend Pro Blender...",
-            "key_highlights": [
-              "Powerful 1200W motor",
-              "BPA-free construction",
-              "10 precision speed settings"
-            ]
-          }
+          "output_specification": {
+            "description": "You must produce a classification:",
+            "schema": {
+              "type": "object",
+              "required": ["intent", "urgency"],
+              "properties": {
+                "intent": {"type": "string", "enum": ["question", "complaint", "request", "feedback", "other"]},
+                "urgency": {"type": "string", "enum": ["high", "medium", "low"]},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "key_indicators": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          },
+          "examples": [
+            {
+              "input": {
+                "email_body": "My account has been locked and I have a presentation in 30 minutes. Please help urgently!",
+                "subject": "URGENT: Account locked"
+              },
+              "output": {
+                "intent": "request",
+                "urgency": "high",
+                "confidence": 0.95,
+                "key_indicators": ["account locked", "urgently", "30 minutes"]
+              }
+            },
+            {
+              "input": {
+                "email_body": "Just wanted to say your new feature is really helpful. Great work!",
+                "subject": "Love the new feature"
+              },
+              "output": {
+                "intent": "feedback",
+                "urgency": "low",
+                "confidence": 0.98,
+                "key_indicators": ["really helpful", "great work", "love"]
+              }
+            },
+            {
+              "input": {
+                "email_body": "I've been billed twice for the same month. This is unacceptable.",
+                "subject": "Billing error"
+              },
+              "output": {
+                "intent": "complaint",
+                "urgency": "high",
+                "confidence": 0.92,
+                "key_indicators": ["billed twice", "unacceptable", "billing error"]
+              }
+            },
+            {
+              "input": {
+                "email_body": "Can you explain how the export feature works?",
+                "subject": "Question about exports"
+              },
+              "output": {
+                "intent": "question",
+                "urgency": "low",
+                "confidence": 0.96,
+                "key_indicators": ["explain", "how", "works"]
+              }
+            }
+          ],
+          "instructions": [
+            "Follow the pattern demonstrated in the examples",
+            "Consider both explicit indicators and overall tone",
+            "When uncertain, err on the side of higher urgency"
+          ],
+          "constraints": [
+            "Always provide confidence score",
+            "List at least 2 key indicators"
+          ]
+        },
+        "user_message_template": null
+      },
+      "orchestration": {
+        "model_requirements": {
+          "capabilities": [],
+          "reasoning_depth": "intermediate",
+          "min_context_window": 4096,
+          "structured_output_required": true
+        },
+        "execution_config": {
+          "temperature": 0.3,
+          "max_tokens": 500
+        },
+        "quality_requirements": {
+          "error_handling": {"strategy": "retry", "max_retries": 2}
+        },
+        "metadata": {
+          "prompt_version": "2.0.0",
+          "method": "Few-Shot",
+          "estimated_tokens": 1200,
+          "complexity_level": "medium",
+          "example_count": 4,
+          "tags": ["classification", "email", "support"]
         }
-      ],
-      "pattern_explanation": "Descriptions follow: opening hook, features as benefits, supporting details, closing with outcome. Professional but approachable tone.",
-      "instructions": [
-        "Read product specs to understand all features",
-        "Craft opening that addresses customer need",
-        "Transform features into benefits",
-        "Keep 50-100 words"
-      ],
-      "constraints": [
-        "Description must be 50-100 words",
-        "Professional yet engaging tone",
-        "3-4 key highlights"
-      ],
-      "success_criteria": [
-        "Within word limit",
-        "Compelling and clear",
-        "Features translated to benefits"
-      ],
-      "metadata": {
-        "prompt_version": "1.0.0",
-        "method": "Few-Shot",
-        "estimated_tokens": 1200,
-        "suggested_model": "gpt-4",
-        "temperature": 0.7,
-        "complexity_level": "medium",
-        "example_count": 5,
-        "deterministic": false
       }
     }
   ]

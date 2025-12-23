@@ -5,6 +5,112 @@
   "type": "object",
   "required": ["subtask", "method_recommendation"],
   "properties": {
+    "data_contract": {
+      "type": "object",
+      "description": "Formal data contract from the Data Contract Designer specifying input/output schemas and data sources",
+      "properties": {
+        "input_contract": {
+          "type": "object",
+          "description": "Contract defining the inputs for this subtask",
+          "required": ["sources", "schema"],
+          "properties": {
+            "sources": {
+              "type": "object",
+              "description": "Mapping of input field names to their sources in the workflow",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["from", "description"],
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "description": "Source of the data: 'workflow_input', '{subtask_id}.output', or '{subtask_id}.output.{field_path}'",
+                    "examples": [
+                      "workflow_input",
+                      "workflow_input.code_content",
+                      "subtask_1.output",
+                      "subtask_1.output.sentiment_score"
+                    ]
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Human-readable description of what this source provides"
+                  },
+                  "optional": {
+                    "type": "boolean",
+                    "description": "Whether this source is optional",
+                    "default": false
+                  }
+                }
+              }
+            },
+            "schema": {
+              "type": "object",
+              "description": "JSON Schema (draft-07) defining the expected input structure with transformation hints in descriptions"
+            }
+          }
+        },
+        "output_contract": {
+          "type": "object",
+          "description": "Contract defining the outputs from this subtask",
+          "required": ["schema", "consumed_by", "is_final_output"],
+          "properties": {
+            "schema": {
+              "type": "object",
+              "description": "JSON Schema (draft-07) defining the required output structure"
+            },
+            "consumed_by": {
+              "type": "array",
+              "description": "IDs of downstream subtasks that consume this output",
+              "items": {
+                "type": "string"
+              }
+            },
+            "is_final_output": {
+              "type": "boolean",
+              "description": "Whether this output is the final workflow output"
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "input_contract": {
+            "sources": {
+              "feedback_items": {
+                "from": "workflow_input",
+                "description": "Raw customer feedback texts to analyze"
+              }
+            },
+            "schema": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["feedback_items"],
+              "properties": {
+                "feedback_items": {
+                  "type": "array",
+                  "items": {"type": "string", "minLength": 1},
+                  "minItems": 1,
+                  "description": "Customer feedback texts for analysis"
+                }
+              }
+            }
+          },
+          "output_contract": {
+            "schema": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["sentiment", "topics"],
+              "properties": {
+                "sentiment": {"type": "string", "enum": ["positive", "neutral", "negative", "mixed"]},
+                "topics": {"type": "array", "items": {"type": "object"}}
+              }
+            },
+            "consumed_by": ["subtask_2"],
+            "is_final_output": false
+          }
+        }
+      ]
+    },
     "subtask": {
       "type": "object",
       "description": "Detailed specification of the subtask to be executed by an agent",

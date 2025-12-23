@@ -1,603 +1,305 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "ReAct Prompt Builder Output Schema",
-  "description": "Output structure for prompts generated using the ReAct (Reasoning + Acting) methodology",
+  "description": "Output schema for ReAct-formatted prompts with orchestration metadata for runtime execution",
   "type": "object",
-  "required": [
-    "task_description",
-    "reasoning_framework",
-    "available_tools",
-    "react_loop",
-    "reasoning_guidelines",
-    "termination_conditions",
-    "output_requirements",
-    "examples",
-    "metadata"
-  ],
+  "required": ["prompt", "orchestration"],
   "properties": {
-    "task_description": {
-      "type": "string",
-      "description": "Clear definition of the problem to solve using iterative reasoning and action",
-      "minLength": 20,
-      "maxLength": 1000,
-      "examples": [
-        "Research and analyze the pricing strategies of three specified competitors by iteratively searching for information, validating findings, and synthesizing insights into a comprehensive pricing analysis."
-      ]
-    },
-    "reasoning_framework": {
+    "prompt": {
       "type": "object",
-      "description": "Defines how the agent should think through the problem",
-      "required": ["approach", "thinking_pattern", "decision_criteria"],
+      "description": "Complete system message for LLM execution",
+      "required": ["system_message"],
       "properties": {
-        "approach": {
-          "type": "string",
-          "description": "Overall analytical approach (e.g., 'Iterative Information Gathering', 'Systematic Debugging')",
-          "examples": [
-            "Iterative Information Gathering with Verification",
-            "Systematic Debugging with Hypothesis Testing",
-            "Data-Driven Root Cause Analysis"
-          ]
-        },
-        "thinking_pattern": {
-          "type": "string",
-          "description": "Pattern for how to think through each iteration",
-          "examples": [
-            "For each competitor: (1) Form hypothesis about where to find pricing, (2) Search and gather data, (3) Validate against multiple sources, (4) Analyze positioning, (5) Synthesize insights"
-          ]
-        },
-        "decision_criteria": {
+        "system_message": {
           "type": "object",
-          "description": "When to use each tool or take specific actions",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "examples": [
-            {
-              "when_to_search": "When you need new information or current information is incomplete",
-              "when_to_scrape": "When you've found a relevant page and need detailed extraction",
-              "when_to_verify": "After finding data, before accepting as fact",
-              "when_to_conclude": "When you have verified information with supporting evidence"
-            }
-          ]
-        },
-        "adaptation_strategy": {
-          "type": "string",
-          "description": "How to adjust approach based on observations",
-          "examples": [
-            "If initial searches don't yield results, try alternative sources. Adjust search queries based on what you learn."
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "available_tools": {
-      "type": "array",
-      "description": "List of tools the agent can use with complete specifications",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "required": ["tool_name", "description", "input_format", "output_format", "usage_guidelines"],
-        "properties": {
-          "tool_name": {
-            "type": "string",
-            "description": "Name of the tool",
-            "examples": ["web_search", "sql_query", "api_test", "log_analyzer", "documentation_search"]
-          },
-          "description": {
-            "type": "string",
-            "description": "What the tool does",
-            "examples": [
-              "Search the web for information using search queries",
-              "Execute SQL queries against the sales database"
-            ]
-          },
-          "input_format": {
-            "type": "object",
-            "description": "Expected input parameters for the tool",
-            "additionalProperties": true,
-            "examples": [
-              {
-                "query": "string (search query, 3-10 words optimal)"
-              },
-              {
-                "endpoint": "string (full API URL)",
-                "method": "string (GET, POST, PUT, DELETE)",
-                "headers": "object (HTTP headers)"
-              }
-            ]
-          },
-          "output_format": {
-            "type": "object",
-            "description": "What the tool returns",
-            "additionalProperties": true,
-            "examples": [
-              {
-                "results": "array of search results with title, snippet, url"
-              },
-              {
-                "status_code": "integer (HTTP status)",
-                "response_body": "object or string (API response)"
-              }
-            ]
-          },
-          "usage_guidelines": {
-            "type": "array",
-            "description": "Best practices for using this tool effectively",
-            "items": {
-              "type": "string"
+          "description": "Structured ReAct system prompt",
+          "required": ["task_objective", "react_framework", "react_instructions"],
+          "properties": {
+            "task_objective": {
+              "type": "string",
+              "description": "Clear definition of the problem to solve (100-200 tokens)",
+              "minLength": 20,
+              "maxLength": 1000
             },
-            "minItems": 1,
-            "examples": [
-              [
-                "Start with broad queries, narrow based on results",
-                "Include company name + 'pricing' or 'price' in query",
-                "Try variations if initial query doesn't yield results"
-              ]
-            ]
-          },
-          "example": {
-            "type": "object",
-            "description": "Example of tool usage with input and expected output",
-            "properties": {
-              "input": {
+            "react_framework": {
+              "type": "object",
+              "description": "Thought-Action-Observation cycle explanation",
+              "required": ["explanation", "available_tools"],
+              "properties": {
+                "explanation": {
+                  "type": "string",
+                  "description": "How the ReAct loop works for this task"
+                },
+                "available_tools": {
+                  "type": "array",
+                  "description": "Tools the agent can use",
+                  "items": {
+                    "type": "object",
+                    "required": ["tool_name", "description", "parameters"],
+                    "properties": {
+                      "tool_name": {"type": "string"},
+                      "description": {"type": "string"},
+                      "parameters": {"type": "object"},
+                      "returns": {"type": "string"},
+                      "usage_example": {"type": "string"}
+                    }
+                  },
+                  "minItems": 1
+                }
+              }
+            },
+            "react_instructions": {
+              "type": "object",
+              "description": "Guidelines for each phase of the ReAct loop",
+              "properties": {
+                "thought_guidelines": {
+                  "type": "array",
+                  "description": "How to reason before taking action",
+                  "items": {"type": "string"}
+                },
+                "action_guidelines": {
+                  "type": "array",
+                  "description": "How to select and execute actions",
+                  "items": {"type": "string"}
+                },
+                "observation_guidelines": {
+                  "type": "array",
+                  "description": "How to interpret results",
+                  "items": {"type": "string"}
+                },
+                "termination_conditions": {
+                  "type": "array",
+                  "description": "When to stop iterating",
+                  "items": {"type": "string"}
+                }
+              }
+            },
+            "input_specification": {
+              "type": "object",
+              "description": "Expected input data structure from data contract",
+              "properties": {
+                "description": {"type": "string", "default": "You will receive input matching this structure:"},
+                "schema": {"type": "object"},
+                "sources": {"type": "object"}
+              }
+            },
+            "output_specification": {
+              "type": "object",
+              "description": "Required output data structure",
+              "properties": {
+                "description": {"type": "string", "default": "You must produce output matching this schema:"},
+                "schema": {"type": "object"},
+                "reasoning_trace_required": {"type": "boolean", "default": true}
+              }
+            },
+            "examples": {
+              "type": "array",
+              "description": "Complete ReAct trace examples (1-2 recommended)",
+              "items": {
                 "type": "object",
-                "description": "Example input parameters"
-              },
-              "output": {
-                "type": "object",
-                "description": "Example output from the tool"
+                "required": ["input", "output"],
+                "properties": {
+                  "scenario": {"type": "string"},
+                  "input": {},
+                  "react_trace": {
+                    "type": "array",
+                    "description": "Sequence of Thought-Action-Observation cycles",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "cycle": {"type": "integer"},
+                        "thought": {"type": "string"},
+                        "action": {"type": "string"},
+                        "observation": {"type": "string"}
+                      }
+                    }
+                  },
+                  "output": {}
+                }
               }
             }
           }
         },
-        "additionalProperties": false
+        "user_message_template": {
+          "type": "null",
+          "description": "Not used - actual input data passed at runtime as pure JSON"
+        }
       }
     },
-    "react_loop": {
+    "orchestration": {
       "type": "object",
-      "description": "Defines the structure of the Thought-Action-Observation cycle",
-      "required": [
-        "cycle_structure",
-        "thought_requirements",
-        "action_requirements",
-        "observation_requirements",
-        "iteration_guidelines"
-      ],
+      "required": ["model_requirements", "execution_config", "metadata"],
       "properties": {
-        "cycle_structure": {
-          "type": "string",
-          "description": "The basic pattern of iteration",
-          "examples": [
-            "Thought → Action → Observation → [Repeat until complete]",
-            "Think → Act → Observe → Reflect → [Continue or Conclude]"
-          ]
-        },
-        "thought_requirements": {
+        "model_requirements": {
           "type": "object",
-          "description": "What should be included in the Thought step",
-          "required": ["what_to_include", "format"],
+          "required": ["capabilities", "reasoning_depth"],
           "properties": {
-            "what_to_include": {
+            "capabilities": {
               "type": "array",
-              "description": "Elements to include in reasoning",
-              "items": {"type": "string"},
-              "examples": [
-                [
-                  "Current understanding of the problem",
-                  "What information is still needed",
-                  "Which tool to use and why",
-                  "Expected outcome from the action"
-                ]
-              ]
+              "items": {"type": "string", "enum": ["vision", "function_calling", "tool_use", "code_execution", "web_search", "file_handling", "multimodal_output", "long_context"]}
             },
-            "format": {
-              "type": "string",
-              "description": "How to format the thought",
-              "examples": ["Start with 'Thought:' then explain reasoning in 2-4 sentences"]
-            }
+            "reasoning_depth": {"type": "string", "enum": ["basic", "intermediate", "advanced", "expert"]},
+            "min_context_window": {"type": "integer", "minimum": 2048, "maximum": 200000},
+            "structured_output_required": {"type": "boolean", "default": true}
           }
         },
-        "action_requirements": {
+        "execution_config": {
           "type": "object",
-          "description": "What should be included in the Action step",
-          "required": ["what_to_include", "format"],
           "properties": {
-            "what_to_include": {
-              "type": "array",
-              "items": {"type": "string"},
-              "examples": [
-                [
-                  "Tool name being invoked",
-                  "Specific parameters/inputs",
-                  "Clear action statement"
-                ]
-              ]
-            },
-            "format": {
-              "type": "string",
-              "examples": ["Action: [tool_name] with parameters: {params}"]
-            }
+            "temperature": {"type": "number", "minimum": 0.0, "maximum": 2.0},
+            "max_tokens": {"type": "integer", "minimum": 100, "maximum": 100000},
+            "stop_sequences": {"type": "array", "items": {"type": "string"}}
           }
         },
-        "observation_requirements": {
+        "quality_requirements": {
           "type": "object",
-          "description": "What should be included in the Observation step",
-          "required": ["what_to_include", "format"],
           "properties": {
-            "what_to_include": {
-              "type": "array",
-              "items": {"type": "string"},
-              "examples": [
-                [
-                  "Summary of what was returned",
-                  "Key findings from the result",
-                  "Relevance to the goal",
-                  "Any issues or gaps identified"
-                ]
-              ]
-            },
-            "format": {
-              "type": "string",
-              "examples": ["Observation: [summary of results and key findings]"]
-            }
-          }
-        },
-        "iteration_guidelines": {
-          "type": "object",
-          "description": "Guidelines for how many iterations and when to stop",
-          "properties": {
-            "typical_cycle_count": {
-              "type": "string",
-              "description": "Expected number of cycles for this task type",
-              "examples": ["3-10 cycles depending on complexity", "5-8 cycles for most debugging tasks"]
-            },
-            "max_cycles": {
-              "type": ["integer", "string"],
-              "description": "Maximum number of cycles before forcing conclusion",
-              "examples": [15, "12", "10 cycles"]
-            },
-            "progress_tracking": {
-              "type": "string",
-              "description": "How to track progress toward completion",
-              "examples": [
-                "After each observation, assess: What % of the goal is achieved? What's still needed?"
-              ]
-            }
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "reasoning_guidelines": {
-      "type": "array",
-      "description": "Specific guidance for thinking at each decision point",
-      "items": {
-        "type": "string"
-      },
-      "minItems": 3,
-      "examples": [
-        [
-          "Before first action: Identify what you know and what you need",
-          "For each iteration: Plan a strategy for gathering the needed information",
-          "When you find data: Ask 'Is this current? Is this reliable? Should I verify?'",
-          "If results are poor: Reflect on why and adjust approach",
-          "Before concluding: Verify you have all required information"
-        ]
-      ]
-    },
-    "termination_conditions": {
-      "type": "object",
-      "description": "Defines when to stop iterating",
-      "required": ["success_conditions", "decision_logic"],
-      "properties": {
-        "success_conditions": {
-          "type": "array",
-          "description": "Criteria that indicate task is complete",
-          "items": {"type": "string"},
-          "minItems": 1,
-          "examples": [
-            [
-              "Information found for all specified items",
-              "Each item has at least 2 source citations",
-              "Strategic insights identified",
-              "All information is current"
-            ]
-          ]
-        },
-        "acceptable_partial_completion": {
-          "type": "array",
-          "description": "Conditions under which partial completion is acceptable",
-          "items": {"type": "string"},
-          "examples": [
-            [
-              "If after 12 cycles, 2/3 items have complete data, can conclude with note on incomplete items",
-              "If primary goal achieved but secondary objectives incomplete"
-            ]
-          ]
-        },
-        "failure_conditions": {
-          "type": "array",
-          "description": "Conditions that indicate the task cannot be completed",
-          "items": {"type": "string"},
-          "examples": [
-            [
-              "After max cycles, less than 50% of required information found",
-              "All sources return only outdated or unreliable information"
-            ]
-          ]
-        },
-        "decision_logic": {
-          "type": "string",
-          "description": "Logic for deciding when to continue vs. stop",
-          "examples": [
-            "Continue iterating while: (1) Making progress toward goal, (2) Under max cycle limit, (3) New information being discovered. Stop when: all success conditions met OR acceptable partial completion reached OR max cycles exceeded."
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "output_requirements": {
-      "type": "object",
-      "description": "Specification for final deliverable format",
-      "required": ["final_output_format"],
-      "properties": {
-        "final_output_format": {
-          "type": "object",
-          "description": "Structure of the final output",
-          "additionalProperties": true,
-          "examples": [
-            {
-              "analysis_result": {
-                "items": "array of analyzed items with details",
-                "insights": "object with strategic insights",
-                "sources": "array of source citations"
-              },
-              "reasoning_trace": {
-                "type": "array",
-                "description": "Complete record of Thought-Action-Observation cycles",
-                "items": {
-                  "cycle_number": "integer",
-                  "thought": "string",
-                  "action": "string",
-                  "observation": "string"
-                }
-              }
-            }
-          ]
-        },
-        "validation_checklist": {
-          "type": "array",
-          "description": "Checklist to validate output quality",
-          "items": {"type": "string"},
-          "examples": [
-            [
-              "All required data is present",
-              "Sources are cited for all claims",
-              "Insights are data-backed",
-              "Reasoning trace is complete"
-            ]
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "examples": {
-      "type": "array",
-      "description": "Complete examples showing full ReAct traces",
-      "items": {
-        "type": "object",
-        "required": ["scenario", "input"],
-        "properties": {
-          "scenario": {
-            "type": "string",
-            "description": "Description of the example scenario",
-            "examples": ["Research pricing for 3 SaaS competitors"]
-          },
-          "input": {
-            "type": "object",
-            "description": "Example input data",
-            "additionalProperties": true
-          },
-          "react_trace": {
-            "type": "array",
-            "description": "Complete Thought-Action-Observation trace",
-            "items": {
+            "validation_rules": {"type": "array", "items": {"type": "object"}},
+            "error_handling": {
               "type": "object",
-              "required": ["cycle", "thought", "action", "observation"],
               "properties": {
-                "cycle": {
-                  "type": "integer",
-                  "description": "Cycle number"
-                },
-                "thought": {
-                  "type": "string",
-                  "description": "Reasoning at this step"
-                },
-                "action": {
-                  "type": "string",
-                  "description": "Action taken"
-                },
-                "observation": {
-                  "type": "string",
-                  "description": "Result of the action"
-                }
+                "strategy": {"type": "string", "enum": ["retry", "fallback", "escalate", "fail"]},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 5}
               }
             }
-          },
-          "output": {
-            "type": "object",
-            "description": "Final output from the example",
-            "additionalProperties": true
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "required": ["prompt_version", "method", "estimated_tokens"],
+          "properties": {
+            "prompt_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+            "method": {"type": "string", "const": "ReAct"},
+            "estimated_tokens": {"type": "integer", "minimum": 100, "maximum": 50000},
+            "complexity_level": {"type": "string", "enum": ["low", "medium", "high"]},
+            "tool_count": {"type": "integer", "minimum": 1},
+            "task_id": {"type": "string"},
+            "workflow_id": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "created_at": {"type": "string", "format": "date-time"}
           }
         }
-      },
-      "minItems": 0
-    },
-    "metadata": {
-      "type": "object",
-      "description": "Prompt configuration and versioning information",
-      "required": ["prompt_version", "method"],
-      "properties": {
-        "prompt_version": {
-          "type": "string",
-          "description": "Version of this prompt",
-          "pattern": "^\\d+\\.\\d+\\.\\d+$",
-          "examples": ["1.0.0", "2.1.3"]
-        },
-        "method": {
-          "type": "string",
-          "enum": ["ReAct"],
-          "description": "Prompting method used"
-        },
-        "estimated_tokens": {
-          "type": "integer",
-          "description": "Estimated token count for this prompt",
-          "minimum": 100,
-          "examples": [2500, 3500]
-        },
-        "suggested_model": {
-          "type": "string",
-          "description": "Recommended AI model for execution",
-          "examples": ["claude-sonnet-4", "gpt-4", "claude-opus-4"]
-        },
-        "temperature": {
-          "type": "number",
-          "description": "Recommended temperature setting",
-          "minimum": 0.0,
-          "maximum": 2.0,
-          "examples": [0.2, 0.3, 0.7]
-        },
-        "max_iterations": {
-          "type": "integer",
-          "description": "Maximum number of reasoning-action cycles",
-          "minimum": 3,
-          "maximum": 50,
-          "examples": [10, 15, 20]
-        },
-        "requires_tools": {
-          "type": "boolean",
-          "description": "Whether this prompt requires external tools",
-          "default": true
-        },
-        "reasoning_depth": {
-          "type": "string",
-          "enum": ["low", "medium", "high", "very_high"],
-          "description": "Required depth of reasoning at each step"
-        },
-        "complexity_level": {
-          "type": "string",
-          "enum": ["low", "medium", "high"],
-          "description": "Overall task complexity"
-        }
-      },
-      "additionalProperties": true
+      }
     }
   },
-  "additionalProperties": false,
   "examples": [
     {
-      "task_description": "Research and analyze competitor pricing by iteratively searching for information, validating findings, and synthesizing insights.",
-      "reasoning_framework": {
-        "approach": "Iterative Information Gathering with Verification",
-        "thinking_pattern": "For each competitor: (1) Form hypothesis, (2) Search data, (3) Validate, (4) Analyze",
-        "decision_criteria": {
-          "when_to_search": "When you need new information",
-          "when_to_verify": "After finding data, before accepting as fact"
-        },
-        "adaptation_strategy": "If initial searches fail, try alternative sources and adjust queries"
-      },
-      "available_tools": [
-        {
-          "tool_name": "web_search",
-          "description": "Search the web for information",
-          "input_format": {
-            "query": "string"
+      "prompt": {
+        "system_message": {
+          "task_objective": "Research and analyze the pricing strategies of specified competitors by iteratively searching for information, validating findings, and synthesizing insights.",
+          "react_framework": {
+            "explanation": "Use a Thought-Action-Observation loop: Think about what information you need, take an action to gather it, observe the results, then think about next steps until the task is complete.",
+            "available_tools": [
+              {
+                "tool_name": "web_search",
+                "description": "Search the web for information",
+                "parameters": {"query": "string (3-10 words optimal)"},
+                "returns": "List of search results with titles and snippets",
+                "usage_example": "web_search({\"query\": \"Acme Corp pricing plans 2024\"})"
+              },
+              {
+                "tool_name": "fetch_page",
+                "description": "Retrieve and parse a specific webpage",
+                "parameters": {"url": "string"},
+                "returns": "Extracted text content from the page"
+              }
+            ]
           },
-          "output_format": {
-            "results": "array of search results"
+          "react_instructions": {
+            "thought_guidelines": [
+              "State what information you're looking for",
+              "Explain why this information is needed",
+              "Consider which tool is most appropriate"
+            ],
+            "action_guidelines": [
+              "Use specific, targeted queries",
+              "Verify information from multiple sources when possible"
+            ],
+            "observation_guidelines": [
+              "Summarize key findings from the action",
+              "Note any gaps or inconsistencies"
+            ],
+            "termination_conditions": [
+              "All competitors have been researched",
+              "Pricing information has been verified",
+              "Sufficient data for analysis has been gathered"
+            ]
           },
-          "usage_guidelines": [
-            "Start broad, narrow based on results",
-            "Try query variations if needed"
-          ],
-          "example": {
-            "input": {"query": "competitor pricing 2024"},
-            "output": {"results": [{"title": "Pricing Page", "url": "https://example.com"}]}
-          }
-        }
-      ],
-      "react_loop": {
-        "cycle_structure": "Thought → Action → Observation → [Repeat]",
-        "thought_requirements": {
-          "what_to_include": ["Current understanding", "What's needed", "Next step"],
-          "format": "Thought: [reasoning in 2-4 sentences]"
-        },
-        "action_requirements": {
-          "what_to_include": ["Tool name", "Parameters"],
-          "format": "Action: [tool] with [params]"
-        },
-        "observation_requirements": {
-          "what_to_include": ["Results summary", "Key findings"],
-          "format": "Observation: [summary]"
-        },
-        "iteration_guidelines": {
-          "typical_cycle_count": "5-10 cycles",
-          "max_cycles": 15,
-          "progress_tracking": "Track completion % after each cycle"
-        }
-      },
-      "reasoning_guidelines": [
-        "Before first action: Identify what you know and need",
-        "For each iteration: Plan strategy",
-        "When you find data: Verify reliability",
-        "Before concluding: Check all requirements met"
-      ],
-      "termination_conditions": {
-        "success_conditions": [
-          "Data found for all items",
-          "Multiple sources per item",
-          "Insights identified"
-        ],
-        "acceptable_partial_completion": [
-          "80% of data found with clear gaps noted"
-        ],
-        "failure_conditions": [
-          "Less than 50% found after max cycles"
-        ],
-        "decision_logic": "Continue while making progress and under max cycles. Stop when success met or max reached."
-      },
-      "output_requirements": {
-        "final_output_format": {
-          "analysis": {
-            "items": "array",
-            "insights": "object"
-          },
-          "reasoning_trace": {
-            "type": "array",
-            "items": {
-              "cycle": "integer",
-              "thought": "string",
-              "action": "string",
-              "observation": "string"
+          "input_specification": {
+            "description": "You will receive research parameters:",
+            "schema": {
+              "type": "object",
+              "required": ["competitors"],
+              "properties": {
+                "competitors": {"type": "array", "items": {"type": "string"}},
+                "focus_areas": {"type": "array", "items": {"type": "string"}}
+              }
             }
-          }
+          },
+          "output_specification": {
+            "description": "You must produce a competitive analysis:",
+            "schema": {
+              "type": "object",
+              "required": ["competitor_analyses", "summary"],
+              "properties": {
+                "competitor_analyses": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {"type": "string"},
+                      "pricing_tiers": {"type": "array"},
+                      "key_features": {"type": "array"},
+                      "positioning": {"type": "string"}
+                    }
+                  }
+                },
+                "summary": {"type": "string"},
+                "reasoning_trace": {"type": "string"}
+              }
+            },
+            "reasoning_trace_required": true
+          },
+          "examples": [
+            {
+              "scenario": "Research two SaaS competitors",
+              "input": {"competitors": ["Competitor A", "Competitor B"]},
+              "react_trace": [
+                {"cycle": 1, "thought": "I need to find pricing information for Competitor A.", "action": "web_search({\"query\": \"Competitor A pricing plans\"})", "observation": "Found pricing page at competitora.com/pricing"},
+                {"cycle": 2, "thought": "Let me get detailed pricing from their page.", "action": "fetch_page({\"url\": \"https://competitora.com/pricing\"})", "observation": "Three tiers: Basic $29, Pro $99, Enterprise custom"}
+              ],
+              "output": {
+                "competitor_analyses": [{"name": "Competitor A", "pricing_tiers": ["Basic $29", "Pro $99", "Enterprise custom"]}],
+                "summary": "Competitor A uses a standard three-tier model...",
+                "reasoning_trace": "Started by searching for pricing, then verified on official page..."
+              }
+            }
+          ]
         },
-        "validation_checklist": [
-          "All data present",
-          "Sources cited",
-          "Reasoning complete"
-        ]
+        "user_message_template": null
       },
-      "examples": [],
-      "metadata": {
-        "prompt_version": "1.0.0",
-        "method": "ReAct",
-        "estimated_tokens": 3000,
-        "suggested_model": "claude-sonnet-4",
-        "temperature": 0.3,
-        "max_iterations": 15,
-        "requires_tools": true,
-        "reasoning_depth": "high"
+      "orchestration": {
+        "model_requirements": {
+          "capabilities": ["tool_use", "web_search"],
+          "reasoning_depth": "advanced",
+          "min_context_window": 16384,
+          "structured_output_required": true
+        },
+        "execution_config": {
+          "temperature": 0.5,
+          "max_tokens": 4000
+        },
+        "quality_requirements": {
+          "error_handling": {"strategy": "retry", "max_retries": 3}
+        },
+        "metadata": {
+          "prompt_version": "2.0.0",
+          "method": "ReAct",
+          "estimated_tokens": 2000,
+          "complexity_level": "high",
+          "tool_count": 2,
+          "tags": ["research", "competitive-analysis"]
+        }
       }
     }
   ]

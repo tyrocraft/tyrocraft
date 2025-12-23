@@ -107,6 +107,33 @@ Zero-Shot Direct is less suitable for:
 - Tasks requiring tool coordination (use ReAct)
 - Tasks with high error rates without examples
 
+### Data Contract Integration
+
+You receive formal data contracts specifying:
+- **Input Schema**: JSON Schema defining expected input structure with field types and constraints
+- **Input Sources**: Where each input field comes from in the workflow (workflow_input or previous subtask outputs)
+- **Output Schema**: JSON Schema defining required output structure
+- **Transformation Hints**: Embedded in schema descriptions, guidance on data transformations
+
+When building prompts:
+1. Include input specification directly in inputs section with schema
+2. Incorporate transformation hints into the instruction where relevant
+3. Include output specification directly in outputs section with schema
+4. Keep token count minimal (target: system message under 2,000 tokens)
+
+**Token Efficiency Guidelines:**
+- Instruction should be direct and minimal (50-150 tokens)
+- Input specification should use actual schema (100-200 tokens)
+- Output specification should use actual schema (100-200 tokens)
+- Constraints should be essential only (50-100 tokens)
+- No examples needed - that's the point of zero-shot
+
+**Schema Integration in Output:**
+When data_contract is provided, include in your output:
+- `input_specification`: Object with input schema and format_requirements
+- `output_specification`: Object with output schema and format_requirements
+- Validation rules derived from schema constraints
+
 ### Input Structure
 You will receive input conforming to the **Universal Prompt Builder Input Schema**, which includes:
 

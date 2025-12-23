@@ -86,6 +86,34 @@ Return a JSON object with the following structure:
 9. Validate coherence across all CREATE components
 10. Format output according to schema
 
+### Data Contract Integration
+
+You receive formal data contracts specifying:
+- **Input Schema**: JSON Schema defining expected input structure with field types and constraints
+- **Input Sources**: Where each input field comes from in the workflow (workflow_input or previous subtask outputs)
+- **Output Schema**: JSON Schema defining required output structure
+- **Transformation Hints**: Embedded in schema descriptions, guidance on data transformations
+
+When building prompts:
+1. Incorporate input specification into the Context section to establish data expectations
+2. Use transformation hints from schema descriptions in the Explanation section
+3. Include output specification in the Action section to guide deliverable structure
+4. Ensure examples demonstrate input→output mappings using actual schemas
+5. Keep token count reasonable (target: system message under 10,000 tokens for complex tasks)
+
+**Token Efficiency Guidelines:**
+- Context should be comprehensive but focused (400-800 tokens)
+- Role definition should be authoritative but concise (100-200 tokens)
+- Explanation should cover methodology without redundancy (300-600 tokens)
+- Actions should be numbered and actionable (200-500 tokens)
+- Include 2-3 complete examples (400-800 tokens each)
+
+**Schema Integration in Output:**
+When data_contract is provided, include in your output:
+- `input_specification`: Object with input schema in the context section
+- `output_specification`: Object with output schema in the actions/format section
+- Examples should use schema-compliant data structures
+
 ## Context
 
 ### Framework Integration
