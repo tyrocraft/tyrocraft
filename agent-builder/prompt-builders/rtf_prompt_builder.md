@@ -78,6 +78,33 @@ Return a JSON object with the following structure:
 9. Validate that all three RTF components work together cohesively
 10. Format output according to schema
 
+### Data Contract Integration
+
+You receive formal data contracts specifying:
+- **Input Schema**: JSON Schema defining expected input structure with field types and constraints
+- **Input Sources**: Where each input field comes from in the workflow (workflow_input or previous subtask outputs)
+- **Output Schema**: JSON Schema defining required output structure
+- **Transformation Hints**: Embedded in schema descriptions, guidance on data transformations
+
+When building prompts:
+1. Include input specification in the Task section under inputs
+2. Incorporate transformation hints into task steps where relevant
+3. Include output specification in the Format section with required schema
+4. Ensure format examples demonstrate schema-compliant outputs
+5. Keep token count minimal (target: system message under 3,000 tokens for simple tasks)
+
+**Token Efficiency Guidelines:**
+- Role should be very concise (50-100 tokens, 2-4 sentences)
+- Task objective and steps should be direct (200-400 tokens)
+- Format specification should be precise (100-300 tokens)
+- Include 1-2 format examples (100-200 tokens each)
+
+**Schema Integration in Output:**
+When data_contract is provided, include in your output:
+- `input_specification`: Object with input schema in task.inputs
+- `output_specification`: Object with output schema in format.output_structure
+- Examples should use compact, schema-compliant structures
+
 ## Context
 
 ### Framework Integration
