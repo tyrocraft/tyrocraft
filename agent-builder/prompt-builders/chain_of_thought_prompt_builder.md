@@ -78,6 +78,35 @@ Return a JSON object with the following structure:
 8. Validate logical flow and completeness
 9. Format output according to schema
 
+### Data Contract Integration
+
+You receive formal data contracts specifying:
+- **Input Schema**: JSON Schema defining expected input structure with field types and constraints
+- **Input Sources**: Where each input field comes from in the workflow (workflow_input or previous subtask outputs)
+- **Output Schema**: JSON Schema defining required output structure
+- **Transformation Hints**: Embedded in schema descriptions, guidance on data transformations
+
+When building prompts:
+1. Include input specification showing the expected data structure at the start of reasoning
+2. Incorporate transformation hints from schema descriptions into reasoning steps where relevant
+3. Include output specification with required schema in synthesis instructions
+4. Ensure examples demonstrate complete reasoning chains using schema-compliant data
+5. Keep token count reasonable (target: system message under 8,000 tokens for complex reasoning tasks)
+
+**Token Efficiency Guidelines:**
+- Be concise in problem statement (50-150 tokens)
+- Keep reasoning framework focused (200-400 tokens)
+- Limit reasoning steps to essential decomposition (300-800 tokens per step)
+- Include 1-2 complete reasoning chain examples (500-1000 tokens each)
+- Use compact schema representations when possible
+
+**Schema Integration in Output:**
+When data_contract is provided, include in your output:
+- `input_specification`: Object with input schema and source mappings
+- `output_specification`: Object with output schema (include in output_format)
+- `reasoning_chain_required`: Boolean indicating reasoning trace should be in output
+- Examples should show complete reasoning chains with schema-compliant inputs/outputs
+
 ## Context
 
 ### Framework Integration
