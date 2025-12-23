@@ -1,0 +1,112 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Model Metadata Curator Input Schema",
+  "description": "Input schema for automated model metadata curation from raw model cards and deployment configurations",
+  "type": "object",
+  "required": ["model_id", "raw_model_card", "deployment_config"],
+  "properties": {
+    "model_id": {
+      "type": "string",
+      "description": "Unique identifier for this model in the registry. Should include quantization info for versioning (e.g., 'qwen-2.5-72b-instruct-q4')",
+      "minLength": 1,
+      "examples": [
+        "qwen-2.5-72b-instruct-q4",
+        "llama-3-70b-chat-fp16",
+        "deepseek-coder-v2-q8"
+      ]
+    },
+    "huggingface_id": {
+      "type": "string",
+      "description": "HuggingFace model repository ID (optional but recommended)",
+      "examples": [
+        "Qwen/Qwen2.5-72B-Instruct",
+        "meta-llama/Llama-3-70b-chat-hf",
+        "deepseek-ai/deepseek-coder-v2"
+      ]
+    },
+    "raw_model_card": {
+      "type": "string",
+      "description": "Complete model card content in markdown format from HuggingFace. Can be empty string if unavailable (will trigger low confidence output)."
+    },
+    "deployment_config": {
+      "type": "object",
+      "description": "Deployment configuration extracted from vLLM, SGlang, or LM Studio config files",
+      "required": ["quantization", "memory_requirement_gb"],
+      "properties": {
+        "engine": {
+          "type": "string",
+          "description": "Inference engine used for deployment",
+          "enum": ["vllm", "sglang", "lmstudio", "tgi", "other"],
+          "examples": ["vllm", "sglang"]
+        },
+        "quantization": {
+          "type": "string",
+          "description": "Quantization format used for this deployment",
+          "examples": ["Q4_K_M", "Q8_0", "FP16", "INT8", "AWQ", "GPTQ"]
+        },
+        "tensor_parallel_size": {
+          "type": "integer",
+          "description": "Number of GPUs used for tensor parallelism (vLLM/SGlang)",
+          "minimum": 1
+        },
+        "gpu_memory_utilization": {
+          "type": "number",
+          "description": "GPU memory utilization ratio (vLLM/SGlang)",
+          "minimum": 0,
+          "maximum": 1,
+          "examples": [0.9, 0.95]
+        },
+        "max_model_len": {
+          "type": "integer",
+          "description": "Maximum model context length (vLLM/SGlang)",
+          "examples": [4096, 8192, 32768, 131072]
+        },
+        "max_num_seqs": {
+          "type": "integer",
+          "description": "Maximum number of sequences (concurrent requests) - vLLM/SGlang",
+          "minimum": 1
+        },
+        "memory_requirement_gb": {
+          "type": "number",
+          "description": "Total memory requirement in GB for this deployment",
+          "minimum": 0
+        },
+        "max_concurrent_requests": {
+          "type": "integer",
+          "description": "Maximum concurrent requests this deployment can handle",
+          "minimum": 1
+        },
+        "max_batch_size": {
+          "type": "integer",
+          "description": "Maximum batch size supported",
+          "minimum": 1
+        },
+        "avg_tokens_per_second": {
+          "type": "number",
+          "description": "Average generation speed in tokens/second (optional, from load testing)",
+          "minimum": 0
+        },
+        "time_to_first_token_ms": {
+          "type": "number",
+          "description": "Average time to first token in milliseconds (optional, from load testing)",
+          "minimum": 0
+        },
+        "endpoint_url": {
+          "type": "string",
+          "description": "API endpoint URL for this model deployment",
+          "format": "uri",
+          "examples": [
+            "http://gpu-node-1:8000/v1",
+            "http://localhost:1234/v1"
+          ]
+        },
+        "api_format": {
+          "type": "string",
+          "description": "API format/protocol used",
+          "enum": ["openai", "anthropic", "custom"],
+          "default": "openai"
+        }
+      }
+    }
+  }
+}
