@@ -1,0 +1,181 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Model Recommender Output Schema",
+  "description": "Output contract for the Model Recommender component - directly used by orchestration workflow to execute subtasks",
+  "type": "object",
+  "required": [
+    "subtask_id",
+    "recommendation",
+    "metadata"
+  ],
+  "properties": {
+    "subtask_id": {
+      "type": "string",
+      "description": "Passthrough identifier for the subtask"
+    },
+    "recommendation": {
+      "type": "object",
+      "description": "Model and parameter recommendation for execution",
+      "required": [
+        "selected_model",
+        "execution_parameters",
+        "selection_reasoning"
+      ],
+      "properties": {
+        "selected_model": {
+          "type": "object",
+          "description": "The model selected for execution",
+          "required": [
+            "model_id",
+            "model_name",
+            "provider"
+          ],
+          "properties": {
+            "model_id": {
+              "type": "string",
+              "description": "Unique identifier for the selected model (used by orchestration to route request)"
+            },
+            "model_name": {
+              "type": "string",
+              "description": "Human-readable name of the selected model"
+            },
+            "provider": {
+              "type": "string",
+              "description": "Provider or organization of the model"
+            }
+          }
+        },
+        "execution_parameters": {
+          "type": "object",
+          "description": "Parameters for model execution",
+          "required": [
+            "temperature",
+            "max_tokens"
+          ],
+          "properties": {
+            "temperature": {
+              "type": "number",
+              "description": "Selected temperature value within the range provided by prompt builder",
+              "minimum": 0.0,
+              "maximum": 2.0
+            },
+            "max_tokens": {
+              "type": "integer",
+              "description": "Maximum tokens to generate (includes buffer and overhead)",
+              "minimum": 1
+            },
+            "top_p": {
+              "type": "number",
+              "description": "Nucleus sampling parameter (optional, only if beneficial for model)",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "frequency_penalty": {
+              "type": "number",
+              "description": "Frequency penalty (optional, rarely used)",
+              "minimum": -2.0,
+              "maximum": 2.0
+            },
+            "presence_penalty": {
+              "type": "number",
+              "description": "Presence penalty (optional, rarely used)",
+              "minimum": -2.0,
+              "maximum": 2.0
+            },
+            "stop_sequences": {
+              "type": "array",
+              "description": "Stop sequences for generation (optional)",
+              "items": {
+                "type": "string"
+              }
+            },
+            "additional_params": {
+              "type": "object",
+              "description": "Model-specific additional parameters",
+              "additionalProperties": true
+            }
+          }
+        },
+        "selection_reasoning": {
+          "type": "object",
+          "description": "Reasoning behind the selection for audit and debugging",
+          "required": [
+            "primary_factors",
+            "model_strengths",
+            "parameter_rationale"
+          ],
+          "properties": {
+            "primary_factors": {
+              "type": "array",
+              "description": "Key factors that influenced the decision (2-4 items)",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "maxItems": 4
+            },
+            "model_strengths": {
+              "type": "string",
+              "description": "Why this specific model is optimal for the task (1-2 sentences)"
+            },
+            "parameter_rationale": {
+              "type": "string",
+              "description": "Explanation for the chosen parameter values (1-2 sentences)"
+            }
+          }
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Metadata about the recommendation process",
+      "required": [
+        "models_evaluated",
+        "confidence"
+      ],
+      "properties": {
+        "models_evaluated": {
+          "type": "integer",
+          "description": "Number of models evaluated in this recommendation",
+          "minimum": 1
+        },
+        "confidence": {
+          "type": "number",
+          "description": "Confidence score for this recommendation (0.0-1.0)",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "assumptions": {
+          "type": "array",
+          "description": "List of assumptions made due to incomplete or uncertain data",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alternative_models": {
+          "type": "array",
+          "description": "Alternative viable models (optional, for debugging or manual override)",
+          "items": {
+            "type": "object",
+            "properties": {
+              "model_id": {
+                "type": "string"
+              },
+              "model_name": {
+                "type": "string"
+              },
+              "reason_not_selected": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp of when recommendation was made"
+        }
+      }
+    }
+  }
+}
