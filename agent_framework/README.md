@@ -251,10 +251,18 @@ prompts/
 
 Abstract base class providing validation pipeline and retry logic.
 
-**Abstract Methods** (must implement):
+**Required Methods** (must implement):
 - `get_input_schema_name()`: Return input schema name
 - `get_output_schema_name()`: Return output schema name
-- `prepare_prompt(input_data)`: Create system and user prompts
+
+**Optional Methods** (can override for customization):
+- `prepare_prompt(input_data)`: Create system and user prompts (default implementation provided)
+- `get_correction_system_prompt()`: Customize correction system prompt
+- `get_correction_user_prompt()`: Customize correction user prompt
+- `apply_custom_correction()`: Implement custom correction logic
+- `_load_system_prompt()`: Custom system prompt loading
+- `_format_json_user_prompt()`: Custom JSON prompt formatting
+- `_format_validation_errors()`: Custom error formatting
 
 **Execution Pipeline**:
 1. Validate input (fail fast if invalid)
@@ -285,6 +293,113 @@ Abstract base class providing validation pipeline and retry logic.
     "execution_time_ms": 1523
 }
 ```
+
+### Custom Correction Methods (Output-Transformer Pattern)
+
+The `BaseLLMComponent` includes a powerful **Output-Transformer pattern** that allows components to customize how invalid outputs are corrected. This provides three levels of customization:
+
+#### 1. Custom Correction System Prompt
+
+Override `get_correction_system_prompt()` to customize the instructions given to the LLM during correction:
+
+```python
+class MyComponent(BaseLLMComponent):
+    def get_correction_system_prompt(self) -> str:
+        base = super().get_correction_system_prompt()
+        return base + "\n\nAdditional rule: Always ensure dates are in ISO 8601 format."
+```
+
+#### 2. Custom Correction User Prompt
+
+Override `get_correction_user_prompt()` to customize how errors and schema are presented:
+
+```python
+class MyComponent(BaseLLMComponent):
+    def get_correction_user_prompt(self, invalid_output, errors, schema):
+        base = super().get_correction_user_prompt(invalid_output, errors, schema)
+        return f"PRIORITY: Fix required fields first!\n\n{base}"
+```
+
+#### 3. Apply Custom Correction Logic
+
+Override `apply_custom_correction()` to implement specialized correction strategies that run *before* calling the LLM:
+
+```python
+class MyComponent(BaseLLMComponent):
+    def apply_custom_correction(self, invalid_output, errors, schema):
+        # Try simple programmatic fix first
+        if any("confidence" in str(e) for e in errors):
+            try:
+                data = json.loads(invalid_output)
+                data["confidence"] = 0.5  # Add default confidence
+                return json.dumps(data)
+            except:
+                pass
+        # Return None to fall back to default LLM-based correction
+        return None
+```
+
+**Benefits**:
+- **Token efficiency**: Simple fixes don't require LLM calls
+- **Domain-specific rules**: Enforce business logic during correction
+- **Faster recovery**: Programmatic fixes are instant
+- **Flexible fallback**: Returns `None` to use default correction
+
+### Helper Methods for Component Development
+
+The `BaseLLMComponent` provides generalized helper methods to reduce boilerplate and simplify component implementation:
+
+#### Default `prepare_prompt()` Implementation
+
+Components no longer need to implement `prepare_prompt()` if they follow the standard pattern. The default implementation loads the system prompt and formats input as JSON:
+
+```python
+# Minimal component - no prepare_prompt() needed!
+class MinimalComponent(BaseLLMComponent):
+    def get_input_schema_name(self):
+        return "my_input_schema"
+
+    def get_output_schema_name(self):
+        return "my_output_schema"
+
+    # prepare_prompt() uses default implementation automatically
+```
+
+#### Helper Methods
+
+**`_load_system_prompt()`** - Load system prompt from prompts directory:
+```python
+def _load_system_prompt(self) -> str:
+    # Override for custom prompt loading
+    try:
+        return load_prompt(self.component_name, "system_v2")
+    except:
+        return super()._load_system_prompt()
+```
+
+**`_format_json_user_prompt(input_data, instruction=None)`** - Format input as JSON:
+```python
+def prepare_prompt(self, input_data):
+    system = self._load_system_prompt()
+    user = self._format_json_user_prompt(
+        input_data,
+        instruction="Analyze the following data and provide insights:"
+    )
+    return system, user
+```
+
+**`_format_validation_errors(errors)`** - Format errors consistently:
+```python
+def get_correction_user_prompt(self, invalid_output, errors, schema):
+    error_list = self._format_validation_errors(errors)
+    # Use formatted errors in prompt
+    return f"Please fix these errors:\n{error_list}"
+```
+
+**Complexity Reduction**:
+- Components that simply pass JSON to the LLM don't need custom `prepare_prompt()`
+- Standard formatting ensures consistency across components
+- Override only what you need to customize
 
 ## Integrated Agent-Builder Components
 

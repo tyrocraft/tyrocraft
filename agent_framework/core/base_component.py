@@ -58,15 +58,25 @@ class BaseLLMComponent(ABC):
     This class provides a consistent interface and execution pipeline for
     components that interact with LLMs. It handles:
     - Input validation against schemas
-    - Prompt preparation and formatting
+    - Prompt preparation and formatting (with default implementation)
     - LLM execution with error handling
     - Output validation with automatic retry and correction
+    - Customizable correction methods (Output-Transformer pattern)
     - Execution metadata tracking
+    - Generalized helper methods for common tasks
 
     Subclasses must implement:
     - get_input_schema_name(): Return input schema name
     - get_output_schema_name(): Return output schema name
-    - prepare_prompt(): Create system and user prompts from input
+
+    Subclasses may optionally override:
+    - prepare_prompt(): Custom prompt preparation (default implementation provided)
+    - get_correction_system_prompt(): Customize correction system prompt
+    - get_correction_user_prompt(): Customize correction user prompt
+    - apply_custom_correction(): Implement specialized correction logic
+    - _load_system_prompt(): Custom system prompt loading
+    - _format_json_user_prompt(): Custom JSON prompt formatting
+    - _format_validation_errors(): Custom error formatting
 
     Attributes:
         component_name: Name of the component (e.g., "task_decomposer")
@@ -76,18 +86,31 @@ class BaseLLMComponent(ABC):
         prompt_directory: Directory containing prompt files
         _last_execution_metadata: Metadata from most recent execution
 
-    Example:
+    Example (minimal implementation):
         >>> class MyComponent(BaseLLMComponent):
         ...     def get_input_schema_name(self) -> str:
         ...         return "my_component_input"
         ...     def get_output_schema_name(self) -> str:
         ...         return "my_component_output"
-        ...     def prepare_prompt(self, input_data: dict) -> tuple[str, str]:
-        ...         system = load_prompt(self.component_name, "system")
-        ...         user = json.dumps(input_data)
-        ...         return system, user
-        >>> component = MyComponent(schema_manager, llm_client)
+        ...     # prepare_prompt() uses default implementation
+        >>> component = MyComponent("my_component", schema_manager, llm_client)
         >>> result = component.execute({"key": "value"})
+
+    Example (with custom correction):
+        >>> class MyComponent(BaseLLMComponent):
+        ...     def get_input_schema_name(self) -> str:
+        ...         return "my_component_input"
+        ...     def get_output_schema_name(self) -> str:
+        ...         return "my_component_output"
+        ...     def apply_custom_correction(self, invalid_output, errors, schema):
+        ...         # Try simple fix first
+        ...         if "missing required property" in str(errors):
+        ...             data = json.loads(invalid_output)
+        ...             for error in errors:
+        ...                 if "confidence" in error:
+        ...                     data["confidence"] = 0.5
+        ...             return json.dumps(data)
+        ...         return None  # Use default correction
     """
 
     def __init__(
@@ -147,12 +170,12 @@ class BaseLLMComponent(ABC):
         """
         pass
 
-    @abstractmethod
     def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
         """Prepare system and user prompts from input data.
 
-        This method should load prompt templates and render them with
-        input data to create the final prompts for the LLM.
+        Default implementation loads system prompt from prompts directory
+        and formats input data as JSON for the user prompt. Subclasses can
+        override this method for custom prompt preparation.
 
         Args:
             input_data: Validated input data dictionary
@@ -169,7 +192,9 @@ class BaseLLMComponent(ABC):
             ...     })
             ...     return system, user
         """
-        pass
+        system_prompt = self._load_system_prompt()
+        user_prompt = self._format_json_user_prompt(input_data)
+        return system_prompt, user_prompt
 
     def validate_input(self, input_data: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate input data against component's input schema.
@@ -422,6 +447,11 @@ class BaseLLMComponent(ABC):
         - The target schema
         - Instructions to fix the issues
 
+        Subclasses can customize correction by overriding:
+        - get_correction_system_prompt(): Custom system prompt
+        - get_correction_user_prompt(): Custom user prompt
+        - apply_custom_correction(): Completely custom correction logic
+
         Args:
             invalid_output: The invalid LLM output
             validation_errors: List of validation error messages
@@ -433,8 +463,37 @@ class BaseLLMComponent(ABC):
         Raises:
             LLMError: If correction call fails
         """
-        # Build correction prompt
-        correction_system = """You are a JSON correction assistant. Your task is to fix JSON output that failed schema validation.
+        # Allow subclasses to implement custom correction logic
+        custom_correction = self.apply_custom_correction(
+            invalid_output, validation_errors, schema
+        )
+        if custom_correction is not None:
+            return custom_correction
+
+        # Build correction prompt (can be customized by subclasses)
+        correction_system = self.get_correction_system_prompt()
+        correction_user = self.get_correction_user_prompt(
+            invalid_output, validation_errors, schema
+        )
+
+        # Call LLM for correction
+        return self._call_llm(correction_system, correction_user)
+
+    def get_correction_system_prompt(self) -> str:
+        """Get the system prompt for output correction.
+
+        Subclasses can override this to customize correction behavior.
+        For example, a component might add domain-specific correction rules.
+
+        Returns:
+            System prompt for correction
+
+        Example:
+            >>> def get_correction_system_prompt(self) -> str:
+            ...     base = super().get_correction_system_prompt()
+            ...     return base + "\\n\\nSpecial rule: Always ensure dates are in ISO format."
+        """
+        return """You are a JSON correction assistant. Your task is to fix JSON output that failed schema validation.
 
 You will receive:
 1. Invalid JSON output
@@ -443,10 +502,34 @@ You will receive:
 
 Your job: Fix ONLY the validation errors while preserving all other data. Output ONLY valid JSON, no explanations."""
 
-        error_list = "\n".join(f"  - {e}" for e in validation_errors)
+    def get_correction_user_prompt(
+        self,
+        invalid_output: str,
+        validation_errors: List[str],
+        schema: Dict[str, Any]
+    ) -> str:
+        """Get the user prompt for output correction.
+
+        Subclasses can override this to customize how errors and schema
+        are presented to the LLM during correction.
+
+        Args:
+            invalid_output: The invalid LLM output
+            validation_errors: List of validation error messages
+            schema: Target schema dictionary
+
+        Returns:
+            User prompt for correction
+
+        Example:
+            >>> def get_correction_user_prompt(self, invalid_output, errors, schema):
+            ...     base = super().get_correction_user_prompt(invalid_output, errors, schema)
+            ...     return f"PRIORITY: Fix required fields first.\\n\\n{base}"
+        """
+        error_list = self._format_validation_errors(validation_errors)
         schema_json = json.dumps(schema, indent=2)
 
-        correction_user = f"""The following JSON output failed validation:
+        return f"""The following JSON output failed validation:
 
 ```json
 {invalid_output}
@@ -462,8 +545,125 @@ Target Schema:
 
 Please fix the validation errors and output the corrected JSON. Output ONLY the JSON object, nothing else."""
 
-        # Call LLM for correction
-        return self._call_llm(correction_system, correction_user)
+    def apply_custom_correction(
+        self,
+        invalid_output: str,
+        validation_errors: List[str],
+        schema: Dict[str, Any]
+    ) -> Optional[str]:
+        """Apply custom correction logic before using default correction.
+
+        Subclasses can override this to implement specialized correction
+        strategies. If this returns None, the default correction will be used.
+        If it returns a string, that will be used as the corrected output.
+
+        Args:
+            invalid_output: The invalid LLM output
+            validation_errors: List of validation error messages
+            schema: Target schema dictionary
+
+        Returns:
+            Custom corrected output, or None to use default correction
+
+        Example:
+            >>> def apply_custom_correction(self, invalid_output, errors, schema):
+            ...     # Try a simple fix for common errors
+            ...     if "missing required property: 'confidence'" in str(errors):
+            ...         try:
+            ...             data = json.loads(invalid_output)
+            ...             data['confidence'] = 0.5  # Add default confidence
+            ...             return json.dumps(data)
+            ...         except:
+            ...             pass
+            ...     return None  # Fall back to default correction
+        """
+        return None
+
+    def _load_system_prompt(self) -> str:
+        """Load system prompt for this component.
+
+        Helper method that loads the system prompt from the prompts directory.
+        Subclasses can override this for custom prompt loading.
+
+        Returns:
+            System prompt string
+
+        Example:
+            >>> def _load_system_prompt(self) -> str:
+            ...     # Load custom prompt with fallback
+            ...     try:
+            ...         return load_prompt(self.component_name, "system_v2")
+            ...     except:
+            ...         return super()._load_system_prompt()
+        """
+        return load_prompt(self.component_name, "system")
+
+    def _format_json_user_prompt(
+        self,
+        input_data: Dict[str, Any],
+        instruction: Optional[str] = None
+    ) -> str:
+        """Format input data as JSON for user prompt.
+
+        Helper method that creates a standard user prompt with JSON-formatted
+        input data. Useful for components that just need to pass structured
+        data to the LLM.
+
+        Args:
+            input_data: Input data to format
+            instruction: Optional instruction text to include before JSON
+
+        Returns:
+            Formatted user prompt
+
+        Example:
+            >>> def prepare_prompt(self, input_data):
+            ...     system = self._load_system_prompt()
+            ...     user = self._format_json_user_prompt(
+            ...         input_data,
+            ...         instruction="Analyze the following data and provide insights:"
+            ...     )
+            ...     return system, user
+        """
+        json_data = json.dumps(input_data, indent=2)
+
+        if instruction:
+            return f"""{instruction}
+
+```json
+{json_data}
+```
+
+Please provide your response in valid JSON format."""
+        else:
+            return f"""Input data:
+
+```json
+{json_data}
+```
+
+Please provide your response in valid JSON format."""
+
+    def _format_validation_errors(self, errors: List[str]) -> str:
+        """Format validation errors as a readable list.
+
+        Helper method to format validation errors consistently.
+        Subclasses can override this to customize error formatting.
+
+        Args:
+            errors: List of validation error messages
+
+        Returns:
+            Formatted error string
+
+        Example:
+            >>> errors = ["Missing field 'name'", "Invalid type for 'age'"]
+            >>> formatted = self._format_validation_errors(errors)
+            >>> print(formatted)
+            - Missing field 'name'
+            - Invalid type for 'age'
+        """
+        return "\n".join(f"  - {e}" for e in errors)
 
     def get_execution_metadata(self) -> Dict[str, Any]:
         """Return metadata about the last execution.

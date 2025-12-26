@@ -477,6 +477,292 @@ class TestBaseLLMComponent:
         assert "validation" in messages[1]["content"].lower() or "error" in messages[1]["content"].lower()
 
 
+class TestCustomCorrectionMethods:
+    """Test custom correction methods and Output-Transformer pattern."""
+
+    @pytest.fixture
+    def schema_setup(self):
+        """Create temporary schemas for testing."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            schema_dir.mkdir()
+
+            # Create schemas
+            input_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["message"],
+                "properties": {"message": {"type": "string"}}
+            }
+            output_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["result", "confidence"],
+                "properties": {
+                    "result": {"type": "string"},
+                    "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+                }
+            }
+            with open(schema_dir / "custom_input.json", "w") as f:
+                json.dump(input_schema, f)
+            with open(schema_dir / "custom_output.json", "w") as f:
+                json.dump(output_schema, f)
+
+            schema_manager = SchemaManager(str(schema_dir))
+            yield schema_manager
+
+    def test_custom_correction_system_prompt(self, schema_setup):
+        """Test overriding get_correction_system_prompt."""
+        class CustomCorrectionComponent(MockLLMComponent):
+            def get_input_schema_name(self):
+                return "custom_input"
+            def get_output_schema_name(self):
+                return "custom_output"
+            def get_correction_system_prompt(self):
+                return "Custom correction: Always add missing fields with defaults."
+
+        mock_client = Mock()
+        # First response: invalid (missing confidence)
+        invalid_resp = Mock()
+        invalid_resp.choices = [Mock()]
+        invalid_resp.choices[0].message = Mock()
+        invalid_resp.choices[0].message.content = json.dumps({"result": "test"})
+        invalid_resp.usage = Mock()
+        invalid_resp.usage.total_tokens = 50
+
+        # Second response: valid
+        valid_resp = Mock()
+        valid_resp.choices = [Mock()]
+        valid_resp.choices[0].message = Mock()
+        valid_resp.choices[0].message.content = json.dumps({
+            "result": "corrected",
+            "confidence": 0.8
+        })
+        valid_resp.usage = Mock()
+        valid_resp.usage.total_tokens = 50
+
+        mock_client.chat.completions.create = Mock(
+            side_effect=[invalid_resp, valid_resp]
+        )
+
+        component = CustomCorrectionComponent("test", schema_setup, mock_client)
+        result = component.execute({"message": "test"})
+
+        # Verify custom system prompt was used
+        second_call = mock_client.chat.completions.create.call_args_list[1]
+        messages = second_call.kwargs["messages"]
+        assert "Custom correction" in messages[0]["content"]
+        assert result["confidence"] == 0.8
+
+    def test_apply_custom_correction(self, schema_setup):
+        """Test apply_custom_correction hook."""
+        class SmartCorrectionComponent(MockLLMComponent):
+            def get_input_schema_name(self):
+                return "custom_input"
+            def get_output_schema_name(self):
+                return "custom_output"
+            def apply_custom_correction(self, invalid_output, errors, schema):
+                # Add missing confidence field
+                if any("confidence" in str(e) for e in errors):
+                    try:
+                        data = json.loads(invalid_output)
+                        data["confidence"] = 0.5
+                        return json.dumps(data)
+                    except:
+                        pass
+                return None
+
+        mock_client = Mock()
+        # First response: invalid (missing confidence)
+        invalid_resp = Mock()
+        invalid_resp.choices = [Mock()]
+        invalid_resp.choices[0].message = Mock()
+        invalid_resp.choices[0].message.content = json.dumps({"result": "test"})
+        invalid_resp.usage = Mock()
+        invalid_resp.usage.total_tokens = 50
+
+        mock_client.chat.completions.create = Mock(return_value=invalid_resp)
+
+        component = SmartCorrectionComponent("test", schema_setup, mock_client)
+        result = component.execute({"message": "test"})
+
+        # Should succeed using custom correction without second LLM call
+        assert result["result"] == "test"
+        assert result["confidence"] == 0.5
+        # Only one LLM call should have been made
+        assert mock_client.chat.completions.create.call_count == 1
+
+    def test_custom_correction_user_prompt(self, schema_setup):
+        """Test overriding get_correction_user_prompt."""
+        class PriorityCorrectionComponent(MockLLMComponent):
+            def get_input_schema_name(self):
+                return "custom_input"
+            def get_output_schema_name(self):
+                return "custom_output"
+            def get_correction_user_prompt(self, invalid_output, errors, schema):
+                base = super().get_correction_user_prompt(invalid_output, errors, schema)
+                return f"PRIORITY: Fix required fields first!\n\n{base}"
+
+        mock_client = Mock()
+        # First response: invalid
+        invalid_resp = Mock()
+        invalid_resp.choices = [Mock()]
+        invalid_resp.choices[0].message = Mock()
+        invalid_resp.choices[0].message.content = json.dumps({"result": "test"})
+        invalid_resp.usage = Mock()
+        invalid_resp.usage.total_tokens = 50
+
+        # Second response: valid
+        valid_resp = Mock()
+        valid_resp.choices = [Mock()]
+        valid_resp.choices[0].message = Mock()
+        valid_resp.choices[0].message.content = json.dumps({
+            "result": "fixed",
+            "confidence": 0.9
+        })
+        valid_resp.usage = Mock()
+        valid_resp.usage.total_tokens = 50
+
+        mock_client.chat.completions.create = Mock(
+            side_effect=[invalid_resp, valid_resp]
+        )
+
+        component = PriorityCorrectionComponent("test", schema_setup, mock_client)
+        result = component.execute({"message": "test"})
+
+        # Verify custom user prompt was used
+        second_call = mock_client.chat.completions.create.call_args_list[1]
+        messages = second_call.kwargs["messages"]
+        assert "PRIORITY: Fix required fields first!" in messages[1]["content"]
+
+
+class TestHelperMethods:
+    """Test helper methods for prompt preparation."""
+
+    @pytest.fixture
+    def component_setup(self):
+        """Setup for helper method testing."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            schema_dir.mkdir()
+            prompts_dir = Path(tmpdir) / "prompts"
+            prompts_dir.mkdir()
+            comp_prompts = prompts_dir / "helper_test"
+            comp_prompts.mkdir()
+
+            # Create schemas
+            for name in ["helper_input", "helper_output"]:
+                schema = {
+                    "$schema": "http://json-schema.org/draft-07/schema#",
+                    "type": "object"
+                }
+                with open(schema_dir / f"{name}.json", "w") as f:
+                    json.dump(schema, f)
+
+            # Create system prompt
+            with open(comp_prompts / "system.md", "w") as f:
+                f.write("You are a helpful assistant.")
+
+            schema_manager = SchemaManager(str(schema_dir))
+            client = Mock()
+            client.chat = Mock()
+            client.chat.completions = Mock()
+            yield schema_manager, client, str(prompts_dir)
+
+    def test_format_validation_errors(self, component_setup):
+        """Test _format_validation_errors helper."""
+        schema_manager, client, prompts_dir = component_setup
+
+        class HelperComponent(MockLLMComponent):
+            def get_input_schema_name(self):
+                return "helper_input"
+            def get_output_schema_name(self):
+                return "helper_output"
+
+        component = HelperComponent("helper_test", schema_manager, client,
+                                    prompt_directory=prompts_dir)
+
+        errors = ["Missing field 'name'", "Invalid type for 'age'"]
+        formatted = component._format_validation_errors(errors)
+
+        assert "Missing field 'name'" in formatted
+        assert "Invalid type for 'age'" in formatted
+        assert formatted.startswith("  - ")
+
+    def test_format_json_user_prompt(self, component_setup):
+        """Test _format_json_user_prompt helper."""
+        schema_manager, client, prompts_dir = component_setup
+
+        class HelperComponent(MockLLMComponent):
+            def get_input_schema_name(self):
+                return "helper_input"
+            def get_output_schema_name(self):
+                return "helper_output"
+
+        component = HelperComponent("helper_test", schema_manager, client,
+                                    prompt_directory=prompts_dir)
+
+        input_data = {"key": "value", "number": 42}
+
+        # Test without instruction
+        prompt = component._format_json_user_prompt(input_data)
+        assert "```json" in prompt
+        assert '"key": "value"' in prompt
+        assert '"number": 42' in prompt
+
+        # Test with instruction
+        prompt_with_instr = component._format_json_user_prompt(
+            input_data,
+            instruction="Analyze this data:"
+        )
+        assert "Analyze this data:" in prompt_with_instr
+        assert "```json" in prompt_with_instr
+
+    def test_load_system_prompt(self, component_setup):
+        """Test _load_system_prompt helper."""
+        from agent_framework.core.prompt_loader import set_prompt_directory
+
+        schema_manager, client, prompts_dir = component_setup
+        set_prompt_directory(prompts_dir)
+
+        class HelperComponent(MockLLMComponent):
+            def get_input_schema_name(self):
+                return "helper_input"
+            def get_output_schema_name(self):
+                return "helper_output"
+
+        component = HelperComponent("helper_test", schema_manager, client,
+                                    prompt_directory=prompts_dir)
+
+        system_prompt = component._load_system_prompt()
+        assert system_prompt == "You are a helpful assistant."
+
+    def test_default_prepare_prompt(self, component_setup):
+        """Test default prepare_prompt implementation."""
+        from agent_framework.core.prompt_loader import set_prompt_directory
+
+        schema_manager, client, prompts_dir = component_setup
+        set_prompt_directory(prompts_dir)
+
+        class MinimalComponent(BaseLLMComponent):
+            def get_input_schema_name(self):
+                return "helper_input"
+            def get_output_schema_name(self):
+                return "helper_output"
+            # No prepare_prompt override - uses default
+
+        component = MinimalComponent("helper_test", schema_manager, client,
+                                     prompt_directory=prompts_dir)
+
+        input_data = {"task": "test task"}
+        system, user = component.prepare_prompt(input_data)
+
+        # Should use default implementation
+        assert system == "You are a helpful assistant."
+        assert "```json" in user
+        assert '"task": "test task"' in user
+
+
 class TestBaseLLMComponentEdgeCases:
     """Test edge cases and unusual scenarios."""
 
