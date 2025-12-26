@@ -1,0 +1,677 @@
+# Agent Framework Core Infrastructure
+
+A robust Python framework for building LLM-based agents with automatic validation, error handling, and retry logic. Designed for on-premise deployment with local LLMs (qwq-32b-preview, gptoss via LM Studio) with strict token efficiency requirements.
+
+## Architecture Overview
+
+The framework provides three core infrastructure components:
+
+1. **SchemaManager**: Centralized JSON schema loading, resolution, and validation
+2. **PromptLoader**: Template-based prompt management with variable substitution
+3. **BaseLLMComponent**: Abstract base class for building validated LLM components
+
+### Design Philosophy
+
+- **Validation-First**: All inputs and outputs are validated against JSON schemas
+- **Automatic Correction**: Failed validations trigger retry loops with correction prompts
+- **Token Efficiency**: Designed for 20k context window constraints
+- **Stateless Components**: Each component is a pure transformation with metadata
+- **Human-in-the-Loop**: Low confidence scores flag outputs for human review
+
+## Project Structure
+
+```
+agent_framework/
+├── core/
+│   ├── __init__.py
+│   ├── schema_manager.py       # Schema loading and validation
+│   ├── prompt_loader.py        # Prompt template management
+│   └── base_component.py       # Base class for LLM components
+├── schemas/                    # JSON schema library
+│   ├── common/                 # Shared schema definitions
+│   ├── task_decomposer_input.json
+│   ├── task_decomposer_output.json
+│   └── ...
+├── prompts/                    # Prompt template library
+│   ├── task_decomposer/
+│   │   └── system.md
+│   ├── data_contract_designer/
+│   │   └── system.md
+│   └── ...
+├── components/                 # Concrete component implementations
+│   ├── __init__.py
+│   ├── task_decomposer.py
+│   └── ...
+├── tests/                      # Comprehensive test suite
+│   ├── test_schema_manager.py
+│   ├── test_prompt_loader.py
+│   └── test_base_component.py
+├── requirements.txt
+└── README.md
+```
+
+## Installation
+
+```bash
+# Install dependencies
+pip install -r requirements.txt
+
+# For development (with testing)
+pip install -r requirements.txt
+pip install pytest pytest-cov
+```
+
+## Quick Start
+
+### 1. Schema Management
+
+```python
+from agent_framework.core import SchemaManager
+
+# Initialize schema manager
+schema_manager = SchemaManager("./agent_framework/schemas")
+
+# Load and resolve a schema
+schema = schema_manager.get_resolved_schema("task_decomposer_output")
+
+# Validate data
+data = {
+    "decomposition_analysis": {...},
+    "execution_plan": {...},
+    # ...
+}
+
+is_valid, errors = schema_manager.validate(data, "task_decomposer_output")
+if not is_valid:
+    for error in errors:
+        print(f"Validation error: {error}")
+```
+
+**Key Features**:
+- Automatic `$ref` resolution for schema composition
+- Thread-safe caching for performance
+- Detailed, human-readable error messages with JSON paths
+- Support for nested and external schema references
+
+### 2. Prompt Loading
+
+```python
+from agent_framework.core.prompt_loader import (
+    set_prompt_directory,
+    load_prompt,
+    render_prompt
+)
+
+# Set prompt directory
+set_prompt_directory("./agent_framework/prompts")
+
+# Load system prompt
+system_prompt = load_prompt("task_decomposer", "system")
+
+# Load and render template
+template = load_prompt("task_decomposer", "user_template")
+user_prompt = render_prompt(template, {
+    "task_description": "Analyze Q4 sales data",
+    "user_context": "E-commerce company"
+})
+```
+
+**Template Syntax**:
+- Required variables: `{variable_name}`
+- Optional variables with defaults: `{variable_name:default_value}`
+- Preserves formatting (whitespace, newlines)
+
+### 3. Building Components
+
+Extend `BaseLLMComponent` to create validated LLM agents:
+
+```python
+from typing import Any, Dict, Tuple
+from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core.prompt_loader import load_prompt
+
+class TaskDecomposer(BaseLLMComponent):
+    """Decomposes complex tasks into subtask workflows."""
+
+    def __init__(self, schema_manager: SchemaManager, llm_client: Any):
+        super().__init__(
+            component_name="task_decomposer",
+            schema_manager=schema_manager,
+            llm_client=llm_client,
+            max_retries=3
+        )
+
+    def get_input_schema_name(self) -> str:
+        return "task_decomposer_input"
+
+    def get_output_schema_name(self) -> str:
+        return "task_decomposer_output"
+
+    def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
+        system_prompt = load_prompt("task_decomposer", "system")
+        user_prompt = f"Task: {input_data['task_description']}"
+        return system_prompt, user_prompt
+```
+
+### 4. Using Components
+
+```python
+from agent_framework.core import SchemaManager
+from agent_framework.components import TaskDecomposer
+from openai import OpenAI
+
+# Setup
+schema_manager = SchemaManager("./agent_framework/schemas")
+
+# Configure LLM client (LM Studio with OpenAI-compatible API)
+llm_client = OpenAI(
+    base_url="http://localhost:1234/v1",
+    api_key="not-needed"  # LM Studio doesn't require API key
+)
+
+# Create component
+decomposer = TaskDecomposer(schema_manager, llm_client)
+
+# Execute with automatic validation
+input_data = {
+    "task_description": "Analyze Q4 sales and create executive report",
+    "user_context": "E-commerce company, 50k products"
+}
+
+try:
+    result = decomposer.execute(input_data)
+    metadata = decomposer.get_execution_metadata()
+
+    print(f"Success! Confidence: {metadata['confidence']}")
+    print(f"Attempts: {metadata['attempts']}")
+
+    if metadata['requires_human_review']:
+        print("⚠️  Low confidence - human review recommended")
+
+    # Use result
+    if result["decomposition_analysis"]["requires_decomposition"]:
+        subtasks = result["execution_plan"]["subtasks"]
+        print(f"Decomposed into {len(subtasks)} subtasks")
+
+except InputValidationError as e:
+    print(f"Invalid input: {e}")
+
+except OutputValidationError as e:
+    print(f"Failed to generate valid output after {e.attempts} attempts")
+    print(f"Errors: {e.errors}")
+```
+
+## Core Components
+
+### SchemaManager
+
+Centralized schema operations with caching and validation.
+
+**Methods**:
+- `load_schema(name)`: Load raw schema from file
+- `get_resolved_schema(name)`: Get fully resolved schema (all `$ref` expanded)
+- `validate(data, schema_name)`: Validate data against named schema
+- `validate_with_schema(data, schema)`: Validate against schema object
+- `preload_schemas(names)`: Preload multiple schemas
+- `clear_cache()`: Clear schema cache
+
+**Error Handling**:
+- `FileNotFoundError`: Schema file doesn't exist
+- `json.JSONDecodeError`: Invalid JSON in schema file
+- `RefResolutionError`: Cannot resolve `$ref` pointer
+- `SchemaError`: Schema itself is invalid
+
+### PromptLoader
+
+Template-based prompt management with caching.
+
+**Functions**:
+- `set_prompt_directory(path)`: Set global prompt directory
+- `load_prompt(component, type)`: Load prompt file
+- `render_prompt(template, variables)`: Render with variable substitution
+- `get_available_prompts()`: List all available prompts
+- `validate_prompt_library()`: Validate prompt structure
+- `clear_prompt_cache()`: Clear prompt cache
+
+**Directory Convention**:
+```
+prompts/
+├── component_name/
+│   ├── system.md          # System prompt
+│   ├── user_template.md   # User prompt template
+│   └── ...
+```
+
+### BaseLLMComponent
+
+Abstract base class providing validation pipeline and retry logic.
+
+**Abstract Methods** (must implement):
+- `get_input_schema_name()`: Return input schema name
+- `get_output_schema_name()`: Return output schema name
+- `prepare_prompt(input_data)`: Create system and user prompts
+
+**Execution Pipeline**:
+1. Validate input (fail fast if invalid)
+2. Prepare prompts via `prepare_prompt()`
+3. Call LLM with prompts
+4. Parse response to JSON
+5. Validate output against schema
+6. **If validation fails**: Retry with correction prompt (up to max_retries)
+7. Return validated output with metadata
+
+**Retry Strategy**:
+- **Attempt 1**: Use component's prompts
+- **Attempts 2-N**: Use correction prompt with validation errors and schema
+- **Confidence scoring**: 1.0 - (attempts - 1) × 0.2
+- **Human review flag**: Triggered when confidence < 0.7
+
+**Execution Metadata**:
+```python
+{
+    "component": "task_decomposer",
+    "attempts": 2,
+    "confidence": 0.8,
+    "validation_errors": [...],
+    "input_valid": true,
+    "output_valid": true,
+    "requires_human_review": false,
+    "total_tokens": 2847,
+    "execution_time_ms": 1523
+}
+```
+
+## Schema Design Guidelines
+
+### Input Schemas
+
+Define minimal required fields to reduce token usage:
+
+```json
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["task_description"],
+  "properties": {
+    "task_description": {
+      "type": "string",
+      "minLength": 10
+    },
+    "user_context": {
+      "type": "string"
+    }
+  }
+}
+```
+
+### Output Schemas
+
+Enforce structure for downstream consumption:
+
+```json
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["result", "confidence"],
+  "properties": {
+    "result": {"type": "string"},
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    }
+  }
+}
+```
+
+### Using `$ref` for Composition
+
+Extract common patterns to reduce duplication:
+
+```json
+// common/metadata.json
+{
+  "type": "object",
+  "properties": {
+    "timestamp": {"type": "string", "format": "date-time"},
+    "version": {"type": "string"}
+  }
+}
+
+// component_output.json
+{
+  "type": "object",
+  "properties": {
+    "result": {"type": "string"},
+    "metadata": {"$ref": "common/metadata.json"}
+  }
+}
+```
+
+**Note**: SchemaManager automatically resolves all `$ref` pointers before sending to LLM.
+
+## Prompt Engineering Best Practices
+
+### System Prompts
+
+Define role, constraints, and output format:
+
+```markdown
+# Component Name
+
+You are a specialized assistant for [specific task].
+
+## Your Task
+
+[Clear description of what the component does]
+
+## Output Format
+
+You MUST respond with ONLY valid JSON matching this schema:
+
+[Include key schema constraints inline]
+
+## Critical Rules
+
+1. Output valid JSON only - no markdown, no explanations
+2. [Specific constraint 1]
+3. [Specific constraint 2]
+```
+
+### User Templates
+
+Provide context with variable substitution:
+
+```markdown
+Task Description:
+{task_description}
+
+Context:
+{user_context:No additional context provided}
+
+Please analyze this task and provide your response in JSON format.
+```
+
+### Token Efficiency
+
+- Keep system prompts concise but complete
+- Use examples sparingly (1-2 max)
+- Let schemas enforce structure (don't repeat schema in prompt)
+- Use markdown for readability, JSON for data
+
+## Testing
+
+### Running Tests
+
+```bash
+# Run all tests
+pytest
+
+# Run with coverage
+pytest --cov=agent_framework --cov-report=html
+
+# Run specific test file
+pytest agent_framework/tests/test_schema_manager.py
+
+# Run with verbose output
+pytest -v
+```
+
+### Writing Tests for Components
+
+```python
+import pytest
+from unittest.mock import Mock
+from agent_framework.core import SchemaManager
+from agent_framework.components import YourComponent
+
+@pytest.fixture
+def schema_manager():
+    return SchemaManager("./agent_framework/schemas")
+
+@pytest.fixture
+def mock_llm_client():
+    client = Mock()
+    # Configure mock responses
+    response = Mock()
+    response.choices[0].message.content = '{"result": "test"}'
+    client.chat.completions.create.return_value = response
+    return client
+
+def test_component_execution(schema_manager, mock_llm_client):
+    component = YourComponent(schema_manager, mock_llm_client)
+    result = component.execute({"input": "test"})
+    assert result["result"] == "test"
+```
+
+## Advanced Usage
+
+### Custom Retry Logic
+
+Override `_correct_invalid_output()` for custom correction strategies:
+
+```python
+def _correct_invalid_output(
+    self,
+    invalid_output: str,
+    validation_errors: List[str],
+    schema: Dict[str, Any]
+) -> str:
+    # Custom correction logic
+    # Return corrected LLM response
+    pass
+```
+
+### Custom Response Parsing
+
+Override `_parse_llm_response()` for non-JSON formats:
+
+```python
+def _parse_llm_response(self, response: str) -> Dict[str, Any]:
+    # Parse custom format (YAML, XML, etc.)
+    # Return as dictionary
+    pass
+```
+
+### Streaming Responses
+
+Modify `_call_llm()` to support streaming:
+
+```python
+def _call_llm(self, system_prompt: str, user_prompt: str) -> str:
+    stream = self.llm_client.chat.completions.create(
+        messages=[...],
+        stream=True
+    )
+
+    full_response = ""
+    for chunk in stream:
+        delta = chunk.choices[0].delta.content
+        if delta:
+            full_response += delta
+            # Optional: callback for streaming UI
+
+    return full_response
+```
+
+## Integration with LM Studio
+
+### Setup
+
+1. Start LM Studio and load model (qwq-32b-preview or gptoss)
+2. Enable API server (default: http://localhost:1234)
+3. Configure OpenAI-compatible client:
+
+```python
+from openai import OpenAI
+
+llm_client = OpenAI(
+    base_url="http://localhost:1234/v1",
+    api_key="not-needed"
+)
+
+# Test connection
+response = llm_client.chat.completions.create(
+    model="local-model",
+    messages=[{"role": "user", "content": "Hello"}]
+)
+print(response.choices[0].message.content)
+```
+
+### Model Configuration
+
+For 20k context window optimization:
+
+```python
+component = TaskDecomposer(
+    schema_manager=schema_manager,
+    llm_client=llm_client,
+    llm_temperature=0.7,      # Balanced creativity
+    llm_max_tokens=4096       # Limit response length
+)
+```
+
+## Troubleshooting
+
+### Schema Validation Errors
+
+**Problem**: `RefResolutionError` when loading schema
+
+**Solution**: Ensure `$ref` paths are relative to schema directory:
+```json
+{"$ref": "common/metadata.json"}  // Correct
+{"$ref": "/common/metadata.json"} // Incorrect
+```
+
+### Prompt Not Found
+
+**Problem**: `FileNotFoundError` when loading prompt
+
+**Solution**: Verify directory structure:
+```bash
+prompts/
+└── component_name/
+    ├── system.md   # Not system.txt or System.md
+```
+
+### LLM Returns Invalid JSON
+
+**Problem**: Component exhausts retries with JSON parse errors
+
+**Solution**:
+1. Strengthen system prompt instructions ("Output ONLY valid JSON")
+2. Add JSON examples to system prompt
+3. Increase max_retries
+4. Check LLM temperature (lower = more consistent)
+
+### Low Confidence Scores
+
+**Problem**: Components frequently require human review
+
+**Solution**:
+1. Review validation errors - schema may be too strict
+2. Improve prompt clarity
+3. Provide examples in system prompt
+4. Adjust confidence threshold in application logic
+
+## Performance Optimization
+
+### Schema Caching
+
+Preload schemas at startup:
+
+```python
+schema_manager = SchemaManager("./agent_framework/schemas")
+schema_manager.preload_schemas([
+    "task_decomposer_input",
+    "task_decomposer_output",
+    "task_clarifier_output"
+])
+```
+
+### Prompt Caching
+
+Prompts are automatically cached on first load. Clear during development:
+
+```python
+from agent_framework.core.prompt_loader import clear_prompt_cache
+
+# After updating prompts
+clear_prompt_cache()
+```
+
+### Concurrent Execution
+
+Components are stateless and thread-safe:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+def process_task(task_data):
+    decomposer = TaskDecomposer(schema_manager, llm_client)
+    return decomposer.execute(task_data)
+
+with ThreadPoolExecutor(max_workers=4) as executor:
+    results = executor.map(process_task, task_list)
+```
+
+## Design Decisions & Trade-offs
+
+### Why Two-Phase Resolution?
+
+**Decision**: Resolve all `$ref` pointers before sending to LLM
+
+**Rationale**:
+- LLMs don't understand JSON Schema `$ref` syntax
+- Fully resolved schemas ensure validation consistency
+- Reduces prompt token usage by sending minimal, resolved definitions
+
+**Trade-off**: Larger schemas in memory, but enables cleaner prompts
+
+### Why Automatic Retry?
+
+**Decision**: Retry with correction prompt on validation failure
+
+**Rationale**:
+- LLMs occasionally produce malformed JSON or violate constraints
+- Correction prompts significantly improve success rate
+- Graceful degradation maintains data integrity
+
+**Trade-off**: Increased latency and token usage, but higher reliability
+
+### Why Stateless Components?
+
+**Decision**: Components don't persist state between executions
+
+**Rationale**:
+- Easier testing and debugging
+- Supports parallel execution
+- Clear separation of concerns (orchestration handles state)
+
+**Trade-off**: Execution metadata must be explicitly retrieved
+
+## Contributing
+
+### Adding New Components
+
+1. Create input/output schemas in `schemas/`
+2. Create system prompt in `prompts/component_name/`
+3. Implement component extending `BaseLLMComponent`
+4. Write tests in `tests/test_component_name.py`
+5. Update `components/__init__.py` to export component
+
+### Code Quality Standards
+
+- Follow PEP 8 style guidelines
+- Use type hints throughout
+- Write comprehensive docstrings (Google style)
+- Maintain >80% test coverage
+- Document design decisions in code comments
+
+## License
+
+[Your License Here]
+
+## Support
+
+For issues, questions, or contributions, please [file an issue](link-to-issues) or contact the development team.
