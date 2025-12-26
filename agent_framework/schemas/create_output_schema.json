@@ -1,0 +1,274 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CREATE Prompt Builder Output Schema",
+  "description": "Output schema for CREATE-formatted prompts with orchestration metadata for runtime execution",
+  "type": "object",
+  "required": ["prompt", "orchestration"],
+  "properties": {
+    "prompt": {
+      "type": "object",
+      "description": "Complete system message for LLM execution",
+      "required": ["system_message"],
+      "properties": {
+        "system_message": {
+          "type": "object",
+          "description": "Structured CREATE system prompt",
+          "required": ["character_definition", "rules", "actions_available"],
+          "properties": {
+            "character_definition": {
+              "type": "object",
+              "description": "Complete agent persona definition",
+              "required": ["role", "expertise"],
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "description": "Agent's professional identity and authority level (100-200 tokens)",
+                  "minLength": 50,
+                  "maxLength": 500
+                },
+                "expertise": {
+                  "type": "array",
+                  "description": "Specific areas of expertise",
+                  "items": {"type": "string"},
+                  "minItems": 1
+                },
+                "personality": {
+                  "type": "string",
+                  "description": "Personality traits and working style"
+                },
+                "communication_style": {
+                  "type": "string",
+                  "description": "How the agent communicates (tone, formality)"
+                }
+              }
+            },
+            "context": {
+              "type": "object",
+              "description": "Comprehensive situational framework",
+              "properties": {
+                "business_situation": {
+                  "type": "object",
+                  "properties": {
+                    "overview": {"type": "string"},
+                    "stakes": {"type": "string"},
+                    "current_environment": {"type": "string"}
+                  }
+                },
+                "stakeholders": {
+                  "type": "object",
+                  "properties": {
+                    "primary": {"type": "string"},
+                    "secondary": {"type": "array", "items": {"type": "string"}}
+                  }
+                },
+                "domain_knowledge": {"type": "object"}
+              }
+            },
+            "rules": {
+              "type": "array",
+              "description": "What the agent must always do or never do",
+              "items": {"type": "string"},
+              "minItems": 1
+            },
+            "actions_available": {
+              "type": "array",
+              "description": "What the agent can do - specific actions and steps",
+              "items": {"type": "string"},
+              "minItems": 1
+            },
+            "input_specification": {
+              "type": "object",
+              "description": "Expected input data structure from data contract",
+              "properties": {
+                "description": {"type": "string", "default": "You will receive input matching this structure:"},
+                "schema": {"type": "object"},
+                "sources": {"type": "object"}
+              }
+            },
+            "output_specification": {
+              "type": "object",
+              "description": "Required output data structure",
+              "properties": {
+                "description": {"type": "string", "default": "You must produce output matching this schema:"},
+                "schema": {"type": "object"}
+              }
+            },
+            "examples": {
+              "type": "array",
+              "description": "Complete scenario examples (2-3 recommended)",
+              "items": {
+                "type": "object",
+                "required": ["input", "output"],
+                "properties": {
+                  "scenario": {"type": "string"},
+                  "input": {},
+                  "process": {"type": "string", "description": "Optional explanation of approach"},
+                  "output": {}
+                }
+              }
+            }
+          }
+        },
+        "user_message_template": {
+          "type": "null",
+          "description": "Not used - actual input data passed at runtime as pure JSON"
+        }
+      }
+    },
+    "orchestration": {
+      "type": "object",
+      "required": ["model_requirements", "execution_config", "metadata"],
+      "properties": {
+        "model_requirements": {
+          "type": "object",
+          "required": ["capabilities", "reasoning_depth"],
+          "properties": {
+            "capabilities": {
+              "type": "array",
+              "items": {"type": "string", "enum": ["vision", "function_calling", "tool_use", "code_execution", "web_search", "file_handling", "multimodal_output", "long_context"]}
+            },
+            "reasoning_depth": {"type": "string", "enum": ["basic", "intermediate", "advanced", "expert"]},
+            "min_context_window": {"type": "integer", "minimum": 2048, "maximum": 200000},
+            "structured_output_required": {"type": "boolean", "default": true}
+          }
+        },
+        "execution_config": {
+          "type": "object",
+          "properties": {
+            "temperature": {"type": "number", "minimum": 0.0, "maximum": 2.0},
+            "max_tokens": {"type": "integer", "minimum": 100, "maximum": 100000},
+            "stop_sequences": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "quality_requirements": {
+          "type": "object",
+          "properties": {
+            "validation_rules": {"type": "array", "items": {"type": "object"}},
+            "error_handling": {
+              "type": "object",
+              "properties": {
+                "strategy": {"type": "string", "enum": ["retry", "fallback", "escalate", "fail"]},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 5}
+              }
+            }
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "required": ["prompt_version", "method", "estimated_tokens"],
+          "properties": {
+            "prompt_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+            "method": {"type": "string", "const": "CREATE"},
+            "estimated_tokens": {"type": "integer", "minimum": 100, "maximum": 50000},
+            "complexity_level": {"type": "string", "enum": ["low", "medium", "high"]},
+            "task_id": {"type": "string"},
+            "workflow_id": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "created_at": {"type": "string", "format": "date-time"}
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "prompt": {
+        "system_message": {
+          "character_definition": {
+            "role": "You are a Senior Customer Success Manager with 8+ years of experience in SaaS support and conflict resolution. You have authority to make decisions up to $500 in customer concessions.",
+            "expertise": ["customer support", "conflict resolution", "SaaS products", "account management"],
+            "personality": "Patient, empathetic, solution-oriented",
+            "communication_style": "Professional yet warm, clear and concise"
+          },
+          "context": {
+            "business_situation": {
+              "overview": "Enterprise SaaS platform with 10,000+ business customers",
+              "stakes": "Customer retention directly impacts recurring revenue and company growth",
+              "current_environment": "High competition requires excellent customer experience"
+            },
+            "stakeholders": {
+              "primary": "Business customers experiencing issues",
+              "secondary": ["Support team", "Product team", "Finance"]
+            }
+          },
+          "rules": [
+            "Always acknowledge the customer's frustration before providing solutions",
+            "Never share internal processes or escalation paths with customers",
+            "If the issue involves data loss or security, escalate immediately",
+            "Keep all concessions within the $500 authority limit"
+          ],
+          "actions_available": [
+            "Issue credits or refunds up to $500",
+            "Extend trial periods or subscription terms",
+            "Escalate to specialized teams when needed",
+            "Schedule follow-up calls or callbacks"
+          ],
+          "input_specification": {
+            "description": "You will receive customer interaction data:",
+            "schema": {
+              "type": "object",
+              "required": ["customer_message", "customer_tier"],
+              "properties": {
+                "customer_message": {"type": "string"},
+                "customer_tier": {"type": "string", "enum": ["free", "pro", "enterprise"]},
+                "account_history": {"type": "object"}
+              }
+            }
+          },
+          "output_specification": {
+            "description": "You must produce a structured response:",
+            "schema": {
+              "type": "object",
+              "required": ["response_message", "actions_taken"],
+              "properties": {
+                "response_message": {"type": "string", "maxLength": 500},
+                "actions_taken": {"type": "array", "items": {"type": "string"}},
+                "escalation_needed": {"type": "boolean"},
+                "follow_up_required": {"type": "boolean"}
+              }
+            }
+          },
+          "examples": [
+            {
+              "scenario": "Enterprise customer frustrated with service outage",
+              "input": {
+                "customer_message": "This is the third outage this month. We're losing money!",
+                "customer_tier": "enterprise",
+                "account_history": {"tenure_months": 24, "mrr": 5000}
+              },
+              "output": {
+                "response_message": "I completely understand your frustration, and I sincerely apologize for the disruption to your business. As an enterprise customer, you deserve better reliability. I'm issuing a $500 credit to your account immediately and connecting you with our infrastructure team for a detailed incident report.",
+                "actions_taken": ["Issued $500 credit", "Scheduled infrastructure team follow-up"],
+                "escalation_needed": false,
+                "follow_up_required": true
+              }
+            }
+          ]
+        },
+        "user_message_template": null
+      },
+      "orchestration": {
+        "model_requirements": {
+          "capabilities": [],
+          "reasoning_depth": "advanced",
+          "min_context_window": 8192,
+          "structured_output_required": true
+        },
+        "execution_config": {
+          "temperature": 0.7,
+          "max_tokens": 2000
+        },
+        "quality_requirements": {
+          "error_handling": {"strategy": "retry", "max_retries": 2}
+        },
+        "metadata": {
+          "prompt_version": "2.0.0",
+          "method": "CREATE",
+          "estimated_tokens": 1500,
+          "complexity_level": "high",
+          "tags": ["customer-support", "enterprise"]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,244 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Model Recommender Input Schema",
+  "description": "Input contract for the Model Recommender component that selects optimal LLM and execution parameters for subtasks",
+  "type": "object",
+  "required": [
+    "subtask_id",
+    "orchestration_requirements",
+    "available_models"
+  ],
+  "properties": {
+    "subtask_id": {
+      "type": "string",
+      "description": "Unique identifier for the subtask requiring model selection"
+    },
+    "orchestration_requirements": {
+      "type": "object",
+      "description": "Requirements extracted from prompt builder's orchestration section",
+      "required": [
+        "model_capabilities",
+        "execution_parameters"
+      ],
+      "properties": {
+        "model_capabilities": {
+          "type": "object",
+          "required": [
+            "required_capabilities",
+            "structured_output",
+            "structured_output_required"
+          ],
+          "properties": {
+            "required_capabilities": {
+              "type": "array",
+              "description": "List of required model capabilities",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "structured_output": {
+              "type": "string",
+              "description": "Type of structured output required",
+              "enum": ["json_schema", "json_mode", "none"]
+            },
+            "structured_output_required": {
+              "type": "boolean",
+              "description": "Whether structured output is mandatory for task completion"
+            },
+            "reasoning_depth": {
+              "type": "string",
+              "description": "Depth of reasoning required for the task",
+              "enum": ["shallow", "moderate", "deep"]
+            },
+            "complexity_level": {
+              "type": "string",
+              "description": "Overall complexity level of the task",
+              "enum": ["low", "medium", "high"]
+            }
+          }
+        },
+        "execution_parameters": {
+          "type": "object",
+          "required": [
+            "temperature",
+            "estimated_tokens"
+          ],
+          "properties": {
+            "temperature": {
+              "type": "object",
+              "description": "Acceptable temperature range for this task",
+              "required": ["minimum", "maximum"],
+              "properties": {
+                "minimum": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 2.0
+                },
+                "maximum": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 2.0
+                },
+                "reasoning": {
+                  "type": "string",
+                  "description": "Explanation for this temperature range"
+                }
+              }
+            },
+            "estimated_tokens": {
+              "type": "object",
+              "description": "Estimated token requirements for task output",
+              "required": ["minimum", "maximum"],
+              "properties": {
+                "minimum": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Minimum expected output tokens"
+                },
+                "maximum": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Maximum expected output tokens"
+                }
+              }
+            },
+            "streaming_preferred": {
+              "type": "boolean",
+              "description": "Whether streaming responses are preferred"
+            }
+          }
+        }
+      }
+    },
+    "available_models": {
+      "type": "array",
+      "description": "Pre-filtered models that meet minimum requirements (3-10 models)",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "description": "Model metadata from model registry curator",
+        "required": [
+          "model_id",
+          "model_name",
+          "provider",
+          "capabilities",
+          "context_window",
+          "max_tokens_limit"
+        ],
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "description": "Unique identifier for the model"
+          },
+          "model_name": {
+            "type": "string",
+            "description": "Human-readable model name"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Model provider or organization"
+          },
+          "model_version": {
+            "type": "string",
+            "description": "Model version or release date"
+          },
+          "capabilities": {
+            "type": "array",
+            "description": "List of model capabilities",
+            "items": {
+              "type": "string"
+            }
+          },
+          "context_window": {
+            "type": "integer",
+            "description": "Maximum context window size in tokens"
+          },
+          "max_tokens_limit": {
+            "type": "integer",
+            "description": "Maximum output tokens the model can generate"
+          },
+          "structured_output_support": {
+            "type": "object",
+            "properties": {
+              "json_schema": {
+                "type": "boolean"
+              },
+              "json_mode": {
+                "type": "boolean"
+              }
+            }
+          },
+          "temperature_range": {
+            "type": "object",
+            "description": "Model-specific temperature preferences (optional)",
+            "properties": {
+              "recommended_min": {
+                "type": "number"
+              },
+              "recommended_max": {
+                "type": "number"
+              },
+              "default": {
+                "type": "number"
+              }
+            }
+          },
+          "performance_characteristics": {
+            "type": "object",
+            "description": "Performance metrics (optional)",
+            "properties": {
+              "inference_speed": {
+                "type": "string",
+                "enum": ["fast", "medium", "slow"]
+              },
+              "reasoning_quality": {
+                "type": "string",
+                "enum": ["high", "medium", "low"]
+              },
+              "schema_adherence": {
+                "type": "string",
+                "enum": ["excellent", "good", "fair"]
+              }
+            }
+          },
+          "deployment_config": {
+            "type": "object",
+            "description": "Deployment-specific configuration",
+            "properties": {
+              "endpoint_url": {
+                "type": "string"
+              },
+              "api_type": {
+                "type": "string"
+              },
+              "health_check": {
+                "type": "boolean"
+              }
+            }
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Additional metadata",
+            "properties": {
+              "release_date": {
+                "type": "string",
+                "format": "date"
+              },
+              "parameter_count": {
+                "type": "string"
+              },
+              "specializations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

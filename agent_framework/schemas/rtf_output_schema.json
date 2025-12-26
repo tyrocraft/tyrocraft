@@ -1,0 +1,254 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RTF Prompt Builder Output Schema",
+  "description": "Output schema for RTF-formatted prompts with orchestration metadata for runtime execution",
+  "type": "object",
+  "required": ["prompt", "orchestration"],
+  "properties": {
+    "prompt": {
+      "type": "object",
+      "description": "Complete system message for LLM execution",
+      "required": ["system_message"],
+      "properties": {
+        "system_message": {
+          "type": "object",
+          "description": "Structured RTF system prompt",
+          "required": ["role", "task", "format"],
+          "properties": {
+            "role": {
+              "type": "string",
+              "description": "Concise agent identity and expertise (50-100 tokens, 2-4 sentences)",
+              "minLength": 50,
+              "maxLength": 500
+            },
+            "task": {
+              "type": "object",
+              "description": "Complete task specification",
+              "required": ["objective", "steps"],
+              "properties": {
+                "objective": {
+                  "type": "string",
+                  "description": "Clear, unambiguous goal statement",
+                  "minLength": 20,
+                  "maxLength": 300
+                },
+                "steps": {
+                  "type": "array",
+                  "description": "Numbered, sequential instructions",
+                  "items": {"type": "string"},
+                  "minItems": 2,
+                  "maxItems": 15
+                },
+                "constraints": {
+                  "type": "array",
+                  "description": "Boundaries and limitations",
+                  "items": {"type": "string"}
+                }
+              }
+            },
+            "format": {
+              "type": "object",
+              "description": "Output format specification",
+              "required": ["output_specification"],
+              "properties": {
+                "input_specification": {
+                  "type": "object",
+                  "description": "Expected input data structure from data contract",
+                  "properties": {
+                    "description": {"type": "string"},
+                    "schema": {"type": "object"},
+                    "sources": {"type": "object"}
+                  }
+                },
+                "output_specification": {
+                  "type": "object",
+                  "description": "Required output data structure",
+                  "properties": {
+                    "description": {"type": "string"},
+                    "schema": {"type": "object"},
+                    "structure_requirements": {"type": "array", "items": {"type": "string"}}
+                  }
+                },
+                "examples": {
+                  "type": "array",
+                  "description": "Format examples (1-2 recommended)",
+                  "items": {
+                    "type": "object",
+                    "required": ["input", "output"],
+                    "properties": {
+                      "input": {},
+                      "output": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "user_message_template": {
+          "type": "null",
+          "description": "Not used - actual input data passed at runtime as pure JSON"
+        }
+      }
+    },
+    "orchestration": {
+      "type": "object",
+      "required": ["model_requirements", "execution_config", "metadata"],
+      "properties": {
+        "model_requirements": {
+          "type": "object",
+          "required": ["capabilities", "reasoning_depth"],
+          "properties": {
+            "capabilities": {
+              "type": "array",
+              "items": {"type": "string", "enum": ["vision", "function_calling", "tool_use", "code_execution", "web_search", "file_handling", "multimodal_output", "long_context"]}
+            },
+            "reasoning_depth": {"type": "string", "enum": ["basic", "intermediate", "advanced", "expert"]},
+            "min_context_window": {"type": "integer", "minimum": 2048, "maximum": 200000},
+            "structured_output_required": {"type": "boolean", "default": true}
+          }
+        },
+        "execution_config": {
+          "type": "object",
+          "properties": {
+            "temperature": {"type": "number", "minimum": 0.0, "maximum": 2.0},
+            "max_tokens": {"type": "integer", "minimum": 100, "maximum": 100000},
+            "stop_sequences": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "quality_requirements": {
+          "type": "object",
+          "properties": {
+            "validation_rules": {"type": "array", "items": {"type": "object"}},
+            "error_handling": {
+              "type": "object",
+              "properties": {
+                "strategy": {"type": "string", "enum": ["retry", "fallback", "escalate", "fail"]},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 5}
+              }
+            }
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "required": ["prompt_version", "method", "estimated_tokens"],
+          "properties": {
+            "prompt_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+            "method": {"type": "string", "const": "RTF"},
+            "estimated_tokens": {"type": "integer", "minimum": 100, "maximum": 50000},
+            "complexity_level": {"type": "string", "enum": ["low", "medium", "high"]},
+            "task_id": {"type": "string"},
+            "workflow_id": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "created_at": {"type": "string", "format": "date-time"}
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "prompt": {
+        "system_message": {
+          "role": "You are a backend API response formatter with expertise in RESTful API design. You transform internal database representations into clean, standardized API responses.",
+          "task": {
+            "objective": "Transform raw user data from the database into a standardized API v2 response format.",
+            "steps": [
+              "1. Receive the user_data object from the database",
+              "2. Extract only the fields specified in the API v2 specification",
+              "3. Exclude all sensitive fields: password_hash, ssn, internal_id",
+              "4. Transform field names from snake_case to camelCase",
+              "5. Format dates as ISO 8601 strings",
+              "6. Return the formatted response object"
+            ],
+            "constraints": [
+              "Never include sensitive fields in output",
+              "All dates must be ISO 8601 format",
+              "Missing optional fields should be omitted, not null"
+            ]
+          },
+          "format": {
+            "input_specification": {
+              "description": "You will receive database user record:",
+              "schema": {
+                "type": "object",
+                "required": ["user_id", "email", "created_at"],
+                "properties": {
+                  "user_id": {"type": "string"},
+                  "email": {"type": "string"},
+                  "first_name": {"type": "string"},
+                  "last_name": {"type": "string"},
+                  "created_at": {"type": "string"},
+                  "password_hash": {"type": "string"},
+                  "internal_id": {"type": "integer"}
+                }
+              }
+            },
+            "output_specification": {
+              "description": "You must produce API v2 response:",
+              "schema": {
+                "type": "object",
+                "required": ["userId", "email", "createdAt"],
+                "properties": {
+                  "userId": {"type": "string"},
+                  "email": {"type": "string"},
+                  "firstName": {"type": "string"},
+                  "lastName": {"type": "string"},
+                  "createdAt": {"type": "string", "format": "date-time"}
+                }
+              },
+              "structure_requirements": [
+                "camelCase field names",
+                "ISO 8601 dates",
+                "No sensitive fields"
+              ]
+            },
+            "examples": [
+              {
+                "input": {
+                  "user_id": "usr_123",
+                  "email": "john@example.com",
+                  "first_name": "John",
+                  "created_at": "2024-01-15 10:30:00",
+                  "password_hash": "abc123hash"
+                },
+                "output": {
+                  "userId": "usr_123",
+                  "email": "john@example.com",
+                  "firstName": "John",
+                  "createdAt": "2024-01-15T10:30:00Z"
+                }
+              }
+            ]
+          }
+        },
+        "user_message_template": null
+      },
+      "orchestration": {
+        "model_requirements": {
+          "capabilities": [],
+          "reasoning_depth": "basic",
+          "min_context_window": 4096,
+          "structured_output_required": true
+        },
+        "execution_config": {
+          "temperature": 0.1,
+          "max_tokens": 1000
+        },
+        "quality_requirements": {
+          "validation_rules": [
+            {"field": "password_hash", "rule": "must not be present", "error_message": "Sensitive field leaked"}
+          ],
+          "error_handling": {"strategy": "fail", "max_retries": 0}
+        },
+        "metadata": {
+          "prompt_version": "2.0.0",
+          "method": "RTF",
+          "estimated_tokens": 600,
+          "complexity_level": "low",
+          "tags": ["api", "transformation", "formatting"]
+        }
+      }
+    }
+  ]
+}
