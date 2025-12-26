@@ -1,0 +1,900 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Universal Prompt Builder Input Schema",
+  "description": "Generalized input schema for all prompt builder methods. This is the contract between task-decomposer, method-recommender, and prompt-builders.",
+  "type": "object",
+  "required": ["subtask", "method_recommendation"],
+  "properties": {
+    "data_contract": {
+      "type": "object",
+      "description": "Formal data contract from the Data Contract Designer specifying input/output schemas and data sources",
+      "properties": {
+        "input_contract": {
+          "type": "object",
+          "description": "Contract defining the inputs for this subtask",
+          "required": ["sources", "schema"],
+          "properties": {
+            "sources": {
+              "type": "object",
+              "description": "Mapping of input field names to their sources in the workflow",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["from", "description"],
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "description": "Source of the data: 'workflow_input', '{subtask_id}.output', or '{subtask_id}.output.{field_path}'",
+                    "examples": [
+                      "workflow_input",
+                      "workflow_input.code_content",
+                      "subtask_1.output",
+                      "subtask_1.output.sentiment_score"
+                    ]
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Human-readable description of what this source provides"
+                  },
+                  "optional": {
+                    "type": "boolean",
+                    "description": "Whether this source is optional",
+                    "default": false
+                  }
+                }
+              }
+            },
+            "schema": {
+              "type": "object",
+              "description": "JSON Schema (draft-07) defining the expected input structure with transformation hints in descriptions"
+            }
+          }
+        },
+        "output_contract": {
+          "type": "object",
+          "description": "Contract defining the outputs from this subtask",
+          "required": ["schema", "consumed_by", "is_final_output"],
+          "properties": {
+            "schema": {
+              "type": "object",
+              "description": "JSON Schema (draft-07) defining the required output structure"
+            },
+            "consumed_by": {
+              "type": "array",
+              "description": "IDs of downstream subtasks that consume this output",
+              "items": {
+                "type": "string"
+              }
+            },
+            "is_final_output": {
+              "type": "boolean",
+              "description": "Whether this output is the final workflow output"
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "input_contract": {
+            "sources": {
+              "feedback_items": {
+                "from": "workflow_input",
+                "description": "Raw customer feedback texts to analyze"
+              }
+            },
+            "schema": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["feedback_items"],
+              "properties": {
+                "feedback_items": {
+                  "type": "array",
+                  "items": {"type": "string", "minLength": 1},
+                  "minItems": 1,
+                  "description": "Customer feedback texts for analysis"
+                }
+              }
+            }
+          },
+          "output_contract": {
+            "schema": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["sentiment", "topics"],
+              "properties": {
+                "sentiment": {"type": "string", "enum": ["positive", "neutral", "negative", "mixed"]},
+                "topics": {"type": "array", "items": {"type": "object"}}
+              }
+            },
+            "consumed_by": ["subtask_2"],
+            "is_final_output": false
+          }
+        }
+      ]
+    },
+    "subtask": {
+      "type": "object",
+      "description": "Detailed specification of the subtask to be executed by an agent",
+      "required": ["task_id", "task_name", "task_description", "inputs", "outputs"],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "description": "Unique identifier for the subtask within the workflow",
+          "pattern": "^[a-z0-9_]+$",
+          "examples": [
+            "extract_invoice_data",
+            "analyze_sentiment",
+            "generate_support_response",
+            "review_pull_request",
+            "research_competitors"
+          ]
+        },
+        "task_name": {
+          "type": "string",
+          "description": "Human-readable name of the subtask",
+          "minLength": 3,
+          "maxLength": 100,
+          "examples": [
+            "Extract Invoice Information",
+            "Analyze Customer Sentiment",
+            "Generate Support Response",
+            "Review Code Changes"
+          ]
+        },
+        "task_description": {
+          "type": "string",
+          "description": "Detailed description of what the subtask should accomplish",
+          "minLength": 10,
+          "maxLength": 2000,
+          "examples": [
+            "Parse invoice documents and extract key financial data including vendor, amounts, dates, and line items",
+            "Analyze customer feedback to determine sentiment and identify key themes",
+            "Research top 5 competitors and analyze their pricing strategies"
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Expected input data with their types and formats. Key = parameter name, Value = type description",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          },
+          "examples": [
+            {
+              "invoice_document": "string (PDF or image file path)",
+              "customer_feedback": "string (text)",
+              "code_diff": "string (git diff format)",
+              "search_query": "string"
+            }
+          ]
+        },
+        "outputs": {
+          "type": "object",
+          "description": "Required output data with their types and formats. Key = output name, Value = type description",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          },
+          "examples": [
+            {
+              "invoice_data": "object with vendor, amount, date, items",
+              "sentiment_score": "number between -1 and 1",
+              "response_message": "string (max 500 words)",
+              "review_comments": "array of comment objects"
+            }
+          ]
+        },
+        "dependencies": {
+          "type": "array",
+          "description": "IDs of other subtasks or external data sources that this subtask depends on",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "examples": [
+            ["user_authentication", "data_validation"],
+            ["fetch_user_profile", "load_preferences"]
+          ]
+        },
+        "constraints": {
+          "type": "array",
+          "description": "Limitations, rules, requirements, or boundaries that must be followed",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "examples": [
+            ["Must handle both PDF and scanned images", "Support multiple currencies", "Keep response under 200 words", "Process within 5 seconds", "Maintain HIPAA compliance"]
+          ]
+        },
+        "success_criteria": {
+          "type": "array",
+          "description": "Measurable criteria that define successful task completion",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "examples": [
+            ["99% accuracy on key fields", "Response time under 2 seconds", "All required fields extracted", "Customer satisfaction score > 4.5"]
+          ]
+        },
+        "error_conditions": {
+          "type": "array",
+          "description": "Known error scenarios and how they should be handled",
+          "items": {
+            "type": "object",
+            "properties": {
+              "condition": {
+                "type": "string",
+                "description": "Description of the error condition"
+              },
+              "handling": {
+                "type": "string",
+                "description": "How this error should be handled"
+              }
+            }
+          },
+          "default": [],
+          "examples": [
+            [
+              {
+                "condition": "Missing required fields in input",
+                "handling": "Return error with list of missing fields"
+              },
+              {
+                "condition": "API rate limit exceeded",
+                "handling": "Retry with exponential backoff, max 3 attempts"
+              }
+            ]
+          ]
+        },
+        "domain": {
+          "type": "string",
+          "description": "Business domain or industry context for the task",
+          "examples": [
+            "finance",
+            "healthcare",
+            "e-commerce",
+            "customer_support",
+            "software_development",
+            "marketing",
+            "hr",
+            "legal"
+          ]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"],
+          "description": "Priority level of the subtask execution",
+          "default": "medium"
+        },
+        "expected_duration": {
+          "type": "object",
+          "description": "Estimated time for task completion",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "unit": {
+              "type": "string",
+              "enum": ["seconds", "minutes", "hours"]
+            }
+          },
+          "examples": [
+            {"value": 5, "unit": "seconds"},
+            {"value": 2, "unit": "minutes"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "method_recommendation": {
+      "type": "object",
+      "description": "Recommendation from the method-recommender on which prompting approach to use",
+      "required": ["recommended_method", "reasoning", "complexity_level"],
+      "properties": {
+        "recommended_method": {
+          "type": "string",
+          "description": "The prompting method recommended for this subtask",
+          "enum": [
+            "RICE",
+            "Chain-of-Thought",
+            "ReAct",
+            "Tree-of-Thoughts",
+            "Few-Shot",
+            "Zero-Shot",
+            "Self-Consistency",
+            "Meta-Prompting",
+            "Prompt-Chaining",
+            "Reflexion"
+          ],
+          "examples": ["RICE", "Chain-of-Thought", "ReAct"]
+        },
+        "reasoning": {
+          "type": "string",
+          "description": "Explanation of why this method was recommended for this specific task",
+          "minLength": 10,
+          "maxLength": 1000,
+          "examples": [
+            "RICE method is ideal for structured extraction tasks where clear examples and role definition improve accuracy",
+            "Chain-of-Thought is recommended because the task requires step-by-step reasoning through multiple dependencies",
+            "ReAct is best suited for this task as it needs to iteratively search and reason about information"
+          ]
+        },
+        "complexity_level": {
+          "type": "string",
+          "enum": ["low", "medium", "high"],
+          "description": "Estimated complexity level of the task (affects prompt detail and example count)"
+        },
+        "confidence_score": {
+          "type": "number",
+          "description": "Confidence in the method recommendation (0.0 to 1.0)",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "examples": [0.95, 0.78, 0.62]
+        },
+        "alternative_methods": {
+          "type": "array",
+          "description": "Alternative methods that could work, ranked by suitability",
+          "items": {
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": [
+                  "RICE",
+                  "Chain-of-Thought",
+                  "ReAct",
+                  "Tree-of-Thoughts",
+                  "Few-Shot",
+                  "Zero-Shot",
+                  "Self-Consistency",
+                  "Meta-Prompting",
+                  "Prompt-Chaining",
+                  "Reflexion"
+                ]
+              },
+              "reasoning": {
+                "type": "string"
+              },
+              "confidence_score": {
+                "type": "number",
+                "minimum": 0.0,
+                "maximum": 1.0
+              }
+            }
+          },
+          "default": []
+        },
+        "adaptations": {
+          "type": "array",
+          "description": "Specific modifications or enhancements suggested for the chosen method",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "examples": [
+            ["Include error handling examples", "Add validation step after each reasoning step", "Incorporate domain-specific terminology", "Use progressive disclosure for complex context"]
+          ]
+        },
+        "reasoning_requirements": {
+          "type": "object",
+          "description": "Specific reasoning characteristics needed for this task",
+          "properties": {
+            "requires_step_by_step": {
+              "type": "boolean",
+              "description": "Whether the task benefits from explicit step-by-step reasoning",
+              "default": false
+            },
+            "requires_multiple_perspectives": {
+              "type": "boolean",
+              "description": "Whether the task should consider multiple viewpoints or approaches",
+              "default": false
+            },
+            "requires_self_reflection": {
+              "type": "boolean",
+              "description": "Whether the agent should validate its own reasoning",
+              "default": false
+            },
+            "requires_external_tools": {
+              "type": "boolean",
+              "description": "Whether the task needs tool use or external API calls",
+              "default": false
+            },
+            "requires_iterative_refinement": {
+              "type": "boolean",
+              "description": "Whether the task benefits from multiple passes or refinements",
+              "default": false
+            }
+          }
+        },
+        "tools": {
+          "type": "array",
+          "description": "Required tools, APIs, or capabilities the agent will need",
+          "items": {
+            "type": "object",
+            "required": ["tool_name", "purpose"],
+            "properties": {
+              "tool_name": {
+                "type": "string",
+                "description": "Name or identifier of the tool",
+                "examples": [
+                  "web_search",
+                  "code_interpreter",
+                  "image_analysis",
+                  "database_query",
+                  "calculator",
+                  "file_reader",
+                  "api_caller"
+                ]
+              },
+              "purpose": {
+                "type": "string",
+                "description": "Why this tool is needed for the task",
+                "examples": [
+                  "To retrieve current product information",
+                  "To analyze uploaded images",
+                  "To execute and validate code",
+                  "To perform mathematical calculations"
+                ]
+              },
+              "required": {
+                "type": "boolean",
+                "description": "Whether this tool is mandatory or optional",
+                "default": true
+              },
+              "configuration": {
+                "type": "object",
+                "description": "Tool-specific configuration parameters",
+                "additionalProperties": true,
+                "examples": [
+                  {"max_results": 10, "timeout": 30},
+                  {"model": "gpt-4-vision", "max_tokens": 1000}
+                ]
+              }
+            }
+          },
+          "default": []
+        },
+        "model_requirements": {
+          "type": "object",
+          "description": "AI model requirements and configuration",
+          "properties": {
+            "suggested_model": {
+              "type": "string",
+              "description": "Recommended AI model for executing this prompt",
+              "examples": [
+                "gpt-4",
+                "gpt-4-turbo",
+                "gpt-4-vision",
+                "claude-3-opus",
+                "claude-3-sonnet",
+                "claude-3-haiku"
+              ]
+            },
+            "minimum_capabilities": {
+              "type": "array",
+              "description": "Minimum capabilities required from the model",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "text_generation",
+                  "vision",
+                  "function_calling",
+                  "json_mode",
+                  "long_context",
+                  "code_execution"
+                ]
+              },
+              "default": ["text_generation"]
+            },
+            "temperature": {
+              "type": "number",
+              "description": "Recommended temperature setting (0.0 = deterministic, 2.0 = very creative)",
+              "minimum": 0.0,
+              "maximum": 2.0,
+              "examples": [0.1, 0.3, 0.7, 1.0]
+            },
+            "max_tokens": {
+              "type": "integer",
+              "description": "Recommended maximum tokens for response",
+              "minimum": 100,
+              "maximum": 100000,
+              "examples": [500, 1000, 2000, 4000, 8000]
+            },
+            "top_p": {
+              "type": "number",
+              "description": "Nucleus sampling parameter",
+              "minimum": 0.0,
+              "maximum": 1.0,
+              "examples": [0.9, 0.95, 1.0]
+            }
+          }
+        },
+        "estimated_tokens": {
+          "type": "integer",
+          "description": "Estimated token count for the generated prompt itself",
+          "minimum": 100,
+          "maximum": 50000,
+          "examples": [500, 800, 1500, 3000, 5000]
+        },
+        "estimated_cost": {
+          "type": "object",
+          "description": "Estimated cost per execution",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "currency": {
+              "type": "string",
+              "default": "USD"
+            },
+            "basis": {
+              "type": "string",
+              "description": "What the estimate is based on",
+              "examples": ["token count", "API calls", "processing time"]
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "business_context": {
+      "type": "object",
+      "description": "Additional business or organizational context that may influence prompt generation",
+      "properties": {
+        "organization": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Name of the company or organization"
+            },
+            "industry": {
+              "type": "string",
+              "description": "Industry sector",
+              "examples": [
+                "Technology",
+                "Healthcare",
+                "Finance",
+                "Retail",
+                "Manufacturing",
+                "Education"
+              ]
+            },
+            "size": {
+              "type": "string",
+              "enum": ["startup", "small", "medium", "large", "enterprise"],
+              "description": "Organization size category"
+            }
+          }
+        },
+        "compliance_requirements": {
+          "type": "array",
+          "description": "Regulatory or compliance frameworks that must be considered",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "examples": [
+            ["HIPAA", "GDPR", "SOX", "PCI-DSS", "SOC2", "ISO27001"]
+          ]
+        },
+        "data_sensitivity": {
+          "type": "string",
+          "enum": ["public", "internal", "confidential", "restricted"],
+          "description": "Classification level of data being processed",
+          "default": "internal"
+        },
+        "brand_voice": {
+          "type": "object",
+          "description": "Preferred communication style and tone",
+          "properties": {
+            "tone": {
+              "type": "string",
+              "examples": [
+                "Professional and formal",
+                "Friendly and casual",
+                "Technical and precise",
+                "Empathetic and supportive"
+              ]
+            },
+            "formality_level": {
+              "type": "string",
+              "enum": ["very_formal", "formal", "neutral", "casual", "very_casual"]
+            },
+            "language_style": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "examples": [
+                ["concise", "no jargon", "use active voice"]
+              ]
+            }
+          }
+        },
+        "target_audience": {
+          "type": "object",
+          "description": "Who will interact with or consume the output",
+          "properties": {
+            "role": {
+              "type": "string",
+              "examples": [
+                "End customers",
+                "Internal employees",
+                "Technical teams",
+                "Executives",
+                "External partners"
+              ]
+            },
+            "expertise_level": {
+              "type": "string",
+              "enum": ["novice", "intermediate", "advanced", "expert"]
+            },
+            "preferences": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "examples": [
+                ["prefers detailed explanations", "values speed over detail", "needs visual aids"]
+              ]
+            }
+          }
+        },
+        "integration_context": {
+          "type": "object",
+          "description": "How this task fits into broader systems",
+          "properties": {
+            "upstream_systems": {
+              "type": "array",
+              "description": "Systems that provide input to this task",
+              "items": {
+                "type": "string"
+              },
+              "examples": [["CRM", "ERP", "Document Management System"]]
+            },
+            "downstream_systems": {
+              "type": "array",
+              "description": "Systems that consume output from this task",
+              "items": {
+                "type": "string"
+              },
+              "examples": [["Analytics Dashboard", "Notification Service", "Database"]]
+            },
+            "workflow_position": {
+              "type": "string",
+              "description": "Where this task sits in the overall workflow",
+              "examples": [
+                "initial data collection",
+                "mid-workflow processing",
+                "final output generation"
+              ]
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "quality_requirements": {
+      "type": "object",
+      "description": "Quality, performance, and reliability requirements",
+      "properties": {
+        "accuracy_threshold": {
+          "type": "number",
+          "description": "Minimum acceptable accuracy (0.0 to 1.0)",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "examples": [0.95, 0.99]
+        },
+        "performance_sla": {
+          "type": "object",
+          "description": "Service level agreement for performance",
+          "properties": {
+            "max_response_time": {
+              "type": "object",
+              "properties": {
+                "value": {"type": "number"},
+                "unit": {"type": "string", "enum": ["milliseconds", "seconds", "minutes"]}
+              }
+            },
+            "throughput": {
+              "type": "object",
+              "description": "Expected volume handling capacity",
+              "properties": {
+                "value": {"type": "number"},
+                "unit": {"type": "string", "examples": ["requests/second", "tasks/hour"]}
+              }
+            },
+            "availability": {
+              "type": "number",
+              "description": "Required uptime percentage",
+              "minimum": 0,
+              "maximum": 100,
+              "examples": [99.9, 99.99]
+            }
+          }
+        },
+        "error_tolerance": {
+          "type": "object",
+          "properties": {
+            "max_error_rate": {
+              "type": "number",
+              "description": "Maximum acceptable error rate (0.0 to 1.0)",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "critical_errors": {
+              "type": "array",
+              "description": "Types of errors that are unacceptable",
+              "items": {"type": "string"},
+              "examples": [["data_loss", "incorrect_calculations", "privacy_breach"]]
+            }
+          }
+        },
+        "consistency_requirements": {
+          "type": "object",
+          "properties": {
+            "deterministic": {
+              "type": "boolean",
+              "description": "Whether the task must produce identical outputs for identical inputs",
+              "default": false
+            },
+            "format_consistency": {
+              "type": "boolean",
+              "description": "Whether output format must be strictly consistent",
+              "default": true
+            }
+          }
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Request metadata and tracking information",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "description": "Unique identifier for this prompt generation request",
+          "examples": ["req_abc123xyz"]
+        },
+        "workflow_id": {
+          "type": "string",
+          "description": "Identifier for the parent workflow this subtask belongs to",
+          "examples": ["wf_invoice_processing_001"]
+        },
+        "workflow_name": {
+          "type": "string",
+          "description": "Human-readable name of the parent workflow",
+          "examples": ["Accounts Payable Automation", "Customer Support Triage"]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When this request was created (ISO 8601 format)"
+        },
+        "requester": {
+          "type": "string",
+          "description": "User, system, or service that requested the prompt generation",
+          "examples": ["user_john@company.com", "system_task_orchestrator"]
+        },
+        "environment": {
+          "type": "string",
+          "enum": ["development", "staging", "production"],
+          "description": "Target environment for the generated prompt",
+          "default": "production"
+        },
+        "version": {
+          "type": "string",
+          "description": "Version of this input schema being used",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "examples": ["1.0.0", "2.1.0"]
+        },
+        "tags": {
+          "type": "array",
+          "description": "Freeform tags for categorization and filtering",
+          "items": {"type": "string"},
+          "examples": [["urgent", "customer-facing", "beta"]]
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "subtask": {
+        "task_id": "extract_invoice_data",
+        "task_name": "Extract Invoice Information",
+        "task_description": "Parse invoice documents and extract key financial data including vendor information, amounts, dates, and line items",
+        "inputs": {
+          "invoice_document": "string (PDF or image file path)"
+        },
+        "outputs": {
+          "invoice_data": "object with vendor, amount, date, line_items",
+          "confidence_score": "number between 0 and 1"
+        },
+        "dependencies": [],
+        "constraints": [
+          "Must handle both PDF and scanned images",
+          "Support multiple currencies (USD, EUR, GBP)",
+          "Extract data with 99%+ accuracy"
+        ],
+        "success_criteria": [
+          "All required fields extracted correctly",
+          "Validation passes for totals and calculations",
+          "Processing completes within 5 seconds"
+        ],
+        "domain": "finance",
+        "priority": "high",
+        "expected_duration": {"value": 3, "unit": "seconds"}
+      },
+      "method_recommendation": {
+        "recommended_method": "RICE",
+        "reasoning": "Structured extraction with clear examples works best for document parsing tasks. RICE provides the role clarity and concrete examples needed for accurate extraction.",
+        "complexity_level": "medium",
+        "confidence_score": 0.92,
+        "adaptations": [
+          "Include examples with various invoice formats",
+          "Add handling for missing or illegible fields",
+          "Incorporate currency conversion logic"
+        ],
+        "reasoning_requirements": {
+          "requires_step_by_step": false,
+          "requires_multiple_perspectives": false,
+          "requires_self_reflection": true,
+          "requires_external_tools": true,
+          "requires_iterative_refinement": false
+        },
+        "tools": [
+          {
+            "tool_name": "image_analysis",
+            "purpose": "To process scanned invoice images",
+            "required": true
+          },
+          {
+            "tool_name": "pdf_parser",
+            "purpose": "To extract text from PDF documents",
+            "required": true
+          }
+        ],
+        "model_requirements": {
+          "suggested_model": "gpt-4-vision",
+          "minimum_capabilities": ["vision", "json_mode"],
+          "temperature": 0.1,
+          "max_tokens": 2000
+        },
+        "estimated_tokens": 800
+      },
+      "business_context": {
+        "organization": {
+          "name": "Acme Corporation",
+          "industry": "Technology",
+          "size": "medium"
+        },
+        "compliance_requirements": ["SOX"],
+        "data_sensitivity": "confidential",
+        "brand_voice": {
+          "tone": "Professional and precise",
+          "formality_level": "formal"
+        }
+      },
+      "quality_requirements": {
+        "accuracy_threshold": 0.995,
+        "performance_sla": {
+          "max_response_time": {"value": 5, "unit": "seconds"}
+        }
+      },
+      "metadata": {
+        "request_id": "req_inv_20241221_001",
+        "workflow_id": "wf_ap_automation",
+        "workflow_name": "Accounts Payable Automation",
+        "timestamp": "2024-12-21T10:30:00Z",
+        "requester": "system_orchestrator",
+        "environment": "production",
+        "version": "1.0.0"
+      }
+    }
+  ]
+}

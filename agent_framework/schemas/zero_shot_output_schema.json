@@ -1,0 +1,197 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Zero-Shot Prompt Builder Output Schema",
+  "description": "Output schema for Zero-Shot prompts with orchestration metadata for runtime execution",
+  "type": "object",
+  "required": ["prompt", "orchestration"],
+  "properties": {
+    "prompt": {
+      "type": "object",
+      "description": "Complete system message for LLM execution",
+      "required": ["system_message"],
+      "properties": {
+        "system_message": {
+          "type": "object",
+          "description": "Structured Zero-Shot system prompt",
+          "required": ["task_objective", "instructions"],
+          "properties": {
+            "task_objective": {
+              "type": "string",
+              "description": "Clear, concise goal statement (50-100 tokens)",
+              "minLength": 10,
+              "maxLength": 500
+            },
+            "instructions": {
+              "type": "array",
+              "description": "Direct, actionable steps",
+              "items": {"type": "string"},
+              "minItems": 1,
+              "maxItems": 10
+            },
+            "input_specification": {
+              "type": "object",
+              "description": "Expected input data structure from data contract",
+              "properties": {
+                "description": {"type": "string"},
+                "schema": {"type": "object"},
+                "constraints": {"type": "array", "items": {"type": "string"}}
+              }
+            },
+            "output_specification": {
+              "type": "object",
+              "description": "Required output data structure",
+              "properties": {
+                "description": {"type": "string"},
+                "schema": {"type": "object"},
+                "format_requirements": {"type": "array", "items": {"type": "string"}}
+              }
+            },
+            "constraints": {
+              "type": "array",
+              "description": "Rules that must be followed",
+              "items": {"type": "string"}
+            },
+            "success_criteria": {
+              "type": "array",
+              "description": "What constitutes successful completion",
+              "items": {"type": "string"}
+            }
+          }
+        },
+        "user_message_template": {
+          "type": "null",
+          "description": "Not used - actual input data passed at runtime as pure JSON"
+        }
+      }
+    },
+    "orchestration": {
+      "type": "object",
+      "required": ["model_requirements", "execution_config", "metadata"],
+      "properties": {
+        "model_requirements": {
+          "type": "object",
+          "required": ["capabilities", "reasoning_depth"],
+          "properties": {
+            "capabilities": {
+              "type": "array",
+              "items": {"type": "string", "enum": ["vision", "function_calling", "tool_use", "code_execution", "web_search", "file_handling", "multimodal_output", "long_context"]}
+            },
+            "reasoning_depth": {"type": "string", "enum": ["basic", "intermediate", "advanced", "expert"]},
+            "min_context_window": {"type": "integer", "minimum": 2048, "maximum": 200000},
+            "structured_output_required": {"type": "boolean", "default": true}
+          }
+        },
+        "execution_config": {
+          "type": "object",
+          "properties": {
+            "temperature": {"type": "number", "minimum": 0.0, "maximum": 2.0},
+            "max_tokens": {"type": "integer", "minimum": 100, "maximum": 100000},
+            "stop_sequences": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "quality_requirements": {
+          "type": "object",
+          "properties": {
+            "validation_rules": {"type": "array", "items": {"type": "object"}},
+            "error_handling": {
+              "type": "object",
+              "properties": {
+                "strategy": {"type": "string", "enum": ["retry", "fallback", "escalate", "fail"]},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": 5}
+              }
+            }
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "required": ["prompt_version", "method", "estimated_tokens"],
+          "properties": {
+            "prompt_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+            "method": {"type": "string", "const": "Zero-Shot"},
+            "estimated_tokens": {"type": "integer", "minimum": 100, "maximum": 50000},
+            "complexity_level": {"type": "string", "enum": ["low", "medium", "high"]},
+            "task_id": {"type": "string"},
+            "workflow_id": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "created_at": {"type": "string", "format": "date-time"}
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "prompt": {
+        "system_message": {
+          "task_objective": "Analyze email text and classify its overall sentiment as positive, negative, or neutral.",
+          "instructions": [
+            "Read the email text carefully",
+            "Identify sentiment indicators (positive/negative words, tone, punctuation)",
+            "Determine the overall sentiment",
+            "Return the classification with confidence score"
+          ],
+          "input_specification": {
+            "description": "You will receive email content:",
+            "schema": {
+              "type": "object",
+              "required": ["email_text"],
+              "properties": {
+                "email_text": {"type": "string", "minLength": 1}
+              }
+            },
+            "constraints": ["Email text must not be empty"]
+          },
+          "output_specification": {
+            "description": "You must produce a sentiment classification:",
+            "schema": {
+              "type": "object",
+              "required": ["sentiment", "confidence"],
+              "properties": {
+                "sentiment": {"type": "string", "enum": ["positive", "negative", "neutral"]},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+              }
+            },
+            "format_requirements": [
+              "Sentiment must be exactly one of: positive, negative, neutral",
+              "Confidence must be between 0 and 1"
+            ]
+          },
+          "constraints": [
+            "Classify based solely on the provided text",
+            "Do not make assumptions beyond the content"
+          ],
+          "success_criteria": [
+            "Valid sentiment classification returned",
+            "Confidence score reflects certainty"
+          ]
+        },
+        "user_message_template": null
+      },
+      "orchestration": {
+        "model_requirements": {
+          "capabilities": [],
+          "reasoning_depth": "basic",
+          "min_context_window": 2048,
+          "structured_output_required": true
+        },
+        "execution_config": {
+          "temperature": 0.1,
+          "max_tokens": 200
+        },
+        "quality_requirements": {
+          "validation_rules": [
+            {"field": "sentiment", "rule": "must be valid enum value", "error_message": "Invalid sentiment classification"}
+          ],
+          "error_handling": {"strategy": "retry", "max_retries": 1}
+        },
+        "metadata": {
+          "prompt_version": "2.0.0",
+          "method": "Zero-Shot",
+          "estimated_tokens": 400,
+          "complexity_level": "low",
+          "tags": ["sentiment", "classification", "email"]
+        }
+      }
+    }
+  ]
+}

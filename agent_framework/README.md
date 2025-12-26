@@ -41,6 +41,11 @@ agent_framework/
 ├── components/                 # Concrete component implementations
 │   ├── __init__.py
 │   ├── task_decomposer.py
+│   ├── data_contract_designer.py
+│   ├── model_metadata_curator.py
+│   ├── model_recommender.py
+│   ├── method_recommender.py
+│   ├── prompt_builders.py    # All 7 prompt builder components
 │   └── ...
 ├── tests/                      # Comprehensive test suite
 │   ├── test_schema_manager.py
@@ -279,6 +284,221 @@ Abstract base class providing validation pipeline and retry logic.
     "total_tokens": 2847,
     "execution_time_ms": 1523
 }
+```
+
+## Integrated Agent-Builder Components
+
+The framework includes a complete set of agent-builder components that transform vague tasks into production-ready agent prompts. All components follow the same `BaseLLMComponent` pattern with automatic validation and retry logic.
+
+### Available Components
+
+#### 1. TaskDecomposer
+
+**Purpose**: Analyzes complex tasks and determines whether decomposition into subtasks would improve execution.
+
+**Input**: Task description and user context
+**Output**: Decomposition analysis with execution plan and subtask specifications
+
+```python
+from agent_framework.components import TaskDecomposer
+
+decomposer = TaskDecomposer(schema_manager, llm_client)
+result = decomposer.execute({
+    "task_description": "Analyze Q4 sales and create executive report",
+    "user_context": "E-commerce company"
+})
+```
+
+#### 2. DataContractDesigner
+
+**Purpose**: Designs comprehensive data contracts and schemas for agent inputs/outputs.
+
+**Input**: Task description and data requirements
+**Output**: Complete data contract with input/output schemas and validation rules
+
+```python
+from agent_framework.components import DataContractDesigner
+
+designer = DataContractDesigner(schema_manager, llm_client)
+result = designer.execute({
+    "task_description": "Process customer orders",
+    "data_requirements": {
+        "inputs": ["customer_id", "items", "payment_method"],
+        "outputs": ["order_id", "confirmation"]
+    }
+})
+```
+
+#### 3. ModelMetadataCurator
+
+**Purpose**: Enriches and curates metadata for AI models, ensuring standardized documentation.
+
+**Input**: Model name, provider, and known capabilities
+**Output**: Comprehensive model metadata with capabilities, limitations, and use cases
+
+```python
+from agent_framework.components import ModelMetadataCurator
+
+curator = ModelMetadataCurator(schema_manager, llm_client)
+result = curator.execute({
+    "model_name": "gpt-4",
+    "provider": "openai",
+    "known_capabilities": ["text generation", "reasoning"]
+})
+```
+
+#### 4. ModelRecommender
+
+**Purpose**: Selects the optimal LLM model for task execution based on requirements.
+
+**Input**: Subtask requirements and available models
+**Output**: Model recommendation with configuration parameters
+
+```python
+from agent_framework.components import ModelRecommender
+
+recommender = ModelRecommender(schema_manager, llm_client)
+result = recommender.execute({
+    "subtask_id": "task_1",
+    "orchestration_requirements": {...},
+    "available_models": [...]
+})
+```
+
+#### 5. MethodRecommender
+
+**Purpose**: Selects the optimal prompt engineering method for a given task.
+
+**Input**: Subtask specification
+**Output**: Method recommendation (RICE, CREATE, CoT, Few-Shot, RTF, Zero-Shot, or ReAct)
+
+```python
+from agent_framework.components import MethodRecommender
+
+recommender = MethodRecommender(schema_manager, llm_client)
+result = recommender.execute({
+    "subtask_specification": {
+        "description": "Extract key findings from research papers",
+        "operation_type": "extraction"
+    }
+})
+```
+
+#### 6. Prompt Builders (7 Components)
+
+**Purpose**: Generate production-ready prompts based on specific prompt engineering methods.
+
+All prompt builders share the same input schema (`universal_prompt_builder_input_schema`) and output method-specific structured prompts.
+
+**Available Builders**:
+
+1. **RicePromptBuilder** - RICE (Role, Instructions, Context, Examples)
+   - Best for: Structured extraction, transformation, classification
+
+2. **CreatePromptBuilder** - CREATE (Character, Request, Examples, Adjustments, Type, Extras)
+   - Best for: Complex generation, analysis, comprehensive outputs
+
+3. **ChainOfThoughtPromptBuilder**
+   - Best for: Multi-step reasoning, logical deduction, transparent reasoning
+
+4. **FewShotPromptBuilder**
+   - Best for: Pattern matching, style replication, example-driven tasks
+
+5. **RtfPromptBuilder** - RTF (Role, Task, Format)
+   - Best for: Straightforward tasks with clear requirements
+
+6. **ZeroShotPromptBuilder**
+   - Best for: Simple, common, self-explanatory tasks
+
+7. **ReactPromptBuilder** - ReAct (Reasoning + Acting)
+   - Best for: Tool-using agents, iterative problem-solving
+
+```python
+from agent_framework.components import (
+    RicePromptBuilder,
+    CreatePromptBuilder,
+    ChainOfThoughtPromptBuilder,
+    FewShotPromptBuilder,
+    RtfPromptBuilder,
+    ZeroShotPromptBuilder,
+    ReactPromptBuilder
+)
+
+# Example: Using RICE prompt builder
+rice_builder = RicePromptBuilder(schema_manager, llm_client)
+result = rice_builder.execute({
+    "subtask_specification": {
+        "description": "Extract customer sentiment from reviews",
+        "operation_type": "extraction"
+    },
+    "method_recommendation": {
+        "recommended_method": "rice"
+    }
+})
+```
+
+### Component Integration Example
+
+Here's how to use multiple components together to build a complete agent workflow:
+
+```python
+from agent_framework.core import SchemaManager
+from agent_framework.components import (
+    TaskDecomposer,
+    MethodRecommender,
+    CreatePromptBuilder
+)
+from openai import OpenAI
+
+# Setup
+schema_manager = SchemaManager("./agent_framework/schemas")
+llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
+
+# Step 1: Decompose the task
+decomposer = TaskDecomposer(schema_manager, llm_client)
+decomposition = decomposer.execute({
+    "task_description": "Analyze customer feedback and create report",
+    "user_context": "E-commerce company"
+})
+
+# Step 2: For each subtask, recommend a method
+method_recommender = MethodRecommender(schema_manager, llm_client)
+
+for subtask in decomposition["execution_plan"]["subtasks"]:
+    # Get method recommendation
+    recommendation = method_recommender.execute({
+        "subtask_specification": subtask
+    })
+
+    # Step 3: Build the prompt using recommended method
+    if recommendation["recommended_method"] == "create":
+        builder = CreatePromptBuilder(schema_manager, llm_client)
+        prompt = builder.execute({
+            "subtask_specification": subtask,
+            "method_recommendation": recommendation
+        })
+
+        print(f"Generated {recommendation['recommended_method'].upper()} prompt")
+        print(f"Confidence: {builder.get_execution_metadata()['confidence']}")
+```
+
+### Component Metadata
+
+All components inherit automatic metadata tracking from `BaseLLMComponent`:
+
+```python
+component = TaskDecomposer(schema_manager, llm_client)
+result = component.execute(input_data)
+metadata = component.get_execution_metadata()
+
+print(f"Component: {metadata['component']}")
+print(f"Attempts: {metadata['attempts']}")
+print(f"Confidence: {metadata['confidence']}")
+print(f"Tokens used: {metadata['total_tokens']}")
+print(f"Execution time: {metadata['execution_time_ms']}ms")
+
+if metadata['requires_human_review']:
+    print("⚠️  Low confidence - human review recommended")
 ```
 
 ## Schema Design Guidelines
