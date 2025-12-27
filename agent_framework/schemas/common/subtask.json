@@ -1,0 +1,117 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Subtask Specification",
+  "description": "Reusable subtask specification schema",
+  "$defs": {
+    "error_condition": {
+      "type": "object",
+      "description": "Error scenario and handling specification",
+      "properties": {
+        "condition": {
+          "type": "string",
+          "description": "Description of the error condition"
+        },
+        "handling": {
+          "type": "string",
+          "description": "How this error should be handled"
+        }
+      }
+    },
+    "expected_duration": {
+      "type": "object",
+      "description": "Estimated time for task completion",
+      "properties": {
+        "value": {
+          "type": "number",
+          "minimum": 0
+        },
+        "unit": {
+          "$ref": "enums.json#/$defs/time_unit"
+        }
+      }
+    },
+    "subtask_package": {
+      "type": "object",
+      "description": "Detailed specification of a subtask to be executed by an agent",
+      "required": ["task_id", "task_name", "task_description", "inputs", "outputs"],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "description": "Unique identifier for the subtask within the workflow",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "task_name": {
+          "type": "string",
+          "description": "Human-readable name of the subtask",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "task_description": {
+          "type": "string",
+          "description": "Detailed description of what the subtask should accomplish",
+          "minLength": 10,
+          "maxLength": 2000
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Expected input data with their types and formats",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "description": "Required output data with their types and formats",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "description": "IDs of other subtasks or external data sources that this subtask depends on",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "constraints": {
+          "type": "array",
+          "description": "Limitations, rules, requirements, or boundaries that must be followed",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "success_criteria": {
+          "type": "array",
+          "description": "Measurable criteria that define successful task completion",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "error_conditions": {
+          "type": "array",
+          "description": "Known error scenarios and how they should be handled",
+          "items": {
+            "$ref": "#/$defs/error_condition"
+          },
+          "default": []
+        },
+        "domain": {
+          "type": "string",
+          "description": "Business domain or industry context for the task"
+        },
+        "priority": {
+          "$ref": "enums.json#/$defs/priority_level"
+        },
+        "expected_duration": {
+          "$ref": "#/$defs/expected_duration"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

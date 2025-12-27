@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Confidence Patterns",
+  "description": "Reusable confidence and reasoning patterns",
+  "$defs": {
+    "confidence_with_reasoning": {
+      "type": "object",
+      "description": "Confidence level with detailed reasoning",
+      "required": ["confidence", "reasoning"],
+      "properties": {
+        "confidence": {
+          "$ref": "enums.json#/$defs/confidence_level"
+        },
+        "reasoning": {
+          "type": "array",
+          "description": "Specific reasons supporting the confidence level",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "confidence_score_with_reasoning": {
+      "type": "object",
+      "description": "Numerical confidence score with reasoning",
+      "required": ["confidence_score", "reasoning"],
+      "properties": {
+        "confidence_score": {
+          "$ref": "enums.json#/$defs/confidence_score"
+        },
+        "reasoning": {
+          "type": "string",
+          "description": "Explanation for the confidence score",
+          "minLength": 10
+        }
+      }
+    },
+    "simple_confidence": {
+      "$ref": "enums.json#/$defs/confidence_level"
+    },
+    "simple_confidence_score": {
+      "$ref": "enums.json#/$defs/confidence_score"
+    }
+  }
+}

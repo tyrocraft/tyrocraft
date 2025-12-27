@@ -27,30 +27,10 @@
           "description": "Normalized and cleaned task description"
         },
         "task_category": {
-          "type": "string",
-          "enum": [
-            "extraction",
-            "generation",
-            "transformation",
-            "analysis",
-            "classification",
-            "decision",
-            "creative",
-            "conversation",
-            "research",
-            "unknown"
-          ],
-          "description": "Primary category of the task"
+          "$ref": "common/enums.json#/$defs/task_category"
         },
         "complexity": {
-          "type": "string",
-          "enum": [
-            "simple",
-            "moderate",
-            "complex",
-            "unknown"
-          ],
-          "description": "Estimated complexity level"
+          "$ref": "common/enums.json#/$defs/complexity_level_extended"
         },
         "insufficient_information": {
           "type": "boolean",
@@ -89,32 +69,24 @@
       ],
       "properties": {
         "primary_method": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "RICE",
-            "CREATE",
-            "Chain-of-Thought",
-            "Few-Shot",
-            "RTF",
-            "Zero-Shot Direct",
-            "ReAct",
-            null
+          "oneOf": [
+            {
+              "$ref": "common/enums.json#/$defs/prompt_method"
+            },
+            {
+              "type": "null"
+            }
           ],
           "description": "Recommended prompt engineering method (null if insufficient_information)"
         },
         "confidence": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "high",
-            "medium",
-            "low",
-            null
+          "oneOf": [
+            {
+              "$ref": "common/enums.json#/$defs/confidence_level"
+            },
+            {
+              "type": "null"
+            }
           ],
           "description": "Confidence level in the recommendation"
         },
@@ -129,30 +101,7 @@
         "alternative_methods": {
           "type": "array",
           "items": {
-            "type": "object",
-            "required": [
-              "method",
-              "when_to_use"
-            ],
-            "properties": {
-              "method": {
-                "type": "string",
-                "enum": [
-                  "RICE",
-                  "CREATE",
-                  "Chain-of-Thought",
-                  "Few-Shot",
-                  "RTF",
-                  "Zero-Shot Direct",
-                  "ReAct"
-                ],
-                "description": "Alternative method name"
-              },
-              "when_to_use": {
-                "type": "string",
-                "description": "Conditions under which this alternative would be better"
-              }
-            }
+            "$ref": "common/method_recommendation.json#/$defs/alternative_method"
           },
           "maxItems": 2,
           "description": "Alternative methods (only if confidence < 80%)"
@@ -188,23 +137,7 @@
       }
     },
     "metadata": {
-      "type": "object",
-      "required": [
-        "analysis_timestamp",
-        "analyzer_version"
-      ],
-      "properties": {
-        "analysis_timestamp": {
-          "type": "string",
-          "format": "date-time",
-          "description": "ISO-8601 timestamp of analysis"
-        },
-        "analyzer_version": {
-          "type": "string",
-          "pattern": "^v[0-9]+\\.[0-9]+$",
-          "description": "Version of recommender that produced this output"
-        }
-      }
+      "$ref": "common/metadata.json#/$defs/analysis_metadata"
     }
   }
 }

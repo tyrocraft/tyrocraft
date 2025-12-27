@@ -29,6 +29,14 @@ agent_framework/
 │   ├── prompt_loader.py        # Prompt template management
 │   └── base_component.py       # Base class for LLM components
 ├── schemas/                    # JSON schema library (using $ref for composition)
+│   ├── common/                 # Reusable schema components
+│   │   ├── enums.json          # Common enumerations (complexity, methods, capabilities)
+│   │   ├── confidence.json     # Confidence and reasoning patterns
+│   │   ├── metadata.json       # Metadata patterns (timestamps, versions, workflow tracking)
+│   │   ├── subtask.json        # Subtask specification schema
+│   │   ├── data_contract.json  # Data contract patterns (input/output contracts)
+│   │   ├── orchestration.json  # Orchestration configuration (model requirements, execution config)
+│   │   └── method_recommendation.json  # Method recommendation patterns
 │   ├── universal_prompt_builder_input_schema.json  # Shared by all prompt builders
 │   ├── task_decomposer_input.json
 │   ├── task_decomposer_output.json
@@ -734,6 +742,109 @@ Extract common patterns to reduce duplication. This is especially useful for sha
 - SchemaManager automatically resolves all `$ref` pointers before validation
 
 **Note**: SchemaManager automatically resolves all `$ref` pointers before sending to LLM.
+
+### Common Schema Components
+
+The framework includes a `schemas/common/` directory with reusable schema components to eliminate duplication and ensure consistency:
+
+#### 1. **enums.json** - Common Enumerations
+Centralized definitions for all enumerated values:
+- `complexity_level`: low, medium, high
+- `prompt_method`: RICE, CREATE, Chain-of-Thought, Few-Shot, RTF, Zero-Shot Direct, ReAct
+- `model_capability`: vision, function_calling, tool_use, code_execution, etc.
+- `reasoning_depth`: basic, intermediate, advanced, expert
+- `confidence_level`: high, medium, low
+- `error_handling_strategy`: retry, fallback, escalate, fail
+- And many more...
+
+**Usage Example**:
+```json
+{
+  "complexity": {
+    "$ref": "common/enums.json#/$defs/complexity_level"
+  }
+}
+```
+
+#### 2. **confidence.json** - Confidence Patterns
+Reusable confidence and reasoning patterns:
+- `confidence_with_reasoning`: Combines confidence level with reasoning array
+- `confidence_score_with_reasoning`: Numerical confidence with explanation
+- `simple_confidence`: Direct reference to confidence level enum
+- `simple_confidence_score`: Direct reference to confidence score (0.0-1.0)
+
+#### 3. **metadata.json** - Metadata Patterns
+Standard metadata structures:
+- `timestamp`: ISO 8601 date-time
+- `semantic_version`: Version pattern (e.g., "1.0.0")
+- `tags`: Array of categorization tags
+- `analysis_metadata`: For analysis components (timestamp + version)
+- `prompt_metadata`: For generated prompts (version, method, tokens, complexity, etc.)
+- `workflow_metadata`: For workflow tracking (request_id, workflow_id, environment, etc.)
+
+#### 4. **subtask.json** - Subtask Specification
+Complete subtask package definition:
+- `subtask_package`: Full specification including task_id, name, description, inputs, outputs, dependencies, constraints, success_criteria, error_conditions, domain, priority, expected_duration
+
+**Usage in universal_prompt_builder_input_schema.json**:
+```json
+{
+  "subtask": {
+    "$ref": "common/subtask.json#/$defs/subtask_package"
+  }
+}
+```
+
+#### 5. **data_contract.json** - Data Contract Patterns
+Input/output contract specifications:
+- `data_source`: Source specification with 'from', 'description', 'optional'
+- `input_contract`: Sources mapping + JSON schema
+- `output_contract`: Schema + consumed_by + is_final_output
+- `data_contract`: Complete contract with input and output
+
+#### 6. **orchestration.json** - Orchestration Configuration
+Runtime execution configuration:
+- `model_requirements`: Capabilities, reasoning depth, context window, structured output
+- `execution_config`: Temperature, max_tokens, stop_sequences
+- `validation_rule`: Runtime validation rules
+- `error_handling_config`: Strategy + max retries
+- `quality_requirements`: Validation rules + error handling
+- `orchestration`: Complete configuration (used by ALL prompt builder output schemas)
+
+**Usage in prompt builder outputs**:
+```json
+{
+  "orchestration": {
+    "$ref": "common/orchestration.json#/$defs/orchestration"
+  }
+}
+```
+
+#### 7. **method_recommendation.json** - Method Recommendation Patterns
+Method recommendation structures:
+- `alternative_method`: Alternative method with when_to_use
+- `tool_requirement`: Tool specification with name, purpose, required, configuration
+- `reasoning_requirements`: Boolean flags for reasoning characteristics
+- `model_requirements`: Model suggestions and capabilities
+- `method_recommendation`: Complete recommendation with reasoning, confidence, alternatives, tools, etc.
+
+**Usage in universal_prompt_builder_input_schema.json**:
+```json
+{
+  "method_recommendation": {
+    "$ref": "common/method_recommendation.json#/$defs/method_recommendation"
+  }
+}
+```
+
+### Benefits of Common Schemas
+
+1. **No Duplication**: Enums and complex structures defined once, referenced everywhere
+2. **Consistency**: Changes to common patterns automatically propagate to all schemas
+3. **Maintainability**: Update enum values in one place instead of 10+ files
+4. **Type Safety**: Same enum values everywhere prevent typos and mismatches
+5. **Smaller Schemas**: Individual schema files are more concise and focused
+6. **Clear Dependencies**: $ref makes it explicit which common components are used
 
 ## Prompt Engineering Best Practices
 
