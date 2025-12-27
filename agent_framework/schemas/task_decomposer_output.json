@@ -40,18 +40,7 @@
         "identified_operations": {
           "type": "array",
           "items": {
-            "type": "string",
-            "enum": [
-              "extraction",
-              "generation",
-              "transformation",
-              "analysis",
-              "classification",
-              "decision",
-              "research",
-              "creative",
-              "conversation"
-            ]
+            "$ref": "common/enums.json#/$defs/operation_type"
           },
           "description": "Types of operations identified in the task"
         }
@@ -105,26 +94,11 @@
                     "description": "Self-contained description of the subtask"
                   },
                   "operation_type": {
-                    "type": "string",
-                    "enum": [
-                      "extraction",
-                      "generation",
-                      "transformation",
-                      "analysis",
-                      "classification",
-                      "decision",
-                      "research",
-                      "creative"
-                    ],
+                    "$ref": "common/enums.json#/$defs/operation_type",
                     "description": "Primary operation type for this subtask"
                   },
                   "estimated_complexity": {
-                    "type": "string",
-                    "enum": [
-                      "simple",
-                      "moderate",
-                      "complex"
-                    ],
+                    "$ref": "common/enums.json#/$defs/task_complexity",
                     "description": "Estimated complexity level"
                   }
                 }
@@ -326,14 +300,12 @@
       ],
       "properties": {
         "analysis_timestamp": {
-          "type": "string",
-          "format": "date-time",
+          "$ref": "common/metadata.json#/$defs/timestamp",
           "description": "ISO-8601 timestamp of analysis"
         },
         "decomposer_version": {
-          "type": "string",
-          "pattern": "^v[0-9]+\\.[0-9]+$",
-          "description": "Version of decomposer that produced this output"
+          "$ref": "common/metadata.json#/$defs/semantic_version",
+          "description": "Version of decomposer that produced this output (e.g., 1.0 or 1.0.0)"
         }
       }
     }

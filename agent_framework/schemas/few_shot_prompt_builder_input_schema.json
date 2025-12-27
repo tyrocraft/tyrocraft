@@ -1,6 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$ref": "universal_prompt_builder_input_schema.json",
   "title": "Few-Shot Prompt Builder Input Schema",
-  "description": "Input schema for the Few-Shot prompt builder. References the universal prompt builder input schema."
+  "description": "Input schema for the Few-Shot prompt builder. Extends the universal prompt builder input schema.",
+  "allOf": [
+    { "$ref": "universal_prompt_builder_input_schema.json" }
+  ]
 }
