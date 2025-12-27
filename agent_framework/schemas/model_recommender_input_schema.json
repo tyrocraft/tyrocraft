@@ -38,23 +38,17 @@
               "minItems": 1
             },
             "structured_output": {
-              "type": "string",
-              "description": "Type of structured output required",
-              "enum": ["json_schema", "json_mode", "none"]
+              "$ref": "common/enums.json#/$defs/structured_output_type"
             },
             "structured_output_required": {
               "type": "boolean",
               "description": "Whether structured output is mandatory for task completion"
             },
             "reasoning_depth": {
-              "type": "string",
-              "description": "Depth of reasoning required for the task",
-              "enum": ["shallow", "moderate", "deep"]
+              "$ref": "common/enums.json#/$defs/reasoning_depth_alternative"
             },
             "complexity_level": {
-              "type": "string",
-              "description": "Overall complexity level of the task",
-              "enum": ["low", "medium", "high"]
+              "$ref": "common/enums.json#/$defs/complexity_level"
             }
           }
         },

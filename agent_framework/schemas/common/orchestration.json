@@ -1,0 +1,132 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Orchestration Configuration",
+  "description": "Reusable orchestration configuration for prompt execution",
+  "$defs": {
+    "model_requirements": {
+      "type": "object",
+      "description": "Requirements for the executing model",
+      "required": ["capabilities", "reasoning_depth"],
+      "properties": {
+        "capabilities": {
+          "type": "array",
+          "description": "Required model capabilities",
+          "items": {
+            "$ref": "enums.json#/$defs/model_capability"
+          }
+        },
+        "reasoning_depth": {
+          "$ref": "enums.json#/$defs/reasoning_depth"
+        },
+        "min_context_window": {
+          "type": "integer",
+          "description": "Minimum context window size in tokens",
+          "minimum": 2048,
+          "maximum": 200000
+        },
+        "structured_output_required": {
+          "type": "boolean",
+          "description": "Whether JSON mode or structured output is required",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "execution_config": {
+      "type": "object",
+      "description": "Execution parameters for model invocation",
+      "properties": {
+        "temperature": {
+          "type": "number",
+          "description": "Recommended temperature setting",
+          "minimum": 0.0,
+          "maximum": 2.0
+        },
+        "max_tokens": {
+          "type": "integer",
+          "description": "Maximum tokens for response",
+          "minimum": 100,
+          "maximum": 100000
+        },
+        "stop_sequences": {
+          "type": "array",
+          "description": "Stop sequences for generation",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "validation_rule": {
+      "type": "object",
+      "description": "Runtime validation rule",
+      "properties": {
+        "field": {
+          "type": "string",
+          "description": "Field to validate"
+        },
+        "rule": {
+          "type": "string",
+          "description": "Validation rule"
+        },
+        "error_message": {
+          "type": "string",
+          "description": "Error message if validation fails"
+        }
+      }
+    },
+    "error_handling_config": {
+      "type": "object",
+      "description": "Error handling strategy configuration",
+      "properties": {
+        "strategy": {
+          "$ref": "enums.json#/$defs/error_handling_strategy"
+        },
+        "max_retries": {
+          "type": "integer",
+          "description": "Maximum number of retry attempts",
+          "minimum": 0,
+          "maximum": 5
+        }
+      }
+    },
+    "quality_requirements": {
+      "type": "object",
+      "description": "Quality and error handling configuration",
+      "properties": {
+        "validation_rules": {
+          "type": "array",
+          "description": "Runtime validation rules beyond schema",
+          "items": {
+            "$ref": "#/$defs/validation_rule"
+          }
+        },
+        "error_handling": {
+          "$ref": "#/$defs/error_handling_config"
+        }
+      },
+      "additionalProperties": false
+    },
+    "orchestration": {
+      "type": "object",
+      "description": "Complete runtime orchestration configuration",
+      "required": ["model_requirements", "execution_config", "metadata"],
+      "properties": {
+        "model_requirements": {
+          "$ref": "#/$defs/model_requirements"
+        },
+        "execution_config": {
+          "$ref": "#/$defs/execution_config"
+        },
+        "quality_requirements": {
+          "$ref": "#/$defs/quality_requirements"
+        },
+        "metadata": {
+          "$ref": "metadata.json#/$defs/prompt_metadata"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

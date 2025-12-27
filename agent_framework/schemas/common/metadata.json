@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Common Metadata Patterns",
+  "description": "Reusable metadata definitions",
+  "$defs": {
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 timestamp"
+    },
+    "semantic_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+(\\.\\d+)?$",
+      "description": "Semantic version (e.g., 1.0.0 or 1.0)"
+    },
+    "semantic_version_strict": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Strict semantic version (e.g., 1.0.0)"
+    },
+    "tags": {
+      "type": "array",
+      "description": "Categorization tags",
+      "items": {
+        "type": "string"
+      }
+    },
+    "analysis_metadata": {
+      "type": "object",
+      "description": "Metadata about analysis or recommendation process",
+      "required": ["analysis_timestamp", "analyzer_version"],
+      "properties": {
+        "analysis_timestamp": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "analyzer_version": {
+          "$ref": "#/$defs/semantic_version",
+          "description": "Version of analyzer that produced this output"
+        }
+      }
+    },
+    "prompt_metadata": {
+      "type": "object",
+      "description": "Metadata for generated prompts",
+      "required": ["prompt_version", "method", "estimated_tokens"],
+      "properties": {
+        "prompt_version": {
+          "$ref": "#/$defs/semantic_version_strict",
+          "description": "Semantic version of this prompt"
+        },
+        "method": {
+          "type": "string",
+          "description": "Prompting method used"
+        },
+        "estimated_tokens": {
+          "type": "integer",
+          "description": "Estimated token count",
+          "minimum": 100,
+          "maximum": 50000
+        },
+        "complexity_level": {
+          "$ref": "enums.json#/$defs/complexity_level"
+        },
+        "task_id": {
+          "type": "string",
+          "description": "Reference to the original subtask ID"
+        },
+        "workflow_id": {
+          "type": "string",
+          "description": "Reference to the parent workflow"
+        },
+        "tags": {
+          "$ref": "#/$defs/tags"
+        },
+        "created_at": {
+          "$ref": "#/$defs/timestamp",
+          "description": "When this prompt was generated"
+        }
+      },
+      "additionalProperties": true
+    },
+    "workflow_metadata": {
+      "type": "object",
+      "description": "Workflow tracking metadata",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "description": "Unique identifier for this request"
+        },
+        "workflow_id": {
+          "type": "string",
+          "description": "Identifier for the parent workflow"
+        },
+        "workflow_name": {
+          "type": "string",
+          "description": "Human-readable name of the workflow"
+        },
+        "timestamp": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "requester": {
+          "type": "string",
+          "description": "User, system, or service that made the request"
+        },
+        "environment": {
+          "$ref": "enums.json#/$defs/environment"
+        },
+        "version": {
+          "$ref": "#/$defs/semantic_version_strict",
+          "description": "Version of the schema being used"
+        },
+        "tags": {
+          "$ref": "#/$defs/tags"
+        }
+      }
+    }
+  }
+}

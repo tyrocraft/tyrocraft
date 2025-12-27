@@ -1,0 +1,157 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Common Enums",
+  "description": "Reusable enumeration definitions used across the agent framework",
+  "$defs": {
+    "complexity_level": {
+      "type": "string",
+      "enum": ["low", "medium", "high"],
+      "description": "Task complexity level"
+    },
+    "complexity_level_extended": {
+      "type": "string",
+      "enum": ["simple", "moderate", "complex", "unknown"],
+      "description": "Extended complexity level with unknown option"
+    },
+    "priority_level": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"],
+      "description": "Task priority level"
+    },
+    "task_category": {
+      "type": "string",
+      "enum": [
+        "extraction",
+        "generation",
+        "transformation",
+        "analysis",
+        "classification",
+        "decision",
+        "creative",
+        "conversation",
+        "research",
+        "unknown"
+      ],
+      "description": "Primary category of the task"
+    },
+    "prompt_method": {
+      "type": "string",
+      "enum": [
+        "RICE",
+        "CREATE",
+        "Chain-of-Thought",
+        "Few-Shot",
+        "RTF",
+        "Zero-Shot Direct",
+        "ReAct"
+      ],
+      "description": "Prompt engineering method"
+    },
+    "prompt_method_extended": {
+      "type": "string",
+      "enum": [
+        "RICE",
+        "CREATE",
+        "Chain-of-Thought",
+        "Few-Shot",
+        "RTF",
+        "Zero-Shot",
+        "Zero-Shot Direct",
+        "ReAct",
+        "Tree-of-Thoughts",
+        "Self-Consistency",
+        "Meta-Prompting",
+        "Prompt-Chaining",
+        "Reflexion"
+      ],
+      "description": "Extended prompt engineering methods"
+    },
+    "model_capability": {
+      "type": "string",
+      "enum": [
+        "vision",
+        "function_calling",
+        "tool_use",
+        "code_execution",
+        "web_search",
+        "file_handling",
+        "multimodal_output",
+        "long_context",
+        "text_generation",
+        "json_mode"
+      ],
+      "description": "AI model capabilities"
+    },
+    "reasoning_depth": {
+      "type": "string",
+      "enum": ["basic", "intermediate", "advanced", "expert"],
+      "description": "Required reasoning capability level"
+    },
+    "reasoning_depth_alternative": {
+      "type": "string",
+      "enum": ["shallow", "moderate", "deep"],
+      "description": "Alternative reasoning depth classification"
+    },
+    "confidence_level": {
+      "type": "string",
+      "enum": ["high", "medium", "low"],
+      "description": "Confidence level in a recommendation or result"
+    },
+    "confidence_score": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Numerical confidence score (0.0 to 1.0)"
+    },
+    "error_handling_strategy": {
+      "type": "string",
+      "enum": ["retry", "fallback", "escalate", "fail"],
+      "description": "Error handling strategy"
+    },
+    "environment": {
+      "type": "string",
+      "enum": ["development", "staging", "production"],
+      "description": "Deployment environment"
+    },
+    "data_sensitivity": {
+      "type": "string",
+      "enum": ["public", "internal", "confidential", "restricted"],
+      "description": "Data classification level"
+    },
+    "formality_level": {
+      "type": "string",
+      "enum": ["very_formal", "formal", "neutral", "casual", "very_casual"],
+      "description": "Communication formality level"
+    },
+    "expertise_level": {
+      "type": "string",
+      "enum": ["novice", "intermediate", "advanced", "expert"],
+      "description": "User expertise level"
+    },
+    "structured_output_type": {
+      "type": "string",
+      "enum": ["json_schema", "json_mode", "none"],
+      "description": "Type of structured output support"
+    },
+    "performance_speed": {
+      "type": "string",
+      "enum": ["fast", "medium", "slow"],
+      "description": "Performance speed classification"
+    },
+    "quality_level": {
+      "type": "string",
+      "enum": ["excellent", "good", "fair", "low"],
+      "description": "Quality level classification"
+    },
+    "time_unit": {
+      "type": "string",
+      "enum": ["milliseconds", "seconds", "minutes", "hours"],
+      "description": "Time measurement unit"
+    },
+    "organization_size": {
+      "type": "string",
+      "enum": ["startup", "small", "medium", "large", "enterprise"],
+      "description": "Organization size category"
+    }
+  }
+}

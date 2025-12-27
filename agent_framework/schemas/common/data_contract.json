@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Data Contract",
+  "description": "Reusable data contract definitions for input/output specifications",
+  "$defs": {
+    "data_source": {
+      "type": "object",
+      "description": "Source of data in the workflow",
+      "required": ["from", "description"],
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Source of the data: 'workflow_input', '{subtask_id}.output', or '{subtask_id}.output.{field_path}'"
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description of what this source provides"
+        },
+        "optional": {
+          "type": "boolean",
+          "description": "Whether this source is optional",
+          "default": false
+        }
+      }
+    },
+    "input_contract": {
+      "type": "object",
+      "description": "Contract defining the inputs for a subtask",
+      "required": ["sources", "schema"],
+      "properties": {
+        "sources": {
+          "type": "object",
+          "description": "Mapping of input field names to their sources in the workflow",
+          "additionalProperties": {
+            "$ref": "#/$defs/data_source"
+          }
+        },
+        "schema": {
+          "type": "object",
+          "description": "JSON Schema (draft-07) defining the expected input structure"
+        }
+      }
+    },
+    "output_contract": {
+      "type": "object",
+      "description": "Contract defining the outputs from a subtask",
+      "required": ["schema", "consumed_by", "is_final_output"],
+      "properties": {
+        "schema": {
+          "type": "object",
+          "description": "JSON Schema (draft-07) defining the required output structure"
+        },
+        "consumed_by": {
+          "type": "array",
+          "description": "IDs of downstream subtasks that consume this output",
+          "items": {
+            "type": "string"
+          }
+        },
+        "is_final_output": {
+          "type": "boolean",
+          "description": "Whether this output is the final workflow output"
+        }
+      }
+    },
+    "data_contract": {
+      "type": "object",
+      "description": "Formal data contract specifying input/output schemas and data sources",
+      "properties": {
+        "input_contract": {
+          "$ref": "#/$defs/input_contract"
+        },
+        "output_contract": {
+          "$ref": "#/$defs/output_contract"
+        }
+      }
+    }
+  }
+}

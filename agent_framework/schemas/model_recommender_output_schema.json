@@ -140,10 +140,7 @@
           "minimum": 1
         },
         "confidence": {
-          "type": "number",
-          "description": "Confidence score for this recommendation (0.0-1.0)",
-          "minimum": 0.0,
-          "maximum": 1.0
+          "$ref": "common/enums.json#/$defs/confidence_score"
         },
         "assumptions": {
           "type": "array",
@@ -171,8 +168,7 @@
           }
         },
         "timestamp": {
-          "type": "string",
-          "format": "date-time",
+          "$ref": "common/metadata.json#/$defs/timestamp",
           "description": "ISO 8601 timestamp of when recommendation was made"
         }
       }

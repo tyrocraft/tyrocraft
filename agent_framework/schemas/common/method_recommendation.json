@@ -1,0 +1,205 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Method Recommendation",
+  "description": "Reusable method recommendation patterns",
+  "$defs": {
+    "alternative_method": {
+      "type": "object",
+      "description": "Alternative method recommendation",
+      "required": ["method", "when_to_use"],
+      "properties": {
+        "method": {
+          "$ref": "enums.json#/$defs/prompt_method"
+        },
+        "when_to_use": {
+          "type": "string",
+          "description": "Conditions under which this alternative would be better"
+        }
+      }
+    },
+    "alternative_method_extended": {
+      "type": "object",
+      "description": "Extended alternative method with confidence",
+      "properties": {
+        "method": {
+          "$ref": "enums.json#/$defs/prompt_method_extended"
+        },
+        "reasoning": {
+          "type": "string"
+        },
+        "confidence_score": {
+          "$ref": "enums.json#/$defs/confidence_score"
+        }
+      }
+    },
+    "tool_requirement": {
+      "type": "object",
+      "description": "Tool or capability required for task execution",
+      "required": ["tool_name", "purpose"],
+      "properties": {
+        "tool_name": {
+          "type": "string",
+          "description": "Name or identifier of the tool"
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Why this tool is needed for the task"
+        },
+        "required": {
+          "type": "boolean",
+          "description": "Whether this tool is mandatory or optional",
+          "default": true
+        },
+        "configuration": {
+          "type": "object",
+          "description": "Tool-specific configuration parameters",
+          "additionalProperties": true
+        }
+      }
+    },
+    "reasoning_requirements": {
+      "type": "object",
+      "description": "Specific reasoning characteristics needed for a task",
+      "properties": {
+        "requires_step_by_step": {
+          "type": "boolean",
+          "description": "Whether the task benefits from explicit step-by-step reasoning",
+          "default": false
+        },
+        "requires_multiple_perspectives": {
+          "type": "boolean",
+          "description": "Whether the task should consider multiple viewpoints or approaches",
+          "default": false
+        },
+        "requires_self_reflection": {
+          "type": "boolean",
+          "description": "Whether the agent should validate its own reasoning",
+          "default": false
+        },
+        "requires_external_tools": {
+          "type": "boolean",
+          "description": "Whether the task needs tool use or external API calls",
+          "default": false
+        },
+        "requires_iterative_refinement": {
+          "type": "boolean",
+          "description": "Whether the task benefits from multiple passes or refinements",
+          "default": false
+        }
+      }
+    },
+    "model_requirements": {
+      "type": "object",
+      "description": "AI model requirements and configuration",
+      "properties": {
+        "suggested_model": {
+          "type": "string",
+          "description": "Recommended AI model for executing this prompt"
+        },
+        "minimum_capabilities": {
+          "type": "array",
+          "description": "Minimum capabilities required from the model",
+          "items": {
+            "$ref": "enums.json#/$defs/model_capability"
+          },
+          "default": ["text_generation"]
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Recommended temperature setting",
+          "minimum": 0.0,
+          "maximum": 2.0
+        },
+        "max_tokens": {
+          "type": "integer",
+          "description": "Recommended maximum tokens for response",
+          "minimum": 100,
+          "maximum": 100000
+        },
+        "top_p": {
+          "type": "number",
+          "description": "Nucleus sampling parameter",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      }
+    },
+    "method_recommendation": {
+      "type": "object",
+      "description": "Complete method recommendation with reasoning and configuration",
+      "required": ["recommended_method", "reasoning", "complexity_level"],
+      "properties": {
+        "recommended_method": {
+          "$ref": "enums.json#/$defs/prompt_method_extended"
+        },
+        "reasoning": {
+          "type": "string",
+          "description": "Explanation of why this method was recommended",
+          "minLength": 10,
+          "maxLength": 1000
+        },
+        "complexity_level": {
+          "$ref": "enums.json#/$defs/complexity_level"
+        },
+        "confidence_score": {
+          "$ref": "enums.json#/$defs/confidence_score"
+        },
+        "alternative_methods": {
+          "type": "array",
+          "description": "Alternative methods that could work",
+          "items": {
+            "$ref": "#/$defs/alternative_method_extended"
+          },
+          "default": []
+        },
+        "adaptations": {
+          "type": "array",
+          "description": "Specific modifications or enhancements suggested",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "reasoning_requirements": {
+          "$ref": "#/$defs/reasoning_requirements"
+        },
+        "tools": {
+          "type": "array",
+          "description": "Required tools, APIs, or capabilities",
+          "items": {
+            "$ref": "#/$defs/tool_requirement"
+          },
+          "default": []
+        },
+        "model_requirements": {
+          "$ref": "#/$defs/model_requirements"
+        },
+        "estimated_tokens": {
+          "type": "integer",
+          "description": "Estimated token count for the generated prompt",
+          "minimum": 100,
+          "maximum": 50000
+        },
+        "estimated_cost": {
+          "type": "object",
+          "description": "Estimated cost per execution",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "currency": {
+              "type": "string",
+              "default": "USD"
+            },
+            "basis": {
+              "type": "string",
+              "description": "What the estimate is based on"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
