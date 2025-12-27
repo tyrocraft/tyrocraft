@@ -4,11 +4,12 @@ A robust Python framework for building LLM-based agents with automatic validatio
 
 ## Architecture Overview
 
-The framework provides three core infrastructure components:
+The framework provides four core infrastructure components:
 
 1. **SchemaManager**: Centralized JSON schema loading, resolution, and validation
 2. **PromptLoader**: Template-based prompt management with variable substitution
 3. **BaseLLMComponent**: Abstract base class for building validated LLM components
+4. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
 
 ### Design Philosophy
 
@@ -27,7 +28,8 @@ agent_framework/
 │   ├── __init__.py
 │   ├── schema_manager.py       # Schema loading and validation
 │   ├── prompt_loader.py        # Prompt template management
-│   └── base_component.py       # Base class for LLM components
+│   ├── base_component.py       # Base class for LLM components
+│   └── nosql_engine.py         # Generic NoSQL database interface
 ├── schemas/                    # JSON schema library (using $ref for composition)
 │   ├── common/                 # Reusable schema components
 │   │   ├── enums.json          # Common enumerations (complexity, methods, capabilities)
@@ -69,7 +71,8 @@ agent_framework/
 ├── tests/                      # Comprehensive test suite
 │   ├── test_schema_manager.py
 │   ├── test_prompt_loader.py
-│   └── test_base_component.py
+│   ├── test_base_component.py
+│   └── test_nosql_engine.py
 ├── requirements.txt
 └── README.md
 ```
@@ -439,6 +442,253 @@ def apply_custom_correction(self, invalid_output, errors, schema):
 - **Consistency**: All components follow the same patterns
 - **Maintainability**: Changes to conventions apply everywhere automatically
 - **Focus on logic**: Spend time on domain logic, not boilerplate
+
+### NoSQLEngine
+
+Generic database interface for persistent storage of JSON data with support for collections, queries, and CRUD operations.
+
+**Design Goals**:
+- **Database Agnostic**: Abstract interface allows swapping backends (TinyDB, MongoDB, etc.)
+- **Type Safe**: Full type hints for all operations
+- **Thread Safe**: Safe for concurrent operations
+- **Simple API**: Intuitive methods matching common NoSQL patterns
+- **JSON Native**: Designed for JSON document storage and retrieval
+
+**Methods**:
+- `insert(collection, document)`: Insert a single document, returns document ID
+- `insert_many(collection, documents)`: Insert multiple documents, returns list of IDs
+- `find(collection, query, limit, skip)`: Find documents matching a query
+- `find_one(collection, query)`: Find first matching document
+- `update(collection, query, update_data)`: Update all matching documents
+- `update_one(collection, query, update_data)`: Update first matching document
+- `delete(collection, query)`: Delete all matching documents
+- `delete_one(collection, query)`: Delete first matching document
+- `count(collection, query)`: Count matching documents
+- `drop_collection(collection)`: Remove an entire collection
+- `list_collections()`: List all collection names
+- `close()`: Close database connection
+
+**Query Operators** (TinyDB implementation):
+- `$eq`: Equal (default if no operator specified)
+- `$gt`: Greater than
+- `$gte`: Greater than or equal
+- `$lt`: Less than
+- `$lte`: Less than or equal
+- `$ne`: Not equal
+- `$in`: Value in array
+- `$contains`: Array contains value
+- `$exists`: Field exists (true/false)
+
+**Available Implementations**:
+
+#### TinyDBEngine
+
+Lightweight, file-based JSON database suitable for development and small-scale deployments.
+
+**Features**:
+- No server required (embedded database)
+- File-based or in-memory storage
+- Thread-safe operations with RLock
+- Automatic ID generation
+- Context manager support
+- Automatic timestamps (_created_at, _updated_at)
+
+**Usage Example**:
+
+```python
+from agent_framework.core.nosql_engine import TinyDBEngine
+
+# Create file-based engine
+engine = TinyDBEngine(db_path="./data/agent.db")
+
+# Or use in-memory for testing
+engine = TinyDBEngine(db_path=":memory:")
+
+# Insert documents
+model_id = engine.insert("model_registry", {
+    "model_name": "gpt-4",
+    "capabilities": ["reasoning", "code_generation"],
+    "max_tokens": 8192
+})
+
+# Query with filters
+reasoning_models = engine.find("model_registry", {
+    "capabilities": {"$contains": "reasoning"}
+})
+
+# Complex queries with multiple conditions
+fast_models = engine.find("model_registry", {
+    "max_tokens": {"$gte": 8000},
+    "capabilities": {"$contains": "reasoning"}
+})
+
+# Update documents
+engine.update_one(
+    "model_registry",
+    {"model_name": "gpt-4"},
+    {"max_tokens": 128000}
+)
+
+# Pagination
+page_1 = engine.find("workflows", limit=10, skip=0)
+page_2 = engine.find("workflows", limit=10, skip=10)
+
+# Count documents
+total_models = engine.count("model_registry")
+reasoning_count = engine.count("model_registry", {
+    "capabilities": {"$contains": "reasoning"}
+})
+
+# Use as context manager
+with TinyDBEngine(db_path="./data/agent.db") as engine:
+    engine.insert("workflows", {"name": "test"})
+    workflows = engine.find("workflows")
+# Automatically closed
+
+# Close connection
+engine.close()
+```
+
+**Use Cases**:
+
+1. **Model Registry** - Store and retrieve model metadata:
+```python
+# Register models
+engine.insert("model_registry", {
+    "model_name": "gpt-4",
+    "provider": "openai",
+    "capabilities": ["reasoning", "code"],
+    "cost_per_1k_tokens": 0.03
+})
+
+# Find cost-effective models
+cheap_models = engine.find("model_registry", {
+    "cost_per_1k_tokens": {"$lt": 0.02}
+})
+```
+
+2. **Workflow Execution Tracking** - Track agent workflow state:
+```python
+# Create workflow
+workflow_id = engine.insert("workflows", {
+    "name": "data-processing",
+    "status": "pending",
+    "steps": ["extract", "transform", "load"],
+    "current_step": 0
+})
+
+# Update progress
+engine.update_one(
+    "workflows",
+    {"name": "data-processing"},
+    {"status": "running", "current_step": 1}
+)
+
+# Query active workflows
+active = engine.find("workflows", {"status": "running"})
+```
+
+3. **Component Output Caching** - Cache LLM component results:
+```python
+# Store component output
+engine.insert("component_cache", {
+    "component": "task_decomposer",
+    "input_hash": "abc123",
+    "output": {...},
+    "confidence": 0.9,
+    "timestamp": "2024-01-15T10:30:00Z"
+})
+
+# Check cache before executing
+cached = engine.find_one("component_cache", {
+    "component": "task_decomposer",
+    "input_hash": "abc123"
+})
+```
+
+**Extending with MongoDB**:
+
+The abstract `NoSQLEngine` interface makes it simple to add MongoDB support:
+
+```python
+from agent_framework.core.nosql_engine import NoSQLEngine
+from pymongo import MongoClient
+
+class MongoDBEngine(NoSQLEngine):
+    def __init__(self, connection_string: str, database: str):
+        self.client = MongoClient(connection_string)
+        self.db = self.client[database]
+
+    def insert(self, collection: str, document: dict) -> str:
+        result = self.db[collection].insert_one(document)
+        return str(result.inserted_id)
+
+    # Implement other methods...
+```
+
+Then use it identically:
+
+```python
+# Swap from TinyDB to MongoDB - no code changes!
+# engine = TinyDBEngine(db_path="./data/agent.db")
+engine = MongoDBEngine(
+    connection_string="mongodb://localhost:27017",
+    database="agent_framework"
+)
+
+# Same API works with both backends
+engine.insert("model_registry", {...})
+models = engine.find("model_registry", {...})
+```
+
+**Thread Safety**:
+
+TinyDBEngine uses `threading.RLock` for thread-safe operations:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+def insert_model(engine, model_name):
+    engine.insert("models", {"name": model_name})
+
+# Safe to use from multiple threads
+with ThreadPoolExecutor(max_workers=5) as executor:
+    for i in range(10):
+        executor.submit(insert_model, engine, f"model_{i}")
+```
+
+**Best Practices**:
+
+1. **Use context managers** for automatic cleanup:
+   ```python
+   with TinyDBEngine(db_path="./data.db") as engine:
+       # Work with engine
+       pass  # Automatically closed
+   ```
+
+2. **Create indexes** for frequently queried fields (when using production databases):
+   ```python
+   # TinyDB doesn't support indexes, but MongoDB does
+   # Design queries with this in mind for migration
+   ```
+
+3. **Validate data** before inserting:
+   ```python
+   from agent_framework.core import SchemaManager
+
+   schema_manager = SchemaManager("./schemas")
+   is_valid, errors = schema_manager.validate(data, "model_schema")
+   if is_valid:
+       engine.insert("models", data)
+   ```
+
+4. **Use automatic timestamps**:
+   ```python
+   # TinyDB engine adds these automatically
+   doc = engine.find_one("models", {"name": "gpt-4"})
+   print(doc["_created_at"])  # ISO 8601 timestamp
+   print(doc["_updated_at"])  # Updated on each update
+   ```
 
 ## Integrated Agent-Builder Components
 
