@@ -14,3 +14,6 @@ typing-extensions>=4.5.0,<5.0.0
 # OpenAI client (for LLM integration)
 # Note: For local LLMs via LM Studio, use OpenAI-compatible client
 openai>=1.0.0,<2.0.0
+
+# NoSQL database for persistence
+tinydb>=4.8.0,<5.0.0
