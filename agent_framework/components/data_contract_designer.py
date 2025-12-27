@@ -4,10 +4,9 @@ This component designs comprehensive data contracts and schemas for
 agent inputs and outputs, ensuring clear data flow specifications.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any
 
 from agent_framework.core import BaseLLMComponent, SchemaManager
-from agent_framework.core.prompt_loader import load_prompt
 
 
 class DataContractDesigner(BaseLLMComponent):
@@ -77,26 +76,3 @@ class DataContractDesigner(BaseLLMComponent):
             "data_contract_designer_output_schema"
         """
         return "data_contract_designer_output_schema"
-
-    def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
-        """Prepare prompts for data contract design.
-
-        Args:
-            input_data: Validated input containing task and data requirements
-
-        Returns:
-            Tuple of (system_prompt, user_prompt)
-        """
-        import json
-
-        # Load system prompt
-        system_prompt = load_prompt("data_contract_designer", "system")
-
-        # Create user prompt from input data
-        user_prompt = f"""Please design a data contract for the following requirements:
-
-{json.dumps(input_data, indent=2)}
-
-Provide your data contract design in JSON format."""
-
-        return system_prompt, user_prompt

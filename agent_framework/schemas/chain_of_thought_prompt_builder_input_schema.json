@@ -1,0 +1,6 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$ref": "universal_prompt_builder_input_schema.json",
+  "title": "Chain-of-Thought Prompt Builder Input Schema",
+  "description": "Input schema for the Chain-of-Thought prompt builder. References the universal prompt builder input schema."
+}

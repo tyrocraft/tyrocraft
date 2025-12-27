@@ -4,10 +4,9 @@ This component selects the optimal prompt engineering method for
 a given task based on task characteristics and requirements.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any
 
 from agent_framework.core import BaseLLMComponent, SchemaManager
-from agent_framework.core.prompt_loader import load_prompt
 
 
 class MethodRecommender(BaseLLMComponent):
@@ -81,26 +80,3 @@ class MethodRecommender(BaseLLMComponent):
             "prompt_method_recommender_schema"
         """
         return "prompt_method_recommender_schema"
-
-    def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
-        """Prepare prompts for method recommendation.
-
-        Args:
-            input_data: Validated input containing subtask specification
-
-        Returns:
-            Tuple of (system_prompt, user_prompt)
-        """
-        import json
-
-        # Load system prompt
-        system_prompt = load_prompt("method_recommender", "system")
-
-        # Create user prompt from input data
-        user_prompt = f"""Please recommend the optimal prompt engineering method for the following task:
-
-{json.dumps(input_data, indent=2)}
-
-Provide your method recommendation in JSON format."""
-
-        return system_prompt, user_prompt

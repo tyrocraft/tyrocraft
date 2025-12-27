@@ -4,10 +4,9 @@ This component enriches and curates metadata for AI models, ensuring
 comprehensive and standardized model documentation.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any
 
 from agent_framework.core import BaseLLMComponent, SchemaManager
-from agent_framework.core.prompt_loader import load_prompt
 
 
 class ModelMetadataCurator(BaseLLMComponent):
@@ -76,26 +75,3 @@ class ModelMetadataCurator(BaseLLMComponent):
             "model_metadata_curator_output_schema"
         """
         return "model_metadata_curator_output_schema"
-
-    def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
-        """Prepare prompts for model metadata curation.
-
-        Args:
-            input_data: Validated input containing model information
-
-        Returns:
-            Tuple of (system_prompt, user_prompt)
-        """
-        import json
-
-        # Load system prompt
-        system_prompt = load_prompt("model_metadata_curator", "system")
-
-        # Create user prompt from input data
-        user_prompt = f"""Please curate metadata for the following model:
-
-{json.dumps(input_data, indent=2)}
-
-Provide your analysis in JSON format."""
-
-        return system_prompt, user_prompt

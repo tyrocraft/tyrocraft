@@ -57,26 +57,26 @@ class BaseLLMComponent(ABC):
 
     This class provides a consistent interface and execution pipeline for
     components that interact with LLMs. It handles:
-    - Input validation against schemas
-    - Prompt preparation and formatting (with default implementation)
+    - Input validation against JSON schemas
+    - Automatic prompt loading and formatting
     - LLM execution with error handling
     - Output validation with automatic retry and correction
-    - Customizable correction methods (Output-Transformer pattern)
     - Execution metadata tracking
-    - Generalized helper methods for common tasks
+
+    Design Philosophy - Convention over Configuration:
+    Every component follows standard naming conventions, eliminating the need
+    for component-specific logic:
+    - Input schema: {component_name}_input_schema.json
+    - Output schema: {component_name}_output_schema.json
+    - System prompt: prompts/{component_name}/system.md
+    - User prompt: Automatically formatted from validated input data
 
     Subclasses must implement:
     - get_input_schema_name(): Return input schema name
     - get_output_schema_name(): Return output schema name
 
-    Subclasses may optionally override:
-    - prepare_prompt(): Custom prompt preparation (default implementation provided)
-    - get_correction_system_prompt(): Customize correction system prompt
-    - get_correction_user_prompt(): Customize correction user prompt
-    - apply_custom_correction(): Implement specialized correction logic
-    - _load_system_prompt(): Custom system prompt loading
-    - _format_json_user_prompt(): Custom JSON prompt formatting
-    - _format_validation_errors(): Custom error formatting
+    Subclasses may optionally override (advanced use cases only):
+    - apply_custom_correction(): Implement programmatic correction logic
 
     Attributes:
         component_name: Name of the component (e.g., "task_decomposer")
@@ -86,31 +86,36 @@ class BaseLLMComponent(ABC):
         prompt_directory: Directory containing prompt files
         _last_execution_metadata: Metadata from most recent execution
 
-    Example (minimal implementation):
+    Example (standard implementation):
         >>> class MyComponent(BaseLLMComponent):
         ...     def get_input_schema_name(self) -> str:
-        ...         return "my_component_input"
+        ...         return "my_component_input_schema"
         ...     def get_output_schema_name(self) -> str:
-        ...         return "my_component_output"
-        ...     # prepare_prompt() uses default implementation
+        ...         return "my_component_output_schema"
+        >>>
+        >>> # That's it! The component automatically:
+        >>> # - Loads system prompt from prompts/my_component/system.md
+        >>> # - Validates input against my_component_input_schema.json
+        >>> # - Formats input as JSON for the user prompt
+        >>> # - Validates output against my_component_output_schema.json
+        >>>
         >>> component = MyComponent("my_component", schema_manager, llm_client)
         >>> result = component.execute({"key": "value"})
 
-    Example (with custom correction):
+    Example (with custom correction - advanced):
         >>> class MyComponent(BaseLLMComponent):
         ...     def get_input_schema_name(self) -> str:
-        ...         return "my_component_input"
+        ...         return "my_component_input_schema"
         ...     def get_output_schema_name(self) -> str:
-        ...         return "my_component_output"
+        ...         return "my_component_output_schema"
+        ...
         ...     def apply_custom_correction(self, invalid_output, errors, schema):
-        ...         # Try simple fix first
-        ...         if "missing required property" in str(errors):
+        ...         # Try programmatic fix before using LLM correction
+        ...         if "missing required property: 'confidence'" in str(errors):
         ...             data = json.loads(invalid_output)
-        ...             for error in errors:
-        ...                 if "confidence" in error:
-        ...                     data["confidence"] = 0.5
+        ...             data["confidence"] = 0.5
         ...             return json.dumps(data)
-        ...         return None  # Use default correction
+        ...         return None  # Use default LLM-based correction
     """
 
     def __init__(
@@ -173,24 +178,19 @@ class BaseLLMComponent(ABC):
     def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
         """Prepare system and user prompts from input data.
 
-        Default implementation loads system prompt from prompts directory
-        and formats input data as JSON for the user prompt. Subclasses can
-        override this method for custom prompt preparation.
+        This method automatically:
+        1. Loads the system prompt from prompts/{component_name}/system.md
+        2. Formats the validated input data as JSON for the user prompt
+
+        This method should NOT be overridden. All components follow the same
+        convention-based approach. If you need custom prompt formatting, put
+        the formatting logic in your system.md prompt file instead.
 
         Args:
             input_data: Validated input data dictionary
 
         Returns:
             Tuple of (system_prompt, user_prompt)
-
-        Example:
-            >>> def prepare_prompt(self, input_data: dict) -> tuple[str, str]:
-            ...     system = load_prompt(self.component_name, "system")
-            ...     template = load_prompt(self.component_name, "user_template")
-            ...     user = render_prompt(template, {
-            ...         "task": input_data["task_description"]
-            ...     })
-            ...     return system, user
         """
         system_prompt = self._load_system_prompt()
         user_prompt = self._format_json_user_prompt(input_data)
