@@ -4,10 +4,9 @@ This component selects the optimal LLM model and execution parameters
 for a given subtask based on requirements and available models.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any
 
 from agent_framework.core import BaseLLMComponent, SchemaManager
-from agent_framework.core.prompt_loader import load_prompt
 
 
 class ModelRecommender(BaseLLMComponent):
@@ -87,26 +86,3 @@ class ModelRecommender(BaseLLMComponent):
             "model_recommender_output_schema"
         """
         return "model_recommender_output_schema"
-
-    def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
-        """Prepare prompts for model recommendation.
-
-        Args:
-            input_data: Validated input containing subtask requirements and available models
-
-        Returns:
-            Tuple of (system_prompt, user_prompt)
-        """
-        import json
-
-        # Load system prompt
-        system_prompt = load_prompt("model_recommender", "system")
-
-        # Create user prompt from input data
-        user_prompt = f"""Please recommend the optimal model for the following subtask:
-
-{json.dumps(input_data, indent=2)}
-
-Provide your model recommendation in JSON format."""
-
-        return system_prompt, user_prompt

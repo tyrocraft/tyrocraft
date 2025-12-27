@@ -5,10 +5,9 @@ be decomposed into smaller subtasks for better execution with targeted
 prompt engineering methods.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any
 
 from agent_framework.core import BaseLLMComponent, SchemaManager
-from agent_framework.core.prompt_loader import load_prompt, render_prompt
 
 
 class TaskDecomposer(BaseLLMComponent):
@@ -79,40 +78,3 @@ class TaskDecomposer(BaseLLMComponent):
             "task_decomposer_output"
         """
         return "task_decomposer_output"
-
-    def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
-        """Prepare prompts for task decomposition.
-
-        Loads the system prompt and creates a user prompt from the
-        input data.
-
-        Args:
-            input_data: Validated input containing:
-                - task_description: The task to analyze
-                - user_context: Optional context about the user/domain
-
-        Returns:
-            Tuple of (system_prompt, user_prompt)
-        """
-        # Load system prompt (contains full decomposition instructions)
-        system_prompt = load_prompt("task_decomposer", "system")
-
-        # Create user prompt from input data
-        task_description = input_data["task_description"]
-        user_context = input_data.get("user_context", "")
-
-        if user_context:
-            user_prompt = f"""Task Description:
-{task_description}
-
-Context:
-{user_context}
-
-Please analyze this task and provide your decomposition analysis in JSON format."""
-        else:
-            user_prompt = f"""Task Description:
-{task_description}
-
-Please analyze this task and provide your decomposition analysis in JSON format."""
-
-        return system_prompt, user_prompt

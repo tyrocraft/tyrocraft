@@ -12,7 +12,8 @@ The framework provides three core infrastructure components:
 
 ### Design Philosophy
 
-- **Validation-First**: All inputs and outputs are validated against JSON schemas
+- **Convention over Configuration**: Components follow standard naming patterns, eliminating custom boilerplate
+- **Validation-First**: All inputs and outputs are validated against JSON schemas with $ref for composition
 - **Automatic Correction**: Failed validations trigger retry loops with correction prompts
 - **Token Efficiency**: Designed for 20k context window constraints
 - **Stateless Components**: Each component is a pure transformation with metadata
@@ -27,15 +28,19 @@ agent_framework/
 │   ├── schema_manager.py       # Schema loading and validation
 │   ├── prompt_loader.py        # Prompt template management
 │   └── base_component.py       # Base class for LLM components
-├── schemas/                    # JSON schema library
-│   ├── common/                 # Shared schema definitions
+├── schemas/                    # JSON schema library (using $ref for composition)
+│   ├── universal_prompt_builder_input_schema.json  # Shared by all prompt builders
 │   ├── task_decomposer_input.json
 │   ├── task_decomposer_output.json
+│   ├── rice_prompt_builder_input_schema.json       # $ref to universal
+│   ├── rice_output_schema.json
 │   └── ...
 ├── prompts/                    # Prompt template library
 │   ├── task_decomposer/
 │   │   └── system.md
 │   ├── data_contract_designer/
+│   │   └── system.md
+│   ├── rice_prompt_builder/
 │   │   └── system.md
 │   └── ...
 ├── components/                 # Concrete component implementations
@@ -45,8 +50,14 @@ agent_framework/
 │   ├── model_metadata_curator.py
 │   ├── model_recommender.py
 │   ├── method_recommender.py
-│   ├── prompt_builders.py    # All 7 prompt builder components
-│   └── ...
+│   ├── base_prompt_builder.py          # Base class for all prompt builders
+│   ├── rice_prompt_builder.py          # Individual prompt builder files
+│   ├── create_prompt_builder.py
+│   ├── chain_of_thought_prompt_builder.py
+│   ├── few_shot_prompt_builder.py
+│   ├── rtf_prompt_builder.py
+│   ├── zero_shot_prompt_builder.py
+│   └── react_prompt_builder.py
 ├── tests/                      # Comprehensive test suite
 │   ├── test_schema_manager.py
 │   ├── test_prompt_loader.py
@@ -126,17 +137,22 @@ user_prompt = render_prompt(template, {
 - Optional variables with defaults: `{variable_name:default_value}`
 - Preserves formatting (whitespace, newlines)
 
-### 3. Building Components
+### 3. Building Components (Simplified)
 
-Extend `BaseLLMComponent` to create validated LLM agents:
+Creating components is now extremely simple with convention-based approach:
 
 ```python
-from typing import Any, Dict, Tuple
+from typing import Any
 from agent_framework.core import BaseLLMComponent, SchemaManager
-from agent_framework.core.prompt_loader import load_prompt
 
 class TaskDecomposer(BaseLLMComponent):
-    """Decomposes complex tasks into subtask workflows."""
+    """Decomposes complex tasks into subtask workflows.
+
+    Follows standard conventions:
+    - Input schema: task_decomposer_input.json
+    - Output schema: task_decomposer_output.json
+    - System prompt: prompts/task_decomposer/system.md
+    """
 
     def __init__(self, schema_manager: SchemaManager, llm_client: Any):
         super().__init__(
@@ -152,11 +168,17 @@ class TaskDecomposer(BaseLLMComponent):
     def get_output_schema_name(self) -> str:
         return "task_decomposer_output"
 
-    def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
-        system_prompt = load_prompt("task_decomposer", "system")
-        user_prompt = f"Task: {input_data['task_description']}"
-        return system_prompt, user_prompt
+    # That's it! No need to override prepare_prompt()
+    # The default implementation automatically:
+    # 1. Loads system prompt from prompts/task_decomposer/system.md
+    # 2. Formats input data as JSON for the user prompt
+    # 3. Validates input/output against the specified schemas
 ```
+
+**Key Simplifications:**
+- No need to override `prepare_prompt()` - convention-based loading handles it
+- No need to import `load_prompt` - handled automatically
+- Just define input/output schema names and you're done!
 
 ### 4. Using Components
 
@@ -249,20 +271,25 @@ prompts/
 
 ### BaseLLMComponent
 
-Abstract base class providing validation pipeline and retry logic.
+Abstract base class providing validation pipeline and retry logic with convention-based approach.
 
 **Required Methods** (must implement):
 - `get_input_schema_name()`: Return input schema name
 - `get_output_schema_name()`: Return output schema name
 
-**Optional Methods** (can override for customization):
-- `prepare_prompt(input_data)`: Create system and user prompts (default implementation provided)
-- `get_correction_system_prompt()`: Customize correction system prompt
-- `get_correction_user_prompt()`: Customize correction user prompt
-- `apply_custom_correction()`: Implement custom correction logic
-- `_load_system_prompt()`: Custom system prompt loading
-- `_format_json_user_prompt()`: Custom JSON prompt formatting
-- `_format_validation_errors()`: Custom error formatting
+**Optional Methods** (advanced use cases only):
+- `apply_custom_correction()`: Implement programmatic correction logic before LLM retry
+
+**Automatic Convention-Based Behavior**:
+- System prompts loaded from `prompts/{component_name}/system.md`
+- Input data automatically formatted as JSON for user prompts
+- Input/output validation against specified schemas
+- Automatic retry with correction prompts on validation failure
+
+**No Longer Needed** (handled automatically):
+- ~~`prepare_prompt()`~~ - Use default implementation
+- ~~`_load_system_prompt()`~~ - Handled by conventions
+- ~~`_format_json_user_prompt()`~~ - Handled automatically
 
 **Execution Pipeline**:
 1. Validate input (fail fast if invalid)
@@ -345,61 +372,65 @@ class MyComponent(BaseLLMComponent):
 - **Faster recovery**: Programmatic fixes are instant
 - **Flexible fallback**: Returns `None` to use default correction
 
-### Helper Methods for Component Development
+### Convention-Based Simplification
 
-The `BaseLLMComponent` provides generalized helper methods to reduce boilerplate and simplify component implementation:
+The framework now follows a strict **convention over configuration** approach, dramatically reducing boilerplate:
 
-#### Default `prepare_prompt()` Implementation
+#### Minimal Component Implementation
 
-Components no longer need to implement `prepare_prompt()` if they follow the standard pattern. The default implementation loads the system prompt and formats input as JSON:
+Components only need to specify schema names - everything else is automatic:
 
 ```python
-# Minimal component - no prepare_prompt() needed!
-class MinimalComponent(BaseLLMComponent):
-    def get_input_schema_name(self):
-        return "my_input_schema"
+from typing import Any
+from agent_framework.core import BaseLLMComponent, SchemaManager
 
-    def get_output_schema_name(self):
-        return "my_output_schema"
+class MyComponent(BaseLLMComponent):
+    """Example minimal component."""
 
-    # prepare_prompt() uses default implementation automatically
+    def __init__(self, schema_manager: SchemaManager, llm_client: Any):
+        super().__init__(
+            component_name="my_component",
+            schema_manager=schema_manager,
+            llm_client=llm_client
+        )
+
+    def get_input_schema_name(self) -> str:
+        return "my_component_input_schema"
+
+    def get_output_schema_name(self) -> str:
+        return "my_component_output_schema"
+
+    # That's all you need! The framework automatically:
+    # - Loads system prompt from prompts/my_component/system.md
+    # - Validates input against my_component_input_schema.json
+    # - Formats input as JSON for user prompt
+    # - Validates output against my_component_output_schema.json
+    # - Handles retries with correction prompts
 ```
 
-#### Helper Methods
+#### Advanced: Custom Correction Only
 
-**`_load_system_prompt()`** - Load system prompt from prompts directory:
+For advanced cases where you need custom correction logic:
+
 ```python
-def _load_system_prompt(self) -> str:
-    # Override for custom prompt loading
-    try:
-        return load_prompt(self.component_name, "system_v2")
-    except:
-        return super()._load_system_prompt()
+def apply_custom_correction(self, invalid_output, errors, schema):
+    """Apply programmatic fixes before LLM-based correction."""
+    # Try simple fixes first
+    if any("confidence" in str(e) for e in errors):
+        try:
+            data = json.loads(invalid_output)
+            data["confidence"] = 0.5  # Add default
+            return json.dumps(data)
+        except:
+            pass
+    return None  # Fall back to LLM-based correction
 ```
 
-**`_format_json_user_prompt(input_data, instruction=None)`** - Format input as JSON:
-```python
-def prepare_prompt(self, input_data):
-    system = self._load_system_prompt()
-    user = self._format_json_user_prompt(
-        input_data,
-        instruction="Analyze the following data and provide insights:"
-    )
-    return system, user
-```
-
-**`_format_validation_errors(errors)`** - Format errors consistently:
-```python
-def get_correction_user_prompt(self, invalid_output, errors, schema):
-    error_list = self._format_validation_errors(errors)
-    # Use formatted errors in prompt
-    return f"Please fix these errors:\n{error_list}"
-```
-
-**Complexity Reduction**:
-- Components that simply pass JSON to the LLM don't need custom `prepare_prompt()`
-- Standard formatting ensures consistency across components
-- Override only what you need to customize
+**Key Benefits**:
+- **Less code**: No need to override `prepare_prompt()`, `_load_system_prompt()`, etc.
+- **Consistency**: All components follow the same patterns
+- **Maintainability**: Changes to conventions apply everywhere automatically
+- **Focus on logic**: Spend time on domain logic, not boilerplate
 
 ## Integrated Agent-Builder Components
 
@@ -503,7 +534,20 @@ result = recommender.execute({
 
 **Purpose**: Generate production-ready prompts based on specific prompt engineering methods.
 
-All prompt builders share the same input schema (`universal_prompt_builder_input_schema`) and output method-specific structured prompts.
+**Architecture**: Each prompt builder is now in its own file, all inheriting from `BasePromptBuilder`:
+- `rice_prompt_builder.py`
+- `create_prompt_builder.py`
+- `chain_of_thought_prompt_builder.py`
+- `few_shot_prompt_builder.py`
+- `rtf_prompt_builder.py`
+- `zero_shot_prompt_builder.py`
+- `react_prompt_builder.py`
+
+All prompt builders:
+- Share the same input schema via `$ref` to `universal_prompt_builder_input_schema`
+- Have individual input schema files (e.g., `rice_prompt_builder_input_schema.json`)
+- Output method-specific structured prompts
+- Follow the same convention-based approach
 
 **Available Builders**:
 
@@ -661,27 +705,33 @@ Enforce structure for downstream consumption:
 
 ### Using `$ref` for Composition
 
-Extract common patterns to reduce duplication:
+Extract common patterns to reduce duplication. This is especially useful for shared schemas:
 
 ```json
-// common/metadata.json
+// universal_prompt_builder_input_schema.json (shared base schema)
 {
   "type": "object",
+  "required": ["subtask", "method_recommendation"],
   "properties": {
-    "timestamp": {"type": "string", "format": "date-time"},
-    "version": {"type": "string"}
+    "subtask": {...},
+    "method_recommendation": {...}
   }
 }
 
-// component_output.json
+// rice_prompt_builder_input_schema.json (references universal)
 {
-  "type": "object",
-  "properties": {
-    "result": {"type": "string"},
-    "metadata": {"$ref": "common/metadata.json"}
-  }
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$ref": "universal_prompt_builder_input_schema.json",
+  "title": "RICE Prompt Builder Input Schema",
+  "description": "References the universal prompt builder input schema."
 }
 ```
+
+**Benefits**:
+- All 7 prompt builders share the same input schema via $ref
+- Updates to universal schema automatically apply to all builders
+- Each component maintains its own explicit input schema file
+- SchemaManager automatically resolves all `$ref` pointers before validation
 
 **Note**: SchemaManager automatically resolves all `$ref` pointers before sending to LLM.
 

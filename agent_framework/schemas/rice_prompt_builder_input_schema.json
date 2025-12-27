@@ -1,0 +1,6 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$ref": "universal_prompt_builder_input_schema.json",
+  "title": "RICE Prompt Builder Input Schema",
+  "description": "Input schema for the RICE (Role, Instructions, Context, Examples) prompt builder. References the universal prompt builder input schema."
+}
