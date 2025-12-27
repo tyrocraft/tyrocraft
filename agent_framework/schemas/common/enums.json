@@ -8,11 +8,6 @@
       "enum": ["low", "medium", "high"],
       "description": "Task complexity level"
     },
-    "complexity_level_extended": {
-      "type": "string",
-      "enum": ["simple", "moderate", "complex", "unknown"],
-      "description": "Extended complexity level with unknown option"
-    },
     "priority_level": {
       "type": "string",
       "enum": ["low", "medium", "high", "critical"],
@@ -66,31 +61,76 @@
       ],
       "description": "Extended prompt engineering methods"
     },
+    "capability_dimension": {
+      "type": "string",
+      "enum": [
+        "reasoning",
+        "code_generation",
+        "creative_writing",
+        "mathematical",
+        "instruction_following",
+        "json_output",
+        "multilingual",
+        "factual_accuracy",
+        "long_context",
+        "vision_understanding",
+        "ocr_quality",
+        "audio_understanding",
+        "video_understanding",
+        "image_generation",
+        "audio_generation",
+        "video_generation"
+      ],
+      "description": "Model capability dimensions that can be scored (0-1 scale)"
+    },
     "model_capability": {
       "type": "string",
       "enum": [
-        "vision",
+        "reasoning",
+        "code_generation",
+        "creative_writing",
+        "mathematical",
+        "instruction_following",
+        "json_output",
+        "multilingual",
+        "factual_accuracy",
+        "long_context",
+        "vision_understanding",
         "function_calling",
         "tool_use",
-        "code_execution",
-        "web_search",
-        "file_handling",
-        "multimodal_output",
-        "long_context",
-        "text_generation",
-        "json_mode"
+        "streaming"
       ],
-      "description": "AI model capabilities"
+      "description": "AI model capabilities for requirements and filtering"
+    },
+    "domain_tag": {
+      "type": "string",
+      "enum": [
+        "general",
+        "code",
+        "reasoning",
+        "math",
+        "science",
+        "creative",
+        "chat",
+        "instruction",
+        "function_calling",
+        "multilingual",
+        "specialized",
+        "vision",
+        "multimodal",
+        "ocr",
+        "audio",
+        "video",
+        "image_generation",
+        "audio_generation",
+        "video_generation"
+      ],
+      "description": "Domain expertise tags for model filtering and matching"
     },
     "reasoning_depth": {
       "type": "string",
       "enum": ["basic", "intermediate", "advanced", "expert"],
       "description": "Required reasoning capability level"
-    },
-    "reasoning_depth_alternative": {
-      "type": "string",
-      "enum": ["shallow", "moderate", "deep"],
-      "description": "Alternative reasoning depth classification"
     },
     "confidence_level": {
       "type": "string",

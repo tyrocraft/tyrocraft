@@ -5,18 +5,34 @@
   "$defs": {
     "model_requirements": {
       "type": "object",
-      "description": "Requirements for the executing model",
-      "required": ["capabilities", "reasoning_depth"],
+      "description": "Unified requirements for model selection and execution",
+      "required": ["required_capabilities", "reasoning_depth"],
       "properties": {
-        "capabilities": {
+        "suggested_model": {
+          "type": "string",
+          "description": "Specific model identifier if recommended (optional)"
+        },
+        "required_capabilities": {
           "type": "array",
-          "description": "Required model capabilities",
+          "description": "Required model capabilities (must-have)",
           "items": {
             "$ref": "enums.json#/$defs/model_capability"
-          }
+          },
+          "minItems": 1
+        },
+        "optional_capabilities": {
+          "type": "array",
+          "description": "Optional model capabilities (nice-to-have)",
+          "items": {
+            "$ref": "enums.json#/$defs/model_capability"
+          },
+          "default": []
         },
         "reasoning_depth": {
           "$ref": "enums.json#/$defs/reasoning_depth"
+        },
+        "complexity_level": {
+          "$ref": "enums.json#/$defs/complexity_level"
         },
         "min_context_window": {
           "type": "integer",
@@ -24,10 +40,21 @@
           "minimum": 2048,
           "maximum": 200000
         },
+        "structured_output": {
+          "$ref": "enums.json#/$defs/structured_output_type"
+        },
         "structured_output_required": {
           "type": "boolean",
-          "description": "Whether JSON mode or structured output is required",
-          "default": true
+          "description": "Whether structured output is mandatory for task completion",
+          "default": false
+        },
+        "domain_tags": {
+          "type": "array",
+          "description": "Relevant domain tags for model filtering",
+          "items": {
+            "$ref": "enums.json#/$defs/domain_tag"
+          },
+          "default": []
         }
       },
       "additionalProperties": false

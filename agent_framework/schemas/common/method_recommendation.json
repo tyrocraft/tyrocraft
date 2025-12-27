@@ -89,21 +89,12 @@
       }
     },
     "model_requirements": {
+      "$ref": "orchestration.json#/$defs/model_requirements"
+    },
+    "execution_parameters": {
       "type": "object",
-      "description": "AI model requirements and configuration",
+      "description": "Recommended execution parameters for model invocation",
       "properties": {
-        "suggested_model": {
-          "type": "string",
-          "description": "Recommended AI model for executing this prompt"
-        },
-        "minimum_capabilities": {
-          "type": "array",
-          "description": "Minimum capabilities required from the model",
-          "items": {
-            "$ref": "enums.json#/$defs/model_capability"
-          },
-          "default": ["text_generation"]
-        },
         "temperature": {
           "type": "number",
           "description": "Recommended temperature setting",
@@ -173,6 +164,9 @@
         },
         "model_requirements": {
           "$ref": "#/$defs/model_requirements"
+        },
+        "execution_parameters": {
+          "$ref": "#/$defs/execution_parameters"
         },
         "estimated_tokens": {
           "type": "integer",
