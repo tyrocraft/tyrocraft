@@ -748,20 +748,39 @@ Extract common patterns to reduce duplication. This is especially useful for sha
 The framework includes a `schemas/common/` directory with reusable schema components to eliminate duplication and ensure consistency:
 
 #### 1. **enums.json** - Common Enumerations
-Centralized definitions for all enumerated values:
-- `complexity_level`: low, medium, high
+Centralized definitions for all enumerated values with schema alignment across components:
+
+**Model Capability Enums** (aligned across model-metadata-curator, model-recommender, and orchestration):
+- `capability_dimension`: Full list of scorable model capabilities (reasoning, code_generation, creative_writing, mathematical, instruction_following, json_output, multilingual, factual_accuracy, long_context, vision_understanding, ocr_quality, audio_understanding, video_understanding, image_generation, audio_generation, video_generation)
+- `model_capability`: Capabilities for requirements and filtering (includes all capability_dimension values plus function_calling, tool_use, streaming)
+- `domain_tag`: Domain expertise tags (general, code, reasoning, math, science, creative, chat, instruction, function_calling, multilingual, specialized, vision, multimodal, ocr, audio, video, image_generation, audio_generation, video_generation)
+
+**Task and Method Enums**:
+- `complexity_level`: low, medium, high (consolidated from two variants)
+- `reasoning_depth`: basic, intermediate, advanced, expert (consolidated from two variants)
 - `prompt_method`: RICE, CREATE, Chain-of-Thought, Few-Shot, RTF, Zero-Shot Direct, ReAct
-- `model_capability`: vision, function_calling, tool_use, code_execution, etc.
-- `reasoning_depth`: basic, intermediate, advanced, expert
+- `prompt_method_extended`: Includes additional methods (Tree-of-Thoughts, Self-Consistency, Meta-Prompting, etc.)
+- `task_category`: extraction, generation, transformation, analysis, classification, decision, creative, conversation, research, unknown
+
+**Quality and Execution Enums**:
 - `confidence_level`: high, medium, low
+- `confidence_score`: 0.0-1.0 (numerical)
+- `structured_output_type`: json_schema, json_mode, none
+- `performance_speed`: fast, medium, slow
+- `quality_level`: excellent, good, fair, low
 - `error_handling_strategy`: retry, fallback, escalate, fail
-- And many more...
 
 **Usage Example**:
 ```json
 {
   "complexity": {
     "$ref": "common/enums.json#/$defs/complexity_level"
+  },
+  "required_capabilities": {
+    "type": "array",
+    "items": {
+      "$ref": "common/enums.json#/$defs/model_capability"
+    }
   }
 }
 ```
@@ -803,8 +822,21 @@ Input/output contract specifications:
 - `data_contract`: Complete contract with input and output
 
 #### 6. **orchestration.json** - Orchestration Configuration
-Runtime execution configuration:
-- `model_requirements`: Capabilities, reasoning depth, context window, structured output
+Runtime execution configuration with unified model requirements:
+
+**Unified Model Requirements Schema** (referenced by method_recommendation.json and used across the framework):
+- `model_requirements`: Complete model selection criteria including:
+  - `suggested_model`: Optional specific model identifier
+  - `required_capabilities`: Array of must-have model capabilities (using model_capability enum)
+  - `optional_capabilities`: Array of nice-to-have capabilities
+  - `reasoning_depth`: Required reasoning level (basic/intermediate/advanced/expert)
+  - `complexity_level`: Task complexity (low/medium/high)
+  - `min_context_window`: Minimum context window size (2048-200000 tokens)
+  - `structured_output`: Type of structured output (json_schema/json_mode/none)
+  - `structured_output_required`: Boolean flag for mandatory structured output
+  - `domain_tags`: Relevant domain tags for model filtering
+
+**Other Definitions**:
 - `execution_config`: Temperature, max_tokens, stop_sequences
 - `validation_rule`: Runtime validation rules
 - `error_handling_config`: Strategy + max retries
@@ -816,17 +848,27 @@ Runtime execution configuration:
 {
   "orchestration": {
     "$ref": "common/orchestration.json#/$defs/orchestration"
+  },
+  "model_requirements": {
+    "$ref": "common/orchestration.json#/$defs/model_requirements"
   }
 }
 ```
+
+**Schema Alignment Benefits**:
+- Model capability enums match between model-metadata-curator output and model-recommender input
+- Unified model_requirements schema ensures consistency across method_recommendation and orchestration
+- Domain tags align with capability dimensions for better model filtering
+- All schemas reference the same enum definitions, eliminating mismatches
 
 #### 7. **method_recommendation.json** - Method Recommendation Patterns
 Method recommendation structures:
 - `alternative_method`: Alternative method with when_to_use
 - `tool_requirement`: Tool specification with name, purpose, required, configuration
 - `reasoning_requirements`: Boolean flags for reasoning characteristics
-- `model_requirements`: Model suggestions and capabilities
-- `method_recommendation`: Complete recommendation with reasoning, confidence, alternatives, tools, etc.
+- `model_requirements`: References unified schema from orchestration.json
+- `execution_parameters`: Recommended temperature, max_tokens, top_p
+- `method_recommendation`: Complete recommendation with reasoning, confidence, alternatives, tools, model_requirements, and execution_parameters
 
 **Usage in universal_prompt_builder_input_schema.json**:
 ```json
@@ -836,6 +878,8 @@ Method recommendation structures:
   }
 }
 ```
+
+**Note**: The `model_requirements` definition in this schema now references the unified `model_requirements` from `orchestration.json` to ensure consistency across all components.
 
 ### Benefits of Common Schemas
 

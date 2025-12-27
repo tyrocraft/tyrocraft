@@ -108,7 +108,7 @@
     },
     "capability_scores": {
       "type": "object",
-      "description": "Normalized capability scores (0-1 scale). Null for capabilities that don't apply.",
+      "description": "Normalized capability scores (0-1 scale) for each capability dimension. Null for capabilities that don't apply. Keys must match capability_dimension enum values from common/enums.json.",
       "required": [
         "reasoning",
         "code_generation",
@@ -120,131 +120,27 @@
         "factual_accuracy",
         "long_context"
       ],
-      "properties": {
-        "reasoning": {
+      "patternProperties": {
+        "^(reasoning|code_generation|creative_writing|mathematical|instruction_following|json_output|multilingual|factual_accuracy|long_context)$": {
           "type": "number",
           "minimum": 0,
           "maximum": 1,
-          "description": "Complex reasoning and problem-solving ability"
+          "description": "Capability score for required text-based dimensions"
         },
-        "code_generation": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Code writing and debugging capability"
-        },
-        "creative_writing": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Creative content generation quality"
-        },
-        "mathematical": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Mathematical reasoning and calculation"
-        },
-        "instruction_following": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Ability to follow complex instructions accurately"
-        },
-        "json_output": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Structured JSON output reliability and format adherence"
-        },
-        "multilingual": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Multi-language support quality"
-        },
-        "factual_accuracy": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Factual knowledge and accuracy"
-        },
-        "long_context": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Performance with long context windows"
-        },
-        "vision_understanding": {
+        "^(vision_understanding|ocr_quality|audio_understanding|video_understanding|image_generation|audio_generation|video_generation)$": {
           "type": ["number", "null"],
           "minimum": 0,
           "maximum": 1,
-          "description": "Image comprehension quality. Null for text-only models."
-        },
-        "ocr_quality": {
-          "type": ["number", "null"],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Text extraction from images quality. Null if not applicable."
-        },
-        "audio_understanding": {
-          "type": ["number", "null"],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Audio comprehension quality. Null if not applicable."
-        },
-        "video_understanding": {
-          "type": ["number", "null"],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Video comprehension quality. Null if not applicable."
-        },
-        "image_generation": {
-          "type": ["number", "null"],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Image generation quality. Null if not applicable."
-        },
-        "audio_generation": {
-          "type": ["number", "null"],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Audio/TTS generation quality. Null if not applicable."
-        },
-        "video_generation": {
-          "type": ["number", "null"],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Video generation quality. Null if not applicable."
+          "description": "Capability score for optional multimodal dimensions. Null if not applicable."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "domain_tags": {
       "type": "array",
-      "description": "Domain expertise tags for filtering and matching",
+      "description": "Domain expertise tags for filtering and matching. Must use values from domain_tag enum in common/enums.json.",
       "items": {
-        "type": "string",
-        "enum": [
-          "general",
-          "code",
-          "reasoning",
-          "math",
-          "science",
-          "creative",
-          "chat",
-          "instruction",
-          "function_calling",
-          "multilingual",
-          "specialized",
-          "vision",
-          "multimodal",
-          "ocr",
-          "audio",
-          "video",
-          "image_generation",
-          "audio_generation",
-          "video_generation"
-        ]
+        "$ref": "common/enums.json#/$defs/domain_tag"
       },
       "minItems": 1,
       "uniqueItems": true
@@ -418,9 +314,7 @@
           "description": "General notes about the curation process and data quality"
         },
         "confidence_score": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
+          "$ref": "common/enums.json#/$defs/confidence_score",
           "description": "Overall confidence in the curated metadata (0-1). Values < 0.7 trigger human review."
         },
         "curator_error": {
@@ -443,9 +337,7 @@
                 "description": "Description of the assumption made"
               },
               "confidence": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1,
+                "$ref": "common/enums.json#/$defs/confidence_score",
                 "description": "Confidence in this specific assumption"
               },
               "basis": {
@@ -497,9 +389,7 @@
                 "description": "Field path with low confidence"
               },
               "confidence": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1,
+                "$ref": "common/enums.json#/$defs/confidence_score",
                 "description": "Confidence score for this field"
               },
               "reason": {

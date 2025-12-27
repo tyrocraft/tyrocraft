@@ -17,40 +17,12 @@
       "type": "object",
       "description": "Requirements extracted from prompt builder's orchestration section",
       "required": [
-        "model_capabilities",
+        "model_requirements",
         "execution_parameters"
       ],
       "properties": {
-        "model_capabilities": {
-          "type": "object",
-          "required": [
-            "required_capabilities",
-            "structured_output",
-            "structured_output_required"
-          ],
-          "properties": {
-            "required_capabilities": {
-              "type": "array",
-              "description": "List of required model capabilities",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1
-            },
-            "structured_output": {
-              "$ref": "common/enums.json#/$defs/structured_output_type"
-            },
-            "structured_output_required": {
-              "type": "boolean",
-              "description": "Whether structured output is mandatory for task completion"
-            },
-            "reasoning_depth": {
-              "$ref": "common/enums.json#/$defs/reasoning_depth_alternative"
-            },
-            "complexity_level": {
-              "$ref": "common/enums.json#/$defs/complexity_level"
-            }
-          }
+        "model_requirements": {
+          "$ref": "common/orchestration.json#/$defs/model_requirements"
         },
         "execution_parameters": {
           "type": "object",
@@ -140,9 +112,9 @@
           },
           "capabilities": {
             "type": "array",
-            "description": "List of model capabilities",
+            "description": "List of model capabilities (from model_capability enum)",
             "items": {
-              "type": "string"
+              "$ref": "common/enums.json#/$defs/model_capability"
             }
           },
           "context_window": {
@@ -184,16 +156,13 @@
             "description": "Performance metrics (optional)",
             "properties": {
               "inference_speed": {
-                "type": "string",
-                "enum": ["fast", "medium", "slow"]
+                "$ref": "common/enums.json#/$defs/performance_speed"
               },
               "reasoning_quality": {
-                "type": "string",
-                "enum": ["high", "medium", "low"]
+                "$ref": "common/enums.json#/$defs/quality_level"
               },
               "schema_adherence": {
-                "type": "string",
-                "enum": ["excellent", "good", "fair"]
+                "$ref": "common/enums.json#/$defs/quality_level"
               }
             }
           },

@@ -30,7 +30,7 @@
           "$ref": "common/enums.json#/$defs/task_category"
         },
         "complexity": {
-          "$ref": "common/enums.json#/$defs/complexity_level_extended"
+          "$ref": "common/enums.json#/$defs/complexity_level"
         },
         "insufficient_information": {
           "type": "boolean",
