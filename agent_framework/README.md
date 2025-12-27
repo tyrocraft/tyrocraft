@@ -154,9 +154,55 @@ user_prompt = render_prompt(template, {
 - Optional variables with defaults: `{variable_name:default_value}`
 - Preserves formatting (whitespace, newlines)
 
-### 3. Building Components (Simplified)
+### 3. Building Components
 
-Creating components is now extremely simple with convention-based approach:
+The framework offers two approaches for building components:
+
+#### Option A: Direct Usage (NEW - No Subclassing Required!)
+
+Perfect for agent workflows where you want to chain components dynamically:
+
+```python
+from agent_framework.core import BaseLLMComponent
+from openai import OpenAI
+
+# Setup
+llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
+
+# Create and execute component in one go!
+component = BaseLLMComponent(
+    component_name="data_analyzer",
+    llm_client=llm_client,
+    input_schema={
+        "type": "object",
+        "required": ["data"],
+        "properties": {"data": {"type": "array"}}
+    },
+    output_schema={
+        "type": "object",
+        "required": ["analysis", "insights"],
+        "properties": {
+            "analysis": {"type": "string"},
+            "insights": {"type": "array"}
+        }
+    },
+    system_prompt="Analyze the data and provide key insights. Return JSON only."
+)
+
+# Execute immediately - no subclassing needed!
+result = component.execute({"data": [1, 2, 3, 4, 5]})
+print(result["insights"])
+```
+
+**Benefits**:
+- No file dependencies (schemas/prompts defined inline)
+- Perfect for dynamic workflows
+- Ideal for executing agent-generated subtasks
+- Full access to all BaseLLMComponent features (validation, retry, etc.)
+
+#### Option B: Traditional Subclassing (Recommended for Reusable Components)
+
+For components you'll use repeatedly, create a subclass:
 
 ```python
 from typing import Any
@@ -174,11 +220,12 @@ class TaskDecomposer(BaseLLMComponent):
     def __init__(self, schema_manager: SchemaManager, llm_client: Any):
         super().__init__(
             component_name="task_decomposer",
-            schema_manager=schema_manager,
             llm_client=llm_client,
+            schema_manager=schema_manager,
             max_retries=3
         )
 
+    # Optional: Override schema names (default: {component_name}_input_schema)
     def get_input_schema_name(self) -> str:
         return "task_decomposer_input"
 
@@ -195,7 +242,8 @@ class TaskDecomposer(BaseLLMComponent):
 **Key Simplifications:**
 - No need to override `prepare_prompt()` - convention-based loading handles it
 - No need to import `load_prompt` - handled automatically
-- Just define input/output schema names and you're done!
+- Schema names auto-generated if not overridden
+- Just define component and you're done!
 
 ### 4. Using Components
 
@@ -255,9 +303,34 @@ Centralized schema operations with caching and validation.
 - `load_schema(name)`: Load raw schema from file
 - `get_resolved_schema(name)`: Get fully resolved schema (all `$ref` expanded)
 - `validate(data, schema_name)`: Validate data against named schema
-- `validate_with_schema(data, schema)`: Validate against schema object
+- `validate_with_schema(data, schema)`: **[STATIC METHOD]** Validate against schema object without requiring a SchemaManager instance
 - `preload_schemas(names)`: Preload multiple schemas
 - `clear_cache()`: Clear schema cache
+
+**Runtime Validation (Static Method)**:
+
+The `validate_with_schema()` method is now a static method, allowing you to validate data against schemas without instantiating a SchemaManager:
+
+```python
+# Define schema directly
+schema = {
+    "type": "object",
+    "required": ["name", "age"],
+    "properties": {
+        "name": {"type": "string"},
+        "age": {"type": "number", "minimum": 0}
+    }
+}
+
+# Validate without SchemaManager instance
+data = {"name": "Alice", "age": 30}
+is_valid, errors = SchemaManager.validate_with_schema(data, schema)
+
+if not is_valid:
+    print(f"Validation errors: {errors}")
+```
+
+This is particularly useful for runtime validation in agent workflows where schemas are passed as data rather than loaded from files.
 
 **Error Handling**:
 - `FileNotFoundError`: Schema file doesn't exist
@@ -288,13 +361,52 @@ prompts/
 
 ### BaseLLMComponent
 
-Abstract base class providing validation pipeline and retry logic with convention-based approach.
+**Base class** (no longer abstract!) providing validation pipeline and retry logic with convention-based approach and support for direct instantiation.
 
-**Required Methods** (must implement):
-- `get_input_schema_name()`: Return input schema name
-- `get_output_schema_name()`: Return output schema name
+**Key Enhancement**: BaseLLMComponent can now be used directly without subclassing, making it perfect for executing agent workflows by chaining multiple instances with different data contracts and prompts.
 
-**Optional Methods** (advanced use cases only):
+**Instantiation Options**:
+
+1. **Direct Usage with Schemas and Prompt** (NEW):
+```python
+from agent_framework.core import BaseLLMComponent
+
+# Define schemas and prompt directly
+component = BaseLLMComponent(
+    component_name="data_processor",
+    llm_client=llm_client,
+    input_schema={"type": "object", "required": ["data"]},
+    output_schema={"type": "object", "required": ["result"]},
+    system_prompt="Process the input data and return structured results."
+)
+
+# Execute immediately - no subclassing needed!
+result = component.execute({"data": "..."})
+```
+
+2. **Traditional with SchemaManager and Prompt Directory**:
+```python
+component = BaseLLMComponent(
+    component_name="my_component",
+    llm_client=llm_client,
+    schema_manager=schema_manager,
+    prompt_directory="./prompts/"
+)
+```
+
+3. **Mixed Mode** (schemas from SchemaManager, custom prompt):
+```python
+component = BaseLLMComponent(
+    component_name="my_component",
+    llm_client=llm_client,
+    schema_manager=schema_manager,
+    system_prompt="Custom prompt without file"
+)
+```
+
+**Optional Methods** (for subclasses):
+- `get_input_schema_name()`: Override to customize input schema name (default: `{component_name}_input_schema`)
+- `get_output_schema_name()`: Override to customize output schema name (default: `{component_name}_output_schema`)
 - `apply_custom_correction()`: Implement programmatic correction logic before LLM retry
 
 **Automatic Convention-Based Behavior**:
@@ -1561,6 +1673,150 @@ def test_component_execution(schema_manager, mock_llm_client):
     component = YourComponent(schema_manager, mock_llm_client)
     result = component.execute({"input": "test"})
     assert result["result"] == "test"
+```
+
+## Agent Workflow Execution
+
+The enhanced BaseLLMComponent enables powerful agent workflow execution by chaining multiple component instances with different data contracts and prompts:
+
+### Workflow Chaining Example
+
+```python
+from agent_framework.core import BaseLLMComponent, SchemaManager
+from openai import OpenAI
+
+# Setup
+llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
+
+# Step 1: Extract entities from text
+extractor = BaseLLMComponent(
+    component_name="entity_extractor",
+    llm_client=llm_client,
+    input_schema={
+        "type": "object",
+        "required": ["text"],
+        "properties": {"text": {"type": "string"}}
+    },
+    output_schema={
+        "type": "object",
+        "required": ["entities"],
+        "properties": {
+            "entities": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["name", "type"],
+                    "properties": {
+                        "name": {"type": "string"},
+                        "type": {"type": "string"}
+                    }
+                }
+            }
+        }
+    },
+    system_prompt="Extract all named entities from the text. Return as JSON."
+)
+
+# Step 2: Classify entities
+classifier = BaseLLMComponent(
+    component_name="entity_classifier",
+    llm_client=llm_client,
+    input_schema={
+        "type": "object",
+        "required": ["entities"],
+        "properties": {
+            "entities": {"type": "array"}
+        }
+    },
+    output_schema={
+        "type": "object",
+        "required": ["classifications"],
+        "properties": {
+            "classifications": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["entity", "category", "confidence"],
+                    "properties": {
+                        "entity": {"type": "string"},
+                        "category": {"type": "string"},
+                        "confidence": {"type": "number"}
+                    }
+                }
+            }
+        }
+    },
+    system_prompt="Classify each entity by category. Return as JSON."
+)
+
+# Step 3: Generate summary
+summarizer = BaseLLMComponent(
+    component_name="summarizer",
+    llm_client=llm_client,
+    input_schema={
+        "type": "object",
+        "required": ["classifications"],
+        "properties": {"classifications": {"type": "array"}}
+    },
+    output_schema={
+        "type": "object",
+        "required": ["summary"],
+        "properties": {"summary": {"type": "string"}}
+    },
+    system_prompt="Generate a concise summary of the classified entities. Return as JSON."
+)
+
+# Execute workflow
+text = "Apple Inc. announced a new product in Cupertino, California."
+
+# Chain execution with data passing
+extraction_result = extractor.execute({"text": text})
+classification_result = classifier.execute(extraction_result)
+summary_result = summarizer.execute(classification_result)
+
+print(f"Final summary: {summary_result['summary']}")
+
+# Check confidence at each step
+print(f"Extraction confidence: {extractor.get_execution_metadata()['confidence']}")
+print(f"Classification confidence: {classifier.get_execution_metadata()['confidence']}")
+print(f"Summary confidence: {summarizer.get_execution_metadata()['confidence']}")
+```
+
+### Benefits for Agent Workflows
+
+1. **No File Dependencies**: Define schemas and prompts inline for dynamic workflows
+2. **Reusable Components**: Create component instances on-the-fly with different configurations
+3. **Type Safety**: Each workflow step is validated against its data contract
+4. **Automatic Retries**: Failed validations trigger correction prompts automatically
+5. **Confidence Tracking**: Monitor quality at each workflow step
+6. **Standard Implementation**: All components use the same execution pipeline
+
+### Dynamic Workflow Generation
+
+You can even generate workflows dynamically from task decomposition:
+
+```python
+# Get subtasks from TaskDecomposer
+decomposition = task_decomposer.execute({
+    "task_description": "Analyze customer feedback and create report"
+})
+
+# For each subtask, create a component instance
+for subtask in decomposition["execution_plan"]["subtasks"]:
+    # Create component with subtask's data contract
+    component = BaseLLMComponent(
+        component_name=subtask["task_id"],
+        llm_client=llm_client,
+        input_schema=subtask["data_contract"]["input_schema"],
+        output_schema=subtask["data_contract"]["output_schema"],
+        system_prompt=subtask["generated_prompt"]["system_prompt"]
+    )
+
+    # Execute with data from previous step
+    result = component.execute(input_data)
+
+    # Pass result to next step
+    input_data = result
 ```
 
 ## Advanced Usage

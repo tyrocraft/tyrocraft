@@ -6,7 +6,6 @@ implementing common patterns for validation, execution, and error handling.
 
 import json
 import time
-from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Tuple, Optional
 
 from .schema_manager import SchemaManager
@@ -52,8 +51,8 @@ class LLMError(RuntimeError):
         super().__init__(message)
 
 
-class BaseLLMComponent(ABC):
-    """Abstract base class for all LLM-based agent components.
+class BaseLLMComponent:
+    """Base class for all LLM-based agent components.
 
     This class provides a consistent interface and execution pipeline for
     components that interact with LLMs. It handles:
@@ -121,59 +120,100 @@ class BaseLLMComponent(ABC):
     def __init__(
         self,
         component_name: str,
-        schema_manager: SchemaManager,
         llm_client: Any,
+        schema_manager: Optional[SchemaManager] = None,
         max_retries: int = 3,
-        prompt_directory: str = "./prompts/",
+        prompt_directory: Optional[str] = None,
         llm_temperature: float = 0.7,
-        llm_max_tokens: int = 4096
+        llm_max_tokens: int = 4096,
+        input_schema: Optional[Dict[str, Any]] = None,
+        output_schema: Optional[Dict[str, Any]] = None,
+        system_prompt: Optional[str] = None
     ):
         """Initialize the base component.
 
         Args:
             component_name: Unique name for this component
-            schema_manager: SchemaManager for validation
             llm_client: LLM client (must support OpenAI-compatible interface)
+            schema_manager: Optional SchemaManager for validation (required if input_schema and output_schema not provided)
             max_retries: Maximum retry attempts (default: 3)
-            prompt_directory: Path to prompts directory
+            prompt_directory: Optional path to prompts directory (required if system_prompt not provided)
             llm_temperature: Temperature for LLM calls (default: 0.7)
             llm_max_tokens: Max tokens for LLM responses (default: 4096)
+            input_schema: Optional input schema dict (required if schema_manager not provided)
+            output_schema: Optional output schema dict (required if schema_manager not provided)
+            system_prompt: Optional system prompt string (required if prompt_directory not provided)
+
+        Raises:
+            ValueError: If neither schema_manager nor both input_schema and output_schema are provided,
+                       or if neither prompt_directory nor system_prompt is provided
         """
         self.component_name = component_name
         self.schema_manager = schema_manager
         self.llm_client = llm_client
         self.max_retries = max_retries
-        self.prompt_directory = prompt_directory
+        self.prompt_directory = prompt_directory if prompt_directory is not None else "./prompts/"
         self.llm_temperature = llm_temperature
         self.llm_max_tokens = llm_max_tokens
 
+        # Store provided schemas and prompt
+        self._input_schema = input_schema
+        self._output_schema = output_schema
+        self._system_prompt = system_prompt
+
+        # Validation: ensure we have either schema_manager or both schemas
+        if schema_manager is None and (input_schema is None or output_schema is None):
+            raise ValueError(
+                "Either 'schema_manager' must be provided, or both 'input_schema' and 'output_schema' must be provided"
+            )
+
+        # Validation: ensure we have either prompt_directory or system_prompt
+        if prompt_directory is None and system_prompt is None:
+            raise ValueError(
+                "Either 'prompt_directory' or 'system_prompt' must be provided"
+            )
+
         self._last_execution_metadata: Dict[str, Any] = {}
 
-    @abstractmethod
     def get_input_schema_name(self) -> str:
         """Return the name of the input schema for this component.
 
+        By default, generates schema name from component_name with '_input_schema' suffix.
+        Subclasses can override this to provide custom schema names.
+
         Returns:
             Schema name (without .json extension)
 
         Example:
+            >>> # Default behavior:
+            >>> component = BaseLLMComponent("task_decomposer", llm_client, ...)
+            >>> component.get_input_schema_name()  # Returns "task_decomposer_input_schema"
+            >>>
+            >>> # Or override for custom name:
             >>> def get_input_schema_name(self) -> str:
-            ...     return "task_decomposer_input"
+            ...     return "custom_input_schema"
         """
-        pass
+        return f"{self.component_name}_input_schema"
 
-    @abstractmethod
     def get_output_schema_name(self) -> str:
         """Return the name of the output schema for this component.
 
+        By default, generates schema name from component_name with '_output_schema' suffix.
+        Subclasses can override this to provide custom schema names.
+
         Returns:
             Schema name (without .json extension)
 
         Example:
+            >>> # Default behavior:
+            >>> component = BaseLLMComponent("task_decomposer", llm_client, ...)
+            >>> component.get_output_schema_name()  # Returns "task_decomposer_output_schema"
+            >>>
+            >>> # Or override for custom name:
             >>> def get_output_schema_name(self) -> str:
-            ...     return "task_decomposer_output"
+            ...     return "custom_output_schema"
         """
-        pass
+        return f"{self.component_name}_output_schema"
 
     def prepare_prompt(self, input_data: Dict[str, Any]) -> Tuple[str, str]:
         """Prepare system and user prompts from input data.
@@ -199,6 +239,8 @@ class BaseLLMComponent(ABC):
     def validate_input(self, input_data: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate input data against component's input schema.
 
+        Uses provided input_schema if available, otherwise loads from schema_manager.
+
         Args:
             input_data: Data to validate
 
@@ -208,11 +250,16 @@ class BaseLLMComponent(ABC):
         Example:
             >>> is_valid, errors = component.validate_input(data)
         """
-        schema_name = self.get_input_schema_name()
-        return self.schema_manager.validate(input_data, schema_name)
+        if self._input_schema is not None:
+            return SchemaManager.validate_with_schema(input_data, self._input_schema)
+        else:
+            schema_name = self.get_input_schema_name()
+            return self.schema_manager.validate(input_data, schema_name)
 
     def validate_output(self, output_data: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate output data against component's output schema.
+
+        Uses provided output_schema if available, otherwise loads from schema_manager.
 
         Args:
             output_data: Data to validate
@@ -223,8 +270,11 @@ class BaseLLMComponent(ABC):
         Example:
             >>> is_valid, errors = component.validate_output(data)
         """
-        schema_name = self.get_output_schema_name()
-        return self.schema_manager.validate(output_data, schema_name)
+        if self._output_schema is not None:
+            return SchemaManager.validate_with_schema(output_data, self._output_schema)
+        else:
+            schema_name = self.get_output_schema_name()
+            return self.schema_manager.validate(output_data, schema_name)
 
     def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         """Execute the component with full validation pipeline.
@@ -293,12 +343,17 @@ class BaseLLMComponent(ABC):
                 response = self._call_llm(system_prompt, user_prompt)
             else:
                 # Retry: use correction prompt
+                # Get schema for correction
+                if self._output_schema is not None:
+                    schema = self._output_schema
+                else:
+                    schema = self.schema_manager.get_resolved_schema(
+                        self.get_output_schema_name()
+                    )
                 response = self._correct_invalid_output(
                     invalid_output=response,
                     validation_errors=errors,
-                    schema=self.schema_manager.get_resolved_schema(
-                        self.get_output_schema_name()
-                    )
+                    schema=schema
                 )
 
             # Parse response
@@ -582,7 +637,7 @@ Please fix the validation errors and output the corrected JSON. Output ONLY the 
     def _load_system_prompt(self) -> str:
         """Load system prompt for this component.
 
-        Helper method that loads the system prompt from the prompts directory.
+        Uses provided system_prompt if available, otherwise loads from prompts directory.
         Subclasses can override this for custom prompt loading.
 
         Returns:
@@ -596,7 +651,10 @@ Please fix the validation errors and output the corrected JSON. Output ONLY the 
             ...     except:
             ...         return super()._load_system_prompt()
         """
-        return load_prompt(self.component_name, "system")
+        if self._system_prompt is not None:
+            return self._system_prompt
+        else:
+            return load_prompt(self.component_name, "system")
 
     def _format_json_user_prompt(
         self,

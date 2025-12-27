@@ -214,12 +214,15 @@ class SchemaManager:
         schema = self.get_resolved_schema(schema_name)
         return self.validate_with_schema(data, schema)
 
+    @staticmethod
     def validate_with_schema(
-        self,
         data: Dict[str, Any],
         schema: Dict[str, Any]
     ) -> Tuple[bool, List[str]]:
         """Validate data against a provided schema object.
+
+        This is a static method that can be used for runtime validation
+        without loading stored schemas from files.
 
         Args:
             data: Data to validate (must be a dictionary)
@@ -233,7 +236,7 @@ class SchemaManager:
 
         Example:
             >>> schema = manager.get_resolved_schema("task_decomposer_output")
-            >>> is_valid, errors = manager.validate_with_schema(data, schema)
+            >>> is_valid, errors = SchemaManager.validate_with_schema(data, schema)
         """
         validator = Draft7Validator(schema)
         errors = []
