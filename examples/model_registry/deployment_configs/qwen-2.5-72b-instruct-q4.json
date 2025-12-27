@@ -1,0 +1,16 @@
+{
+  "huggingface_id": "Qwen/Qwen2.5-72B-Instruct",
+  "engine": "vllm",
+  "quantization": "Q4_K_M",
+  "tensor_parallel_size": 4,
+  "gpu_memory_utilization": 0.9,
+  "max_model_len": 32768,
+  "max_num_seqs": 256,
+  "memory_requirement_gb": 48,
+  "max_concurrent_requests": 128,
+  "max_batch_size": 64,
+  "avg_tokens_per_second": 85,
+  "time_to_first_token_ms": 120,
+  "endpoint_url": "http://gpu-node-1:8000/v1",
+  "api_format": "openai"
+}
