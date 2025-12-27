@@ -8,6 +8,11 @@
       "enum": ["low", "medium", "high"],
       "description": "Task complexity level"
     },
+    "task_complexity": {
+      "type": "string",
+      "enum": ["simple", "moderate", "complex"],
+      "description": "Task-specific complexity level for subtask estimation"
+    },
     "priority_level": {
       "type": "string",
       "enum": ["low", "medium", "high", "critical"],
@@ -28,6 +33,21 @@
         "unknown"
       ],
       "description": "Primary category of the task"
+    },
+    "operation_type": {
+      "type": "string",
+      "enum": [
+        "extraction",
+        "generation",
+        "transformation",
+        "analysis",
+        "classification",
+        "decision",
+        "research",
+        "creative",
+        "conversation"
+      ],
+      "description": "Type of operation for subtask execution"
     },
     "prompt_method": {
       "type": "string",

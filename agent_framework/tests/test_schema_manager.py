@@ -377,3 +377,206 @@ class TestSchemaManagerEdgeCases:
                 manager.load_schema("array_schema")
 
             assert "must contain a JSON object" in str(exc_info.value)
+
+
+class TestSchemaManagerAllOfResolution:
+    """Tests for allOf pattern resolution used in prompt builder input schemas."""
+
+    @pytest.fixture
+    def allof_schema_dir(self):
+        """Create schema directory with allOf-based schemas."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            schema_dir.mkdir()
+
+            # Create a base schema
+            base_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "title": "Base Schema",
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "value": {"type": "number"}
+                }
+            }
+            with open(schema_dir / "base.json", "w") as f:
+                json.dump(base_schema, f)
+
+            # Create a schema that extends base using allOf
+            extended_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "title": "Extended Schema",
+                "description": "Extends base schema with allOf",
+                "allOf": [
+                    {"$ref": "base.json"}
+                ]
+            }
+            with open(schema_dir / "extended.json", "w") as f:
+                json.dump(extended_schema, f)
+
+            # Create a common directory with enum definitions
+            common_dir = schema_dir / "common"
+            common_dir.mkdir()
+
+            enums_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "title": "Common Enums",
+                "$defs": {
+                    "status": {
+                        "type": "string",
+                        "enum": ["active", "inactive", "pending"]
+                    },
+                    "priority": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high"]
+                    }
+                }
+            }
+            with open(common_dir / "enums.json", "w") as f:
+                json.dump(enums_schema, f)
+
+            # Create a schema that references common enums
+            with_enum_ref = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "title": "With Enum Refs",
+                "type": "object",
+                "properties": {
+                    "status": {"$ref": "common/enums.json#/$defs/status"},
+                    "priority": {"$ref": "common/enums.json#/$defs/priority"}
+                }
+            }
+            with open(schema_dir / "with_enum_ref.json", "w") as f:
+                json.dump(with_enum_ref, f)
+
+            yield str(schema_dir)
+
+    def test_allof_preserves_title_and_description(self, allof_schema_dir):
+        """Test that allOf pattern preserves title and description after resolution."""
+        manager = SchemaManager(allof_schema_dir)
+        schema = manager.get_resolved_schema("extended")
+
+        # Title and description should be preserved (unlike root-level $ref)
+        assert schema.get("title") == "Extended Schema"
+        assert schema.get("description") == "Extends base schema with allOf"
+
+    def test_allof_resolves_referenced_properties(self, allof_schema_dir):
+        """Test that allOf resolves the referenced schema properties."""
+        manager = SchemaManager(allof_schema_dir)
+        schema = manager.get_resolved_schema("extended")
+
+        # allOf should contain resolved schema
+        assert "allOf" in schema
+        assert len(schema["allOf"]) == 1
+
+        # The referenced schema should have its properties resolved
+        ref_schema = schema["allOf"][0]
+        assert "properties" in ref_schema
+        assert "name" in ref_schema["properties"]
+
+    def test_enum_ref_resolution(self, allof_schema_dir):
+        """Test that $ref to common enum definitions are resolved."""
+        manager = SchemaManager(allof_schema_dir)
+        schema = manager.get_resolved_schema("with_enum_ref")
+
+        # Status enum should be resolved
+        status_prop = schema["properties"]["status"]
+        assert "enum" in status_prop
+        assert status_prop["enum"] == ["active", "inactive", "pending"]
+
+        # Priority enum should be resolved
+        priority_prop = schema["properties"]["priority"]
+        assert "enum" in priority_prop
+        assert priority_prop["enum"] == ["low", "medium", "high"]
+
+    def test_validation_with_allof_schema(self, allof_schema_dir):
+        """Test that validation works correctly with allOf-based schemas."""
+        manager = SchemaManager(allof_schema_dir)
+
+        # Valid data
+        valid_data = {"name": "test", "value": 42}
+        is_valid, errors = manager.validate(valid_data, "extended")
+        assert is_valid is True
+        assert errors == []
+
+        # Invalid data - missing required field
+        invalid_data = {"value": 42}
+        is_valid, errors = manager.validate(invalid_data, "extended")
+        assert is_valid is False
+        assert len(errors) > 0
+
+    def test_validation_with_enum_refs(self, allof_schema_dir):
+        """Test validation with resolved enum references."""
+        manager = SchemaManager(allof_schema_dir)
+
+        # Valid enum values
+        valid_data = {"status": "active", "priority": "high"}
+        is_valid, errors = manager.validate(valid_data, "with_enum_ref")
+        assert is_valid is True
+
+        # Invalid enum value
+        invalid_data = {"status": "unknown", "priority": "high"}
+        is_valid, errors = manager.validate(invalid_data, "with_enum_ref")
+        assert is_valid is False
+        assert any("unknown" in err.lower() or "status" in err.lower() for err in errors)
+
+
+class TestRealSchemaIntegration:
+    """Integration tests using actual project schemas."""
+
+    @pytest.fixture
+    def real_schema_manager(self):
+        """Create SchemaManager pointing to real project schemas."""
+        import os
+        schema_dir = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "schemas"
+        )
+        return SchemaManager(schema_dir)
+
+    def test_prompt_builder_input_schemas_resolve(self, real_schema_manager):
+        """Test that all prompt builder input schemas can be resolved."""
+        prompt_builder_schemas = [
+            "chain_of_thought_prompt_builder_input_schema",
+            "create_prompt_builder_input_schema",
+            "few_shot_prompt_builder_input_schema",
+            "react_prompt_builder_input_schema",
+            "rice_prompt_builder_input_schema",
+            "rtf_prompt_builder_input_schema",
+            "zero_shot_prompt_builder_input_schema",
+        ]
+
+        for schema_name in prompt_builder_schemas:
+            schema = real_schema_manager.get_resolved_schema(schema_name)
+            # Should have title (preserved with allOf pattern)
+            assert "title" in schema, f"{schema_name} missing title"
+            # Should have allOf with resolved content
+            assert "allOf" in schema, f"{schema_name} missing allOf"
+
+    def test_task_decomposer_output_enum_resolution(self, real_schema_manager):
+        """Test that task_decomposer_output enum refs are resolved."""
+        schema = real_schema_manager.get_resolved_schema("task_decomposer_output")
+
+        # Check identified_operations uses resolved enum
+        decomp = schema["properties"]["decomposition_analysis"]
+        ops = decomp["properties"]["identified_operations"]
+        items = ops["items"]
+
+        assert "enum" in items, "operation_type enum should be resolved"
+        assert "extraction" in items["enum"]
+        assert "generation" in items["enum"]
+
+    def test_common_enums_available(self, real_schema_manager):
+        """Test that common enum definitions are properly defined."""
+        schema = real_schema_manager.load_schema("common/enums")
+
+        # Check key enum definitions exist
+        defs = schema.get("$defs", {})
+        assert "task_complexity" in defs, "task_complexity enum missing"
+        assert "operation_type" in defs, "operation_type enum missing"
+        assert "complexity_level" in defs, "complexity_level enum missing"
+
+        # Verify enum values
+        assert "simple" in defs["task_complexity"]["enum"]
+        assert "moderate" in defs["task_complexity"]["enum"]
+        assert "complex" in defs["task_complexity"]["enum"]
