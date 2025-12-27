@@ -833,3 +833,262 @@ Hope this helps!"""
         # Should be equal but not same object
         assert metadata1 == metadata2
         assert metadata1 is not metadata2
+
+
+class TestBaseLLMComponentDirectUsage:
+    """Test BaseLLMComponent can be used directly without subclassing."""
+
+    @pytest.fixture
+    def setup_direct_usage(self):
+        """Setup for direct usage tests."""
+        # Define schemas directly
+        input_schema = {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["message"],
+            "properties": {
+                "message": {"type": "string"}
+            }
+        }
+        output_schema = {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["result"],
+            "properties": {
+                "result": {"type": "string"}
+            }
+        }
+        system_prompt = "You are a test assistant. Return JSON only."
+
+        mock_client = Mock()
+        client.chat = Mock()
+        client.chat.completions = Mock()
+
+        yield input_schema, output_schema, system_prompt, mock_client
+
+    def test_direct_instantiation_with_schemas_and_prompt(self):
+        """Test BaseLLMComponent can be instantiated directly with schemas and prompt."""
+        input_schema = {
+            "type": "object",
+            "required": ["message"],
+            "properties": {"message": {"type": "string"}}
+        }
+        output_schema = {
+            "type": "object",
+            "required": ["result"],
+            "properties": {"result": {"type": "string"}}
+        }
+        system_prompt = "You are a test assistant."
+        mock_client = Mock()
+
+        # Should not raise since we provide schemas and prompt
+        component = BaseLLMComponent(
+            component_name="direct_test",
+            llm_client=mock_client,
+            input_schema=input_schema,
+            output_schema=output_schema,
+            system_prompt=system_prompt
+        )
+
+        # Check default schema names are generated
+        assert component.get_input_schema_name() == "direct_test_input_schema"
+        assert component.get_output_schema_name() == "direct_test_output_schema"
+
+    def test_validation_requires_schemas(self):
+        """Test that __init__ validates schema requirements."""
+        mock_client = Mock()
+        system_prompt = "Test prompt"
+
+        # Should raise if neither schema_manager nor schemas provided
+        with pytest.raises(ValueError) as exc_info:
+            BaseLLMComponent(
+                component_name="test",
+                llm_client=mock_client,
+                system_prompt=system_prompt
+            )
+
+        assert "schema_manager" in str(exc_info.value).lower()
+        assert "input_schema" in str(exc_info.value).lower()
+
+    def test_validation_requires_prompt(self):
+        """Test that __init__ validates prompt requirements."""
+        mock_client = Mock()
+        input_schema = {"type": "object"}
+        output_schema = {"type": "object"}
+
+        # Should raise if neither prompt_directory nor system_prompt provided
+        with pytest.raises(ValueError) as exc_info:
+            BaseLLMComponent(
+                component_name="test",
+                llm_client=mock_client,
+                input_schema=input_schema,
+                output_schema=output_schema,
+                prompt_directory=None
+            )
+
+        assert "prompt_directory" in str(exc_info.value).lower() or "system_prompt" in str(exc_info.value).lower()
+
+    def test_validation_with_provided_schemas(self):
+        """Test validation uses provided schemas instead of schema_manager."""
+        input_schema = {
+            "type": "object",
+            "required": ["message"],
+            "properties": {"message": {"type": "string"}}
+        }
+        output_schema = {
+            "type": "object",
+            "required": ["result"],
+            "properties": {"result": {"type": "string"}}
+        }
+        mock_client = Mock()
+
+        component = BaseLLMComponent(
+            component_name="test",
+            llm_client=mock_client,
+            input_schema=input_schema,
+            output_schema=output_schema,
+            system_prompt="Test"
+        )
+
+        # Validate input
+        is_valid, errors = component.validate_input({"message": "hello"})
+        assert is_valid is True
+
+        is_valid, errors = component.validate_input({"wrong": "field"})
+        assert is_valid is False
+
+        # Validate output
+        is_valid, errors = component.validate_output({"result": "success"})
+        assert is_valid is True
+
+        is_valid, errors = component.validate_output({"wrong": "field"})
+        assert is_valid is False
+
+    def test_execution_with_direct_schemas_and_prompt(self):
+        """Test full execution with directly provided schemas and prompt."""
+        input_schema = {
+            "type": "object",
+            "required": ["message"],
+            "properties": {"message": {"type": "string"}}
+        }
+        output_schema = {
+            "type": "object",
+            "required": ["result"],
+            "properties": {"result": {"type": "string"}}
+        }
+        system_prompt = "You are a test assistant. Return JSON only."
+
+        mock_client = Mock()
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message = Mock()
+        response.choices[0].message.content = json.dumps({"result": "test output"})
+        response.usage = Mock()
+        response.usage.total_tokens = 50
+
+        mock_client.chat.completions.create = Mock(return_value=response)
+
+        component = BaseLLMComponent(
+            component_name="test",
+            llm_client=mock_client,
+            input_schema=input_schema,
+            output_schema=output_schema,
+            system_prompt=system_prompt
+        )
+
+        result = component.execute({"message": "test input"})
+
+        assert result["result"] == "test output"
+
+        # Verify system prompt was used
+        call_args = mock_client.chat.completions.create.call_args
+        messages = call_args.kwargs["messages"]
+        assert messages[0]["content"] == system_prompt
+
+    def test_mixed_mode_with_schema_manager_and_prompt(self):
+        """Test using schema_manager for schemas but providing prompt directly."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            schema_dir.mkdir()
+
+            # Create schemas
+            input_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["message"],
+                "properties": {"message": {"type": "string"}}
+            }
+            output_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["result"],
+                "properties": {"result": {"type": "string"}}
+            }
+
+            with open(schema_dir / "test_input_schema.json", "w") as f:
+                json.dump(input_schema, f)
+            with open(schema_dir / "test_output_schema.json", "w") as f:
+                json.dump(output_schema, f)
+
+            schema_manager = SchemaManager(str(schema_dir))
+            mock_client = Mock()
+            system_prompt = "Custom system prompt"
+
+            component = BaseLLMComponent(
+                component_name="test",
+                llm_client=mock_client,
+                schema_manager=schema_manager,
+                system_prompt=system_prompt
+            )
+
+            # Should use schema_manager for validation
+            is_valid, _ = component.validate_input({"message": "test"})
+            assert is_valid is True
+
+            # Should use provided system_prompt
+            assert component._load_system_prompt() == system_prompt
+
+
+class TestDefaultSchemaNames:
+    """Test auto-generated schema names from component_name."""
+
+    def test_default_schema_name_generation(self):
+        """Test that schema names are auto-generated from component_name."""
+        input_schema = {"type": "object"}
+        output_schema = {"type": "object"}
+        mock_client = Mock()
+
+        component = BaseLLMComponent(
+            component_name="my_component",
+            llm_client=mock_client,
+            input_schema=input_schema,
+            output_schema=output_schema,
+            system_prompt="Test"
+        )
+
+        assert component.get_input_schema_name() == "my_component_input_schema"
+        assert component.get_output_schema_name() == "my_component_output_schema"
+
+    def test_schema_names_can_be_overridden(self):
+        """Test that subclasses can still override schema name methods."""
+        class CustomComponent(BaseLLMComponent):
+            def get_input_schema_name(self):
+                return "custom_input"
+
+            def get_output_schema_name(self):
+                return "custom_output"
+
+        input_schema = {"type": "object"}
+        output_schema = {"type": "object"}
+        mock_client = Mock()
+
+        component = CustomComponent(
+            component_name="test",
+            llm_client=mock_client,
+            input_schema=input_schema,
+            output_schema=output_schema,
+            system_prompt="Test"
+        )
+
+        assert component.get_input_schema_name() == "custom_input"
+        assert component.get_output_schema_name() == "custom_output"

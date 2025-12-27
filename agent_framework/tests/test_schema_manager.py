@@ -221,6 +221,53 @@ class TestSchemaManager:
         assert is_valid is False
         assert len(errors) > 0
 
+    def test_validate_with_schema_static_method(self, temp_schema_dir):
+        """Test validate_with_schema as a static method."""
+        manager = SchemaManager(temp_schema_dir)
+        schema = manager.get_resolved_schema("simple")
+
+        # Valid data
+        valid_data = {"name": "Alice", "age": 30}
+        is_valid, errors = SchemaManager.validate_with_schema(valid_data, schema)
+
+        assert is_valid is True
+        assert errors == []
+
+        # Invalid data
+        invalid_data = {"name": "Bob"}  # Missing age
+        is_valid, errors = SchemaManager.validate_with_schema(invalid_data, schema)
+
+        assert is_valid is False
+        assert len(errors) > 0
+
+    def test_validate_with_schema_static_without_instance(self):
+        """Test validate_with_schema can be used without SchemaManager instance."""
+        # Define schema directly
+        schema = {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["name", "age"],
+            "properties": {
+                "name": {"type": "string"},
+                "age": {"type": "number", "minimum": 0}
+            }
+        }
+
+        # Valid data
+        valid_data = {"name": "Charlie", "age": 25}
+        is_valid, errors = SchemaManager.validate_with_schema(valid_data, schema)
+
+        assert is_valid is True
+        assert errors == []
+
+        # Invalid data
+        invalid_data = {"name": "Dave", "age": -5}  # age < 0
+        is_valid, errors = SchemaManager.validate_with_schema(invalid_data, schema)
+
+        assert is_valid is False
+        assert len(errors) > 0
+        assert any("age" in err.lower() for err in errors)
+
     def test_preload_schemas(self, temp_schema_dir):
         """Test preloading multiple schemas."""
         manager = SchemaManager(temp_schema_dir)
