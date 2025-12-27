@@ -1,0 +1,16 @@
+{
+  "huggingface_id": "meta-llama/Meta-Llama-3.1-70B-Instruct",
+  "engine": "vllm",
+  "quantization": "FP16",
+  "tensor_parallel_size": 8,
+  "gpu_memory_utilization": 0.95,
+  "max_model_len": 128000,
+  "max_num_seqs": 512,
+  "memory_requirement_gb": 160,
+  "max_concurrent_requests": 256,
+  "max_batch_size": 128,
+  "avg_tokens_per_second": 120,
+  "time_to_first_token_ms": 80,
+  "endpoint_url": "http://gpu-cluster-1:8000/v1",
+  "api_format": "openai"
+}

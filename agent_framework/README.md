@@ -4,12 +4,13 @@ A robust Python framework for building LLM-based agents with automatic validatio
 
 ## Architecture Overview
 
-The framework provides four core infrastructure components:
+The framework provides five core infrastructure components:
 
 1. **SchemaManager**: Centralized JSON schema loading, resolution, and validation
 2. **PromptLoader**: Template-based prompt management with variable substitution
 3. **BaseLLMComponent**: Abstract base class for building validated LLM components
 4. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
+5. **ModelRegistry**: Intelligent model metadata storage and capability-based querying
 
 ### Design Philosophy
 
@@ -29,7 +30,8 @@ agent_framework/
 │   ├── schema_manager.py       # Schema loading and validation
 │   ├── prompt_loader.py        # Prompt template management
 │   ├── base_component.py       # Base class for LLM components
-│   └── nosql_engine.py         # Generic NoSQL database interface
+│   ├── nosql_engine.py         # Generic NoSQL database interface
+│   └── model_registry.py       # Model metadata registry with capability matching
 ├── schemas/                    # JSON schema library (using $ref for composition)
 │   ├── common/                 # Reusable schema components
 │   │   ├── enums.json          # Common enumerations (complexity, methods, capabilities)
@@ -68,11 +70,15 @@ agent_framework/
 │   ├── rtf_prompt_builder.py
 │   ├── zero_shot_prompt_builder.py
 │   └── react_prompt_builder.py
+├── scripts/                    # Utility scripts
+│   ├── __init__.py
+│   └── populate_model_registry.py  # Populate registry from model cards
 ├── tests/                      # Comprehensive test suite
 │   ├── test_schema_manager.py
 │   ├── test_prompt_loader.py
 │   ├── test_base_component.py
-│   └── test_nosql_engine.py
+│   ├── test_nosql_engine.py
+│   └── test_model_registry.py
 ├── requirements.txt
 └── README.md
 ```
@@ -689,6 +695,329 @@ with ThreadPoolExecutor(max_workers=5) as executor:
    print(doc["_created_at"])  # ISO 8601 timestamp
    print(doc["_updated_at"])  # Updated on each update
    ```
+
+### ModelRegistry
+
+High-level registry for storing and querying model metadata with intelligent capability-based matching. Built on top of the NoSQLEngine to provide domain-specific operations for model management.
+
+**Design Goals**:
+- **Intelligent Matching**: Score and rank models based on requirement fit
+- **Capability-Based**: Query by required/optional capabilities with threshold filtering
+- **Context-Aware**: Filter by reasoning depth, context window, domain tags
+- **Metadata-Rich**: Store comprehensive model information from ModelMetadataCurator
+- **Query-Optimized**: Return top N models in format expected by ModelRecommender
+
+**Key Features**:
+- Capability scoring with configurable thresholds
+- Multi-factor ranking algorithm
+- Automatic format transformation for ModelRecommender
+- Hard requirement enforcement (context window, required capabilities)
+- Soft preference optimization (optional capabilities, domain tags)
+
+**Usage Example**:
+
+```python
+from agent_framework.core import ModelRegistry
+
+# Initialize registry
+registry = ModelRegistry(db_path="./data/model_registry.db")
+
+# Add model (from ModelMetadataCurator output)
+registry.add_model(curated_model_metadata)
+
+# Query models based on requirements
+requirements = {
+    "required_capabilities": ["reasoning", "json_output"],
+    "optional_capabilities": ["code_generation"],
+    "reasoning_depth": "advanced",
+    "min_context_window": 32000,
+    "domain_tags": ["code", "reasoning"]
+}
+
+# Get top 5 matching models
+top_models = registry.query_models(requirements, top_n=5)
+
+# Returns models in ModelRecommender input format
+for model in top_models:
+    print(f"{model['model_id']}: {model['_match_score']:.2f}")
+    print(f"  Capabilities: {model['capabilities']}")
+    print(f"  Context: {model['context_window']} tokens")
+```
+
+**Methods**:
+- `add_model(metadata)`: Add single model to registry
+- `add_models(models)`: Add multiple models at once
+- `get_model(model_id)`: Retrieve model by ID
+- `update_model(model_id, data)`: Update model metadata
+- `delete_model(model_id)`: Remove model from registry
+- `list_all_models()`: Get all models
+- `count_models()`: Count total models
+- `query_models(requirements, top_n, min_score)`: Intelligent model search
+- `clear_registry()`: Remove all models
+
+**Query Scoring Algorithm**:
+
+The registry uses a multi-factor scoring system (0-1 scale):
+
+1. **Required Capabilities (40%)**: All required capabilities must meet threshold (0.6)
+   - Models failing this are rejected (score = 0)
+   - Scoring: Average of capability scores
+
+2. **Optional Capabilities (15%)**: Bonus for meeting optional capabilities
+   - Threshold: 0.5
+   - Scoring: Average of met optional capability scores
+
+3. **Reasoning Depth (20%)**: Match reasoning level requirement
+   - Basic: 0.4, Intermediate: 0.6, Advanced: 0.75, Expert: 0.9
+   - Models below requirement are penalized
+
+4. **Context Window (15%)**: Hard requirement, bonus for larger contexts
+   - Models below minimum are rejected (score = 0)
+   - Bonus for context > minimum (up to 2x)
+
+5. **Domain Tags (10%)**: Match domain expertise
+   - Scoring: Proportion of matching tags
+
+**Capability Thresholds**:
+```python
+CAPABILITY_THRESHOLD_REQUIRED = 0.6  # Required capabilities
+CAPABILITY_THRESHOLD_OPTIONAL = 0.5  # Optional capabilities
+```
+
+**Query Requirements Format**:
+```python
+requirements = {
+    # Required fields
+    "required_capabilities": ["reasoning", "json_output"],  # Must meet threshold
+
+    # Optional fields
+    "optional_capabilities": ["code_generation"],           # Bonus if met
+    "reasoning_depth": "advanced",                          # basic|intermediate|advanced|expert
+    "min_context_window": 32000,                            # Minimum context size
+    "structured_output": "json_schema",                     # json_schema|json_mode|none
+    "domain_tags": ["code", "reasoning"]                    # Domain expertise
+}
+```
+
+**Output Format**:
+
+Models are returned in `ModelRecommender` input format (available_models):
+```python
+{
+    "model_id": "qwen/qwen-2.5-72b",
+    "model_name": "qwen/qwen-2.5-72b",
+    "provider": "qwen",                              # Extracted from model_id
+    "capabilities": ["reasoning", "code_generation"], # Filtered by threshold
+    "context_window": 32768,
+    "max_tokens_limit": 4096,
+    "structured_output_support": {
+        "json_schema": True,                         # json_output >= 0.8
+        "json_mode": True                            # json_output >= 0.6
+    },
+    "temperature_range": {
+        "recommended_min": 0.0,                      # From default_parameters
+        "recommended_max": 1.0,
+        "default": 0.7
+    },
+    "performance_characteristics": {
+        "inference_speed": "fast",
+        "reasoning_quality": "excellent",
+        "schema_adherence": "excellent"
+    },
+    "deployment_config": {                           # If available
+        "endpoint_url": "http://...",
+        "api_type": "openai",
+        "health_check": True
+    },
+    "metadata": {
+        "release_date": "2024-01-15T10:00:00Z",
+        "parameter_count": "72B",
+        "specializations": ["code", "reasoning"]     # domain_tags
+    },
+    "_match_score": 0.87                             # Internal ranking score
+}
+```
+
+**Population Script**:
+
+Use the provided script to populate the registry from model cards and deployment configs:
+
+```bash
+python agent_framework/scripts/populate_model_registry.py \
+    --model-cards-dir ./data/model_cards \
+    --deployment-configs-dir ./data/deployment_configs \
+    --registry-db ./data/model_registry.db \
+    --llm-client openai \
+    --api-key YOUR_API_KEY
+```
+
+**Directory Structure for Population**:
+```
+data/
+├── model_cards/                     # Markdown model cards
+│   ├── qwen-2.5-72b-q4.md
+│   └── llama-3.1-70b.md
+├── deployment_configs/              # JSON deployment configs
+│   ├── qwen-2.5-72b-q4.json
+│   └── llama-3.1-70b.json
+└── model_registry.db                # TinyDB database (created automatically)
+```
+
+**File Naming Convention**:
+- Model cards: `{model_id}.md`
+- Deployment configs: `{model_id}.json`
+- The `model_id` must match between files
+
+**Deployment Config Format**:
+```json
+{
+  "huggingface_id": "Qwen/Qwen2.5-72B-Instruct",
+  "engine": "vllm",
+  "quantization": "Q4_K_M",
+  "max_model_len": 32768,
+  "memory_requirement_gb": 48,
+  "max_concurrent_requests": 128,
+  "avg_tokens_per_second": 85,
+  "time_to_first_token_ms": 120,
+  "endpoint_url": "http://gpu-node-1:8000/v1",
+  "api_format": "openai"
+}
+```
+
+**Integration with Agent Workflow**:
+
+```python
+from agent_framework.core import SchemaManager, ModelRegistry
+from agent_framework.components import ModelRecommender
+
+# Initialize components
+schema_manager = SchemaManager("./agent_framework/schemas")
+registry = ModelRegistry(db_path="./data/model_registry.db")
+
+# Get requirements from task decomposition
+orchestration_requirements = {
+    "model_requirements": {
+        "required_capabilities": ["reasoning", "json_output"],
+        "reasoning_depth": "advanced",
+        "min_context_window": 16000
+    },
+    "execution_parameters": {
+        "temperature": {"minimum": 0.0, "maximum": 0.8},
+        "estimated_tokens": {"minimum": 500, "maximum": 2000}
+    }
+}
+
+# Query registry for matching models
+available_models = registry.query_models(
+    orchestration_requirements["model_requirements"],
+    top_n=5
+)
+
+# Use ModelRecommender to select optimal model
+recommender = ModelRecommender(schema_manager, llm_client)
+recommendation = recommender.execute({
+    "subtask_id": "task_1",
+    "orchestration_requirements": orchestration_requirements,
+    "available_models": available_models
+})
+
+print(f"Selected: {recommendation['recommendation']['selected_model']['model_id']}")
+print(f"Temperature: {recommendation['recommendation']['execution_parameters']['temperature']}")
+```
+
+**Context Manager Support**:
+```python
+with ModelRegistry(db_path="./data/models.db") as registry:
+    registry.add_model(model_metadata)
+    models = registry.query_models(requirements)
+# Automatically closed
+```
+
+**Best Practices**:
+
+1. **Populate once, query many**: Load models at startup, query during execution
+   ```python
+   # At application startup
+   registry = ModelRegistry(db_path="./data/models.db")
+   # Query throughout application lifetime
+   ```
+
+2. **Keep metadata fresh**: Update models when capabilities change
+   ```python
+   registry.update_model("gpt-4", {
+       "capability_scores": {"reasoning": 0.98}
+   })
+   ```
+
+3. **Use appropriate top_n**: Balance between choice and LLM context
+   ```python
+   # For automated selection
+   models = registry.query_models(reqs, top_n=3)  # Fewer choices
+
+   # For human selection
+   models = registry.query_models(reqs, top_n=10) # More options
+   ```
+
+4. **Adjust min_score for quality control**:
+   ```python
+   # Strict matching
+   models = registry.query_models(reqs, top_n=5, min_score=0.8)
+
+   # Permissive matching
+   models = registry.query_models(reqs, top_n=5, min_score=0.5)
+   ```
+
+5. **Validate model metadata before adding**:
+   ```python
+   from agent_framework.components import ModelMetadataCurator
+
+   # Use curator to validate and enrich metadata
+   curator = ModelMetadataCurator(schema_manager, llm_client)
+   curated = curator.execute({
+       "model_id": "new-model",
+       "raw_model_card": model_card_text,
+       "deployment_config": deployment_config
+   })
+
+   # Add to registry
+   if not curated["review_flags"]["needs_review"]:
+       registry.add_model(curated)
+   ```
+
+**Example: Complete Model Registration Workflow**:
+
+```python
+# 1. Load model card and deployment config
+with open("model_cards/qwen-2.5-72b.md") as f:
+    model_card = f.read()
+
+with open("deployment_configs/qwen-2.5-72b.json") as f:
+    deployment_config = json.load(f)
+
+# 2. Curate metadata using ModelMetadataCurator
+curator = ModelMetadataCurator(schema_manager, llm_client)
+curated_metadata = curator.execute({
+    "model_id": "qwen-2.5-72b-q4",
+    "huggingface_id": "Qwen/Qwen2.5-72B-Instruct",
+    "raw_model_card": model_card,
+    "deployment_config": deployment_config
+})
+
+# 3. Check review flags
+if curated_metadata["review_flags"]["needs_review"]:
+    print("⚠️  Model needs human review")
+    print(f"Missing: {curated_metadata['review_flags']['missing_information']}")
+    # Handle review process...
+
+# 4. Add to registry
+registry.add_model(curated_metadata)
+print(f"Added {curated_metadata['model_id']} to registry")
+print(f"Confidence: {curated_metadata['metadata']['confidence_score']}")
+
+# 5. Verify registration
+model = registry.get_model("qwen-2.5-72b-q4")
+print(f"Capabilities: {model['capability_scores']}")
+```
 
 ## Integrated Agent-Builder Components
 
