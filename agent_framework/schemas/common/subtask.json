@@ -3,195 +3,257 @@
   "title": "Subtask Specification",
   "description": "Reusable subtask specification schemas for planning and execution phases",
   "$defs": {
-    "subtask_specification": {
-      "type": "object",
-      "description": "Lightweight subtask specification for planning and recommendation phase",
-      "required": ["description", "operation_type"],
-      "properties": {
-        "description": {
-          "type": "string",
-          "description": "Detailed description of what the subtask should accomplish",
-          "minLength": 10,
-          "maxLength": 2000
-        },
-        "operation_type": {
-          "$ref": "enums.json#/$defs/operation_type"
-        },
-        "context": {
-          "type": "object",
-          "description": "Additional contextual information about the task",
-          "properties": {
-            "domain": {
-              "type": "string",
-              "description": "Business domain or industry context for the task",
-              "examples": [
-                "academic research",
-                "healthcare",
-                "finance",
-                "customer support",
-                "software development"
-              ]
-            },
-            "complexity_indicators": {
-              "type": "object",
-              "description": "Indicators of task complexity",
-              "properties": {
-                "requires_reasoning": {
-                  "type": "boolean",
-                  "description": "Whether the task requires step-by-step reasoning"
-                },
-                "requires_examples": {
-                  "type": "boolean",
-                  "description": "Whether examples would significantly improve performance"
-                },
-                "requires_structure": {
-                  "type": "boolean",
-                  "description": "Whether the task requires specific output structure or format"
-                }
-              }
-            },
-            "constraints": {
-              "type": "array",
-              "description": "Limitations or requirements that must be followed",
-              "items": {
-                "type": "string"
-              }
-            },
-            "expected_output_format": {
-              "type": "string",
-              "description": "Description of expected output format (e.g., JSON, prose, list)",
-              "examples": [
-                "Structured JSON with specific fields",
-                "Natural language summary",
-                "Bulleted list of items"
-              ]
-            }
-          }
-        },
-        "estimated_complexity": {
-          "$ref": "enums.json#/$defs/task_complexity"
-        },
-        "inputs_description": {
-          "type": "string",
-          "description": "Description of the input data format and structure"
-        },
-        "outputs_description": {
-          "type": "string",
-          "description": "Description of the expected output data format and structure"
-        }
-      },
-      "additionalProperties": false
+    "description_field": {
+      "type": "string",
+      "description": "Detailed description of what the subtask should accomplish",
+      "minLength": 10,
+      "maxLength": 2000
     },
-    "subtask_decomposition": {
+    "operation_type_field": {
+      "$ref": "enums.json#/$defs/operation_type",
+      "description": "Primary type of operation this subtask performs"
+    },
+    "id_field": {
+      "type": "string",
+      "pattern": "^(task|subtask)_[0-9]+$",
+      "description": "Unique identifier for the subtask"
+    },
+    "subtask_id_field": {
+      "type": "string",
+      "pattern": "^(task|subtask)_[0-9]+$",
+      "description": "Unique identifier for the subtask"
+    },
+    "estimated_complexity_field": {
+      "$ref": "enums.json#/$defs/task_complexity",
+      "description": "Estimated complexity level of the subtask"
+    },
+    "inputs_description_field": {
+      "type": "string",
+      "description": "Human-readable description of expected input data format and structure"
+    },
+    "outputs_description_field": {
+      "type": "string",
+      "description": "Human-readable description of expected output data format and structure"
+    },
+    "dependencies_field": {
+      "type": "array",
+      "description": "IDs of subtasks this depends on (empty for first subtask or parallel starts)",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "position_in_workflow_field": {
       "type": "object",
-      "description": "Subtask specification for decomposition phase with ID and complexity",
-      "required": [
-        "id",
-        "description",
-        "operation_type",
-        "estimated_complexity"
-      ],
+      "description": "Position metadata within the workflow",
       "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^(task|subtask)_[0-9]+$",
-          "description": "Unique identifier for the subtask"
+        "step_number": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Position in execution order (1-indexed)"
         },
-        "description": {
-          "type": "string",
-          "minLength": 10,
-          "description": "Self-contained description of the subtask"
+        "total_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Total number of subtasks in workflow"
         },
-        "operation_type": {
-          "$ref": "enums.json#/$defs/operation_type",
-          "description": "Primary operation type for this subtask"
-        },
-        "estimated_complexity": {
-          "$ref": "enums.json#/$defs/task_complexity",
-          "description": "Estimated complexity level"
+        "is_final_step": {
+          "type": "boolean",
+          "description": "Whether this produces the final workflow output"
         }
       }
     },
-    "subtask_designer_input": {
+    "context_field": {
       "type": "object",
-      "description": "Subtask specification for data contract designer input",
-      "required": ["subtask_id", "description", "operation_type", "dependencies"],
+      "description": "Additional contextual information about the task",
       "properties": {
-        "subtask_id": {
+        "domain": {
           "type": "string",
-          "description": "Unique identifier for the subtask",
-          "pattern": "^(task|subtask)_[0-9]+$",
-          "examples": ["subtask_1", "subtask_2", "task_1"]
-        },
-        "description": {
-          "type": "string",
-          "description": "Self-contained description of what the subtask accomplishes",
-          "minLength": 10,
-          "maxLength": 1000,
+          "description": "Business domain or industry context for the task",
           "examples": [
-            "Extract key entities and relationships from the input document",
-            "Generate a summary based on extracted information"
+            "academic research",
+            "healthcare",
+            "finance",
+            "customer support",
+            "software development"
           ]
         },
-        "operation_type": {
-          "$ref": "enums.json#/$defs/operation_type",
-          "description": "Primary type of operation this subtask performs"
+        "complexity_indicators": {
+          "type": "object",
+          "description": "Indicators of task complexity",
+          "properties": {
+            "requires_reasoning": {
+              "type": "boolean",
+              "description": "Whether the task requires step-by-step reasoning"
+            },
+            "requires_examples": {
+              "type": "boolean",
+              "description": "Whether examples would significantly improve performance"
+            },
+            "requires_structure": {
+              "type": "boolean",
+              "description": "Whether the task requires specific output structure or format"
+            }
+          }
         },
-        "dependencies": {
+        "constraints": {
           "type": "array",
-          "description": "IDs of subtasks this depends on (empty for first subtask or parallel starts)",
+          "description": "Limitations or requirements that must be followed",
           "items": {
             "type": "string"
-          },
-          "default": [],
-          "examples": [
-            [],
-            ["subtask_1"],
-            ["subtask_1", "subtask_2"]
-          ]
+          }
         },
-        "inputs_description": {
+        "expected_output_format": {
           "type": "string",
-          "description": "Human-readable description of expected input data format and structure",
+          "description": "Description of expected output format (e.g., JSON, prose, list)",
           "examples": [
-            "Raw customer feedback text as an array of strings",
-            "Structured JSON object with sentiment scores and extracted topics"
+            "Structured JSON with specific fields",
+            "Natural language summary",
+            "Bulleted list of items"
           ]
+        }
+      }
+    },
+    "subtask_core": {
+      "type": "object",
+      "description": "Core subtask fields: description and operation type",
+      "required": ["description", "operation_type"],
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/description_field"
         },
-        "outputs_description": {
-          "type": "string",
-          "description": "Human-readable description of expected output data format and structure",
-          "examples": [
-            "Structured analysis with sentiment classification, topic list, and key quotes",
-            "Executive summary document with insights and recommendations"
-          ]
+        "operation_type": {
+          "$ref": "#/$defs/operation_type_field"
+        }
+      }
+    },
+    "subtask_with_id": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/subtask_core"
         },
-        "estimated_complexity": {
-          "$ref": "enums.json#/$defs/task_complexity",
-          "description": "Estimated complexity of the subtask"
-        },
-        "position_in_workflow": {
+        {
           "type": "object",
-          "description": "Position metadata within the workflow",
+          "required": ["id"],
           "properties": {
-            "step_number": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Position in execution order (1-indexed)"
-            },
-            "total_steps": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Total number of subtasks in workflow"
-            },
-            "is_final_step": {
-              "type": "boolean",
-              "description": "Whether this produces the final workflow output"
+            "id": {
+              "$ref": "#/$defs/id_field"
             }
           }
         }
-      },
-      "additionalProperties": true
+      ]
+    },
+    "subtask_with_subtask_id": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/subtask_core"
+        },
+        {
+          "type": "object",
+          "required": ["subtask_id"],
+          "properties": {
+            "subtask_id": {
+              "$ref": "#/$defs/subtask_id_field"
+            }
+          }
+        }
+      ]
+    },
+    "subtask_specification": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/subtask_core"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "context": {
+              "$ref": "#/$defs/context_field"
+            },
+            "estimated_complexity": {
+              "$ref": "#/$defs/estimated_complexity_field"
+            },
+            "inputs_description": {
+              "$ref": "#/$defs/inputs_description_field"
+            },
+            "outputs_description": {
+              "$ref": "#/$defs/outputs_description_field"
+            }
+          },
+          "additionalProperties": false
+        }
+      ],
+      "description": "Lightweight subtask specification for planning and recommendation phase"
+    },
+    "subtask_decomposition": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/subtask_with_id"
+        },
+        {
+          "type": "object",
+          "required": ["estimated_complexity"],
+          "properties": {
+            "estimated_complexity": {
+              "$ref": "#/$defs/estimated_complexity_field"
+            }
+          }
+        }
+      ],
+      "description": "Subtask specification for decomposition phase with ID and complexity"
+    },
+    "subtask_designer_input": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/subtask_with_subtask_id"
+        },
+        {
+          "type": "object",
+          "required": ["dependencies"],
+          "properties": {
+            "description": {
+              "type": "string",
+              "description": "Self-contained description of what the subtask accomplishes",
+              "minLength": 10,
+              "maxLength": 1000,
+              "examples": [
+                "Extract key entities and relationships from the input document",
+                "Generate a summary based on extracted information"
+              ]
+            },
+            "dependencies": {
+              "$ref": "#/$defs/dependencies_field",
+              "examples": [
+                [],
+                ["subtask_1"],
+                ["subtask_1", "subtask_2"]
+              ]
+            },
+            "inputs_description": {
+              "$ref": "#/$defs/inputs_description_field",
+              "examples": [
+                "Raw customer feedback text as an array of strings",
+                "Structured JSON object with sentiment scores and extracted topics"
+              ]
+            },
+            "outputs_description": {
+              "$ref": "#/$defs/outputs_description_field",
+              "examples": [
+                "Structured analysis with sentiment classification, topic list, and key quotes",
+                "Executive summary document with insights and recommendations"
+              ]
+            },
+            "estimated_complexity": {
+              "$ref": "#/$defs/estimated_complexity_field"
+            },
+            "position_in_workflow": {
+              "$ref": "#/$defs/position_in_workflow_field"
+            }
+          },
+          "additionalProperties": true
+        }
+      ],
+      "description": "Subtask specification for data contract designer input"
     },
     "error_condition": {
       "type": "object",
