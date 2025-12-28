@@ -86,48 +86,7 @@
             ],
             "properties": {
               "subtask": {
-                "type": "object",
-                "required": [
-                  "id",
-                  "description",
-                  "operation_type",
-                  "estimated_complexity"
-                ],
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "pattern": "^(task|subtask)_[0-9]+$",
-                    "description": "Unique identifier for the subtask"
-                  },
-                  "description": {
-                    "type": "string",
-                    "minLength": 10,
-                    "description": "Self-contained description of the subtask"
-                  },
-                  "operation_type": {
-                    "type": "string",
-                    "enum": [
-                      "extraction",
-                      "generation",
-                      "transformation",
-                      "analysis",
-                      "classification",
-                      "decision",
-                      "research",
-                      "creative"
-                    ],
-                    "description": "Primary operation type for this subtask"
-                  },
-                  "estimated_complexity": {
-                    "type": "string",
-                    "enum": [
-                      "simple",
-                      "moderate",
-                      "complex"
-                    ],
-                    "description": "Estimated complexity level"
-                  }
-                }
+                "$ref": "../../agent_framework/schemas/common/subtask.json#/$defs/subtask_decomposition"
               },
               "context": {
                 "type": "object",
