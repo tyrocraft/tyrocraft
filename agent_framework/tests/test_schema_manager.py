@@ -555,7 +555,7 @@ class TestRealSchemaIntegration:
 
     def test_task_decomposer_output_enum_resolution(self, real_schema_manager):
         """Test that task_decomposer_output enum refs are resolved."""
-        schema = real_schema_manager.get_resolved_schema("task_decomposer_output")
+        schema = real_schema_manager.get_resolved_schema("task_decomposer_output_schema")
 
         # Check identified_operations uses resolved enum
         decomp = schema["properties"]["decomposition_analysis"]
@@ -580,3 +580,124 @@ class TestRealSchemaIntegration:
         assert "simple" in defs["task_complexity"]["enum"]
         assert "moderate" in defs["task_complexity"]["enum"]
         assert "complex" in defs["task_complexity"]["enum"]
+
+
+class TestSchemaResolutionIntegrity:
+    """Comprehensive tests for schema resolution and token efficiency."""
+
+    @pytest.fixture
+    def real_schema_manager(self):
+        """Create SchemaManager pointing to real project schemas."""
+        import os
+        schema_dir = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "schemas"
+        )
+        return SchemaManager(schema_dir)
+
+    def test_all_schemas_load_without_error(self, real_schema_manager):
+        """Every schema file should load without errors."""
+        import os
+        import glob
+
+        schema_dir = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "schemas"
+        )
+
+        # Get all top-level schema files (not common/)
+        schema_files = glob.glob(os.path.join(schema_dir, "*.json"))
+
+        for schema_file in schema_files:
+            name = os.path.basename(schema_file).replace('.json', '')
+            schema = real_schema_manager.get_resolved_schema(name)
+            assert schema is not None, f"Failed to load {name}"
+            assert isinstance(schema, dict), f"{name} is not a dict"
+
+    def test_no_unresolved_refs_in_resolved_schemas(self, real_schema_manager):
+        """Resolved schemas should have no $ref keys remaining."""
+        import json
+
+        key_schemas = [
+            "task_decomposer_output_schema",
+            "data_contract_designer_output_schema",
+            "universal_prompt_builder_input_schema",
+            "model_recommender_output_schema",
+        ]
+
+        for schema_name in key_schemas:
+            schema = real_schema_manager.get_resolved_schema(schema_name)
+            json_str = json.dumps(schema)
+            assert '"$ref"' not in json_str, f"{schema_name} has unresolved $ref"
+
+    def test_resolved_schema_token_efficiency(self, real_schema_manager):
+        """Resolved schemas should be reasonably sized for LLM consumption."""
+        import json
+
+        # Test the largest schemas
+        large_schemas = [
+            ("universal_prompt_builder_input_schema", 15000),  # max ~15k tokens
+            ("data_contract_designer_output_schema", 15000),
+            ("model_metadata_curator_output_schema", 12000),
+        ]
+
+        for schema_name, max_tokens in large_schemas:
+            schema = real_schema_manager.get_resolved_schema(schema_name)
+            json_str = json.dumps(schema)
+            # Rough token estimate: ~4 chars per token
+            estimated_tokens = len(json_str) / 4
+            assert estimated_tokens < max_tokens, (
+                f"{schema_name} too large: ~{int(estimated_tokens)} tokens "
+                f"(max {max_tokens})"
+            )
+
+    def test_common_schemas_have_defs(self, real_schema_manager):
+        """Common schemas should define reusable $defs."""
+        common_schemas = [
+            ("common/enums", ["complexity_level", "operation_type", "prompt_method"]),
+            ("common/fields", ["identifier", "description"]),
+            ("common/workflow", ["position_in_workflow", "execution_dependencies"]),
+            ("common/subtask", ["subtask_core", "subtask_package"]),
+        ]
+
+        for schema_path, expected_defs in common_schemas:
+            schema = real_schema_manager.load_schema(schema_path)
+            defs = schema.get("$defs", {})
+            for def_name in expected_defs:
+                assert def_name in defs, f"{schema_path} missing $defs/{def_name}"
+
+    def test_schema_validation_works_with_resolved_schemas(self, real_schema_manager):
+        """Validation should work correctly with resolved schemas."""
+        # Get resolved schema
+        schema = real_schema_manager.get_resolved_schema("task_decomposer_input_schema")
+
+        # Valid data
+        valid_data = {
+            "task_description": "This is a test task that needs decomposition"
+        }
+        is_valid, errors = real_schema_manager.validate_with_schema(valid_data, schema)
+        assert is_valid is True, f"Valid data failed: {errors}"
+
+        # Invalid data - missing required field
+        invalid_data = {}
+        is_valid, errors = real_schema_manager.validate_with_schema(invalid_data, schema)
+        assert is_valid is False
+        assert len(errors) > 0
+
+    def test_allof_schemas_validate_correctly(self, real_schema_manager):
+        """Schemas using allOf pattern should validate correctly."""
+        # These schemas use allOf to extend universal_prompt_builder_input_schema
+        allof_schemas = [
+            "chain_of_thought_prompt_builder_input_schema",
+            "react_prompt_builder_input_schema",
+        ]
+
+        for schema_name in allof_schemas:
+            schema = real_schema_manager.get_resolved_schema(schema_name)
+
+            # The schema should have allOf with resolved references
+            assert "allOf" in schema, f"{schema_name} missing allOf"
+
+            # The allOf should contain resolved objects, not $ref
+            for item in schema["allOf"]:
+                assert "$ref" not in item, f"{schema_name} has unresolved $ref in allOf"

@@ -9,7 +9,7 @@ The common schemas follow a **composition-based architecture** where complex sch
 ```
 ┌─────────────────────────────────────────────────────┐
 │              Complex Schemas (Parent)               │
-│   (task_decomposer_output.json, etc.)              │
+│   (task_decomposer_output_schema.json, etc.)              │
 └────────────────────┬────────────────────────────────┘
                      │ References ($ref)
                      ▼
@@ -225,15 +225,15 @@ You can add context-specific descriptions while reusing the base definition:
 
 | Concept | Definition Location | Used By |
 |---------|-------------------|---------|
-| Subtask ID pattern | `fields.json#/$defs/identifier` | subtask.json, task_decomposer_output.json, data_contract_designer_*.json |
+| Subtask ID pattern | `fields.json#/$defs/identifier` | subtask.json, task_decomposer_output_schema.json, data_contract_designer_*.json |
 | Description | `fields.json#/$defs/description` | subtask.json, all builders |
-| Operation Type | `fields.json#/$defs/operation_type` → `enums.json#/$defs/operation_type` | subtask.json, task_decomposer_output.json |
+| Operation Type | `fields.json#/$defs/operation_type` → `enums.json#/$defs/operation_type` | subtask.json, task_decomposer_output_schema.json |
 | Complexity | `fields.json#/$defs/estimated_complexity` → `enums.json#/$defs/task_complexity` | subtask.json |
-| Position in Workflow | `workflow.json#/$defs/position_in_workflow` | task_decomposer_output.json, subtask.json |
-| Execution Dependencies | `workflow.json#/$defs/execution_dependencies` | task_decomposer_output.json, subtask.json |
-| Data Flow Dependencies | `workflow.json#/$defs/data_flow_dependencies` | task_decomposer_output.json |
-| Orchestration Hints | `workflow.json#/$defs/orchestration_hints` | task_decomposer_output.json |
-| Inherited Constraints | `workflow.json#/$defs/inherited_constraints` | task_decomposer_output.json |
+| Position in Workflow | `workflow.json#/$defs/position_in_workflow` | task_decomposer_output_schema.json, subtask.json |
+| Execution Dependencies | `workflow.json#/$defs/execution_dependencies` | task_decomposer_output_schema.json, subtask.json |
+| Data Flow Dependencies | `workflow.json#/$defs/data_flow_dependencies` | task_decomposer_output_schema.json |
+| Orchestration Hints | `workflow.json#/$defs/orchestration_hints` | task_decomposer_output_schema.json |
+| Inherited Constraints | `workflow.json#/$defs/inherited_constraints` | task_decomposer_output_schema.json |
 
 ## Benefits of This Architecture
 
