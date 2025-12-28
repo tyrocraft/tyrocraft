@@ -1,0 +1,171 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Component Definition",
+  "description": "Definitions for workflow component specifications supporting file-based and inline modes",
+  "$defs": {
+    "component_type": {
+      "type": "string",
+      "enum": [
+        "task_decomposer",
+        "data_contract_designer",
+        "model_metadata_curator",
+        "model_recommender",
+        "method_recommender",
+        "rice_prompt_builder",
+        "create_prompt_builder",
+        "chain_of_thought_prompt_builder",
+        "few_shot_prompt_builder",
+        "rtf_prompt_builder",
+        "zero_shot_prompt_builder",
+        "react_prompt_builder",
+        "custom"
+      ],
+      "description": "Type of component to instantiate"
+    },
+    "file_reference": {
+      "type": "object",
+      "description": "Reference to file-based schema or prompt",
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to the file relative to agent_framework root"
+        },
+        "embed_marker": {
+          "type": "string",
+          "description": "Marker for build-time embedding (e.g., '__embed__')"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inline_schema": {
+      "type": "object",
+      "description": "Inline JSON schema definition",
+      "required": ["$schema", "type"],
+      "properties": {
+        "$schema": {
+          "type": "string",
+          "const": "http://json-schema.org/draft-07/schema#"
+        },
+        "type": {
+          "type": "string"
+        },
+        "properties": {
+          "type": "object"
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "schema_definition": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/file_reference"
+        },
+        {
+          "$ref": "#/$defs/inline_schema"
+        }
+      ],
+      "description": "Schema definition - either file reference or inline"
+    },
+    "prompt_definition": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/file_reference"
+        },
+        {
+          "type": "string",
+          "minLength": 50,
+          "description": "Inline prompt content"
+        }
+      ],
+      "description": "Prompt definition - either file reference or inline string"
+    },
+    "component_config": {
+      "type": "object",
+      "description": "Configuration for component instantiation",
+      "properties": {
+        "max_retries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3,
+          "description": "Maximum retry attempts for validation failures"
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 2.0,
+          "description": "LLM temperature override"
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 100000,
+          "description": "Maximum tokens for LLM response"
+        }
+      },
+      "additionalProperties": false
+    },
+    "component_definition_reference": {
+      "type": "object",
+      "description": "Reference to a registered component type (file-based mode)",
+      "required": ["component_type"],
+      "properties": {
+        "component_type": {
+          "$ref": "#/$defs/component_type"
+        },
+        "config": {
+          "$ref": "#/$defs/component_config"
+        }
+      },
+      "additionalProperties": false
+    },
+    "component_definition_inline": {
+      "type": "object",
+      "description": "Inline component definition with embedded schemas and prompts",
+      "required": ["component_name", "input_schema", "output_schema", "system_prompt"],
+      "properties": {
+        "component_name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "Unique name for this inline component"
+        },
+        "component_type": {
+          "type": "string",
+          "const": "custom",
+          "description": "Must be 'custom' for inline definitions"
+        },
+        "input_schema": {
+          "$ref": "#/$defs/schema_definition"
+        },
+        "output_schema": {
+          "$ref": "#/$defs/schema_definition"
+        },
+        "system_prompt": {
+          "$ref": "#/$defs/prompt_definition"
+        },
+        "config": {
+          "$ref": "#/$defs/component_config"
+        }
+      },
+      "additionalProperties": false
+    },
+    "component_definition": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/component_definition_reference"
+        },
+        {
+          "$ref": "#/$defs/component_definition_inline"
+        }
+      ],
+      "description": "Component definition - either reference to registered type or inline definition"
+    }
+  }
+}
