@@ -75,33 +75,7 @@
             ],
             "properties": {
               "subtask": {
-                "type": "object",
-                "required": [
-                  "id",
-                  "description",
-                  "operation_type",
-                  "estimated_complexity"
-                ],
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "pattern": "^(task|subtask)_[0-9]+$",
-                    "description": "Unique identifier for the subtask"
-                  },
-                  "description": {
-                    "type": "string",
-                    "minLength": 10,
-                    "description": "Self-contained description of the subtask"
-                  },
-                  "operation_type": {
-                    "$ref": "common/enums.json#/$defs/operation_type",
-                    "description": "Primary operation type for this subtask"
-                  },
-                  "estimated_complexity": {
-                    "$ref": "common/enums.json#/$defs/task_complexity",
-                    "description": "Estimated complexity level"
-                  }
-                }
+                "$ref": "common/subtask.json#/$defs/subtask_decomposition"
               },
               "context": {
                 "type": "object",
