@@ -42,8 +42,7 @@ class DataContractDesigner(BaseLLMComponent):
         self,
         schema_manager: SchemaManager,
         llm_client: Any,
-        max_retries: int = 3,
-        prompt_directory: str = "./agent_framework/prompts/"
+        max_retries: int = 3
     ):
         """Initialize the DataContractDesigner.
 
@@ -51,28 +50,11 @@ class DataContractDesigner(BaseLLMComponent):
             schema_manager: SchemaManager instance for validation
             llm_client: LLM client (OpenAI-compatible interface)
             max_retries: Maximum retry attempts (default: 3)
-            prompt_directory: Path to prompts directory
         """
         super().__init__(
             component_name="data_contract_designer",
             schema_manager=schema_manager,
             llm_client=llm_client,
             max_retries=max_retries,
-            prompt_directory=prompt_directory
+            prompt_directory="./agent_framework/prompts/"
         )
-
-    def get_input_schema_name(self) -> str:
-        """Return the input schema name.
-
-        Returns:
-            "data_contract_designer_input_schema"
-        """
-        return "data_contract_designer_input_schema"
-
-    def get_output_schema_name(self) -> str:
-        """Return the output schema name.
-
-        Returns:
-            "data_contract_designer_output_schema"
-        """
-        return "data_contract_designer_output_schema"

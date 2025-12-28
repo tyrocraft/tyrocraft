@@ -38,8 +38,7 @@ class RicePromptBuilder(BasePromptBuilder):
         self,
         schema_manager: SchemaManager,
         llm_client: Any,
-        max_retries: int = 3,
-        prompt_directory: str = "./agent_framework/prompts/"
+        max_retries: int = 3
     ):
         """Initialize the RICE prompt builder.
 
@@ -47,6 +46,10 @@ class RicePromptBuilder(BasePromptBuilder):
             schema_manager: SchemaManager instance for validation
             llm_client: LLM client (OpenAI-compatible interface)
             max_retries: Maximum retry attempts (default: 3)
-            prompt_directory: Path to prompts directory
         """
-        super().__init__("rice", schema_manager, llm_client, max_retries, prompt_directory)
+        super().__init__(
+            builder_name="rice",
+            schema_manager=schema_manager,
+            llm_client=llm_client,
+            max_retries=max_retries
+        )

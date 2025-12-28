@@ -3,10 +3,20 @@
 This module provides the base class for all prompt builder components.
 All prompt builders follow the same convention-based approach.
 """
-
+from enum import Enum
 from typing import Any
 
 from agent_framework.core import BaseLLMComponent, SchemaManager
+
+
+class AvailablePromptBuilders(str, Enum):
+    chain_of_thought = "chain_of_thought"
+    create = "create"
+    few_shot = "few_shot"
+    react = "react"
+    rice = "react"
+    rtf = "rtf"
+    zero_shot = "zero_shot"
 
 
 class BasePromptBuilder(BaseLLMComponent):
@@ -25,11 +35,10 @@ class BasePromptBuilder(BaseLLMComponent):
 
     def __init__(
         self,
-        builder_name: str,
+        builder_name: Enum[AvailablePromptBuilders],
         schema_manager: SchemaManager,
         llm_client: Any,
-        max_retries: int = 3,
-        prompt_directory: str = "./agent_framework/prompts/"
+        max_retries: int = 3
     ):
         """Initialize the prompt builder.
 
@@ -38,7 +47,6 @@ class BasePromptBuilder(BaseLLMComponent):
             schema_manager: SchemaManager instance for validation
             llm_client: LLM client (OpenAI-compatible interface)
             max_retries: Maximum retry attempts (default: 3)
-            prompt_directory: Path to prompts directory
         """
         self.builder_name = builder_name
         super().__init__(
@@ -46,24 +54,5 @@ class BasePromptBuilder(BaseLLMComponent):
             schema_manager=schema_manager,
             llm_client=llm_client,
             max_retries=max_retries,
-            prompt_directory=prompt_directory
+            prompt_directory="./agent_framework/prompts/"
         )
-
-    def get_input_schema_name(self) -> str:
-        """Return the input schema name.
-
-        All prompt builders use their method-specific input schema that
-        references the universal_prompt_builder_input_schema.
-
-        Returns:
-            "{builder_name}_prompt_builder_input_schema"
-        """
-        return f"{self.builder_name}_prompt_builder_input_schema"
-
-    def get_output_schema_name(self) -> str:
-        """Return the output schema name.
-
-        Returns:
-            Method-specific output schema name
-        """
-        return f"{self.builder_name}_output_schema"
