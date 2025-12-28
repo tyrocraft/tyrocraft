@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Atomic Field Definitions",
+  "description": "Reusable atomic field definitions for subtasks and workflows",
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^(task|subtask)_[0-9]+$",
+      "description": "Unique identifier following pattern: task_N or subtask_N"
+    },
+    "description": {
+      "type": "string",
+      "description": "Detailed description of what should be accomplished",
+      "minLength": 10,
+      "maxLength": 2000
+    },
+    "short_description": {
+      "type": "string",
+      "description": "Self-contained description",
+      "minLength": 10,
+      "maxLength": 1000
+    },
+    "operation_type": {
+      "$ref": "enums.json#/$defs/operation_type",
+      "description": "Primary type of operation performed"
+    },
+    "estimated_complexity": {
+      "$ref": "enums.json#/$defs/task_complexity",
+      "description": "Estimated complexity level"
+    },
+    "inputs_description": {
+      "type": "string",
+      "description": "Human-readable description of expected input data format and structure"
+    },
+    "outputs_description": {
+      "type": "string",
+      "description": "Human-readable description of expected output data format and structure"
+    }
+  }
+}

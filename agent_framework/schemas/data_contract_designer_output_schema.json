@@ -26,9 +26,8 @@
         "required": ["subtask_id", "input_contract", "output_contract"],
         "properties": {
           "subtask_id": {
-            "type": "string",
+            "$ref": "common/fields.json#/$defs/identifier",
             "description": "Reference to the subtask this contract applies to",
-            "pattern": "^(task|subtask)_[0-9]+$",
             "examples": ["subtask_1", "subtask_2"]
           },
           "input_contract": {
@@ -144,8 +143,7 @@
                 "type": "array",
                 "description": "IDs of downstream subtasks that consume this output",
                 "items": {
-                  "type": "string",
-                  "pattern": "^(subtask|task)_[0-9]+$"
+                  "$ref": "common/fields.json#/$defs/identifier"
                 },
                 "examples": [
                   [],
