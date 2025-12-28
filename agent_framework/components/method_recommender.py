@@ -22,8 +22,8 @@ class MethodRecommender(BaseLLMComponent):
     - Zero-Shot Direct
     - ReAct (Reasoning + Acting)
 
-    Input Schema: prompt_method_recommender_schema
-    Output Schema: prompt_method_recommender_schema (contains both input/output)
+    Input Schema: prompt_method_recommender_input_schema
+    Output Schema: prompt_method_recommender_output_schema
 
     Example:
         >>> from agent_framework.core import SchemaManager
