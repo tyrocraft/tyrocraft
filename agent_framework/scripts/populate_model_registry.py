@@ -93,7 +93,7 @@ class ModelRegistryPopulator:
         else:
             self.registry = None
 
-    def find_model_pairs(self) -> List[Dict[str, Path]]:
+    def find_model_pairs(self) -> List[Dict[str, str | Path]]:
         """
         Find matching pairs of model cards and deployment configs.
 
