@@ -1,0 +1,161 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Prompt Method Recommender Input Schema",
+  "description": "Input contract for the Method Recommender component that selects the optimal prompt engineering method for a given task",
+  "type": "object",
+  "required": ["subtask_specification"],
+  "properties": {
+    "subtask_specification": {
+      "type": "object",
+      "description": "Specification of the subtask requiring a prompt method recommendation",
+      "required": ["description", "operation_type"],
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "Detailed description of what the subtask should accomplish",
+          "minLength": 10,
+          "maxLength": 2000
+        },
+        "operation_type": {
+          "$ref": "common/enums.json#/$defs/operation_type"
+        },
+        "context": {
+          "type": "object",
+          "description": "Additional contextual information about the task",
+          "properties": {
+            "domain": {
+              "type": "string",
+              "description": "Business domain or industry context for the task",
+              "examples": [
+                "academic research",
+                "healthcare",
+                "finance",
+                "customer support",
+                "software development"
+              ]
+            },
+            "complexity_indicators": {
+              "type": "object",
+              "description": "Indicators of task complexity",
+              "properties": {
+                "requires_reasoning": {
+                  "type": "boolean",
+                  "description": "Whether the task requires step-by-step reasoning"
+                },
+                "requires_examples": {
+                  "type": "boolean",
+                  "description": "Whether examples would significantly improve performance"
+                },
+                "requires_structure": {
+                  "type": "boolean",
+                  "description": "Whether the task requires specific output structure or format"
+                }
+              }
+            },
+            "constraints": {
+              "type": "array",
+              "description": "Limitations or requirements that must be followed",
+              "items": {
+                "type": "string"
+              }
+            },
+            "expected_output_format": {
+              "type": "string",
+              "description": "Description of expected output format (e.g., JSON, prose, list)",
+              "examples": [
+                "Structured JSON with specific fields",
+                "Natural language summary",
+                "Bulleted list of items"
+              ]
+            }
+          }
+        },
+        "estimated_complexity": {
+          "$ref": "common/enums.json#/$defs/task_complexity"
+        },
+        "inputs_description": {
+          "type": "string",
+          "description": "Description of the input data format and structure"
+        },
+        "outputs_description": {
+          "type": "string",
+          "description": "Description of the expected output data format and structure"
+        }
+      },
+      "additionalProperties": false
+    },
+    "preferences": {
+      "type": "object",
+      "description": "Optional preferences for method selection",
+      "properties": {
+        "preferred_methods": {
+          "type": "array",
+          "description": "Methods to prioritize if suitable",
+          "items": {
+            "$ref": "common/enums.json#/$defs/prompt_method"
+          }
+        },
+        "excluded_methods": {
+          "type": "array",
+          "description": "Methods to avoid",
+          "items": {
+            "$ref": "common/enums.json#/$defs/prompt_method"
+          }
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Optional metadata about the request",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "description": "Unique identifier for this recommendation request"
+        },
+        "workflow_id": {
+          "type": "string",
+          "description": "Identifier for the parent workflow"
+        },
+        "subtask_id": {
+          "type": "string",
+          "description": "Identifier for the specific subtask"
+        },
+        "timestamp": {
+          "$ref": "common/metadata.json#/$defs/timestamp"
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "subtask_specification": {
+        "description": "Extract key findings from research papers",
+        "operation_type": "extraction",
+        "context": {
+          "domain": "academic research"
+        }
+      }
+    },
+    {
+      "subtask_specification": {
+        "description": "Generate a comprehensive analysis of customer sentiment from feedback data, identifying trends and actionable insights",
+        "operation_type": "analysis",
+        "context": {
+          "domain": "customer support",
+          "complexity_indicators": {
+            "requires_reasoning": true,
+            "requires_structure": true
+          },
+          "expected_output_format": "Structured JSON with sentiment scores, themes, and recommendations"
+        },
+        "estimated_complexity": "complex"
+      },
+      "metadata": {
+        "request_id": "req_method_rec_001",
+        "workflow_id": "wf_sentiment_analysis_001",
+        "subtask_id": "subtask_2"
+      }
+    }
+  ]
+}
