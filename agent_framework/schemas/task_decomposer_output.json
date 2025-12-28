@@ -91,146 +91,18 @@
                     "description": "The complete original user task description"
                   },
                   "position_in_workflow": {
-                    "type": "object",
-                    "required": [
-                      "step_number",
-                      "total_steps",
-                      "is_final_step"
-                    ],
-                    "properties": {
-                      "step_number": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Position in execution order (1-indexed)"
-                      },
-                      "total_steps": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Total number of subtasks"
-                      },
-                      "is_final_step": {
-                        "type": "boolean",
-                        "description": "Whether this produces final output"
-                      }
-                    }
+                    "$ref": "common/workflow.json#/$defs/position_in_workflow"
                   },
                   "dependencies": {
-                    "type": "object",
-                    "required": [
-                      "input_from",
-                      "expected_input_format",
-                      "output_to",
-                      "required_output_format"
-                    ],
-                    "properties": {
-                      "input_from": {
-                        "type": "string",
-                        "description": "Source of input: 'user' or 'subtask_N'"
-                      },
-                      "expected_input_format": {
-                        "type": "string",
-                        "description": "Description of input data format/structure"
-                      },
-                      "output_to": {
-                        "type": "string",
-                        "description": "Consumer of output: 'subtask_N' or 'final'"
-                      },
-                      "required_output_format": {
-                        "type": "string",
-                        "description": "Description of required output format/structure"
-                      }
-                    }
+                    "$ref": "common/workflow.json#/$defs/data_flow_dependencies"
                   },
                   "inherited_constraints": {
-                    "type": "object",
-                    "properties": {
-                      "domain": {
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "description": "Domain context (e.g., 'legal', 'financial', 'technical')"
-                      },
-                      "tone": {
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "description": "Required tone (e.g., 'formal', 'casual', 'technical')"
-                      },
-                      "audience": {
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "description": "Target audience (e.g., 'executives', 'developers', 'customers')"
-                      },
-                      "token_budget": {
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "enum": [
-                          "tight",
-                          "moderate",
-                          "generous",
-                          null
-                        ],
-                        "description": "Token budget constraint"
-                      },
-                      "error_tolerance": {
-                        "type": [
-                          "string",
-                          "null"
-                        ],
-                        "enum": [
-                          "low",
-                          "medium",
-                          "high",
-                          null
-                        ],
-                        "description": "Acceptable error rate"
-                      },
-                      "other_constraints": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        },
-                        "description": "Additional constraints from original task"
-                      }
-                    },
-                    "required": [
-                      "domain",
-                      "tone",
-                      "audience",
-                      "token_budget",
-                      "error_tolerance",
-                      "other_constraints"
-                    ]
+                    "$ref": "common/workflow.json#/$defs/inherited_constraints"
                   }
                 }
               },
               "orchestration_hints": {
-                "type": "object",
-                "required": [
-                  "can_fail_gracefully",
-                  "critical_for_success",
-                  "parallel_candidate"
-                ],
-                "properties": {
-                  "can_fail_gracefully": {
-                    "type": "boolean",
-                    "description": "Whether failure can be handled without stopping entire workflow"
-                  },
-                  "critical_for_success": {
-                    "type": "boolean",
-                    "description": "Whether this subtask is essential for overall success"
-                  },
-                  "parallel_candidate": {
-                    "type": "boolean",
-                    "description": "Whether this subtask can run in parallel with others"
-                  }
-                }
+                "$ref": "common/workflow.json#/$defs/orchestration_hints"
               }
             }
           }
