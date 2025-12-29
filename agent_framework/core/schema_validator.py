@@ -8,6 +8,13 @@ from typing import Any, Dict, List, Tuple, Optional, Set
 
 from jsonschema import Draft7Validator, ValidationError
 
+from .schema_utils import (
+    build_field_path,
+    normalize_type,
+    get_field_schema_by_path,
+    traverse_schema_properties
+)
+
 
 class SchemaValidator:
     """Validates data against JSON schemas and extracts schema information.
@@ -98,74 +105,53 @@ class SchemaValidator:
         """
         constraints = {}
 
-        def extract_from_properties(
-            properties: Dict[str, Any],
-            prefix: str = ""
-        ) -> None:
-            """Recursively extract constraints from properties."""
-            for field_name, field_schema in properties.items():
-                field_path = f"{prefix}.{field_name}" if prefix else field_name
-                field_constraints = {}
+        def collect_constraints(field_path: str, field_schema: Dict[str, Any]) -> None:
+            """Callback to collect constraints for a field."""
+            field_constraints = {}
 
-                # Extract enum
-                if 'enum' in field_schema:
-                    field_constraints['enum'] = field_schema['enum']
+            # Extract enum
+            if 'enum' in field_schema:
+                field_constraints['enum'] = field_schema['enum']
 
-                # Extract numeric constraints
-                if 'minimum' in field_schema:
-                    field_constraints['minimum'] = field_schema['minimum']
-                if 'maximum' in field_schema:
-                    field_constraints['maximum'] = field_schema['maximum']
-                if 'exclusiveMinimum' in field_schema:
-                    field_constraints['exclusiveMinimum'] = field_schema['exclusiveMinimum']
-                if 'exclusiveMaximum' in field_schema:
-                    field_constraints['exclusiveMaximum'] = field_schema['exclusiveMaximum']
+            # Extract numeric constraints
+            if 'minimum' in field_schema:
+                field_constraints['minimum'] = field_schema['minimum']
+            if 'maximum' in field_schema:
+                field_constraints['maximum'] = field_schema['maximum']
+            if 'exclusiveMinimum' in field_schema:
+                field_constraints['exclusiveMinimum'] = field_schema['exclusiveMinimum']
+            if 'exclusiveMaximum' in field_schema:
+                field_constraints['exclusiveMaximum'] = field_schema['exclusiveMaximum']
 
-                # Extract string constraints
-                if 'minLength' in field_schema:
-                    field_constraints['minLength'] = field_schema['minLength']
-                if 'maxLength' in field_schema:
-                    field_constraints['maxLength'] = field_schema['maxLength']
-                if 'pattern' in field_schema:
-                    field_constraints['pattern'] = field_schema['pattern']
-                if 'format' in field_schema:
-                    field_constraints['format'] = field_schema['format']
+            # Extract string constraints
+            if 'minLength' in field_schema:
+                field_constraints['minLength'] = field_schema['minLength']
+            if 'maxLength' in field_schema:
+                field_constraints['maxLength'] = field_schema['maxLength']
+            if 'pattern' in field_schema:
+                field_constraints['pattern'] = field_schema['pattern']
+            if 'format' in field_schema:
+                field_constraints['format'] = field_schema['format']
 
-                # Extract array constraints
-                if 'minItems' in field_schema:
-                    field_constraints['minItems'] = field_schema['minItems']
-                if 'maxItems' in field_schema:
-                    field_constraints['maxItems'] = field_schema['maxItems']
-                if 'uniqueItems' in field_schema:
-                    field_constraints['uniqueItems'] = field_schema['uniqueItems']
+            # Extract array constraints
+            if 'minItems' in field_schema:
+                field_constraints['minItems'] = field_schema['minItems']
+            if 'maxItems' in field_schema:
+                field_constraints['maxItems'] = field_schema['maxItems']
+            if 'uniqueItems' in field_schema:
+                field_constraints['uniqueItems'] = field_schema['uniqueItems']
 
-                # Extract object constraints
-                if 'minProperties' in field_schema:
-                    field_constraints['minProperties'] = field_schema['minProperties']
-                if 'maxProperties' in field_schema:
-                    field_constraints['maxProperties'] = field_schema['maxProperties']
+            # Extract object constraints
+            if 'minProperties' in field_schema:
+                field_constraints['minProperties'] = field_schema['minProperties']
+            if 'maxProperties' in field_schema:
+                field_constraints['maxProperties'] = field_schema['maxProperties']
 
-                if field_constraints:
-                    constraints[field_path] = field_constraints
+            if field_constraints:
+                constraints[field_path] = field_constraints
 
-                # Recursively process nested properties
-                if 'properties' in field_schema:
-                    extract_from_properties(
-                        field_schema['properties'],
-                        prefix=field_path
-                    )
-
-                # Process array items
-                if 'items' in field_schema and isinstance(field_schema['items'], dict):
-                    if 'properties' in field_schema['items']:
-                        extract_from_properties(
-                            field_schema['items']['properties'],
-                            prefix=f"{field_path}.items"
-                        )
-
-        # Start extraction from root properties
-        if 'properties' in schema:
-            extract_from_properties(schema['properties'])
+        # Traverse schema and collect constraints
+        traverse_schema_properties(schema, collect_constraints)
 
         return constraints
 
@@ -193,13 +179,13 @@ class SchemaValidator:
         # Get top-level required fields
         if 'required' in schema:
             for field in schema['required']:
-                field_path = f"{prefix}.{field}" if prefix else field
+                field_path = build_field_path(prefix, field)
                 required_fields.add(field_path)
 
         # Recursively process nested properties
         if 'properties' in schema:
             for field_name, field_schema in schema['properties'].items():
-                field_path = f"{prefix}.{field_name}" if prefix else field_name
+                field_path = build_field_path(prefix, field_name)
 
                 if isinstance(field_schema, dict):
                     # Check nested properties
@@ -243,46 +229,22 @@ class SchemaValidator:
         """
         data_types = {}
 
-        def extract_types_from_properties(
-            properties: Dict[str, Any],
-            prefix: str = ""
-        ) -> None:
-            """Recursively extract types from properties."""
-            for field_name, field_schema in properties.items():
-                field_path = f"{prefix}.{field_name}" if prefix else field_name
+        def collect_types(field_path: str, field_schema: Dict[str, Any]) -> None:
+            """Callback to collect type for a field."""
+            if 'type' in field_schema:
+                data_types[field_path] = normalize_type(field_schema['type'])
 
-                if isinstance(field_schema, dict):
-                    # Get the type
-                    if 'type' in field_schema:
-                        field_type = field_schema['type']
-                        # Handle multiple types
-                        if isinstance(field_type, list):
-                            field_type = ' | '.join(field_type)
-                        data_types[field_path] = field_type
-
-                    # Recursively process nested properties
-                    if 'properties' in field_schema:
-                        extract_types_from_properties(
-                            field_schema['properties'],
-                            prefix=field_path
-                        )
-
-                    # Process array items
-                    if 'items' in field_schema and isinstance(field_schema['items'], dict):
-                        if 'properties' in field_schema['items']:
-                            extract_types_from_properties(
-                                field_schema['items']['properties'],
-                                prefix=f"{field_path}.items"
-                            )
-                        elif 'type' in field_schema['items']:
-                            data_types[f"{field_path}.items"] = field_schema['items']['type']
+            # Handle array items with explicit types
+            if 'items' in field_schema and isinstance(field_schema['items'], dict):
+                if 'type' in field_schema['items'] and 'properties' not in field_schema['items']:
+                    data_types[f"{field_path}.items"] = normalize_type(field_schema['items']['type'])
 
         # Start extraction from root
         if 'type' in schema:
-            data_types['_root'] = schema['type']
+            data_types['_root'] = normalize_type(schema['type'])
 
-        if 'properties' in schema:
-            extract_types_from_properties(schema['properties'])
+        # Traverse schema and collect types
+        traverse_schema_properties(schema, collect_types)
 
         return data_types
 
@@ -305,19 +267,7 @@ class SchemaValidator:
             >>> print(field_schema)
             {'type': 'string', 'minLength': 1}
         """
-        parts = field_path.split('.')
-        current_schema = schema
-
-        for part in parts:
-            if 'properties' not in current_schema:
-                return None
-
-            if part not in current_schema['properties']:
-                return None
-
-            current_schema = current_schema['properties'][part]
-
-        return current_schema
+        return get_field_schema_by_path(schema, field_path)
 
     @staticmethod
     def is_field_optional(
