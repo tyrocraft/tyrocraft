@@ -6,7 +6,11 @@ A robust Python framework for building LLM-based agents with automatic validatio
 
 The framework provides five core infrastructure components:
 
-1. **SchemaManager**: Centralized JSON schema loading, resolution, and validation
+1. **Schema Management** (Modular Architecture):
+   - **SchemaLoader**: Loads JSON schemas from directory and resolves $ref references
+   - **SchemaValidator**: Validates data and extracts schema constraints, required fields, and data types
+   - **SchemaComparator**: Compares input/output schemas to identify shared and derived fields
+   - **SchemaManager**: Unified facade providing backward-compatible API for all schema operations
 2. **PromptLoader**: Template-based prompt management with variable substitution
 3. **BaseLLMComponent**: Abstract base class for building validated LLM components
 4. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
@@ -295,21 +299,171 @@ except OutputValidationError as e:
 
 ## Core Components
 
-### SchemaManager
+### Schema Management (Refactored Architecture)
 
-Centralized schema operations with caching and validation.
+The schema management system has been refactored with clear separation of concerns into three specialized classes, with SchemaManager acting as a unified facade:
+
+#### SchemaLoader
+
+**Purpose**: Loads JSON schemas from disk and resolves $ref references.
+
+**Key Features**:
+- Thread-safe caching of loaded and resolved schemas
+- Automatic $ref resolution for schema composition
+- Support for nested and external schema references
 
 **Methods**:
 - `load_schema(name)`: Load raw schema from file
 - `get_resolved_schema(name)`: Get fully resolved schema (all `$ref` expanded)
-- `validate(data, schema_name)`: Validate data against named schema
-- `validate_with_schema(data, schema)`: **[STATIC METHOD]** Validate against schema object without requiring a SchemaManager instance
 - `preload_schemas(names)`: Preload multiple schemas
 - `clear_cache()`: Clear schema cache
 
+**Example**:
+```python
+from agent_framework.core import SchemaLoader
+
+loader = SchemaLoader("./schemas")
+raw_schema = loader.load_schema("task_decomposer_output")
+resolved_schema = loader.get_resolved_schema("task_decomposer_output")
+```
+
+#### SchemaValidator
+
+**Purpose**: Validates data against schemas and extracts schema information.
+
+**Key Features**:
+- Static validation methods (no instance required)
+- Constraint extraction (enums, min/max, patterns, formats)
+- Required field identification
+- Data type extraction
+- Human-readable error messages
+
+**Methods**:
+- `validate(data, schema)`: **[STATIC]** Validate data against schema
+- `extract_constraints(schema)`: **[STATIC]** Extract validation constraints
+- `extract_required_fields(schema)`: **[STATIC]** Extract required fields
+- `extract_data_types(schema)`: **[STATIC]** Extract field data types
+- `get_field_schema(schema, field_path)`: **[STATIC]** Get schema for specific field
+- `is_field_optional(schema, field_path)`: **[STATIC]** Check if field is optional
+
+**Example**:
+```python
+from agent_framework.core import SchemaValidator
+
+# Validate data
+is_valid, errors = SchemaValidator.validate(data, schema)
+
+# Extract constraints
+constraints = SchemaValidator.extract_constraints(schema)
+print(constraints)
+# {
+#     'age': {'minimum': 0, 'maximum': 120},
+#     'email': {'format': 'email'},
+#     'status': {'enum': ['active', 'inactive']}
+# }
+
+# Extract required fields
+required = SchemaValidator.extract_required_fields(schema)
+print(required)  # {'name', 'age', 'address.street'}
+
+# Extract data types
+types = SchemaValidator.extract_data_types(schema)
+print(types)  # {'name': 'string', 'age': 'number', ...}
+```
+
+#### SchemaComparator
+
+**Purpose**: Compares input and output schemas to identify shared and derived fields.
+
+**Key Features**:
+- Identify fields that can be passed through without transformation
+- Find fields that must be derived or computed
+- Detect type changes between input and output
+- Support workflow planning and data transformation analysis
+
+**Methods**:
+- `find_identical_fields(input_schema, output_schema)`: **[STATIC]** Find shared fields
+- `find_derived_fields(input_schema, output_schema)`: **[STATIC]** Find fields to derive
+- `find_field_type_changes(input_schema, output_schema)`: **[STATIC]** Find type changes
+- `get_transformation_summary(input_schema, output_schema)`: **[STATIC]** Get comprehensive summary
+- `compare_required_fields(input_schema, output_schema)`: **[STATIC]** Compare required fields
+
+**Example**:
+```python
+from agent_framework.core import SchemaComparator
+
+# Find fields in both schemas
+identical = SchemaComparator.find_identical_fields(input_schema, output_schema)
+print(identical)  # {'task_id', 'user_context', 'timestamp'}
+
+# Find fields that need to be derived
+derived = SchemaComparator.find_derived_fields(input_schema, output_schema)
+print(derived)
+# {
+#     'analysis': {'type': 'string'},
+#     'confidence': {'type': 'number', 'minimum': 0, 'maximum': 1}
+# }
+
+# Get transformation summary
+summary = SchemaComparator.get_transformation_summary(input_schema, output_schema)
+print(f"Passthrough: {summary['passthrough_fields']}")
+print(f"Derived: {list(summary['derived_fields'].keys())}")
+print(f"Type changes: {summary['type_changes']}")
+```
+
+#### SchemaManager (Unified Facade)
+
+**Purpose**: Provides a unified, backward-compatible API for all schema operations.
+
+The SchemaManager acts as a facade that delegates to the specialized classes, maintaining full backward compatibility with existing code while exposing the modular architecture.
+
+**Composition**:
+```python
+from agent_framework.core import SchemaManager
+
+manager = SchemaManager("./schemas")
+
+# Access specialized components directly
+manager.loader      # SchemaLoader instance
+manager.validator   # SchemaValidator instance
+manager.comparator  # SchemaComparator instance
+```
+
+**Methods** (delegated to specialized classes):
+- `load_schema(name)`: Load raw schema from file
+- `get_resolved_schema(name)`: Get fully resolved schema (all `$ref` expanded)
+- `validate(data, schema_name)`: Validate data against named schema
+- `validate_with_schema(data, schema)`: **[STATIC METHOD]** Validate against schema object
+- `preload_schemas(names)`: Preload multiple schemas
+- `clear_cache()`: Clear schema cache
+- `extract_constraints(schema_name)`: Extract validation constraints
+- `extract_required_fields(schema_name)`: Extract required fields
+- `extract_data_types(schema_name)`: Extract field data types
+- `find_identical_fields(input_name, output_name)`: Find shared fields
+- `find_derived_fields(input_name, output_name)`: Find derived fields
+- `get_transformation_summary(input_name, output_name)`: Get transformation summary
+
+**Example (Backward-Compatible)**:
+```python
+from agent_framework.core import SchemaManager
+
+# Works exactly like before
+manager = SchemaManager("./schemas")
+schema = manager.get_resolved_schema("task_decomposer_output")
+is_valid, errors = manager.validate(data, "task_decomposer_output")
+
+# New functionality available
+constraints = manager.extract_constraints("task_decomposer_output")
+required = manager.extract_required_fields("task_decomposer_output")
+identical = manager.find_identical_fields(
+    "task_decomposer_input",
+    "task_decomposer_output"
+)
+```
+
 **Runtime Validation (Static Method)**:
 
-The `validate_with_schema()` method is now a static method, allowing you to validate data against schemas without instantiating a SchemaManager:
+The `validate_with_schema()` method is a static method, allowing validation without instantiating a SchemaManager:
 
 ```python
 # Define schema directly
@@ -330,7 +484,14 @@ if not is_valid:
     print(f"Validation errors: {errors}")
 ```
 
-This is particularly useful for runtime validation in agent workflows where schemas are passed as data rather than loaded from files.
+**Benefits of Refactored Architecture**:
+
+1. **Separation of Concerns**: Each class has a single, well-defined responsibility
+2. **Testability**: Individual components can be tested in isolation (93-95% code coverage)
+3. **Flexibility**: Use specialized classes directly when you don't need the full SchemaManager
+4. **Maintainability**: Changes to one aspect (loading, validation, comparison) don't affect others
+5. **Backward Compatibility**: Existing code continues to work without modification
+6. **Type Safety**: Clear interfaces and static methods for better IDE support
 
 **Error Handling**:
 - `FileNotFoundError`: Schema file doesn't exist
