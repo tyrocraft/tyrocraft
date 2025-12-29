@@ -6,6 +6,12 @@ between input and output schemas.
 
 from typing import Any, Dict, List, Set, Tuple
 
+from .schema_utils import (
+    normalize_type,
+    get_field_schema_by_path,
+    extract_field_paths
+)
+
 
 class SchemaComparator:
     """Compares input and output schemas to identify shared elements.
@@ -49,8 +55,8 @@ class SchemaComparator:
             >>> print(identical)
             {'task_id', 'user_context', 'timestamp'}
         """
-        input_fields = SchemaComparator._extract_field_paths(input_schema)
-        output_fields = SchemaComparator._extract_field_paths(output_schema)
+        input_fields = extract_field_paths(input_schema)
+        output_fields = extract_field_paths(output_schema)
 
         # Find intersection
         return input_fields & output_fields
@@ -84,8 +90,8 @@ class SchemaComparator:
                 'confidence': {'type': 'number', 'minimum': 0, 'maximum': 1}
             }
         """
-        input_fields = SchemaComparator._extract_field_paths(input_schema)
-        output_fields = SchemaComparator._extract_field_paths(output_schema)
+        input_fields = extract_field_paths(input_schema)
+        output_fields = extract_field_paths(output_schema)
 
         # Find fields only in output
         derived_field_paths = output_fields - input_fields
@@ -93,10 +99,7 @@ class SchemaComparator:
         # Extract schema definitions for derived fields
         derived_fields = {}
         for field_path in derived_field_paths:
-            field_schema = SchemaComparator._get_field_schema_by_path(
-                output_schema,
-                field_path
-            )
+            field_schema = get_field_schema_by_path(output_schema, field_path)
             if field_schema:
                 derived_fields[field_path] = field_schema
 
@@ -135,24 +138,12 @@ class SchemaComparator:
         type_changes = {}
 
         for field_path in identical_fields:
-            input_field = SchemaComparator._get_field_schema_by_path(
-                input_schema,
-                field_path
-            )
-            output_field = SchemaComparator._get_field_schema_by_path(
-                output_schema,
-                field_path
-            )
+            input_field = get_field_schema_by_path(input_schema, field_path)
+            output_field = get_field_schema_by_path(output_schema, field_path)
 
             if input_field and output_field:
-                input_type = input_field.get('type', 'unknown')
-                output_type = output_field.get('type', 'unknown')
-
-                # Handle multiple types
-                if isinstance(input_type, list):
-                    input_type = ' | '.join(input_type)
-                if isinstance(output_type, list):
-                    output_type = ' | '.join(output_type)
+                input_type = normalize_type(input_field.get('type', 'unknown'))
+                output_type = normalize_type(output_field.get('type', 'unknown'))
 
                 if input_type != output_type:
                     type_changes[field_path] = (input_type, output_type)
@@ -186,8 +177,8 @@ class SchemaComparator:
             >>> print(f"Passthrough: {len(summary['passthrough_fields'])}")
             >>> print(f"Derived: {len(summary['derived_fields'])}")
         """
-        input_fields = SchemaComparator._extract_field_paths(input_schema)
-        output_fields = SchemaComparator._extract_field_paths(output_schema)
+        input_fields = extract_field_paths(input_schema)
+        output_fields = extract_field_paths(output_schema)
 
         identical_fields = input_fields & output_fields
         type_changes = SchemaComparator.find_field_type_changes(
@@ -208,86 +199,6 @@ class SchemaComparator:
             'input_only_fields': sorted(list(input_fields - output_fields)),
             'output_only_fields': sorted(list(output_fields - input_fields))
         }
-
-    @staticmethod
-    def _extract_field_paths(
-        schema: Dict[str, Any],
-        prefix: str = ""
-    ) -> Set[str]:
-        """Recursively extract all field paths from a schema.
-
-        Args:
-            schema: JSON schema dictionary
-            prefix: Current path prefix for nested fields
-
-        Returns:
-            Set of all field paths in the schema
-        """
-        field_paths = set()
-
-        if 'properties' not in schema:
-            return field_paths
-
-        for field_name, field_schema in schema['properties'].items():
-            field_path = f"{prefix}.{field_name}" if prefix else field_name
-            field_paths.add(field_path)
-
-            if isinstance(field_schema, dict):
-                # Recursively process nested properties
-                if 'properties' in field_schema:
-                    nested_paths = SchemaComparator._extract_field_paths(
-                        field_schema,
-                        prefix=field_path
-                    )
-                    field_paths.update(nested_paths)
-
-                # Process array items
-                if 'items' in field_schema and isinstance(field_schema['items'], dict):
-                    if 'properties' in field_schema['items']:
-                        item_paths = SchemaComparator._extract_field_paths(
-                            field_schema['items'],
-                            prefix=f"{field_path}.items"
-                        )
-                        field_paths.update(item_paths)
-
-        return field_paths
-
-    @staticmethod
-    def _get_field_schema_by_path(
-        schema: Dict[str, Any],
-        field_path: str
-    ) -> Dict[str, Any] | None:
-        """Get the schema definition for a specific field path.
-
-        Args:
-            schema: JSON schema dictionary
-            field_path: Dot-separated field path
-
-        Returns:
-            Field schema dictionary or None if not found
-        """
-        parts = field_path.split('.')
-        current_schema = schema
-
-        for i, part in enumerate(parts):
-            # Handle array items
-            if part == 'items':
-                if 'items' in current_schema:
-                    current_schema = current_schema['items']
-                    continue
-                else:
-                    return None
-
-            # Navigate through properties
-            if 'properties' not in current_schema:
-                return None
-
-            if part not in current_schema['properties']:
-                return None
-
-            current_schema = current_schema['properties'][part]
-
-        return current_schema
 
     @staticmethod
     def compare_required_fields(

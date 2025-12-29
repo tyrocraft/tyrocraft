@@ -3,6 +3,10 @@
 import pytest
 
 from agent_framework.core import SchemaComparator
+from agent_framework.core.schema_utils import (
+    extract_field_paths,
+    get_field_schema_by_path
+)
 
 
 class TestSchemaComparator:
@@ -225,7 +229,7 @@ class TestSchemaComparatorEdgeCases:
             }
         }
 
-        field_paths = SchemaComparator._extract_field_paths(schema)
+        field_paths = extract_field_paths(schema)
         assert "level1" in field_paths
         assert "level1.level2" in field_paths
         assert "level1.level2.level3" in field_paths
@@ -299,10 +303,7 @@ class TestSchemaComparatorEdgeCases:
             }
         }
 
-        field_schema = SchemaComparator._get_field_schema_by_path(
-            schema,
-            "user.name"
-        )
+        field_schema = get_field_schema_by_path(schema, "user.name")
 
         assert field_schema is not None
         assert field_schema["type"] == "string"
@@ -317,10 +318,7 @@ class TestSchemaComparatorEdgeCases:
             }
         }
 
-        field_schema = SchemaComparator._get_field_schema_by_path(
-            schema,
-            "nonexistent.path"
-        )
+        field_schema = get_field_schema_by_path(schema, "nonexistent.path")
 
         assert field_schema is None
 
