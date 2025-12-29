@@ -4,13 +4,14 @@ A robust Python framework for building LLM-based agents with automatic validatio
 
 ## Architecture Overview
 
-The framework provides five core infrastructure components:
+The framework provides six core infrastructure components:
 
 1. **Schema Management** (Modular Architecture):
    - **SchemaLoader**: Loads JSON schemas from directory and resolves $ref references
    - **SchemaValidator**: Validates data and extracts schema constraints, required fields, and data types
    - **SchemaComparator**: Compares input/output schemas to identify shared and derived fields
    - **SchemaManager**: Unified facade providing backward-compatible API for all schema operations
+   - **SchemaGuidance**: Generates human-readable schema guidance at three detail levels (simple, enhanced, full)
 2. **PromptLoader**: Template-based prompt management with variable substitution
 3. **BaseLLMComponent**: Abstract base class for building validated LLM components
 4. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
@@ -32,6 +33,11 @@ agent_framework/
 ├── core/
 │   ├── __init__.py
 │   ├── schema_manager.py       # Schema loading and validation
+│   ├── schema_loader.py        # Schema loading with $ref resolution
+│   ├── schema_validator.py     # Schema validation and constraint extraction
+│   ├── schema_comparator.py    # Schema comparison for transformations
+│   ├── schema_utils.py         # Schema utility functions
+│   ├── schema_guidance.py      # Human-readable schema guidance generation
 │   ├── prompt_loader.py        # Prompt template management
 │   ├── base_component.py       # Base class for LLM components
 │   ├── nosql_engine.py         # Generic NoSQL database interface
@@ -79,6 +85,11 @@ agent_framework/
 │   └── populate_model_registry.py  # Populate registry from model cards
 ├── tests/                      # Comprehensive test suite
 │   ├── test_schema_manager.py
+│   ├── test_schema_loader.py
+│   ├── test_schema_validator.py
+│   ├── test_schema_comparator.py
+│   ├── test_schema_utils.py
+│   ├── test_schema_guidance.py
 │   ├── test_prompt_loader.py
 │   ├── test_base_component.py
 │   ├── test_nosql_engine.py
@@ -498,6 +509,216 @@ if not is_valid:
 - `json.JSONDecodeError`: Invalid JSON in schema file
 - `RefResolutionError`: Cannot resolve `$ref` pointer
 - `SchemaError`: Schema itself is invalid
+
+#### SchemaGuidance
+
+**Purpose**: Generates human-readable schema guidance at different detail levels for LLM consumption.
+
+The SchemaGuidance class transforms JSON schemas into formatted guidance strings that can be included in LLM prompts. It provides three levels of detail to match different use cases, from simple constraint lists to comprehensive field documentation.
+
+**Key Features**:
+- Three granularity levels: Simple, Enhanced, Full
+- Automatic constraint extraction and formatting
+- Support for all JSON Schema validation rules
+- Sorted, consistent output
+- Built on schema utility functions
+
+**Usage Example**:
+
+```python
+from agent_framework.core.schema_guidance import SchemaGuidance
+
+# Create guidance generator with your schema
+schema = {
+    "type": "object",
+    "required": ["priority", "subtask_id"],
+    "properties": {
+        "priority": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "critical"],
+            "description": "Priority level for execution"
+        },
+        "estimated_complexity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Estimated complexity level"
+        },
+        "execution_description": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 1000,
+            "description": "Detailed description of the execution"
+        },
+        "subtask_id": {
+            "type": "string",
+            "pattern": "^ST[0-9]{3}$",
+            "description": "Unique identifier"
+        }
+    }
+}
+
+guidance = SchemaGuidance(schema)
+```
+
+**Three Levels of Guidance**:
+
+**1. Simple Guide** - Basic constraints only:
+```python
+simple = guidance.generate_simple_guide()
+print(simple)
+# Output:
+# - estimated_complexity: must be between 1 and 10
+# - execution_description: must have a length between 2 and 1000 characters
+# - priority: must be one of ['low', 'medium', 'high', 'critical']
+# - subtask_id: must match pattern ^ST[0-9]{3}$
+```
+
+Use when: You need a concise constraint reference for prompts with tight token budgets.
+
+**2. Enhanced Guide** - Adds types and mandatory/optional flags:
+```python
+enhanced = guidance.generate_enhanced_guide()
+print(enhanced)
+# Output:
+# Mandatory elements:
+# - priority (type: string): must be one of ['low', 'medium', 'high', 'critical']
+# - subtask_id (type: string): must match pattern ^ST[0-9]{3}$
+# Optional elements:
+# - estimated_complexity (type: integer): must be between 1 and 10
+# - execution_description (type: string): must have a length between 2 and 1000 characters
+```
+
+Use when: You need to distinguish required vs optional fields and show data types.
+
+**3. Full Guide** - Complete with paths, types, constraints, and descriptions:
+```python
+full = guidance.generate_full_guide()
+print(full)
+# Output:
+# Mandatory elements:
+# - priority (type: string): must be one of ['low', 'medium', 'high', 'critical'] // Priority level for execution
+# - subtask_id (type: string): must match pattern ^ST[0-9]{3}$ // Unique identifier
+# Optional elements:
+# - estimated_complexity (type: integer): must be between 1 and 10 // Estimated complexity level
+# - execution_description (type: string): must have a length between 2 and 1000 characters // Detailed description of the execution
+```
+
+Use when: You need comprehensive field documentation for complex schemas or correction prompts.
+
+**Supported Constraints**:
+
+The SchemaGuidance class formats all standard JSON Schema validation rules:
+
+| Constraint Type | Schema Keywords | Output Format |
+|----------------|-----------------|---------------|
+| **Enumerations** | `enum` | `must be one of ['val1', 'val2']` |
+| **Numeric ranges** | `minimum`, `maximum` | `must be between X and Y` |
+| **Exclusive bounds** | `exclusiveMinimum`, `exclusiveMaximum` | `must be between X and Y` |
+| **String length** | `minLength`, `maxLength` | `must have a length between X and Y characters` |
+| **Array items** | `minItems`, `maxItems` | `must have between X and Y items` |
+| **Patterns** | `pattern` | `must match pattern <regex>` |
+| **Formats** | `format` | `must be valid <format> format` |
+| **Uniqueness** | `uniqueItems` | `must have unique items` |
+
+**Integration with LLM Components**:
+
+Use SchemaGuidance in system prompts to provide clear validation rules:
+
+```python
+from agent_framework.core import BaseLLMComponent, SchemaGuidance
+
+# Define your output schema
+output_schema = {
+    "type": "object",
+    "required": ["result", "confidence"],
+    "properties": {
+        "result": {
+            "type": "string",
+            "minLength": 10,
+            "description": "The analysis result"
+        },
+        "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Confidence score"
+        }
+    }
+}
+
+# Generate guidance
+guidance = SchemaGuidance(output_schema)
+schema_guide = guidance.generate_enhanced_guide()
+
+# Include in system prompt
+system_prompt = f"""
+You are a data analyzer. Analyze the input and return results.
+
+## Output Requirements
+
+{schema_guide}
+
+Return ONLY valid JSON matching these requirements.
+"""
+
+component = BaseLLMComponent(
+    component_name="analyzer",
+    llm_client=llm_client,
+    input_schema=input_schema,
+    output_schema=output_schema,
+    system_prompt=system_prompt
+)
+```
+
+**Nested Schema Support**:
+
+For nested schemas, the full guide includes complete JSON paths:
+
+```python
+nested_schema = {
+    "type": "object",
+    "required": ["subtask"],
+    "properties": {
+        "subtask": {
+            "type": "object",
+            "required": ["priority", "metadata"],
+            "properties": {
+                "priority": {"type": "string", "enum": ["low", "high"]},
+                "metadata": {
+                    "type": "object",
+                    "required": ["subtask_id"],
+                    "properties": {
+                        "subtask_id": {"type": "string", "pattern": "^ST[0-9]{3}$"}
+                    }
+                }
+            }
+        }
+    }
+}
+
+guidance = SchemaGuidance(nested_schema)
+full = guidance.generate_full_guide()
+# Output includes paths like:
+# - subtask.priority (type: string): must be one of ['low', 'high']
+# - subtask.metadata.subtask_id (type: string): must match pattern ^ST[0-9]{3}$
+```
+
+**Use Cases**:
+
+1. **System Prompts**: Include schema guidance to help LLMs understand output requirements
+2. **Correction Prompts**: Show validation errors with schema guidance for better fixes
+3. **API Documentation**: Generate human-readable API contract documentation
+4. **Validation Messages**: Create user-friendly error messages from schema constraints
+5. **Prompt Engineering**: Provide clear, concise schema information in token-constrained prompts
+
+**Benefits**:
+
+- **Token Efficient**: Generates concise guidance instead of full JSON schemas
+- **Human-Readable**: Formats constraints in natural language
+- **Consistent**: Always produces sorted, deterministic output
+- **Flexible**: Three detail levels for different use cases
+- **Comprehensive**: Supports all JSON Schema validation keywords
 
 ### PromptLoader
 
