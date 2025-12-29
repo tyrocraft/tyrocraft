@@ -1,0 +1,606 @@
+"""LLM Component for Agent Framework.
+
+This module provides a runtime-configurable LLM component for sending data to
+an LLM and receiving validated responses. Unlike BaseLLMComponent, this class
+is designed for dynamic configuration without file-based schema/prompt loading.
+"""
+
+import json
+import time
+from typing import Any, Dict, List, Optional
+
+from .schema_validator import SchemaValidator
+from .schema_guidance import SchemaGuidance
+from .schema_comparator import SchemaComparator
+from .base_component import InputValidationError, OutputValidationError, LLMError
+
+
+class LLMComponent:
+    """Runtime-configurable LLM component for validated LLM interactions.
+
+    This class handles sending data to an LLM with comprehensive validation
+    and automatic retry with progressive guidance. It is designed for dynamic
+    configuration without file-based schema/prompt loading.
+
+    Key Features:
+    - Runtime schema and prompt configuration
+    - Multi-step validation of inputs and outputs
+    - Progressive retry strategy with escalating schema guidance
+    - Derived field validation using SchemaComparator
+    - Strict response structure enforcement
+
+    Validation Pipeline:
+    1. Validate input schema (using SchemaValidator)
+    2. Validate output schema (using SchemaValidator)
+    3. Validate input data against input schema
+    4. Build instruction prompt with schema guidance
+    5. Send to LLM with strict response structure
+    6. Validate LLM response:
+       - Validate against output schema
+       - Check all required fields are present
+       - Check derived fields have correct values
+
+    Retry Strategy:
+    - 1st attempt: Simple schema guide
+    - 2nd attempt: Enhanced schema guide
+    - 3rd attempt: Full schema guide
+    - 4th+ attempts: Full schema guide + custom correction prompt
+
+    Attributes:
+        input_schema: Input JSON schema dictionary
+        output_schema: Output JSON schema dictionary
+        system_prompt: Base system prompt string
+        llm_client: LLM client instance (OpenAI-compatible interface)
+        llm_parameters: Dictionary of LLM parameters (temperature, max_tokens, etc.)
+        max_retries: Maximum retry attempts (default: 3)
+        custom_correction_prompt: Optional custom correction prompt
+
+    Example:
+        >>> component = LLMComponent(
+        ...     input_schema={"type": "object", "properties": {"task": {"type": "string"}}},
+        ...     output_schema={"type": "object", "properties": {"result": {"type": "string"}}},
+        ...     system_prompt="You are a helpful assistant.",
+        ...     llm_client=client,
+        ...     llm_parameters={"temperature": 0.7, "max_tokens": 1000}
+        ... )
+        >>> result = component.execute({"task": "Analyze this"})
+    """
+
+    def __init__(
+        self,
+        input_schema: Dict[str, Any],
+        output_schema: Dict[str, Any],
+        system_prompt: str,
+        llm_client: Any,
+        llm_parameters: Optional[Dict[str, Any]] = None,
+        max_retries: int = 3,
+        custom_correction_prompt: Optional[str] = None
+    ):
+        """Initialize the LLMComponent.
+
+        Args:
+            input_schema: Input JSON schema dictionary
+            output_schema: Output JSON schema dictionary
+            system_prompt: System prompt string
+            llm_client: LLM client (must support OpenAI-compatible interface)
+            llm_parameters: Optional LLM parameters (temperature, max_tokens, etc.)
+            max_retries: Maximum retry attempts (default: 3)
+            custom_correction_prompt: Optional custom correction prompt
+
+        Raises:
+            ValueError: If schemas are invalid or required parameters are missing
+        """
+        self.input_schema = input_schema
+        self.output_schema = output_schema
+        self.system_prompt = system_prompt
+        self.llm_client = llm_client
+        self.llm_parameters = llm_parameters or {}
+        self.max_retries = max_retries
+        self.custom_correction_prompt = custom_correction_prompt
+
+        # Validate that schemas are provided
+        if not input_schema or not output_schema:
+            raise ValueError("Both input_schema and output_schema must be provided")
+
+        if not system_prompt:
+            raise ValueError("system_prompt must be provided")
+
+        if llm_client is None:
+            raise ValueError("llm_client must be provided")
+
+        # Validate schemas
+        self._validate_input_schema()
+        self._validate_output_schema()
+
+        # Initialize schema utilities
+        self._validator = SchemaValidator()
+        self._comparator = SchemaComparator()
+
+        # Execution metadata
+        self._last_execution_metadata: Dict[str, Any] = {}
+
+    def _validate_input_schema(self) -> None:
+        """Validate that input schema is a valid JSON schema.
+
+        Raises:
+            ValueError: If input schema is invalid
+        """
+        from jsonschema import Draft7Validator
+        from jsonschema.exceptions import SchemaError
+
+        try:
+            Draft7Validator.check_schema(self.input_schema)
+        except SchemaError as e:
+            raise ValueError(f"Invalid input schema: {e}")
+
+    def _validate_output_schema(self) -> None:
+        """Validate that output schema is a valid JSON schema.
+
+        Raises:
+            ValueError: If output schema is invalid
+        """
+        from jsonschema import Draft7Validator
+        from jsonschema.exceptions import SchemaError
+
+        try:
+            Draft7Validator.check_schema(self.output_schema)
+        except SchemaError as e:
+            raise ValueError(f"Invalid output schema: {e}")
+
+    def validate_input_data(self, input_data: Dict[str, Any]) -> tuple[bool, List[str]]:
+        """Validate input data against input schema.
+
+        Args:
+            input_data: Data to validate
+
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        return self._validator.validate(input_data, self.input_schema)
+
+    def _build_instruction_prompt(
+        self,
+        input_data: Dict[str, Any],
+        guidance_level: str = "simple"
+    ) -> str:
+        """Build instruction prompt from system prompt and schema guidance.
+
+        Args:
+            input_data: Validated input data
+            guidance_level: Schema guidance level ("simple", "enhanced", "full")
+
+        Returns:
+            Complete instruction prompt string
+        """
+        # Generate schema guidance
+        guidance = self._generate_schema_guidance(guidance_level)
+
+        # Build complete instruction
+        input_json = json.dumps(input_data, indent=2)
+
+        instruction = f"""{self.system_prompt}
+
+## Output Schema Requirements
+
+{guidance}
+
+## Input Data
+
+```json
+{input_json}
+```
+
+Please provide your response in valid JSON format matching the output schema."""
+
+        return instruction
+
+    def _generate_schema_guidance(self, level: str) -> str:
+        """Generate schema guidance at the specified level.
+
+        Args:
+            level: Guidance level ("simple", "enhanced", "full")
+
+        Returns:
+            Schema guidance string
+        """
+        guidance_generator = SchemaGuidance(self.output_schema)
+
+        if level == "simple":
+            return guidance_generator.generate_simple_guide()
+        elif level == "enhanced":
+            return guidance_generator.generate_enhanced_guide()
+        elif level == "full":
+            return guidance_generator.generate_full_guide()
+        else:
+            raise ValueError(f"Invalid guidance level: {level}")
+
+    def _call_llm(self, instruction: str, use_strict_schema: bool = True) -> str:
+        """Call LLM and return raw response.
+
+        Args:
+            instruction: Complete instruction prompt
+            use_strict_schema: Whether to use strict response structure
+
+        Returns:
+            Raw LLM response text
+
+        Raises:
+            LLMError: If LLM call fails
+        """
+        try:
+            # Build message
+            messages = [{"role": "user", "content": instruction}]
+
+            # Build request parameters
+            request_params = {
+                "model": self.llm_parameters.get("model", "gpt-4"),
+                "messages": messages,
+                **{k: v for k, v in self.llm_parameters.items() if k != "model"}
+            }
+
+            # Add strict response format if requested
+            if use_strict_schema:
+                request_params["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "response",
+                        "strict": True,
+                        "schema": self.output_schema
+                    }
+                }
+
+            # Call LLM
+            response = self.llm_client.chat.completions.create(**request_params)
+
+            # Extract response text
+            response_text = response.choices[0].message.content
+
+            # Update token count if available
+            if hasattr(response, 'usage') and hasattr(response.usage, 'total_tokens'):
+                if "total_tokens" in self._last_execution_metadata:
+                    self._last_execution_metadata["total_tokens"] += response.usage.total_tokens
+
+            return response_text
+
+        except Exception as e:
+            raise LLMError(f"LLM call failed: {e}", original_error=e)
+
+    def _parse_llm_response(self, response: str) -> Dict[str, Any]:
+        """Parse LLM response into structured data.
+
+        Args:
+            response: Raw LLM response text
+
+        Returns:
+            Parsed data dictionary
+
+        Raises:
+            json.JSONDecodeError: If response is not valid JSON
+            ValueError: If response format is invalid
+        """
+        # Try to extract JSON from markdown code blocks
+        response = response.strip()
+
+        # Remove markdown code fences if present
+        if response.startswith("```"):
+            lines = response.split("\n")
+            # Remove first line (```json or ```)
+            lines = lines[1:]
+            # Remove last line if it's ```
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            response = "\n".join(lines)
+
+        # Parse JSON
+        try:
+            data = json.loads(response)
+        except json.JSONDecodeError:
+            # Try to find JSON object in response
+            start = response.find('{')
+            end = response.rfind('}')
+            if start >= 0 and end >= 0:
+                json_str = response[start:end + 1]
+                data = json.loads(json_str)
+            else:
+                raise
+
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"Expected JSON object (dict), got {type(data).__name__}"
+            )
+
+        return data
+
+    def _validate_output_data(
+        self,
+        output_data: Dict[str, Any]
+    ) -> tuple[bool, List[str]]:
+        """Validate output data with multi-step validation.
+
+        Validation steps:
+        1. Validate against output schema
+        2. Check all required fields are present
+        3. Check derived fields have correct values
+
+        Args:
+            output_data: Output data to validate
+
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        all_errors = []
+
+        # Step 1: Validate against output schema
+        is_valid, schema_errors = self._validator.validate(output_data, self.output_schema)
+        if not is_valid:
+            all_errors.extend(schema_errors)
+
+        # Step 2: Check all required fields are present
+        required_fields = self._validator.extract_required_fields(self.output_schema)
+        missing_fields = []
+        for field_path in required_fields:
+            # Check if field exists in output data
+            if not self._field_exists_in_data(output_data, field_path):
+                missing_fields.append(field_path)
+
+        if missing_fields:
+            all_errors.append(
+                f"Missing required fields: {', '.join(missing_fields)}"
+            )
+
+        # Step 3: Check derived fields (fields in output but not in input)
+        derived_fields = self._comparator.find_derived_fields(
+            self.input_schema,
+            self.output_schema
+        )
+
+        # Validate that derived fields have values (not just None/empty)
+        for field_path in derived_fields:
+            if self._field_exists_in_data(output_data, field_path):
+                field_value = self._get_field_value(output_data, field_path)
+                if field_value is None or field_value == "":
+                    all_errors.append(
+                        f"Derived field '{field_path}' has empty value"
+                    )
+
+        is_valid = len(all_errors) == 0
+        return is_valid, all_errors
+
+    def _field_exists_in_data(self, data: Dict[str, Any], field_path: str) -> bool:
+        """Check if a field exists in data by path.
+
+        Args:
+            data: Data dictionary
+            field_path: Dot-separated field path
+
+        Returns:
+            True if field exists, False otherwise
+        """
+        parts = field_path.split('.')
+        current = data
+
+        for part in parts:
+            if not isinstance(current, dict) or part not in current:
+                return False
+            current = current[part]
+
+        return True
+
+    def _get_field_value(self, data: Dict[str, Any], field_path: str) -> Any:
+        """Get field value from data by path.
+
+        Args:
+            data: Data dictionary
+            field_path: Dot-separated field path
+
+        Returns:
+            Field value, or None if not found
+        """
+        parts = field_path.split('.')
+        current = data
+
+        for part in parts:
+            if not isinstance(current, dict) or part not in current:
+                return None
+            current = current[part]
+
+        return current
+
+    def _build_correction_prompt(
+        self,
+        invalid_output: str,
+        validation_errors: List[str],
+        attempt: int
+    ) -> str:
+        """Build correction prompt for retry.
+
+        Args:
+            invalid_output: The invalid LLM output
+            validation_errors: List of validation errors
+            attempt: Current attempt number
+
+        Returns:
+            Correction prompt string
+        """
+        # Use custom correction prompt if provided and this is 3rd+ retry
+        if attempt >= 3 and self.custom_correction_prompt:
+            correction_context = self.custom_correction_prompt
+        else:
+            # Use default fallback correction prompt
+            correction_context = """The previous response failed validation. Please carefully review the validation errors and the schema requirements, then provide a corrected response."""
+
+        # Generate full schema guidance for correction
+        guidance = self._generate_schema_guidance("full")
+
+        # Format validation errors
+        error_list = "\n".join(f"  - {e}" for e in validation_errors)
+
+        correction_prompt = f"""{self.system_prompt}
+
+## Correction Required
+
+{correction_context}
+
+## Output Schema Requirements
+
+{guidance}
+
+## Previous Invalid Response
+
+```json
+{invalid_output}
+```
+
+## Validation Errors
+
+{error_list}
+
+Please provide a corrected response in valid JSON format that addresses all validation errors."""
+
+        return correction_prompt
+
+    def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute the component with full validation pipeline.
+
+        This is the main entry point for component execution. It:
+        1. Validates input data
+        2. Builds instruction prompt with schema guidance
+        3. Calls LLM with strict response structure
+        4. Validates output with multi-step validation
+        5. Retries with progressive guidance if validation fails
+        6. Returns validated output
+
+        Args:
+            input_data: Input data dictionary
+
+        Returns:
+            Validated output data dictionary
+
+        Raises:
+            InputValidationError: If input validation fails
+            OutputValidationError: If output validation fails after all retries
+            LLMError: If LLM communication fails
+
+        Example:
+            >>> result = component.execute({"task": "Analyze data"})
+            >>> metadata = component.get_execution_metadata()
+            >>> print(f"Confidence: {metadata['confidence']}")
+        """
+        start_time = time.time()
+
+        # Initialize metadata
+        self._last_execution_metadata = {
+            "attempts": 0,
+            "confidence": 1.0,
+            "validation_errors": [],
+            "input_valid": False,
+            "output_valid": False,
+            "requires_human_review": False,
+            "total_tokens": 0,
+            "execution_time_ms": 0
+        }
+
+        # Step 1: Validate input data (fail fast)
+        is_valid, errors = self.validate_input_data(input_data)
+        if not is_valid:
+            self._last_execution_metadata["input_valid"] = False
+            self._last_execution_metadata["validation_errors"] = errors
+            raise InputValidationError(errors, input_data)
+
+        self._last_execution_metadata["input_valid"] = True
+
+        # Step 2: Execute with retry loop
+        all_validation_errors = []
+        output_data = None
+        response_text = None
+
+        for attempt in range(1, self.max_retries + 1):
+            self._last_execution_metadata["attempts"] = attempt
+
+            # Build prompt based on attempt
+            if attempt == 1:
+                # 1st attempt: Simple schema guide
+                instruction = self._build_instruction_prompt(input_data, "simple")
+                response_text = self._call_llm(instruction, use_strict_schema=True)
+            elif attempt == 2:
+                # 2nd attempt: Enhanced schema guide
+                instruction = self._build_instruction_prompt(input_data, "enhanced")
+                response_text = self._call_llm(instruction, use_strict_schema=True)
+            elif attempt == 3:
+                # 3rd attempt: Full schema guide
+                instruction = self._build_instruction_prompt(input_data, "full")
+                response_text = self._call_llm(instruction, use_strict_schema=True)
+            else:
+                # 4th+ attempt: Correction with custom prompt
+                instruction = self._build_correction_prompt(
+                    response_text,
+                    errors,
+                    attempt
+                )
+                response_text = self._call_llm(instruction, use_strict_schema=True)
+
+            # Parse response
+            try:
+                output_data = self._parse_llm_response(response_text)
+            except (json.JSONDecodeError, ValueError) as e:
+                errors = [f"Failed to parse LLM response as JSON: {e}"]
+                all_validation_errors.append(errors)
+                self._last_execution_metadata["validation_errors"].extend(errors)
+                continue
+
+            # Validate output with multi-step validation
+            is_valid, errors = self._validate_output_data(output_data)
+
+            if is_valid:
+                # Success!
+                self._last_execution_metadata["output_valid"] = True
+                self._last_execution_metadata["confidence"] = max(
+                    0.0,
+                    1.0 - (attempt - 1) * 0.2
+                )
+                break
+            else:
+                # Validation failed, record errors
+                all_validation_errors.append(errors)
+                self._last_execution_metadata["validation_errors"].extend(errors)
+
+        # Check if we succeeded
+        if not is_valid or output_data is None:
+            self._last_execution_metadata["output_valid"] = False
+            raise OutputValidationError(
+                errors=errors if errors else ["Failed to generate valid output"],
+                output_data=output_data,
+                attempts=attempt,
+                all_errors=all_validation_errors
+            )
+
+        # Update metadata
+        confidence = self._last_execution_metadata["confidence"]
+        self._last_execution_metadata["requires_human_review"] = confidence < 0.7
+        self._last_execution_metadata["execution_time_ms"] = int(
+            (time.time() - start_time) * 1000
+        )
+
+        return output_data
+
+    def get_execution_metadata(self) -> Dict[str, Any]:
+        """Return metadata about the last execution.
+
+        Returns:
+            Dictionary containing:
+                - attempts: Number of attempts made
+                - confidence: Confidence score (0.0-1.0)
+                - validation_errors: All validation errors encountered
+                - input_valid: Whether input was valid
+                - output_valid: Whether output was valid
+                - requires_human_review: Whether human review is recommended
+                - total_tokens: Total tokens used (if available)
+                - execution_time_ms: Execution time in milliseconds
+
+        Example:
+            >>> result = component.execute(data)
+            >>> metadata = component.get_execution_metadata()
+            >>> if metadata["requires_human_review"]:
+            ...     print("Low confidence, review recommended")
+        """
+        return self._last_execution_metadata.copy()
