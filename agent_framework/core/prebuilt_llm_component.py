@@ -65,7 +65,7 @@ class PrebuiltLLMComponent(LLMComponent):
 
     def __init__(
         self,
-        component_name: Enum[AvailablePrebuiltComponents],
+        component_name: AvailablePrebuiltComponents,
         llm_client: Any,
         llm_parameters: Optional[Dict[str, Any]] = None,
         max_retries: int = 3

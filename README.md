@@ -12,7 +12,7 @@ The framework provides six core infrastructure components:
    - **SchemaComparator**: Compares input/output schemas to identify shared and derived fields
    - **SchemaManager**: Unified facade providing backward-compatible API for all schema operations
    - **SchemaGuidance**: Generates human-readable schema guidance at three detail levels (simple, enhanced, full)
-2. **PromptLoader**: Template-based prompt management with variable substitution
+2. **PromptLoader**: Instance-based prompt management with thread-safe caching and variable substitution
 3. **BaseLLMComponent**: Abstract base class for building validated LLM components
 4. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
 5. **ModelRegistry**: Intelligent model metadata storage and capability-based querying
@@ -144,25 +144,27 @@ if not is_valid:
 ### 2. Prompt Loading
 
 ```python
-from agent_framework.core.prompt_loader import (
-    set_prompt_directory,
-    load_prompt,
-    render_prompt
-)
+from agent_framework.core import PromptLoader
 
-# Set prompt directory
-set_prompt_directory("./agent_framework/prompts")
+# Initialize prompt loader
+prompt_loader = PromptLoader("./agent_framework/prompts")
 
 # Load system prompt
-system_prompt = load_prompt("task_decomposer", "system")
+system_prompt = prompt_loader.load_prompt("task_decomposer", "system")
 
 # Load and render template
-template = load_prompt("task_decomposer", "user_template")
-user_prompt = render_prompt(template, {
+template = prompt_loader.load_prompt("task_decomposer", "user_template")
+user_prompt = prompt_loader.render_prompt(template, {
     "task_description": "Analyze Q4 sales data",
     "user_context": "E-commerce company"
 })
 ```
+
+**Key Features**:
+- Thread-safe caching for performance
+- Automatic prompt file discovery (.md, .txt)
+- Variable substitution with default values
+- Validation and library management utilities
 
 **Template Syntax**:
 - Required variables: `{variable_name}`
@@ -722,15 +724,24 @@ full = guidance.generate_full_guide()
 
 ### PromptLoader
 
-Template-based prompt management with caching.
+**Purpose**: Loads prompt templates from directory and provides rendering utilities.
 
-**Functions**:
-- `set_prompt_directory(path)`: Set global prompt directory
-- `load_prompt(component, type)`: Load prompt file
+The PromptLoader class provides instance-based prompt management with thread-safe caching and automatic file discovery, following the same design principles as SchemaLoader.
+
+**Key Features**:
+- Thread-safe caching of loaded prompts
+- Automatic file extension discovery (.md, .txt)
+- Variable substitution with default values
+- Prompt library validation
+- Preloading for performance optimization
+
+**Methods**:
+- `load_prompt(component, type)`: Load prompt file from disk
 - `render_prompt(template, variables)`: Render with variable substitution
-- `get_available_prompts()`: List all available prompts
-- `validate_prompt_library()`: Validate prompt structure
-- `clear_prompt_cache()`: Clear prompt cache
+- `get_available_prompts()`: Get all available prompts by component
+- `validate_prompt_library()`: Validate prompt structure and encoding
+- `preload_prompts(prompts)`: Preload multiple prompts for performance
+- `clear_cache()`: Clear prompt cache
 
 **Directory Convention**:
 ```
@@ -739,6 +750,36 @@ prompts/
 │   ├── system.md          # System prompt
 │   ├── user_template.md   # User prompt template
 │   └── ...
+```
+
+**Example**:
+```python
+from agent_framework.core import PromptLoader
+
+# Initialize loader
+loader = PromptLoader("./prompts")
+
+# Load prompts
+system_prompt = loader.load_prompt("task_decomposer", "system")
+template = loader.load_prompt("task_decomposer", "user_template")
+
+# Render template with variables
+rendered = loader.render_prompt(template, {
+    "task_description": "Analyze data",
+    "context": "E-commerce"
+})
+
+# Preload prompts for performance
+loader.preload_prompts([
+    ("task_decomposer", "system"),
+    ("task_clarifier", "system")
+])
+
+# Validate prompt library
+is_valid, errors = loader.validate_prompt_library()
+if not is_valid:
+    for error in errors:
+        print(f"  - {error}")
 ```
 
 ### BaseLLMComponent
@@ -2351,10 +2392,12 @@ schema_manager.preload_schemas([
 Prompts are automatically cached on first load. Clear during development:
 
 ```python
-from agent_framework.core.prompt_loader import clear_prompt_cache
+from agent_framework.core import PromptLoader
+
+loader = PromptLoader("./prompts")
 
 # After updating prompts
-clear_prompt_cache()
+loader.clear_cache()
 ```
 
 ### Concurrent Execution
