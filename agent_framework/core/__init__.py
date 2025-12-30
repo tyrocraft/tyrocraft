@@ -1,7 +1,6 @@
 """Core infrastructure for agent-builder framework.
 
 This package provides the foundational components for building LLM-based agents:
-- SchemaManager: Load, resolve, and validate JSON schemas (facade)
 - SchemaLoader: Load JSON schemas from directory and resolve references
 - SchemaValidator: Validate data and extract schema constraints
 - SchemaComparator: Compare schemas to find shared elements

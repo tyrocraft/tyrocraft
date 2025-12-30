@@ -53,16 +53,6 @@ Compares schemas to identify relationships and transformations.
 - `find_field_type_changes(input_schema, output_schema)` - Detect type transformations
 - `get_transformation_summary(input_schema, output_schema)` - Comprehensive transformation analysis
 
-#### SchemaManager (`schema_manager.py`)
-Unified facade providing access to all schema operations.
-
-**Responsibilities:**
-- Providing unified interface for all schema operations
-- Delegating to specialized components (Loader, Validator, Comparator)
-- Maintaining backward compatibility
-
-**Key Methods:**
-Combines all methods from SchemaLoader, SchemaValidator, and SchemaComparator.
 
 ### Utilities
 
@@ -108,8 +98,7 @@ The schema management system follows a **separation of concerns** design:
 1. **SchemaLoader** - File I/O and reference resolution
 2. **SchemaValidator** - Validation and schema analysis
 3. **SchemaComparator** - Cross-schema analysis
-4. **SchemaManager** - Facade pattern for unified access
-5. **schema_utils** - Shared utilities to avoid code duplication
+4. **schema_utils** - Shared utilities to avoid code duplication
 
 This architecture eliminates code duplication while maintaining clear responsibilities for each component.
 
@@ -133,11 +122,11 @@ SchemaLoader provides thread-safe caching operations using locks.
 
 ### Basic Validation
 ```python
-from agent_framework.core import SchemaManager
+from agent_framework.core import SchemaLoader, SchemaValidator
 
-manager = SchemaManager("./schemas")
-schema = manager.get_resolved_schema("task_decomposer_output")
-is_valid, errors = manager.validate(data, "task_decomposer_output")
+loader = SchemaLoader("./schemas")
+schema = loader.get_resolved_schema("task_decomposer_output")
+is_valid, errors = SchemaValidator.validate(data, schema)
 ```
 
 ### Schema Analysis
