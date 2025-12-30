@@ -10,11 +10,11 @@ The framework provides six core infrastructure components:
    - **SchemaLoader**: Loads JSON schemas from directory and resolves $ref references
    - **SchemaValidator**: Validates data and extracts schema constraints, required fields, and data types
    - **SchemaComparator**: Compares input/output schemas to identify shared and derived fields
-   - **SchemaManager**: Unified facade providing backward-compatible API for all schema operations
    - **SchemaGuidance**: Generates human-readable schema guidance at three detail levels (simple, enhanced, full)
+   - **SchemaManager**: Unified facade providing backward-compatible API for all schema operations
 2. **PromptLoader**: Instance-based prompt management with thread-safe caching and variable substitution
-3. **PrebuiltLLMComponent**: Convention-based component with automatic schema and prompt loading (recommended)
-4. **BaseLLMComponent**: Legacy base class for building validated LLM components (DEPRECATED - use PrebuiltLLMComponent)
+3. **AgentComponent**: Runtime-configurable base class for building validated LLM components with dynamic schemas and prompts
+4. **PrebuiltAgentComponent**: Convention-based component wrapper with automatic schema and prompt loading from files (recommended for reusable components)
 5. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
 6. **ModelRegistry**: Intelligent model metadata storage and capability-based querying
 
@@ -176,19 +176,19 @@ user_prompt = prompt_loader.render_prompt(template, {
 
 The framework offers two approaches for building components:
 
-#### Option A: Direct Usage (NEW - No Subclassing Required!)
+#### Option A: Direct Usage with AgentComponent (Dynamic Workflows)
 
 Perfect for agent workflows where you want to chain components dynamically:
 
 ```python
-from agent_framework.core import BaseLLMComponent
+from agent_framework.core import AgentComponent
 from openai import OpenAI
 
 # Setup
 llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
 
 # Create and execute component in one go!
-component = BaseLLMComponent(
+component = AgentComponent(
     component_name="data_analyzer",
     llm_client=llm_client,
     input_schema={
@@ -216,11 +216,11 @@ print(result["insights"])
 - No file dependencies (schemas/prompts defined inline)
 - Perfect for dynamic workflows
 - Ideal for executing agent-generated subtasks
-- Full access to all BaseLLMComponent features (validation, retry, etc.)
+- Full access to all AgentComponent features (validation, retry, etc.)
 
-#### Option B: PrebuiltLLMComponent (Recommended for Reusable Components)
+#### Option B: PrebuiltAgentComponent (Recommended for Reusable Components)
 
-For components you'll use repeatedly, use PrebuiltLLMComponent:
+For components you'll use repeatedly, use PrebuiltAgentComponent:
 
 ```python
 from typing import Any
@@ -620,7 +620,7 @@ The SchemaGuidance class formats all standard JSON Schema validation rules:
 Use SchemaGuidance in system prompts to provide clear validation rules:
 
 ```python
-from agent_framework.core import BaseLLMComponent, SchemaGuidance
+from agent_framework.core import AgentComponent, SchemaGuidance
 
 # Define your output schema
 output_schema = {
@@ -656,7 +656,7 @@ You are a data analyzer. Analyze the input and return results.
 Return ONLY valid JSON matching these requirements.
 """
 
-component = BaseLLMComponent(
+component = AgentComponent(
     component_name="analyzer",
     llm_client=llm_client,
     input_schema=input_schema,
@@ -774,20 +774,19 @@ if not is_valid:
         print(f"  - {error}")
 ```
 
-### BaseLLMComponent
+### AgentComponent
 
-**Base class** (no longer abstract!) providing validation pipeline and retry logic with convention-based approach and support for direct instantiation.
+**Runtime-configurable base class** providing validation pipeline and retry logic with dynamic schema and prompt configuration.
 
-**Key Enhancement**: BaseLLMComponent can now be used directly without subclassing, making it perfect for executing agent workflows by chaining multiple instances with different data contracts and prompts.
+**Key Feature**: AgentComponent is designed for runtime configuration without file dependencies, making it perfect for executing agent workflows by chaining multiple instances with different data contracts and prompts.
 
-**Instantiation Options**:
+**Instantiation**:
 
-1. **Direct Usage with Schemas and Prompt** (NEW):
 ```python
-from agent_framework.core import BaseLLMComponent
+from agent_framework.core import AgentComponent
 
 # Define schemas and prompt directly
-component = BaseLLMComponent(
+component = AgentComponent(
     component_name="data_processor",
     llm_client=llm_client,
     input_schema={"type": "object", "required": ["data"]},
@@ -795,45 +794,23 @@ component = BaseLLMComponent(
     system_prompt="Process the input data and return structured results."
 )
 
-# Execute immediately - no subclassing needed!
+# Execute immediately - no file dependencies!
 result = component.execute({"data": "..."})
 ```
 
-2. **Traditional with SchemaManager and Prompt Directory**:
-```python
-component = BaseLLMComponent(
-    component_name="my_component",
-    llm_client=llm_client,
-    schema_manager=schema_manager,
-    prompt_directory="./prompts/"
-)
-```
+**Core Features**:
+- Runtime schema and prompt configuration
+- Multi-step validation of inputs and outputs
+- Progressive retry strategy with escalating schema guidance
+- Derived field validation using SchemaComparator
+- Strict response structure enforcement
+- Comprehensive execution metadata tracking
 
-3. **Mixed Mode** (schemas from SchemaManager, custom prompt):
-```python
-component = BaseLLMComponent(
-    component_name="my_component",
-    llm_client=llm_client,
-    schema_manager=schema_manager,
-    system_prompt="Custom prompt without file"
-)
-```
-
-**Optional Methods** (for subclasses):
-- `get_input_schema_name()`: Override to customize input schema name (default: `{component_name}_input_schema`)
-- `get_output_schema_name()`: Override to customize output schema name (default: `{component_name}_output_schema`)
-- `apply_custom_correction()`: Implement programmatic correction logic before LLM retry
-
-**Automatic Convention-Based Behavior**:
-- System prompts loaded from `prompts/{component_name}/system.md`
-- Input data automatically formatted as JSON for user prompts
+**Automatic Behavior**:
 - Input/output validation against specified schemas
 - Automatic retry with correction prompts on validation failure
-
-**No Longer Needed** (handled automatically):
-- ~~`prepare_prompt()`~~ - Use default implementation
-- ~~`_load_system_prompt()`~~ - Handled by conventions
-- ~~`_format_json_user_prompt()`~~ - Handled automatically
+- Progressive schema guidance (simple → enhanced → full)
+- JSON response parsing and validation
 
 **Execution Pipeline**:
 1. Validate input (fail fast if invalid)
@@ -867,114 +844,96 @@ component = BaseLLMComponent(
 
 ### Custom Correction Methods (Output-Transformer Pattern)
 
-The `BaseLLMComponent` includes a powerful **Output-Transformer pattern** that allows components to customize how invalid outputs are corrected. This provides three levels of customization:
+The `AgentComponent` includes a powerful **Output-Transformer pattern** that allows components to customize how invalid outputs are corrected through progressive schema guidance:
 
-#### 1. Custom Correction System Prompt
+#### Progressive Schema Guidance
 
-Override `get_correction_system_prompt()` to customize the instructions given to the LLM during correction:
+AgentComponent automatically escalates schema guidance detail across retry attempts:
 
-```python
-class MyComponent(BaseLLMComponent):
-    def get_correction_system_prompt(self) -> str:
-        base = super().get_correction_system_prompt()
-        return base + "\n\nAdditional rule: Always ensure dates are in ISO 8601 format."
-```
+- **Attempt 1**: Simple guidance (constraints only)
+- **Attempt 2**: Enhanced guidance (with types and required/optional flags)
+- **Attempt 3+**: Full guidance (complete field documentation)
 
-#### 2. Custom Correction User Prompt
+#### Custom Correction Logic
 
-Override `get_correction_user_prompt()` to customize how errors and schema are presented:
+For specialized correction needs, you can extend AgentComponent with custom retry logic:
 
 ```python
-class MyComponent(BaseLLMComponent):
-    def get_correction_user_prompt(self, invalid_output, errors, schema):
-        base = super().get_correction_user_prompt(invalid_output, errors, schema)
-        return f"PRIORITY: Fix required fields first!\n\n{base}"
-```
+from agent_framework.core import AgentComponent
 
-#### 3. Apply Custom Correction Logic
+class MyCustomComponent(AgentComponent):
+    def execute(self, input_data):
+        # Custom pre-processing
+        processed_input = self.preprocess(input_data)
 
-Override `apply_custom_correction()` to implement specialized correction strategies that run *before* calling the LLM:
+        # Use parent execution with automatic retries
+        result = super().execute(processed_input)
 
-```python
-class MyComponent(BaseLLMComponent):
-    def apply_custom_correction(self, invalid_output, errors, schema):
-        # Try simple programmatic fix first
-        if any("confidence" in str(e) for e in errors):
-            try:
-                data = json.loads(invalid_output)
-                data["confidence"] = 0.5  # Add default confidence
-                return json.dumps(data)
-            except:
-                pass
-        # Return None to fall back to default LLM-based correction
-        return None
+        # Custom post-processing
+        return self.postprocess(result)
+
+    def preprocess(self, data):
+        # Custom input transformation
+        return data
+
+    def postprocess(self, data):
+        # Custom output transformation
+        return data
 ```
 
 **Benefits**:
-- **Token efficiency**: Simple fixes don't require LLM calls
-- **Domain-specific rules**: Enforce business logic during correction
-- **Faster recovery**: Programmatic fixes are instant
-- **Flexible fallback**: Returns `None` to use default correction
+- **Progressive guidance**: Automatic escalation of schema detail
+- **Token efficiency**: Simple guidance first, detailed only when needed
+- **Flexible extension**: Override methods for custom behavior
+- **Consistent pipeline**: All components use the same retry strategy
 
-### Convention-Based Simplification
+### PrebuiltAgentComponent: Convention-Based Approach
 
-The framework now follows a strict **convention over configuration** approach, dramatically reducing boilerplate:
+The `PrebuiltAgentComponent` follows a strict **convention over configuration** approach for file-based components:
 
 #### Minimal Component Implementation
 
-Components only need to specify schema names - everything else is automatic:
+Components that use file-based schemas and prompts need minimal code:
 
 ```python
 from typing import Any
-from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core import PrebuiltAgentComponent
 
-class MyComponent(BaseLLMComponent):
-    """Example minimal component."""
+class MyComponent(PrebuiltAgentComponent):
+    """Example minimal component with file-based configuration."""
 
-    def __init__(self, schema_manager: SchemaManager, llm_client: Any):
+    def __init__(self, llm_client: Any, **kwargs):
         super().__init__(
             component_name="my_component",
-            schema_manager=schema_manager,
-            llm_client=llm_client
+            llm_client=llm_client,
+            **kwargs
         )
 
-    def get_input_schema_name(self) -> str:
-        return "my_component_input_schema"
-
-    def get_output_schema_name(self) -> str:
-        return "my_component_output_schema"
-
     # That's all you need! The framework automatically:
+    # - Loads input schema from schemas/my_component_input_schema.json
+    # - Loads output schema from schemas/my_component_output_schema.json
     # - Loads system prompt from prompts/my_component/system.md
-    # - Validates input against my_component_input_schema.json
-    # - Formats input as JSON for user prompt
-    # - Validates output against my_component_output_schema.json
-    # - Handles retries with correction prompts
+    # - Validates input and output against schemas
+    # - Handles retries with progressive schema guidance
 ```
 
-#### Advanced: Custom Correction Only
+#### File Structure Convention
 
-For advanced cases where you need custom correction logic:
-
-```python
-def apply_custom_correction(self, invalid_output, errors, schema):
-    """Apply programmatic fixes before LLM-based correction."""
-    # Try simple fixes first
-    if any("confidence" in str(e) for e in errors):
-        try:
-            data = json.loads(invalid_output)
-            data["confidence"] = 0.5  # Add default
-            return json.dumps(data)
-        except:
-            pass
-    return None  # Fall back to LLM-based correction
+```
+agent_framework/
+├── schemas/
+│   ├── my_component_input_schema.json
+│   └── my_component_output_schema.json
+└── prompts/
+    └── my_component/
+        └── system.md
 ```
 
 **Key Benefits**:
-- **Less code**: No need to override `prepare_prompt()`, `_load_system_prompt()`, etc.
-- **Consistency**: All components follow the same patterns
-- **Maintainability**: Changes to conventions apply everywhere automatically
-- **Focus on logic**: Spend time on domain logic, not boilerplate
+- **Minimal code**: Just specify component name
+- **Consistency**: All components follow the same file structure
+- **Maintainability**: Update schemas/prompts without touching code
+- **Reusability**: Components are self-contained and easy to share
 
 ### NoSQLEngine
 
@@ -2089,19 +2048,19 @@ def test_component_execution(schema_manager, mock_llm_client):
 
 ## Agent Workflow Execution
 
-The enhanced BaseLLMComponent enables powerful agent workflow execution by chaining multiple component instances with different data contracts and prompts:
+The `AgentComponent` enables powerful agent workflow execution by chaining multiple component instances with different data contracts and prompts:
 
 ### Workflow Chaining Example
 
 ```python
-from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core import AgentComponent
 from openai import OpenAI
 
 # Setup
 llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
 
 # Step 1: Extract entities from text
-extractor = BaseLLMComponent(
+extractor = AgentComponent(
     component_name="entity_extractor",
     llm_client=llm_client,
     input_schema={
@@ -2130,7 +2089,7 @@ extractor = BaseLLMComponent(
 )
 
 # Step 2: Classify entities
-classifier = BaseLLMComponent(
+classifier = AgentComponent(
     component_name="entity_classifier",
     llm_client=llm_client,
     input_schema={
@@ -2162,7 +2121,7 @@ classifier = BaseLLMComponent(
 )
 
 # Step 3: Generate summary
-summarizer = BaseLLMComponent(
+summarizer = AgentComponent(
     component_name="summarizer",
     llm_client=llm_client,
     input_schema={
@@ -2189,23 +2148,23 @@ summary_result = summarizer.execute(classification_result)
 print(f"Final summary: {summary_result['summary']}")
 
 # Check confidence at each step
-print(f"Extraction confidence: {extractor.get_execution_metadata()['confidence']}")
-print(f"Classification confidence: {classifier.get_execution_metadata()['confidence']}")
-print(f"Summary confidence: {summarizer.get_execution_metadata()['confidence']}")
+print(f"Extraction confidence: {extractor.metadata.confidence}")
+print(f"Classification confidence: {classifier.metadata.confidence}")
+print(f"Summary confidence: {summarizer.metadata.confidence}")
 ```
 
 ### Benefits for Agent Workflows
 
 1. **No File Dependencies**: Define schemas and prompts inline for dynamic workflows
-2. **Reusable Components**: Create component instances on-the-fly with different configurations
+2. **Runtime Configuration**: Create component instances on-the-fly with different configurations
 3. **Type Safety**: Each workflow step is validated against its data contract
-4. **Automatic Retries**: Failed validations trigger correction prompts automatically
+4. **Automatic Retries**: Failed validations trigger progressive schema guidance
 5. **Confidence Tracking**: Monitor quality at each workflow step
 6. **Standard Implementation**: All components use the same execution pipeline
 
 ### Dynamic Workflow Generation
 
-You can even generate workflows dynamically from task decomposition:
+You can generate workflows dynamically from task decomposition:
 
 ```python
 # Get subtasks from TaskDecomposer
@@ -2216,7 +2175,7 @@ decomposition = task_decomposer.execute({
 # For each subtask, create a component instance
 for subtask in decomposition["execution_plan"]["subtasks"]:
     # Create component with subtask's data contract
-    component = BaseLLMComponent(
+    component = AgentComponent(
         component_name=subtask["task_id"],
         llm_client=llm_client,
         input_schema=subtask["data_contract"]["input_schema"],
@@ -2233,52 +2192,56 @@ for subtask in decomposition["execution_plan"]["subtasks"]:
 
 ## Advanced Usage
 
-### Custom Retry Logic
+### Custom Component Extension
 
-Override `_correct_invalid_output()` for custom correction strategies:
+Extend `AgentComponent` for specialized behavior:
 
 ```python
-def _correct_invalid_output(
-    self,
-    invalid_output: str,
-    validation_errors: List[str],
-    schema: Dict[str, Any]
-) -> str:
-    # Custom correction logic
-    # Return corrected LLM response
-    pass
+from agent_framework.core import AgentComponent
+
+class CustomComponent(AgentComponent):
+    """Component with custom pre/post processing."""
+
+    def execute(self, input_data):
+        # Custom pre-processing
+        processed = self.preprocess(input_data)
+
+        # Use standard validation pipeline
+        result = super().execute(processed)
+
+        # Custom post-processing
+        return self.postprocess(result)
+
+    def preprocess(self, data):
+        # Transform input before validation
+        return data
+
+    def postprocess(self, data):
+        # Transform output after validation
+        return data
 ```
 
-### Custom Response Parsing
+### Custom LLM Integration
 
-Override `_parse_llm_response()` for non-JSON formats:
-
-```python
-def _parse_llm_response(self, response: str) -> Dict[str, Any]:
-    # Parse custom format (YAML, XML, etc.)
-    # Return as dictionary
-    pass
-```
-
-### Streaming Responses
-
-Modify `_call_llm()` to support streaming:
+AgentComponent works with any LLM client that has a compatible interface:
 
 ```python
-def _call_llm(self, system_prompt: str, user_prompt: str) -> str:
-    stream = self.llm_client.chat.completions.create(
-        messages=[...],
-        stream=True
-    )
+class CustomLLMClient:
+    """Custom LLM client wrapper."""
 
-    full_response = ""
-    for chunk in stream:
-        delta = chunk.choices[0].delta.content
-        if delta:
-            full_response += delta
-            # Optional: callback for streaming UI
+    def chat_completions_create(self, messages, **kwargs):
+        # Your custom LLM integration
+        # Must return object with: choices[0].message.content
+        pass
 
-    return full_response
+# Use with AgentComponent
+component = AgentComponent(
+    component_name="my_component",
+    llm_client=CustomLLMClient(),
+    input_schema=input_schema,
+    output_schema=output_schema,
+    system_prompt=system_prompt
+)
 ```
 
 ## Integration with LM Studio
