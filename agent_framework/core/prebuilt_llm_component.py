@@ -4,13 +4,27 @@ This module provides a wrapper for LLMComponent that loads schemas and prompts
 from pre-built files. It follows a convention-based approach for loading
 configurations from the file system.
 """
-
-from pathlib import Path
+from enum import Enum
 from typing import Any, Dict, Optional
 
 from .llm_component import LLMComponent
 from .schema_loader import SchemaLoader
 from .prompt_loader import load_prompt, set_prompt_directory
+
+
+class AvailablePrebuiltComponents(str, Enum):
+    task_decomposer = "task_decomposer"
+    data_contract_designer = "data_contract_designer"
+    model_recommender = "model_recommender"
+    method_recommender = "method_recommender"
+    chain_of_thought_prompt_builder = "chain_of_thought_prompt_builder"
+    create_prompt_builder = "create_prompt_builder"
+    few_shot_prompt_builder = "few_shot_prompt_builder"
+    react_prompt_builder = "react_prompt_builder"
+    rice_prompt_builder = "rice_prompt_builder"
+    rtf_prompt_builder = "rtf_prompt_builder"
+    zero_shot_prompt_builder = "zero_shot_prompt_builder"
+    model_metadata_curator = "model_metadata_curator"
 
 
 class PrebuiltLLMComponent(LLMComponent):
@@ -20,8 +34,8 @@ class PrebuiltLLMComponent(LLMComponent):
     from the file system based on component name. It follows these conventions:
 
     File Structure:
-    - Input schema: schemas/{component_name}_input.json
-    - Output schema: schemas/{component_name}_output.json
+    - Input schema: schemas/{component_name}_input_schema.json
+    - Output schema: schemas/{component_name}_output_schema.json
     - System prompt: prompts/{component_name}/system.md
     - Correction prompt: prompts/{component_name}/correction.md (optional)
 
@@ -30,8 +44,6 @@ class PrebuiltLLMComponent(LLMComponent):
 
     Attributes:
         component_name: Name of the component (used for loading files)
-        schema_directory: Directory containing schema files
-        prompt_directory: Directory containing prompt files
         (inherits all attributes from LLMComponent)
 
     Example:
@@ -39,14 +51,12 @@ class PrebuiltLLMComponent(LLMComponent):
         >>> component = PrebuiltLLMComponent(
         ...     component_name="task_analyzer",
         ...     llm_client=client,
-        ...     schema_directory="./schemas",
-        ...     prompt_directory="./prompts",
         ...     llm_parameters={"temperature": 0.7}
         ... )
         >>>
         >>> # This automatically loads:
-        >>> # - schemas/task_analyzer_input.json
-        >>> # - schemas/task_analyzer_output.json
+        >>> # - schemas/task_analyzer_input_schema.json
+        >>> # - schemas/task_analyzer_output_schema.json
         >>> # - prompts/task_analyzer/system.md
         >>> # - prompts/task_analyzer/correction.md (if exists)
         >>>
@@ -55,10 +65,8 @@ class PrebuiltLLMComponent(LLMComponent):
 
     def __init__(
         self,
-        component_name: str,
+        component_name: Enum[AvailablePrebuiltComponents],
         llm_client: Any,
-        schema_directory: str = "./schemas/",
-        prompt_directory: str = "./prompts/",
         llm_parameters: Optional[Dict[str, Any]] = None,
         max_retries: int = 3
     ):
@@ -71,8 +79,6 @@ class PrebuiltLLMComponent(LLMComponent):
         Args:
             component_name: Name of the component (used for file loading)
             llm_client: LLM client (must support OpenAI-compatible interface)
-            schema_directory: Directory containing schema files (default: "./schemas/")
-            prompt_directory: Directory containing prompt files (default: "./prompts/")
             llm_parameters: Optional LLM parameters (temperature, max_tokens, etc.)
             max_retries: Maximum retry attempts (default: 3)
 
@@ -88,113 +94,18 @@ class PrebuiltLLMComponent(LLMComponent):
             ... )
         """
         self.component_name = component_name
-        self.schema_directory = Path(schema_directory)
-        self.prompt_directory = Path(prompt_directory)
+        __schema_loader = SchemaLoader()
 
         # Set global prompt directory for prompt_loader
-        set_prompt_directory(str(self.prompt_directory))
-
-        # Load schemas
-        input_schema = self._load_input_schema()
-        output_schema = self._load_output_schema()
-
-        # Load prompts
-        system_prompt = self._load_system_prompt()
-        custom_correction_prompt = self._load_correction_prompt()
+        set_prompt_directory()
 
         # Initialize parent class
         super().__init__(
-            input_schema=input_schema,
-            output_schema=output_schema,
-            system_prompt=system_prompt,
+            input_schema=__schema_loader.get_resolved_schema(schema_name=f"{self.component_name}_input_schema"),
+            output_schema=__schema_loader.get_resolved_schema(schema_name=f"{self.component_name}_output_schema"),
+            system_prompt=load_prompt(self.component_name, prompt_type="system"),
             llm_client=llm_client,
             llm_parameters=llm_parameters,
             max_retries=max_retries,
-            custom_correction_prompt=custom_correction_prompt
+            custom_correction_prompt=load_prompt(self.component_name, prompt_type="correction")
         )
-
-    def _load_input_schema(self) -> Dict[str, Any]:
-        """Load input schema from file.
-
-        Expected file path: schemas/{component_name}_input.json
-
-        Returns:
-            Input schema dictionary
-
-        Raises:
-            FileNotFoundError: If schema file doesn't exist
-            json.JSONDecodeError: If schema file contains invalid JSON
-        """
-        schema_loader = SchemaLoader(str(self.schema_directory))
-        schema_name = f"{self.component_name}_input"
-
-        try:
-            schema = schema_loader.get_resolved_schema(schema_name)
-        except FileNotFoundError:
-            raise FileNotFoundError(
-                f"Input schema not found for component '{self.component_name}'\n"
-                f"Expected file: {self.schema_directory}/{schema_name}.json"
-            )
-
-        return schema
-
-    def _load_output_schema(self) -> Dict[str, Any]:
-        """Load output schema from file.
-
-        Expected file path: schemas/{component_name}_output.json
-
-        Returns:
-            Output schema dictionary
-
-        Raises:
-            FileNotFoundError: If schema file doesn't exist
-            json.JSONDecodeError: If schema file contains invalid JSON
-        """
-        schema_loader = SchemaLoader(str(self.schema_directory))
-        schema_name = f"{self.component_name}_output"
-
-        try:
-            schema = schema_loader.get_resolved_schema(schema_name)
-        except FileNotFoundError:
-            raise FileNotFoundError(
-                f"Output schema not found for component '{self.component_name}'\n"
-                f"Expected file: {self.schema_directory}/{schema_name}.json"
-            )
-
-        return schema
-
-    def _load_system_prompt(self) -> str:
-        """Load system prompt from file.
-
-        Expected file path: prompts/{component_name}/system.md
-
-        Returns:
-            System prompt string
-
-        Raises:
-            FileNotFoundError: If prompt file doesn't exist
-        """
-        try:
-            prompt = load_prompt(self.component_name, "system")
-        except FileNotFoundError:
-            raise FileNotFoundError(
-                f"System prompt not found for component '{self.component_name}'\n"
-                f"Expected file: {self.prompt_directory}/{self.component_name}/system.md"
-            )
-
-        return prompt
-
-    def _load_correction_prompt(self) -> Optional[str]:
-        """Load correction prompt from file (if exists).
-
-        Expected file path: prompts/{component_name}/correction.md
-
-        Returns:
-            Correction prompt string, or None if file doesn't exist
-        """
-        try:
-            prompt = load_prompt(self.component_name, "correction")
-            return prompt
-        except FileNotFoundError:
-            # Correction prompt is optional
-            return None

@@ -15,7 +15,7 @@ _PROMPT_CACHE: Dict[Tuple[str, str], str] = {}
 _PROMPT_DIRECTORY: Optional[Path] = None
 
 
-def set_prompt_directory(directory: str) -> None:
+def set_prompt_directory(directory: str = "./prompts/") -> None:
     """Set the global prompt directory.
 
     Args:
