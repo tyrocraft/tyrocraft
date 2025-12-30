@@ -4,7 +4,7 @@ This framework provides validated, reliable components for building agent system
 with automatic validation, error handling, and retry logic.
 
 Main Components:
-- SchemaManager: JSON schema loading, resolution, and validation
+- SchemaLoader: JSON schema loading and resolution
 - PromptLoader: Template-based prompt management
 - BaseLLMComponent: Abstract base class for validated LLM components
 - TaskDecomposer: Example component for task decomposition

@@ -40,7 +40,6 @@ from typing import Any, Dict, List, Optional
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from agent_framework.core import SchemaManager
 from agent_framework.core.model_registry import ModelRegistry
 from agent_framework.components.model_metadata_curator import ModelMetadataCurator
 
@@ -60,7 +59,6 @@ class ModelRegistryPopulator:
         model_cards_dir: Path,
         deployment_configs_dir: Path,
         registry_db_path: Path,
-        schema_manager: SchemaManager,
         llm_client: Any,
         dry_run: bool = False
     ):
@@ -71,20 +69,17 @@ class ModelRegistryPopulator:
             model_cards_dir: Directory containing model card markdown files
             deployment_configs_dir: Directory containing deployment config JSON files
             registry_db_path: Path to the model registry database
-            schema_manager: SchemaManager for validation
             llm_client: LLM client for ModelMetadataCurator
             dry_run: If True, don't actually write to registry
         """
         self.model_cards_dir = model_cards_dir
         self.deployment_configs_dir = deployment_configs_dir
         self.registry_db_path = registry_db_path
-        self.schema_manager = schema_manager
         self.llm_client = llm_client
         self.dry_run = dry_run
 
         # Initialize components
         self.curator = ModelMetadataCurator(
-            schema_manager=schema_manager,
             llm_client=llm_client
         )
 
@@ -364,12 +359,6 @@ def main():
         help="Path to model registry database file"
     )
     parser.add_argument(
-        "--schemas-dir",
-        type=Path,
-        default=Path("./agent_framework/schemas"),
-        help="Path to schemas directory"
-    )
-    parser.add_argument(
         "--llm-client",
         type=str,
         default="openai",
@@ -407,22 +396,14 @@ def main():
         logger.error(f"Deployment configs directory not found: {args.deployment_configs_dir}")
         sys.exit(1)
 
-    if not args.schemas_dir.exists():
-        logger.error(f"Schemas directory not found: {args.schemas_dir}")
-        sys.exit(1)
-
     # Create LLM client
     llm_client = create_llm_client(args.llm_client, args.api_key)
-
-    # Create schema manager
-    schema_manager = SchemaManager(str(args.schemas_dir))
 
     # Create populator
     populator = ModelRegistryPopulator(
         model_cards_dir=args.model_cards_dir,
         deployment_configs_dir=args.deployment_configs_dir,
         registry_db_path=args.registry_db,
-        schema_manager=schema_manager,
         llm_client=llm_client,
         dry_run=args.dry_run
     )

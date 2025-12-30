@@ -11,7 +11,6 @@ The framework provides six core infrastructure components:
    - **SchemaValidator**: Validates data and extracts schema constraints, required fields, and data types
    - **SchemaComparator**: Compares input/output schemas to identify shared and derived fields
    - **SchemaGuidance**: Generates human-readable schema guidance at three detail levels (simple, enhanced, full)
-   - **SchemaManager**: Unified facade providing backward-compatible API for all schema operations
 2. **PromptLoader**: Instance-based prompt management with thread-safe caching and variable substitution
 3. **AgentComponent**: Runtime-configurable base class for building validated LLM components with dynamic schemas and prompts
 4. **PrebuiltAgentComponent**: Convention-based component wrapper with automatic schema and prompt loading from files (recommended for reusable components)
@@ -33,7 +32,6 @@ The framework provides six core infrastructure components:
 agent_framework/
 ├── core/
 │   ├── __init__.py
-│   ├── schema_manager.py       # Schema loading and validation
 │   ├── schema_loader.py        # Schema loading with $ref resolution
 │   ├── schema_validator.py     # Schema validation and constraint extraction
 │   ├── schema_comparator.py    # Schema comparison for transformations
@@ -85,7 +83,6 @@ agent_framework/
 │   ├── __init__.py
 │   └── populate_model_registry.py  # Populate registry from model cards
 ├── tests/                      # Comprehensive test suite
-│   ├── test_schema_manager.py
 │   ├── test_schema_loader.py
 │   ├── test_schema_validator.py
 │   ├── test_schema_comparator.py
@@ -115,13 +112,13 @@ pip install pytest pytest-cov
 ### 1. Schema Management
 
 ```python
-from agent_framework.core import SchemaManager
+from agent_framework.core import SchemaLoader, SchemaValidator
 
-# Initialize schema manager
-schema_manager = SchemaManager("./agent_framework/schemas")
+# Initialize schema loader
+schema_loader = SchemaLoader("./agent_framework/schemas")
 
 # Load and resolve a schema
-schema = schema_manager.get_resolved_schema("task_decomposer_output")
+schema = schema_loader.get_resolved_schema("task_decomposer_output")
 
 # Validate data
 data = {
@@ -130,7 +127,7 @@ data = {
     # ...
 }
 
-is_valid, errors = schema_manager.validate(data, "task_decomposer_output")
+is_valid, errors = SchemaValidator.validate(data, schema)
 if not is_valid:
     for error in errors:
         print(f"Validation error: {error}")
@@ -254,7 +251,7 @@ class TaskDecomposer(PrebuiltAgentComponent):
 
 **Key Features:**
 - Convention-based: automatically loads schemas and prompts
-- No need to manage SchemaManager - uses SchemaLoader directly
+- Uses SchemaLoader directly for schema management
 - Simple and consistent API
 - Full validation and retry logic included
 
@@ -306,7 +303,7 @@ except OutputValidationError as e:
 
 ### Schema Management (Refactored Architecture)
 
-The schema management system has been refactored with clear separation of concerns into three specialized classes, with SchemaManager acting as a unified facade:
+The schema management system has been refactored with clear separation of concerns into three specialized classes:
 
 #### SchemaLoader
 
@@ -416,87 +413,13 @@ print(f"Derived: {list(summary['derived_fields'].keys())}")
 print(f"Type changes: {summary['type_changes']}")
 ```
 
-#### SchemaManager (Unified Facade)
-
-**Purpose**: Provides a unified, backward-compatible API for all schema operations.
-
-The SchemaManager acts as a facade that delegates to the specialized classes, maintaining full backward compatibility with existing code while exposing the modular architecture.
-
-**Composition**:
-```python
-from agent_framework.core import SchemaManager
-
-manager = SchemaManager("./schemas")
-
-# Access specialized components directly
-manager.loader      # SchemaLoader instance
-manager.validator   # SchemaValidator instance
-manager.comparator  # SchemaComparator instance
-```
-
-**Methods** (delegated to specialized classes):
-- `load_schema(name)`: Load raw schema from file
-- `get_resolved_schema(name)`: Get fully resolved schema (all `$ref` expanded)
-- `validate(data, schema_name)`: Validate data against named schema
-- `validate_with_schema(data, schema)`: **[STATIC METHOD]** Validate against schema object
-- `preload_schemas(names)`: Preload multiple schemas
-- `clear_cache()`: Clear schema cache
-- `extract_constraints(schema_name)`: Extract validation constraints
-- `extract_required_fields(schema_name)`: Extract required fields
-- `extract_data_types(schema_name)`: Extract field data types
-- `find_identical_fields(input_name, output_name)`: Find shared fields
-- `find_derived_fields(input_name, output_name)`: Find derived fields
-- `get_transformation_summary(input_name, output_name)`: Get transformation summary
-
-**Example (Backward-Compatible)**:
-```python
-from agent_framework.core import SchemaManager
-
-# Works exactly like before
-manager = SchemaManager("./schemas")
-schema = manager.get_resolved_schema("task_decomposer_output")
-is_valid, errors = manager.validate(data, "task_decomposer_output")
-
-# New functionality available
-constraints = manager.extract_constraints("task_decomposer_output")
-required = manager.extract_required_fields("task_decomposer_output")
-identical = manager.find_identical_fields(
-    "task_decomposer_input",
-    "task_decomposer_output"
-)
-```
-
-**Runtime Validation (Static Method)**:
-
-The `validate_with_schema()` method is a static method, allowing validation without instantiating a SchemaManager:
-
-```python
-# Define schema directly
-schema = {
-    "type": "object",
-    "required": ["name", "age"],
-    "properties": {
-        "name": {"type": "string"},
-        "age": {"type": "number", "minimum": 0}
-    }
-}
-
-# Validate without SchemaManager instance
-data = {"name": "Alice", "age": 30}
-is_valid, errors = SchemaManager.validate_with_schema(data, schema)
-
-if not is_valid:
-    print(f"Validation errors: {errors}")
-```
-
 **Benefits of Refactored Architecture**:
 
 1. **Separation of Concerns**: Each class has a single, well-defined responsibility
 2. **Testability**: Individual components can be tested in isolation (93-95% code coverage)
-3. **Flexibility**: Use specialized classes directly when you don't need the full SchemaManager
+3. **Flexibility**: Use specialized classes directly based on your needs
 4. **Maintainability**: Changes to one aspect (loading, validation, comparison) don't affect others
-5. **Backward Compatibility**: Existing code continues to work without modification
-6. **Type Safety**: Clear interfaces and static methods for better IDE support
+5. **Type Safety**: Clear interfaces and static methods for better IDE support
 
 **Error Handling**:
 - `FileNotFoundError`: Schema file doesn't exist
@@ -1166,10 +1089,11 @@ with ThreadPoolExecutor(max_workers=5) as executor:
 
 3. **Validate data** before inserting:
    ```python
-   from agent_framework.core import SchemaManager
+   from agent_framework.core import SchemaLoader, SchemaValidator
 
-   schema_manager = SchemaManager("./schemas")
-   is_valid, errors = schema_manager.validate(data, "model_schema")
+   schema_loader = SchemaLoader("./schemas")
+   schema = schema_loader.get_resolved_schema("model_schema")
+   is_valid, errors = SchemaValidator.validate(data, schema)
    if is_valid:
        engine.insert("models", data)
    ```
@@ -1457,7 +1381,7 @@ with ModelRegistry(db_path="./data/models.db") as registry:
    from agent_framework.components import ModelMetadataCurator
 
    # Use curator to validate and enrich metadata
-   curator = ModelMetadataCurator(schema_manager, llm_client)
+   curator = ModelMetadataCurator(llm_client)
    curated = curator.execute({
        "model_id": "new-model",
        "raw_model_card": model_card_text,
@@ -1801,9 +1725,9 @@ Extract common patterns to reduce duplication. This is especially useful for sha
 - All 7 prompt builders share the same input schema via $ref
 - Updates to universal schema automatically apply to all builders
 - Each component maintains its own explicit input schema file
-- SchemaManager automatically resolves all `$ref` pointers before validation
+- SchemaLoader automatically resolves all `$ref` pointers before validation
 
-**Note**: SchemaManager automatically resolves all `$ref` pointers before sending to LLM.
+**Note**: SchemaLoader automatically resolves all `$ref` pointers before sending to LLM.
 
 ### Common Schema Components
 
@@ -2024,12 +1948,12 @@ pytest -v
 ```python
 import pytest
 from unittest.mock import Mock
-from agent_framework.core import SchemaManager
+from agent_framework.core import SchemaLoader
 from agent_framework.components import YourComponent
 
 @pytest.fixture
-def schema_manager():
-    return SchemaManager("./agent_framework/schemas")
+def schema_loader():
+    return SchemaLoader("./agent_framework/schemas")
 
 @pytest.fixture
 def mock_llm_client():
@@ -2040,8 +1964,8 @@ def mock_llm_client():
     client.chat.completions.create.return_value = response
     return client
 
-def test_component_execution(schema_manager, mock_llm_client):
-    component = YourComponent(schema_manager, mock_llm_client)
+def test_component_execution(schema_loader, mock_llm_client):
+    component = YourComponent(schema_loader, mock_llm_client)
     result = component.execute({"input": "test"})
     assert result["result"] == "test"
 ```
@@ -2331,8 +2255,8 @@ prompts/
 Preload schemas at startup:
 
 ```python
-schema_manager = SchemaManager("./agent_framework/schemas")
-schema_manager.preload_schemas([
+schema_loader = SchemaLoader("./agent_framework/schemas")
+schema_loader.preload_schemas([
     "task_decomposer_input",
     "task_decomposer_output",
     "task_clarifier_output"
@@ -2360,7 +2284,7 @@ Components are stateless and thread-safe:
 from concurrent.futures import ThreadPoolExecutor
 
 def process_task(task_data):
-    decomposer = TaskDecomposer(schema_manager, llm_client)
+    decomposer = TaskDecomposer(llm_client)
     return decomposer.execute(task_data)
 
 with ThreadPoolExecutor(max_workers=4) as executor:
