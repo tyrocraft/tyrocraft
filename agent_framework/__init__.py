@@ -10,13 +10,14 @@ Main Components:
 - TaskDecomposer: Example component for task decomposition
 
 Example:
-    >>> from agent_framework.core import SchemaManager
+    >>> from agent_framework.core import SchemaLoader, PromptLoader
     >>> from agent_framework.components import TaskDecomposer
     >>> from openai import OpenAI
     >>>
-    >>> schema_manager = SchemaManager("./agent_framework/schemas")
+    >>> schema_loader = SchemaLoader()
+    >>> prompt_loader = PromptLoader()
     >>> llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
-    >>> decomposer = TaskDecomposer(schema_manager, llm_client)
+    >>> decomposer = TaskDecomposer(schema_loader=schema_loader, prompt_loader=prompt_loader, llm_client=llm_client)
     >>>
     >>> result = decomposer.execute({
     ...     "task_description": "Analyze Q4 sales data"
@@ -26,20 +27,20 @@ Example:
 __version__ = "0.1.0"
 
 from .core import (
-    SchemaManager,
-    BaseLLMComponent,
+    SchemaLoader,
+    PromptLoader,
+    AgentComponent,
     InputValidationError,
     OutputValidationError,
-    LLMError,
-    prompt_loader
+    LLMError
 )
 
 __all__ = [
-    "SchemaManager",
-    "BaseLLMComponent",
+    "SchemaLoader",
+    "PromptLoader",
+    "AgentComponent",
     "InputValidationError",
     "OutputValidationError",
     "LLMError",
-    "prompt_loader",
     "__version__"
 ]

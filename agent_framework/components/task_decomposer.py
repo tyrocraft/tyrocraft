@@ -7,10 +7,10 @@ prompt engineering methods.
 
 from typing import Any
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
 
-class TaskDecomposer(PrebuiltLLMComponent):
+class TaskDecomposer(PrebuiltAgentComponent):
     """Decomposes complex tasks into structured subtask workflows.
 
     The TaskDecomposer analyzes a task description and determines:
@@ -19,8 +19,8 @@ class TaskDecomposer(PrebuiltLLMComponent):
     - Dependencies between subtasks
     - Execution strategy (sequential, parallel, DAG)
 
-    Input Schema: task_decomposer_input
-    Output Schema: task_decomposer_output
+    Input Schema: task_decomposer_input_schema
+    Output Schema: task_decomposer_output_schema
 
     Example:
         >>> decomposer = TaskDecomposer(llm_client)

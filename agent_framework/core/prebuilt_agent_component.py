@@ -6,7 +6,7 @@ configurations from the file system.
 """
 from typing import Any, Dict, Optional, Literal, get_args
 
-from .llm_component import LLMComponent
+from .agent_component import AgentComponent
 from .schema_loader import SchemaLoader
 from .prompt_loader import PromptLoader
 
@@ -26,7 +26,7 @@ AvailablePrebuiltComponents = Literal[
     "model_metadata_curator"
 ]
 
-class PrebuiltLLMComponent(LLMComponent):
+class PrebuiltAgentComponent(AgentComponent):
     """LLM Component that loads configuration from pre-built files.
 
     This class extends LLMComponent to automatically load schemas and prompts
@@ -47,7 +47,7 @@ class PrebuiltLLMComponent(LLMComponent):
 
     Example:
         >>> # Create component that loads from files
-        >>> component = PrebuiltLLMComponent(
+        >>> component = PrebuiltAgentComponent(
         ...     component_name="task_decomposer",
         ...     llm_client=client,
         ...     llm_parameters={"temperature": 0.7}
@@ -86,12 +86,13 @@ class PrebuiltLLMComponent(LLMComponent):
             max_retries: Maximum retry attempts (default: 3)
 
         Raises:
+            AssertionError: If parameters are not valid and class is not instanciable
             FileNotFoundError: If required schema or prompt files don't exist
             ValueError: If loaded schemas are invalid
             json.JSONDecodeError: If schema files contain invalid JSON
 
         Example:
-            >>> component = PrebuiltLLMComponent(
+            >>> component = PrebuiltAgentComponent(
             ...     component_name="task_decomposer",
             ...     llm_client=client
             ... )
@@ -100,6 +101,11 @@ class PrebuiltLLMComponent(LLMComponent):
         if component_name not in available_components:
             raise AssertionError(f"Invalid component_name: {component_name}. Must be one of: {available_components}")
         self.component_name = component_name
+
+        if not isinstance(schema_loader, SchemaLoader):
+            raise AssertionError(f"Invalid schema_loader: {type(schema_loader)}. Must be instance of SchemaLoader.")
+        if not isinstance(prompt_loader, PromptLoader):
+            raise AssertionError(f"Invalid prompt_loader: {type(prompt_loader)}. Must be instance of PromptLoader.")
 
         # Initialize parent class
         super().__init__(

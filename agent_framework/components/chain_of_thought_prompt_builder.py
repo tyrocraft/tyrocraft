@@ -4,10 +4,10 @@ Best for: Multi-step reasoning, logical deduction, transparent reasoning.
 """
 
 from typing import Any
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
 
-class ChainOfThoughtPromptBuilder(PrebuiltLLMComponent):
+class ChainOfThoughtPromptBuilder(PrebuiltAgentComponent):
     """Chain-of-Thought prompt builder.
 
     The Chain-of-Thought method is ideal for:
@@ -17,7 +17,7 @@ class ChainOfThoughtPromptBuilder(PrebuiltLLMComponent):
     - Complex mathematical or analytical problems
 
     Input Schema: chain_of_thought_prompt_builder_input_schema (refs universal)
-    Output Schema: chain_of_thought_output_schema
+    Output Schema: chain_of_thought_prompt_builder_output_schema
 
     Example:
         >>> builder = ChainOfThoughtPromptBuilder(llm_client)

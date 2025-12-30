@@ -6,10 +6,10 @@ a given task based on task characteristics and requirements.
 
 from typing import Any
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
 
-class MethodRecommender(PrebuiltLLMComponent):
+class MethodRecommender(PrebuiltAgentComponent):
     """Recommends optimal prompt engineering method for tasks.
 
     The MethodRecommender analyzes task characteristics and selects the most

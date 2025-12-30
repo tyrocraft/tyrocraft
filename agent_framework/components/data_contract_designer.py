@@ -6,10 +6,10 @@ agent inputs and outputs, ensuring clear data flow specifications.
 
 from typing import Any
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
 
-class DataContractDesigner(PrebuiltLLMComponent):
+class DataContractDesigner(PrebuiltAgentComponent):
     """Designs data contracts and schemas for agent workflows.
 
     The DataContractDesigner creates comprehensive data contracts including:

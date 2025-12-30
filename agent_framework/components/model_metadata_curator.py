@@ -6,10 +6,10 @@ comprehensive and standardized model documentation.
 
 from typing import Any
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
 
-class ModelMetadataCurator(PrebuiltLLMComponent):
+class ModelMetadataCurator(PrebuiltAgentComponent):
     """Curates and enriches metadata for AI models.
 
     The ModelMetadataCurator analyzes model information and generates

@@ -29,12 +29,12 @@ Both classes provide:
 ### Usage
 
 ```python
-from agent_framework.core import LLMComponent
+from agent_framework.core import AgentComponent
 import openai
 
 client = openai.OpenAI(api_key="your-key")
 
-component = LLMComponent(
+component = AgentComponent(
     input_schema={
         "type": "object",
         "required": ["task"],
@@ -109,7 +109,7 @@ project/
 ### Usage
 
 ```python
-from agent_framework.core import PrebuiltLLMComponent
+from agent_framework.core import PrebuiltAgentComponent
 import openai
 
 client = openai.OpenAI(api_key="your-key")
@@ -119,7 +119,7 @@ client = openai.OpenAI(api_key="your-key")
 # - schemas/task_analyzer_output.json
 # - prompts/task_analyzer/system.md
 # - prompts/task_analyzer/correction.md (if exists)
-component = PrebuiltLLMComponent(
+component = PrebuiltAgentComponent(
     component_name="task_analyzer",
     llm_client=client,
     schema_directory="./schemas",
@@ -135,12 +135,12 @@ result = component.execute({"task": "Analyze data"})
 ### Example 1: Code Reviewer
 
 ```python
-from agent_framework.core import LLMComponent
+from agent_framework.core import AgentComponent
 import openai
 
 client = openai.OpenAI()
 
-code_reviewer = LLMComponent(
+code_reviewer = AgentComponent(
     input_schema={
         "type": "object",
         "required": ["code", "language"],
@@ -232,13 +232,14 @@ You are a data extraction assistant. Extract entities and determine sentiment fr
 ```
 
 **Python code:**
+
 ```python
-from agent_framework.core import PrebuiltLLMComponent
+from agent_framework.core import PrebuiltAgentComponent
 import openai
 
 client = openai.OpenAI()
 
-extractor = PrebuiltLLMComponent(
+extractor = PrebuiltAgentComponent(
     component_name="data_extractor",
     llm_client=client
 )
@@ -347,8 +348,8 @@ print(f"Validation errors: {metadata['validation_errors']}")    # All errors
 The components come with comprehensive unit tests achieving 98% code coverage:
 
 ```bash
-pytest agent_framework/tests/test_llm_component.py -v --cov
-pytest agent_framework/tests/test_prebuilt_llm_component.py -v --cov
+pytest agent_framework/tests/test_agent_component.py -v --cov
+pytest agent_framework/tests/test_prebuilt_agent_component.py -v --cov
 ```
 
 ## Differences from BaseLLMComponent
@@ -385,10 +386,11 @@ component = MyComponent(
 ```
 
 ### After (PrebuiltLLMComponent):
-```python
-from agent_framework.core import PrebuiltLLMComponent
 
-component = PrebuiltLLMComponent(
+```python
+from agent_framework.core import PrebuiltAgentComponent
+
+component = PrebuiltAgentComponent(
     component_name="my_component",
     llm_client=client,
     schema_directory="./schemas",

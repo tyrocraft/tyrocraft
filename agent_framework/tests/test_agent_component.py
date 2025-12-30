@@ -4,7 +4,7 @@ import json
 import pytest
 from unittest.mock import Mock, MagicMock
 
-from agent_framework.core import LLMComponent, InputValidationError, OutputValidationError, LLMError
+from agent_framework.core import AgentComponent, InputValidationError, OutputValidationError, LLMError
 
 
 class TestLLMComponent:
@@ -71,7 +71,7 @@ class TestLLMComponent:
     @pytest.fixture
     def component(self, simple_input_schema, simple_output_schema, mock_llm_client):
         """Create a test component."""
-        return LLMComponent(
+        return AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="You are a helpful assistant.",
@@ -81,7 +81,7 @@ class TestLLMComponent:
 
     def test_init_valid_parameters(self, simple_input_schema, simple_output_schema, mock_llm_client):
         """Test initialization with valid parameters."""
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test prompt",
@@ -95,7 +95,7 @@ class TestLLMComponent:
 
     def test_init_custom_max_retries(self, simple_input_schema, simple_output_schema, mock_llm_client):
         """Test initialization with custom max_retries."""
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test prompt",
@@ -107,7 +107,7 @@ class TestLLMComponent:
     def test_init_missing_schemas(self, mock_llm_client):
         """Test initialization fails without schemas."""
         with pytest.raises(ValueError, match="Both input_schema and output_schema must be provided"):
-            LLMComponent(
+            AgentComponent(
                 input_schema={},
                 output_schema={},
                 system_prompt="Test",
@@ -117,7 +117,7 @@ class TestLLMComponent:
     def test_init_missing_system_prompt(self, simple_input_schema, simple_output_schema, mock_llm_client):
         """Test initialization fails without system prompt."""
         with pytest.raises(ValueError, match="system_prompt must be provided"):
-            LLMComponent(
+            AgentComponent(
                 input_schema=simple_input_schema,
                 output_schema=simple_output_schema,
                 system_prompt="",
@@ -127,7 +127,7 @@ class TestLLMComponent:
     def test_init_missing_llm_client(self, simple_input_schema, simple_output_schema):
         """Test initialization fails without LLM client."""
         with pytest.raises(ValueError, match="llm_client must be provided"):
-            LLMComponent(
+            AgentComponent(
                 input_schema=simple_input_schema,
                 output_schema=simple_output_schema,
                 system_prompt="Test",
@@ -137,7 +137,7 @@ class TestLLMComponent:
     def test_init_invalid_input_schema(self, simple_output_schema, mock_llm_client):
         """Test initialization fails with invalid input schema."""
         with pytest.raises(ValueError, match="Invalid input schema"):
-            LLMComponent(
+            AgentComponent(
                 input_schema={"type": "invalid"},  # Invalid schema
                 output_schema=simple_output_schema,
                 system_prompt="Test",
@@ -147,7 +147,7 @@ class TestLLMComponent:
     def test_init_invalid_output_schema(self, simple_input_schema, mock_llm_client):
         """Test initialization fails with invalid output schema."""
         with pytest.raises(ValueError, match="Invalid output schema"):
-            LLMComponent(
+            AgentComponent(
                 input_schema=simple_input_schema,
                 output_schema={"type": "invalid"},  # Invalid schema
                 system_prompt="Test",
@@ -299,7 +299,7 @@ class TestLLMComponent:
 
         mock_llm_client.chat.completions.create.side_effect = responses
 
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test",
@@ -323,7 +323,7 @@ class TestLLMComponent:
         response.usage.total_tokens = 100
         mock_llm_client.chat.completions.create.return_value = response
 
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test",
@@ -364,7 +364,7 @@ class TestLLMComponent:
 
         mock_llm_client.chat.completions.create.side_effect = responses
 
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test",
@@ -413,7 +413,7 @@ class TestLLMComponent:
 
     def test_build_correction_prompt_with_custom_prompt(self, simple_input_schema, simple_output_schema, mock_llm_client):
         """Test building correction prompt with custom correction prompt."""
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test",
@@ -467,7 +467,7 @@ class TestLLMComponent:
 
         mock_llm_client.chat.completions.create.side_effect = responses
 
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test",
@@ -513,7 +513,7 @@ class TestLLMComponent:
         response.usage.total_tokens = 100
         mock_client.chat.completions.create.return_value = response
 
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=input_schema,
             output_schema=output_schema,
             system_prompt="Test",
@@ -552,7 +552,7 @@ class TestLLMComponent:
         response.usage.total_tokens = 100
         mock_client.chat.completions.create.return_value = response
 
-        component = LLMComponent(
+        component = AgentComponent(
             input_schema=input_schema,
             output_schema=output_schema,
             system_prompt="Test",

@@ -6,10 +6,10 @@ for a given subtask based on requirements and available models.
 
 from typing import Any
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
 
-class ModelRecommender(PrebuiltLLMComponent):
+class ModelRecommender(PrebuiltAgentComponent):
     """Recommends optimal LLM model for task execution.
 
     The ModelRecommender analyzes task requirements and selects the most

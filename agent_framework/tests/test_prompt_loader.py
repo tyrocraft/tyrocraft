@@ -8,8 +8,7 @@ import pytest
 
 # Import PromptLoader directly without importing agent_framework package
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
-from agent_framework.core import prompt_loader
-PromptLoader = prompt_loader.PromptLoader
+from agent_framework.core import PromptLoader
 
 
 class TestPromptLoader:
@@ -410,7 +409,6 @@ Model: {model}"""
     def test_thread_safety_cache(self, temp_prompt_dir):
         """Test that cache operations are thread-safe."""
         from concurrent.futures import ThreadPoolExecutor
-        import threading
 
         loader = PromptLoader(temp_prompt_dir)
 
@@ -487,85 +485,3 @@ Model: {model}"""
         # Both should have their own cache entries
         assert len(loader1._prompt_cache) == 1
         assert len(loader2._prompt_cache) == 1
-
-
-class TestDeprecatedFunctions:
-    """Test backward-compatible deprecated functions."""
-
-    @pytest.fixture
-    def temp_prompt_dir(self):
-        """Create a temporary directory with test prompts."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            prompt_dir = Path(tmpdir) / "prompts"
-            prompt_dir.mkdir()
-
-            decomposer_dir = prompt_dir / "task_decomposer"
-            decomposer_dir.mkdir()
-
-            with open(decomposer_dir / "system.md", "w") as f:
-                f.write("System prompt")
-
-            with open(decomposer_dir / "template.txt", "w") as f:
-                f.write("Task: {task}")
-
-            yield str(prompt_dir)
-
-            # Reset global loader
-            prompt_loader._GLOBAL_LOADER = None
-
-    def test_set_and_get_prompt_directory(self, temp_prompt_dir):
-        """Test deprecated set_prompt_directory and get_prompt_directory."""
-        prompt_loader.set_prompt_directory(temp_prompt_dir)
-        result = prompt_loader.get_prompt_directory()
-
-        assert result == Path(temp_prompt_dir)
-
-    def test_load_prompt_deprecated(self, temp_prompt_dir):
-        """Test deprecated load_prompt function."""
-        prompt_loader.set_prompt_directory(temp_prompt_dir)
-        content = prompt_loader.load_prompt("task_decomposer", "system")
-
-        assert "System prompt" in content
-
-    def test_load_prompt_template_deprecated(self, temp_prompt_dir):
-        """Test deprecated load_prompt_template function."""
-        prompt_loader.set_prompt_directory(temp_prompt_dir)
-        content = prompt_loader.load_prompt_template("task_decomposer", "template")
-
-        assert "Task: {task}" in content
-
-    def test_render_prompt_deprecated(self):
-        """Test deprecated render_prompt function."""
-        template = "Hello, {name}!"
-        result = prompt_loader.render_prompt(template, {"name": "Alice"})
-
-        assert result == "Hello, Alice!"
-
-    def test_get_available_prompts_deprecated(self, temp_prompt_dir):
-        """Test deprecated get_available_prompts function."""
-        prompt_loader.set_prompt_directory(temp_prompt_dir)
-        available = prompt_loader.get_available_prompts()
-
-        assert "task_decomposer" in available
-
-    def test_validate_prompt_library_deprecated(self, temp_prompt_dir):
-        """Test deprecated validate_prompt_library function."""
-        prompt_loader.set_prompt_directory(temp_prompt_dir)
-        is_valid, errors = prompt_loader.validate_prompt_library()
-
-        assert is_valid is True
-        assert errors == []
-
-    def test_clear_prompt_cache_deprecated(self, temp_prompt_dir):
-        """Test deprecated clear_prompt_cache function."""
-        prompt_loader.set_prompt_directory(temp_prompt_dir)
-
-        # Load a prompt
-        prompt_loader.load_prompt("task_decomposer", "system")
-
-        # Clear cache
-        prompt_loader.clear_prompt_cache()
-
-        # Cache should be empty
-        loader = prompt_loader._get_global_loader()
-        assert len(loader._prompt_cache) == 0

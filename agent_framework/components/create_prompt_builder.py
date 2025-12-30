@@ -4,12 +4,10 @@ Best for: Complex generation, analysis, comprehensive outputs.
 """
 
 from typing import Any
-
-from agent_framework.core import SchemaManager
-from .base_prompt_builder import BasePromptBuilder
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
 
-class CreatePromptBuilder(BasePromptBuilder):
+class CreatePromptBuilder(PrebuiltAgentComponent):
     """CREATE (Character, Request, Examples, Adjustments, Type, Extras) prompt builder.
 
     The CREATE method is ideal for:
@@ -19,32 +17,32 @@ class CreatePromptBuilder(BasePromptBuilder):
     - Tasks requiring nuanced character definition
 
     Input Schema: create_prompt_builder_input_schema (refs universal)
-    Output Schema: create_output_schema
+    Output Schema: create_output_prompt_builder_schema
 
     Example:
-        >>> from agent_framework.core import SchemaManager
-        >>> schema_manager = SchemaManager("./agent_framework/schemas")
-        >>> builder = CreatePromptBuilder(schema_manager, llm_client)
+        >>> builder = CreatePromptBuilder(llm_client)
         >>> result = builder.execute(input_data)
     """
 
     def __init__(
         self,
-        schema_manager: SchemaManager,
         llm_client: Any,
+        schema_loader: SchemaLoader = SchemaLoader(),
+        prompt_loader: PromptLoader = PromptLoader(),
         max_retries: int = 3
     ):
         """Initialize the CREATE prompt builder.
 
         Args:
-            schema_manager: SchemaManager instance for validation
+            schema_loader: SchemaLoader instance for loading pre-built schemas
+            prompt_loader : PromptLoader instance for loading pre-built prompts
             llm_client: LLM client (OpenAI-compatible interface)
             max_retries: Maximum retry attempts (default: 3)
-            prompt_directory: Path to prompts directory
         """
         super().__init__(
-            builder_name="create",
-            schema_manager=schema_manager,
+            component_name="create_prompt_builder",
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
             llm_client=llm_client,
             max_retries=max_retries
         )

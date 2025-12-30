@@ -8,14 +8,27 @@ is designed for dynamic configuration without file-based schema/prompt loading.
 import json
 import time
 from typing import Any, Dict, List, Optional
+from dataclasses import dataclass, field
 
 from .schema_validator import SchemaValidator
 from .schema_guidance import SchemaGuidance
 from .schema_comparator import SchemaComparator
-from .base_component import InputValidationError, OutputValidationError, LLMError
+from .core_exceptions import InputValidationError, OutputValidationError, LLMError
 
 
-class LLMComponent:
+@dataclass
+class ExecutionMetadata:
+    attempts: int = 0
+    confidence: float = 1.0
+    validation_errors: list = field(default_factory=list)
+    input_valid: bool = False
+    output_valid: bool = False
+    requires_human_review: bool = False
+    total_tokens: int = 0
+    execution_time_ms: float = 0
+
+
+class AgentComponent:
     """Runtime-configurable LLM component for validated LLM interactions.
 
     This class handles sending data to an LLM with comprehensive validation
@@ -56,7 +69,7 @@ class LLMComponent:
         custom_correction_prompt: Optional custom correction prompt
 
     Example:
-        >>> component = LLMComponent(
+        >>> component = AgentComponent(
         ...     input_schema={"type": "object", "properties": {"task": {"type": "string"}}},
         ...     output_schema={"type": "object", "properties": {"result": {"type": "string"}}},
         ...     system_prompt="You are a helpful assistant.",
@@ -88,8 +101,18 @@ class LLMComponent:
             custom_correction_prompt: Optional custom correction prompt
 
         Raises:
+            AssertionError: If parameters are not valid and class is not instanciable
             ValueError: If schemas are invalid or required parameters are missing
         """
+        if not isinstance(input_schema, dict):
+            raise AssertionError(f"Invalid input_schema: {type(input_schema)}. Must be dict-type.")
+        if not isinstance(output_schema, dict):
+            raise AssertionError(f"Invalid output_schema: {type(output_schema)}. Must be dict-type.")
+        if not isinstance(system_prompt, str):
+            raise AssertionError(f"Invalid system_prompt: {type(system_prompt)}. Must be str-type.")
+        if custom_correction_prompt is not None and not isinstance(custom_correction_prompt, str):
+            raise AssertionError(f"Invalid custom_correction_prompt: {type(custom_correction_prompt)}. Must be str-type.")
+
         self.input_schema = input_schema
         self.output_schema = output_schema
         self.system_prompt = system_prompt
@@ -117,7 +140,7 @@ class LLMComponent:
         self._comparator = SchemaComparator()
 
         # Execution metadata
-        self._last_execution_metadata: Dict[str, Any] = {}
+        self._last_execution_metadata: ExecutionMetadata = ExecutionMetadata()
 
     def _validate_input_schema(self) -> None:
         """Validate that input schema is a valid JSON schema.
@@ -257,15 +280,15 @@ Please provide your response in valid JSON format matching the output schema."""
 
             # Update token count if available
             if hasattr(response, 'usage') and hasattr(response.usage, 'total_tokens'):
-                if "total_tokens" in self._last_execution_metadata:
-                    self._last_execution_metadata["total_tokens"] += response.usage.total_tokens
+                self._last_execution_metadata.total_tokens += response.usage.total_tokens
 
             return response_text
 
         except Exception as e:
             raise LLMError(f"LLM call failed: {e}", original_error=e)
 
-    def _parse_llm_response(self, response: str) -> Dict[str, Any]:
+    @staticmethod
+    def _parse_llm_response(response: str) -> Dict[str, Any]:
         """Parse LLM response into structured data.
 
         Args:
@@ -366,7 +389,8 @@ Please provide your response in valid JSON format matching the output schema."""
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
 
-    def _field_exists_in_data(self, data: Dict[str, Any], field_path: str) -> bool:
+    @staticmethod
+    def _field_exists_in_data(data: Dict[str, Any], field_path: str) -> bool:
         """Check if a field exists in data by path.
 
         Args:
@@ -386,7 +410,8 @@ Please provide your response in valid JSON format matching the output schema."""
 
         return True
 
-    def _get_field_value(self, data: Dict[str, Any], field_path: str) -> Any:
+    @staticmethod
+    def _get_field_value(data: Dict[str, Any], field_path: str) -> Any:
         """Get field value from data by path.
 
         Args:
@@ -488,26 +513,14 @@ Please provide a corrected response in valid JSON format that addresses all vali
         """
         start_time = time.time()
 
-        # Initialize metadata
-        self._last_execution_metadata = {
-            "attempts": 0,
-            "confidence": 1.0,
-            "validation_errors": [],
-            "input_valid": False,
-            "output_valid": False,
-            "requires_human_review": False,
-            "total_tokens": 0,
-            "execution_time_ms": 0
-        }
-
         # Step 1: Validate input data (fail fast)
         is_valid, errors = self.validate_input_data(input_data)
         if not is_valid:
-            self._last_execution_metadata["input_valid"] = False
-            self._last_execution_metadata["validation_errors"] = errors
+            self._last_execution_metadata.input_valid = False
+            self._last_execution_metadata.validation_errors = errors
             raise InputValidationError(errors, input_data)
 
-        self._last_execution_metadata["input_valid"] = True
+        self._last_execution_metadata.input_valid = True
 
         # Step 2: Execute with retry loop
         all_validation_errors = []
@@ -515,7 +528,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
         response_text = None
 
         for attempt in range(1, self.max_retries + 1):
-            self._last_execution_metadata["attempts"] = attempt
+            self._last_execution_metadata.attempts = attempt
 
             # Build prompt based on attempt
             if attempt == 1:
@@ -545,7 +558,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
             except (json.JSONDecodeError, ValueError) as e:
                 errors = [f"Failed to parse LLM response as JSON: {e}"]
                 all_validation_errors.append(errors)
-                self._last_execution_metadata["validation_errors"].extend(errors)
+                self._last_execution_metadata.validation_errors.extend(errors)
                 continue
 
             # Validate output with multi-step validation
@@ -553,8 +566,8 @@ Please provide a corrected response in valid JSON format that addresses all vali
 
             if is_valid:
                 # Success!
-                self._last_execution_metadata["output_valid"] = True
-                self._last_execution_metadata["confidence"] = max(
+                self._last_execution_metadata.output_valid = True
+                self._last_execution_metadata.confidence = max(
                     0.0,
                     1.0 - (attempt - 1) * 0.2
                 )
@@ -562,28 +575,28 @@ Please provide a corrected response in valid JSON format that addresses all vali
             else:
                 # Validation failed, record errors
                 all_validation_errors.append(errors)
-                self._last_execution_metadata["validation_errors"].extend(errors)
+                self._last_execution_metadata.validation_errors.extend(errors)
 
         # Check if we succeeded
         if not is_valid or output_data is None:
-            self._last_execution_metadata["output_valid"] = False
+            self._last_execution_metadata.output_valid = False
             raise OutputValidationError(
                 errors=errors if errors else ["Failed to generate valid output"],
                 output_data=output_data,
-                attempts=attempt,
+                attempts=self._last_execution_metadata.attempts,
                 all_errors=all_validation_errors
             )
 
         # Update metadata
-        confidence = self._last_execution_metadata["confidence"]
-        self._last_execution_metadata["requires_human_review"] = confidence < 0.7
-        self._last_execution_metadata["execution_time_ms"] = int(
+        confidence = self._last_execution_metadata.confidence
+        self._last_execution_metadata.requires_human_review = confidence < 0.7
+        self._last_execution_metadata.execution_time_ms = int(
             (time.time() - start_time) * 1000
         )
 
         return output_data
 
-    def get_execution_metadata(self) -> Dict[str, Any]:
+    def get_execution_metadata(self) -> ExecutionMetadata:
         """Return metadata about the last execution.
 
         Returns:
@@ -600,7 +613,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
         Example:
             >>> result = component.execute(data)
             >>> metadata = component.get_execution_metadata()
-            >>> if metadata["requires_human_review"]:
+            >>> if metadata.requires_human_review:
             ...     print("Low confidence, review recommended")
         """
-        return self._last_execution_metadata.copy()
+        return self._last_execution_metadata

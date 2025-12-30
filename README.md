@@ -224,9 +224,10 @@ For components you'll use repeatedly, use PrebuiltLLMComponent:
 
 ```python
 from typing import Any
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
-class TaskDecomposer(PrebuiltLLMComponent):
+
+class TaskDecomposer(PrebuiltAgentComponent):
     """Decomposes complex tasks into subtask workflows.
 
     Follows standard conventions:
@@ -236,11 +237,11 @@ class TaskDecomposer(PrebuiltLLMComponent):
     """
 
     def __init__(
-        self,
-        llm_client: Any,
-        schema_loader: SchemaLoader = SchemaLoader(),
-        prompt_loader: PromptLoader = PromptLoader(),
-        max_retries: int = 3
+            self,
+            llm_client: Any,
+            schema_loader: SchemaLoader = SchemaLoader(),
+            prompt_loader: PromptLoader = PromptLoader(),
+            max_retries: int = 3
     ):
         super().__init__(
             component_name="task_decomposer",

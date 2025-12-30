@@ -27,7 +27,7 @@ class PromptLoader:
         _lock: Thread lock for cache operations
 
     Example:
-        >>> loader = PromptLoader("./prompts")
+        >>> loader = PromptLoader("./my_prompts")
         >>> system_prompt = loader.load_prompt("task_decomposer", "system")
         >>> template = loader.load_prompt("task_decomposer", "user_template")
         >>> rendered = loader.render_prompt(template, {"task": "..."})
@@ -117,8 +117,8 @@ class PromptLoader:
 
         return content
 
+    @staticmethod
     def render_prompt(
-        self,
         template: str,
         variables: Dict[str, str]
     ) -> str:
@@ -316,145 +316,3 @@ class PromptLoader:
         """
         with self._lock:
             self._prompt_cache.clear()
-
-
-# Global prompt loader instance for backward compatibility
-_GLOBAL_LOADER: Optional[PromptLoader] = None
-
-
-def _get_global_loader() -> PromptLoader:
-    """Get or create the global PromptLoader instance.
-
-    Returns:
-        Global PromptLoader instance
-    """
-    global _GLOBAL_LOADER
-    if _GLOBAL_LOADER is None:
-        _GLOBAL_LOADER = PromptLoader("./prompts/")
-    return _GLOBAL_LOADER
-
-
-def set_prompt_directory(directory: str = "./prompts/") -> None:
-    """Set the global prompt directory.
-
-    DEPRECATED: This function is deprecated. Use PromptLoader class instead.
-
-    Args:
-        directory: Path to directory containing prompts
-
-    Example:
-        >>> set_prompt_directory("./prompts")
-    """
-    global _GLOBAL_LOADER
-    _GLOBAL_LOADER = PromptLoader(directory)
-
-
-def get_prompt_directory() -> Path:
-    """Get the current prompt directory.
-
-    DEPRECATED: This function is deprecated. Use PromptLoader class instead.
-
-    Returns:
-        Path to prompt directory
-    """
-    loader = _get_global_loader()
-    return loader.prompt_directory
-
-
-def load_prompt(
-    component_name: str,
-    prompt_type: str = "system"
-) -> str:
-    """Load a prompt file for a specific component.
-
-    DEPRECATED: This function is deprecated. Use PromptLoader class instead.
-
-    Args:
-        component_name: Name of component (e.g., "task_decomposer")
-        prompt_type: Type of prompt (e.g., "system", "user_template")
-
-    Returns:
-        Content of prompt file as string
-
-    Example:
-        >>> system_prompt = load_prompt("task_decomposer", "system")
-    """
-    loader = _get_global_loader()
-    return loader.load_prompt(component_name, prompt_type)
-
-
-def load_prompt_template(
-    component_name: str,
-    prompt_type: str = "system"
-) -> str:
-    """Load a prompt template (alias for load_prompt).
-
-    DEPRECATED: This function is deprecated. Use PromptLoader class instead.
-
-    Args:
-        component_name: Name of component
-        prompt_type: Type of prompt
-
-    Returns:
-        Prompt template content
-    """
-    return load_prompt(component_name, prompt_type)
-
-
-def render_prompt(
-    template: str,
-    variables: Dict[str, str]
-) -> str:
-    """Render a prompt template with variable substitution.
-
-    DEPRECATED: This function is deprecated. Use PromptLoader class instead.
-
-    Args:
-        template: Prompt template string with {variable} placeholders
-        variables: Dictionary of variable values
-
-    Returns:
-        Rendered prompt with variables substituted
-
-    Example:
-        >>> template = "Task: {task_description}"
-        >>> rendered = render_prompt(template, {"task_description": "Analyze data"})
-    """
-    loader = _get_global_loader()
-    return loader.render_prompt(template, variables)
-
-
-def get_available_prompts() -> Dict[str, List[str]]:
-    """Get all available prompts organized by component.
-
-    DEPRECATED: This function is deprecated. Use PromptLoader class instead.
-
-    Returns:
-        Dictionary mapping component names to lists of available prompt types
-    """
-    loader = _get_global_loader()
-    return loader.get_available_prompts()
-
-
-def validate_prompt_library() -> Tuple[bool, List[str]]:
-    """Validate that the prompt library is properly structured.
-
-    DEPRECATED: This function is deprecated. Use PromptLoader class instead.
-
-    Returns:
-        Tuple of (is_valid, error_messages)
-    """
-    loader = _get_global_loader()
-    return loader.validate_prompt_library()
-
-
-def clear_prompt_cache() -> None:
-    """Clear the prompt cache.
-
-    DEPRECATED: This function is deprecated. Use PromptLoader class instead.
-
-    Example:
-        >>> clear_prompt_cache()  # Reload prompts from disk
-    """
-    loader = _get_global_loader()
-    loader.clear_cache()

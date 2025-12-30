@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 from unittest.mock import Mock
 
-from agent_framework.core import PrebuiltLLMComponent, InputValidationError, OutputValidationError
+from agent_framework.core import PrebuiltAgentComponent, InputValidationError, OutputValidationError
 
 
 class TestPrebuiltLLMComponent:
@@ -99,7 +99,7 @@ class TestPrebuiltLLMComponent:
 
     def test_init_loads_all_files(self, test_component_files, mock_llm_client):
         """Test initialization loads all required files."""
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],
@@ -129,7 +129,7 @@ class TestPrebuiltLLMComponent:
             f.write("Test")
 
         with pytest.raises(FileNotFoundError, match="Input schema not found"):
-            PrebuiltLLMComponent(
+            PrebuiltAgentComponent(
                 component_name="missing_test",
                 llm_client=mock_llm_client,
                 schema_directory=temp_directories["schemas"],
@@ -153,7 +153,7 @@ class TestPrebuiltLLMComponent:
             f.write("Test")
 
         with pytest.raises(FileNotFoundError, match="Output schema not found"):
-            PrebuiltLLMComponent(
+            PrebuiltAgentComponent(
                 component_name="missing_test",
                 llm_client=mock_llm_client,
                 schema_directory=temp_directories["schemas"],
@@ -173,7 +173,7 @@ class TestPrebuiltLLMComponent:
             json.dump(output_schema, f)
 
         with pytest.raises(FileNotFoundError, match="System prompt not found"):
-            PrebuiltLLMComponent(
+            PrebuiltAgentComponent(
                 component_name="missing_test",
                 llm_client=mock_llm_client,
                 schema_directory=temp_directories["schemas"],
@@ -199,7 +199,7 @@ class TestPrebuiltLLMComponent:
         with open(component_prompt_dir / "system.md", "w") as f:
             f.write("Test")
 
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="optional_test",
             llm_client=mock_llm_client,
             schema_directory=temp_directories["schemas"],
@@ -210,7 +210,7 @@ class TestPrebuiltLLMComponent:
 
     def test_execute_with_loaded_config(self, test_component_files, mock_llm_client):
         """Test executing component with loaded configuration."""
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],
@@ -225,7 +225,7 @@ class TestPrebuiltLLMComponent:
 
     def test_execute_validates_input_schema(self, test_component_files, mock_llm_client):
         """Test execution validates against loaded input schema."""
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],
@@ -246,7 +246,7 @@ class TestPrebuiltLLMComponent:
             # Missing required 'confidence' field
         })
 
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],
@@ -261,7 +261,7 @@ class TestPrebuiltLLMComponent:
 
     def test_custom_llm_parameters(self, test_component_files, mock_llm_client):
         """Test component uses custom LLM parameters."""
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],
@@ -284,7 +284,7 @@ class TestPrebuiltLLMComponent:
             "result": "test"  # Missing confidence
         })
 
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],
@@ -353,7 +353,7 @@ class TestPrebuiltLLMComponent:
             "result": "success"
         })
 
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="ref_test",
             llm_client=mock_llm_client,
             schema_directory=temp_directories["schemas"],
@@ -366,7 +366,7 @@ class TestPrebuiltLLMComponent:
 
     def test_execution_metadata(self, test_component_files, mock_llm_client):
         """Test component provides execution metadata."""
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],
@@ -409,14 +409,14 @@ class TestPrebuiltLLMComponent:
         })
 
         # Create components
-        component_a = PrebuiltLLMComponent(
+        component_a = PrebuiltAgentComponent(
             component_name="component_a",
             llm_client=mock_llm_client,
             schema_directory=temp_directories["schemas"],
             prompt_directory=temp_directories["prompts"]
         )
 
-        component_b = PrebuiltLLMComponent(
+        component_b = PrebuiltAgentComponent(
             component_name="component_b",
             llm_client=mock_llm_client,
             schema_directory=temp_directories["schemas"],
@@ -430,20 +430,20 @@ class TestPrebuiltLLMComponent:
 
     def test_inheritance_from_llm_component(self, test_component_files, mock_llm_client):
         """Test PrebuiltLLMComponent inherits from LLMComponent."""
-        from agent_framework.core import LLMComponent
+        from agent_framework.core import AgentComponent
 
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],
             prompt_directory=test_component_files["prompts"]
         )
 
-        assert isinstance(component, LLMComponent)
+        assert isinstance(component, AgentComponent)
 
     def test_uses_parent_execute_method(self, test_component_files, mock_llm_client):
         """Test PrebuiltLLMComponent uses parent's execute method."""
-        component = PrebuiltLLMComponent(
+        component = PrebuiltAgentComponent(
             component_name="test_analyzer",
             llm_client=mock_llm_client,
             schema_directory=test_component_files["schemas"],

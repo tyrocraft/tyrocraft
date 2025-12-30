@@ -15,32 +15,28 @@ This package provides the foundational components for building LLM-based agents:
 - ModelRegistry: Registry for storing and querying model metadata
 """
 
-from .schema_manager import SchemaManager
 from .schema_loader import SchemaLoader
 from .schema_validator import SchemaValidator
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
-from .base_component import (
-    BaseLLMComponent,
+from .core_exceptions import (
     InputValidationError,
     OutputValidationError,
     LLMError
 )
-from .llm_component import LLMComponent
-from .prebuilt_llm_component import PrebuiltLLMComponent
+from .agent_component import AgentComponent
+from .prebuilt_agent_component import PrebuiltAgentComponent
 from .nosql_engine import NoSQLEngine, TinyDBEngine
 from .model_registry import ModelRegistry
 from .prompt_loader import PromptLoader
 
 __all__ = [
-    'SchemaManager',
     'SchemaLoader',
     'SchemaValidator',
     'SchemaComparator',
     'SchemaGuidance',
-    'BaseLLMComponent',
-    'LLMComponent',
-    'PrebuiltLLMComponent',
+    'AgentComponent',
+    'PrebuiltAgentComponent',
     'InputValidationError',
     'OutputValidationError',
     'LLMError',
