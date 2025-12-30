@@ -30,7 +30,7 @@ from .llm_component import LLMComponent
 from .prebuilt_llm_component import PrebuiltLLMComponent
 from .nosql_engine import NoSQLEngine, TinyDBEngine
 from .model_registry import ModelRegistry
-from . import prompt_loader
+from .prompt_loader import PromptLoader
 
 __all__ = [
     'SchemaManager',
@@ -47,5 +47,5 @@ __all__ = [
     'NoSQLEngine',
     'TinyDBEngine',
     'ModelRegistry',
-    'prompt_loader'
+    'PromptLoader'
 ]

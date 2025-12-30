@@ -4,28 +4,27 @@ This module provides a wrapper for LLMComponent that loads schemas and prompts
 from pre-built files. It follows a convention-based approach for loading
 configurations from the file system.
 """
-from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Literal, get_args
 
 from .llm_component import LLMComponent
 from .schema_loader import SchemaLoader
-from .prompt_loader import load_prompt, set_prompt_directory
+from .prompt_loader import PromptLoader
 
 
-class AvailablePrebuiltComponents(str, Enum):
-    task_decomposer = "task_decomposer"
-    data_contract_designer = "data_contract_designer"
-    model_recommender = "model_recommender"
-    method_recommender = "method_recommender"
-    chain_of_thought_prompt_builder = "chain_of_thought_prompt_builder"
-    create_prompt_builder = "create_prompt_builder"
-    few_shot_prompt_builder = "few_shot_prompt_builder"
-    react_prompt_builder = "react_prompt_builder"
-    rice_prompt_builder = "rice_prompt_builder"
-    rtf_prompt_builder = "rtf_prompt_builder"
-    zero_shot_prompt_builder = "zero_shot_prompt_builder"
-    model_metadata_curator = "model_metadata_curator"
-
+AvailablePrebuiltComponents = Literal[
+    "task_decomposer",
+    "data_contract_designer",
+    "model_recommender",
+    "method_recommender",
+    "chain_of_thought_prompt_builder",
+    "create_prompt_builder",
+    "few_shot_prompt_builder",
+    "react_prompt_builder",
+    "rice_prompt_builder",
+    "rtf_prompt_builder",
+    "zero_shot_prompt_builder",
+    "model_metadata_curator"
+]
 
 class PrebuiltLLMComponent(LLMComponent):
     """LLM Component that loads configuration from pre-built files.
@@ -49,7 +48,7 @@ class PrebuiltLLMComponent(LLMComponent):
     Example:
         >>> # Create component that loads from files
         >>> component = PrebuiltLLMComponent(
-        ...     component_name="task_analyzer",
+        ...     component_name="task_decomposer",
         ...     llm_client=client,
         ...     llm_parameters={"temperature": 0.7}
         ... )
@@ -67,6 +66,8 @@ class PrebuiltLLMComponent(LLMComponent):
         self,
         component_name: AvailablePrebuiltComponents,
         llm_client: Any,
+        schema_loader: SchemaLoader = SchemaLoader(),
+        prompt_loader: PromptLoader = PromptLoader(),
         llm_parameters: Optional[Dict[str, Any]] = None,
         max_retries: int = 3
     ):
@@ -79,6 +80,8 @@ class PrebuiltLLMComponent(LLMComponent):
         Args:
             component_name: Name of the component (used for file loading)
             llm_client: LLM client (must support OpenAI-compatible interface)
+            schema_loader: Existing SchemaLoader instance for loading input and output schemas (default: new instance)
+            prompt_loader: Existing PromptLoader instance for loading system and correction prompts (default: new instance)
             llm_parameters: Optional LLM parameters (temperature, max_tokens, etc.)
             max_retries: Maximum retry attempts (default: 3)
 
@@ -89,23 +92,22 @@ class PrebuiltLLMComponent(LLMComponent):
 
         Example:
             >>> component = PrebuiltLLMComponent(
-            ...     component_name="task_analyzer",
+            ...     component_name="task_decomposer",
             ...     llm_client=client
             ... )
         """
+        available_components = get_args(AvailablePrebuiltComponents)
+        if component_name not in available_components:
+            raise AssertionError(f"Invalid component_name: {component_name}. Must be one of: {available_components}")
         self.component_name = component_name
-        __schema_loader = SchemaLoader()
-
-        # Set global prompt directory for prompt_loader
-        set_prompt_directory()
 
         # Initialize parent class
         super().__init__(
-            input_schema=__schema_loader.get_resolved_schema(schema_name=f"{self.component_name}_input_schema"),
-            output_schema=__schema_loader.get_resolved_schema(schema_name=f"{self.component_name}_output_schema"),
-            system_prompt=load_prompt(self.component_name, prompt_type="system"),
+            input_schema=schema_loader.get_resolved_schema(schema_name=f"{self.component_name}_input_schema"),
+            output_schema=schema_loader.get_resolved_schema(schema_name=f"{self.component_name}_output_schema"),
+            system_prompt=prompt_loader.load_prompt(self.component_name, prompt_type="system"),
             llm_client=llm_client,
             llm_parameters=llm_parameters,
             max_retries=max_retries,
-            custom_correction_prompt=load_prompt(self.component_name, prompt_type="correction")
+            custom_correction_prompt=prompt_loader.load_prompt(self.component_name, prompt_type="correction")
         )
