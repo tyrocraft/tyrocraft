@@ -1,0 +1,760 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "customer_feedback_pipeline",
+  "workflow_name": "Customer Feedback Analysis Pipeline",
+  "description": "A simple 3-step sequential workflow that processes customer feedback through extraction, analysis, and report generation phases. Demonstrates inline schema definitions and straightforward data flow between sequential tasks.",
+  "version": "1.0.0",
+  "execution_strategy": "sequential",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": ["feedback_items"],
+        "properties": {
+          "feedback_items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "text", "source"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Unique identifier for the feedback item"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 5,
+                  "description": "Customer feedback text"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": ["email", "survey", "social_media", "support_ticket", "review"],
+                  "description": "Channel from which feedback was collected"
+                },
+                "timestamp": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "When the feedback was submitted"
+                },
+                "customer_segment": {
+                  "type": "string",
+                  "description": "Customer segment classification"
+                }
+              }
+            },
+            "minItems": 1,
+            "description": "Array of customer feedback items to analyze"
+          },
+          "analysis_focus": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Specific areas to focus analysis on",
+            "examples": [["product_quality", "customer_service", "pricing"]]
+          },
+          "report_format": {
+            "type": "string",
+            "enum": ["executive", "detailed", "technical"],
+            "default": "executive",
+            "description": "Level of detail for the final report"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "description": "Customer feedback items with optional analysis focus areas",
+    "examples": [
+      {
+        "feedback_items": [
+          {
+            "id": "fb_001",
+            "text": "Great product but shipping was slow",
+            "source": "review",
+            "timestamp": "2024-12-20T10:30:00Z"
+          },
+          {
+            "id": "fb_002",
+            "text": "Customer support resolved my issue quickly",
+            "source": "survey",
+            "timestamp": "2024-12-21T14:15:00Z"
+          }
+        ],
+        "analysis_focus": ["shipping", "customer_service"],
+        "report_format": "executive"
+      }
+    ]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": ["executive_summary", "key_insights", "recommendations", "metrics"],
+        "properties": {
+          "executive_summary": {
+            "type": "string",
+            "minLength": 100,
+            "maxLength": 2000,
+            "description": "High-level summary of feedback analysis"
+          },
+          "key_insights": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["insight", "evidence_count", "sentiment"],
+              "properties": {
+                "insight": {
+                  "type": "string"
+                },
+                "evidence_count": {
+                  "type": "integer"
+                },
+                "sentiment": {
+                  "type": "string",
+                  "enum": ["positive", "neutral", "negative"]
+                },
+                "priority": {
+                  "type": "string",
+                  "enum": ["low", "medium", "high", "critical"]
+                }
+              }
+            },
+            "minItems": 1
+          },
+          "recommendations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["recommendation", "rationale", "impact"],
+              "properties": {
+                "recommendation": {
+                  "type": "string"
+                },
+                "rationale": {
+                  "type": "string"
+                },
+                "impact": {
+                  "type": "string",
+                  "enum": ["low", "medium", "high"]
+                }
+              }
+            }
+          },
+          "metrics": {
+            "type": "object",
+            "properties": {
+              "total_feedback_analyzed": {
+                "type": "integer"
+              },
+              "overall_sentiment_score": {
+                "type": "number",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "sentiment_distribution": {
+                "type": "object",
+                "properties": {
+                  "positive": {
+                    "type": "integer"
+                  },
+                  "neutral": {
+                    "type": "integer"
+                  },
+                  "negative": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "top_topics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "source_nodes": ["generate_report"]
+  },
+  "nodes": [
+    {
+      "node_id": "extract_insights",
+      "node_type": "task",
+      "name": "Insight Extraction",
+      "description": "Extract structured insights from raw customer feedback, including sentiment classification, topic identification, and key phrase extraction for each feedback item.",
+      "dependencies": [],
+      "subtask": {
+        "description": "Process customer feedback to extract structured insights including sentiment, topics, and key phrases. Each feedback item should be analyzed independently and then patterns identified across the corpus.",
+        "operation_type": "extraction",
+        "context": {
+          "domain": "customer feedback analysis",
+          "complexity_indicators": {
+            "requires_reasoning": true,
+            "requires_examples": false,
+            "requires_structure": true
+          },
+          "expected_output_format": "Structured JSON with per-item analysis and aggregate patterns"
+        },
+        "estimated_complexity": "moderate",
+        "inputs_description": "Array of feedback objects with text, source, and metadata",
+        "outputs_description": "Structured extraction results with sentiment, topics, and key phrases per item"
+      },
+      "input_mapping": {
+        "feedback_items": {
+          "from": "workflow_input.feedback_items"
+        },
+        "focus_areas": {
+          "from": "workflow_input.analysis_focus",
+          "optional": true,
+          "default": []
+        }
+      },
+      "output_mapping": {
+        "consumed_by": ["analyze_patterns"],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["feedback_items"],
+            "properties": {
+              "feedback_items": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "minItems": 1
+              },
+              "focus_areas": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["extracted_insights", "extraction_metadata"],
+            "properties": {
+              "extracted_insights": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["feedback_id", "sentiment", "topics", "key_phrases"],
+                  "properties": {
+                    "feedback_id": {
+                      "type": "string"
+                    },
+                    "sentiment": {
+                      "type": "object",
+                      "required": ["label", "score"],
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "enum": ["positive", "neutral", "negative"]
+                        },
+                        "score": {
+                          "type": "number",
+                          "minimum": -1,
+                          "maximum": 1
+                        },
+                        "confidence": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      }
+                    },
+                    "topics": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "topic": {
+                            "type": "string"
+                          },
+                          "relevance": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    },
+                    "key_phrases": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "source_channel": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "extraction_metadata": {
+                "type": "object",
+                "properties": {
+                  "total_processed": {
+                    "type": "integer"
+                  },
+                  "unique_topics_found": {
+                    "type": "integer"
+                  },
+                  "processing_notes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a customer feedback analysis specialist. Your task is to extract structured insights from customer feedback.\n\n## Your Task\n\nFor each feedback item:\n1. Classify the overall sentiment (positive, neutral, negative) with a score from -1 to 1\n2. Identify the main topics discussed (e.g., product quality, shipping, pricing, support)\n3. Extract key phrases that capture the essence of the feedback\n4. Note the source channel for context\n\n## Guidelines\n\n- Be objective in sentiment analysis - look for explicit indicators\n- Topics should be specific and actionable (e.g., \"shipping_speed\" not just \"shipping\")\n- Key phrases should be direct quotes or close paraphrases from the feedback\n- If focus areas are provided, prioritize extraction related to those areas\n- Assign confidence scores to sentiment classifications\n\n## Output Format\n\nReturn a JSON object with:\n- extracted_insights: Array of analysis results per feedback item\n- extraction_metadata: Summary statistics about the extraction process\n\n## Critical Rules\n\n1. Output ONLY valid JSON - no markdown or explanations\n2. Every feedback item must have an entry in extracted_insights\n3. Sentiment scores must be between -1 and 1\n4. Include at least one topic per feedback item"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output"],
+          "optional_capabilities": ["multilingual"],
+          "reasoning_depth": "intermediate",
+          "structured_output": "json_schema",
+          "domain_tags": ["instruction", "reasoning"]
+        },
+        "execution_config": {
+          "temperature": 0.2,
+          "max_tokens": 4000
+        },
+        "max_retries": 3
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": false,
+        "critical_for_success": true,
+        "parallel_candidate": false
+      }
+    },
+    {
+      "node_id": "analyze_patterns",
+      "node_type": "task",
+      "name": "Pattern Analysis",
+      "description": "Analyze extracted insights to identify patterns, trends, and correlations across the feedback corpus. Generate statistical summaries and identify priority areas.",
+      "dependencies": ["extract_insights"],
+      "subtask": {
+        "description": "Aggregate and analyze the extracted insights to identify patterns, trends, and correlations. Compute statistical summaries and prioritize findings based on frequency and sentiment impact.",
+        "operation_type": "analysis",
+        "context": {
+          "domain": "data analysis",
+          "complexity_indicators": {
+            "requires_reasoning": true,
+            "requires_examples": false,
+            "requires_structure": true
+          },
+          "expected_output_format": "Structured analysis with patterns, statistics, and prioritized findings"
+        },
+        "estimated_complexity": "moderate",
+        "inputs_description": "Extracted insights with sentiment, topics, and key phrases",
+        "outputs_description": "Pattern analysis with trends, correlations, and priority rankings"
+      },
+      "input_mapping": {
+        "extracted_insights": {
+          "from": "extract_insights.output.extracted_insights"
+        },
+        "extraction_metadata": {
+          "from": "extract_insights.output.extraction_metadata"
+        },
+        "focus_areas": {
+          "from": "workflow_input.analysis_focus",
+          "optional": true
+        }
+      },
+      "output_mapping": {
+        "consumed_by": ["generate_report"],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["extracted_insights"],
+            "properties": {
+              "extracted_insights": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "extraction_metadata": {
+                "type": "object"
+              },
+              "focus_areas": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["patterns", "statistics", "priority_findings"],
+            "properties": {
+              "patterns": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["pattern_name", "description", "frequency", "sentiment_impact"],
+                  "properties": {
+                    "pattern_name": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "frequency": {
+                      "type": "integer"
+                    },
+                    "sentiment_impact": {
+                      "type": "string",
+                      "enum": ["positive", "neutral", "negative", "mixed"]
+                    },
+                    "related_topics": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "example_quotes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "statistics": {
+                "type": "object",
+                "properties": {
+                  "total_feedback": {
+                    "type": "integer"
+                  },
+                  "sentiment_distribution": {
+                    "type": "object",
+                    "properties": {
+                      "positive": {
+                        "type": "integer"
+                      },
+                      "neutral": {
+                        "type": "integer"
+                      },
+                      "negative": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "average_sentiment_score": {
+                    "type": "number"
+                  },
+                  "topic_frequency": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  },
+                  "source_breakdown": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "priority_findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["finding", "priority", "evidence_count"],
+                  "properties": {
+                    "finding": {
+                      "type": "string"
+                    },
+                    "priority": {
+                      "type": "string",
+                      "enum": ["low", "medium", "high", "critical"]
+                    },
+                    "evidence_count": {
+                      "type": "integer"
+                    },
+                    "sentiment": {
+                      "type": "string"
+                    },
+                    "action_suggested": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "correlations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "topic_a": {
+                      "type": "string"
+                    },
+                    "topic_b": {
+                      "type": "string"
+                    },
+                    "correlation_strength": {
+                      "type": "string",
+                      "enum": ["weak", "moderate", "strong"]
+                    },
+                    "co_occurrence_count": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a data analyst specializing in customer feedback analysis. Your task is to identify patterns, compute statistics, and prioritize findings.\n\n## Your Task\n\n1. **Pattern Identification**: Find recurring themes, common complaints, and praise patterns\n2. **Statistical Analysis**: Compute sentiment distributions, topic frequencies, and source breakdowns\n3. **Priority Ranking**: Rank findings by business impact (frequency x sentiment severity)\n4. **Correlation Detection**: Identify topics that frequently appear together\n\n## Prioritization Guidelines\n\n- Critical: High frequency + strong negative sentiment OR safety/legal concerns\n- High: Moderate frequency + negative sentiment OR trending issues\n- Medium: Patterns worth addressing but not urgent\n- Low: Minor issues or positive patterns to reinforce\n\n## Output Format\n\nReturn a JSON object with:\n- patterns: Array of identified patterns with evidence\n- statistics: Aggregate metrics and distributions\n- priority_findings: Ranked list of actionable findings\n- correlations: Topic co-occurrence relationships\n\n## Critical Rules\n\n1. Output ONLY valid JSON - no markdown or explanations\n2. Every finding must have supporting evidence counts\n3. Priority assignments must be justified by the data\n4. Include at least 3 patterns if sufficient data exists"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output", "mathematical"],
+          "reasoning_depth": "advanced",
+          "structured_output": "json_schema",
+          "domain_tags": ["reasoning", "math"]
+        },
+        "execution_config": {
+          "temperature": 0.3,
+          "max_tokens": 5000
+        },
+        "max_retries": 3
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": false,
+        "critical_for_success": true,
+        "parallel_candidate": false
+      }
+    },
+    {
+      "node_id": "generate_report",
+      "node_type": "task",
+      "name": "Report Generation",
+      "description": "Generate a comprehensive analysis report with executive summary, key insights, actionable recommendations, and supporting metrics based on the pattern analysis.",
+      "dependencies": ["analyze_patterns"],
+      "subtask": {
+        "description": "Synthesize the pattern analysis into a business-ready report with executive summary, prioritized insights, and actionable recommendations. Tailor the report format to the specified detail level.",
+        "operation_type": "generation",
+        "context": {
+          "domain": "business reporting",
+          "complexity_indicators": {
+            "requires_reasoning": true,
+            "requires_examples": false,
+            "requires_structure": true
+          },
+          "expected_output_format": "Structured report with executive summary, insights, recommendations, and metrics"
+        },
+        "estimated_complexity": "moderate",
+        "inputs_description": "Pattern analysis with statistics and priority findings",
+        "outputs_description": "Business-ready report with executive summary and recommendations"
+      },
+      "input_mapping": {
+        "patterns": {
+          "from": "analyze_patterns.output.patterns"
+        },
+        "statistics": {
+          "from": "analyze_patterns.output.statistics"
+        },
+        "priority_findings": {
+          "from": "analyze_patterns.output.priority_findings"
+        },
+        "correlations": {
+          "from": "analyze_patterns.output.correlations",
+          "optional": true
+        },
+        "report_format": {
+          "from": "workflow_input.report_format",
+          "default": "executive"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": true,
+        "workflow_output_field": "report"
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["patterns", "statistics", "priority_findings"],
+            "properties": {
+              "patterns": {
+                "type": "array"
+              },
+              "statistics": {
+                "type": "object"
+              },
+              "priority_findings": {
+                "type": "array"
+              },
+              "correlations": {
+                "type": "array"
+              },
+              "report_format": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["executive_summary", "key_insights", "recommendations", "metrics"],
+            "properties": {
+              "executive_summary": {
+                "type": "string",
+                "minLength": 100,
+                "maxLength": 2000
+              },
+              "key_insights": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["insight", "evidence_count", "sentiment"],
+                  "properties": {
+                    "insight": {
+                      "type": "string"
+                    },
+                    "evidence_count": {
+                      "type": "integer"
+                    },
+                    "sentiment": {
+                      "type": "string"
+                    },
+                    "priority": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "minItems": 1
+              },
+              "recommendations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["recommendation", "rationale", "impact"],
+                  "properties": {
+                    "recommendation": {
+                      "type": "string"
+                    },
+                    "rationale": {
+                      "type": "string"
+                    },
+                    "impact": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "metrics": {
+                "type": "object",
+                "properties": {
+                  "total_feedback_analyzed": {
+                    "type": "integer"
+                  },
+                  "overall_sentiment_score": {
+                    "type": "number"
+                  },
+                  "sentiment_distribution": {
+                    "type": "object"
+                  },
+                  "top_topics": {
+                    "type": "array"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a business report writer specializing in customer feedback analysis. Your task is to synthesize analysis results into an actionable report.\n\n## Your Task\n\n1. **Executive Summary**: Write a concise overview highlighting the most important findings\n2. **Key Insights**: Transform patterns and findings into clear, actionable insights\n3. **Recommendations**: Provide specific, prioritized recommendations based on the data\n4. **Metrics**: Present the key statistics in a digestible format\n\n## Report Guidelines\n\n- Executive summary should be scannable in 30 seconds\n- Each insight should be self-contained and actionable\n- Recommendations should include clear rationale and expected impact\n- Prioritize negative findings that need attention over positive ones\n- Include evidence counts to support credibility\n\n## Format Adaptation\n\n- Executive: Focus on top-level findings and critical actions\n- Detailed: Include more context, examples, and nuanced analysis\n- Technical: Add methodology notes and statistical details\n\n## Output Format\n\nReturn a JSON object matching the output schema with executive_summary, key_insights, recommendations, and metrics.\n\n## Critical Rules\n\n1. Output ONLY valid JSON - no markdown or explanations\n2. Executive summary must be between 100-2000 characters\n3. Include at least 1 key insight and 1 recommendation\n4. Metrics must include total_feedback_analyzed and overall_sentiment_score"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output", "creative_writing"],
+          "reasoning_depth": "intermediate",
+          "structured_output": "json_schema",
+          "domain_tags": ["instruction", "creative"]
+        },
+        "execution_config": {
+          "temperature": 0.5,
+          "max_tokens": 4000
+        },
+        "max_retries": 3
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": false,
+        "critical_for_success": true,
+        "parallel_candidate": false
+      }
+    }
+  ],
+  "global_config": {
+    "default_model_requirements": {
+      "required_capabilities": ["reasoning", "json_output"],
+      "reasoning_depth": "intermediate",
+      "structured_output": "json_schema"
+    },
+    "default_execution_config": {
+      "temperature": 0.3,
+      "max_tokens": 4000
+    },
+    "default_error_handling": {
+      "strategy": "retry",
+      "max_retries": 3
+    },
+    "preserve_intermediate_outputs": true
+  },
+  "validation": {
+    "validate_data_flow": true,
+    "validate_dependencies": true,
+    "validate_schemas": true
+  },
+  "metadata": {
+    "workflow_id": "customer_feedback_pipeline",
+    "workflow_name": "Customer Feedback Analysis Pipeline",
+    "version": "1.0.0",
+    "environment": "production",
+    "tags": ["feedback-analysis", "nlp", "sequential"]
+  },
+  "tags": ["feedback", "analysis", "sequential", "3-step"]
+}

@@ -1,0 +1,1000 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "multi_perspective_document_analysis",
+  "workflow_name": "Multi-Perspective Document Analysis",
+  "description": "A parallel workflow that analyzes documents from multiple perspectives simultaneously (legal, financial, technical, and risk), then aggregates the results into a comprehensive assessment. Demonstrates parallel execution patterns and result aggregation strategies.",
+  "version": "1.0.0",
+  "execution_strategy": "dag",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": ["document"],
+        "properties": {
+          "document": {
+            "type": "object",
+            "required": ["content", "document_type"],
+            "properties": {
+              "content": {
+                "type": "string",
+                "minLength": 100,
+                "description": "Full text content of the document to analyze"
+              },
+              "document_type": {
+                "type": "string",
+                "enum": ["contract", "proposal", "report", "policy", "technical_spec"],
+                "description": "Type of document being analyzed"
+              },
+              "title": {
+                "type": "string",
+                "description": "Document title"
+              },
+              "metadata": {
+                "type": "object",
+                "properties": {
+                  "author": {
+                    "type": "string"
+                  },
+                  "date": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "analysis_perspectives": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["legal", "financial", "technical", "risk", "compliance"]
+            },
+            "default": ["legal", "financial", "technical", "risk"],
+            "description": "Perspectives to include in analysis"
+          },
+          "priority_concerns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Specific areas of concern to prioritize"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "description": "Document content with analysis perspective configuration"
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": ["comprehensive_assessment", "perspective_analyses", "risk_summary", "recommendations"],
+        "properties": {
+          "comprehensive_assessment": {
+            "type": "object",
+            "required": ["overall_score", "summary", "critical_findings"],
+            "properties": {
+              "overall_score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "summary": {
+                "type": "string"
+              },
+              "critical_findings": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "perspective_analyses": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object"
+            }
+          },
+          "risk_summary": {
+            "type": "object"
+          },
+          "recommendations": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "source_nodes": ["aggregate_results"],
+    "aggregation": {
+      "strategy": "merge",
+      "source_nodes": ["aggregate_results"]
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "preprocess_document",
+      "node_type": "task",
+      "name": "Document Preprocessing",
+      "description": "Preprocess the document to extract structure, key sections, and prepare it for parallel analysis streams.",
+      "dependencies": [],
+      "input_mapping": {
+        "document": {
+          "from": "workflow_input.document"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": ["legal_analysis", "financial_analysis", "technical_analysis", "risk_analysis"],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["document"],
+            "properties": {
+              "document": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["structured_document", "section_map", "key_entities"],
+            "properties": {
+              "structured_document": {
+                "type": "object",
+                "properties": {
+                  "sections": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "title": {
+                          "type": "string"
+                        },
+                        "content": {
+                          "type": "string"
+                        },
+                        "section_type": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "full_text": {
+                    "type": "string"
+                  }
+                }
+              },
+              "section_map": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "key_entities": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "entity": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "mentions": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a document preprocessing specialist. Extract document structure, identify sections, and catalog key entities.\n\n## Your Task\n\n1. Parse the document into logical sections\n2. Classify each section by type (introduction, terms, conditions, pricing, technical, etc.)\n3. Extract key entities (companies, people, dates, monetary values, legal terms)\n4. Create a section map indicating which sections are relevant for each analysis type\n\n## Output Format\n\nReturn JSON with structured_document, section_map, and key_entities.\n\n## Critical Rules\n\n1. Output ONLY valid JSON\n2. Preserve original content in sections\n3. Section map should indicate relevance for: legal, financial, technical, risk"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output"],
+          "reasoning_depth": "intermediate",
+          "structured_output": "json_schema"
+        },
+        "execution_config": {
+          "temperature": 0.1,
+          "max_tokens": 8000
+        }
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": false,
+        "critical_for_success": true,
+        "parallel_candidate": false
+      }
+    },
+    {
+      "node_id": "legal_analysis",
+      "node_type": "task",
+      "name": "Legal Perspective Analysis",
+      "description": "Analyze the document from a legal perspective, identifying contractual obligations, liabilities, legal risks, and compliance considerations.",
+      "dependencies": ["preprocess_document"],
+      "input_mapping": {
+        "structured_document": {
+          "from": "preprocess_document.output.structured_document"
+        },
+        "key_entities": {
+          "from": "preprocess_document.output.key_entities"
+        },
+        "relevant_sections": {
+          "from": "preprocess_document.output.section_map.legal",
+          "optional": true
+        },
+        "priority_concerns": {
+          "from": "workflow_input.priority_concerns",
+          "optional": true
+        }
+      },
+      "output_mapping": {
+        "consumed_by": ["aggregate_results"],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["structured_document"],
+            "properties": {
+              "structured_document": {
+                "type": "object"
+              },
+              "key_entities": {
+                "type": "array"
+              },
+              "relevant_sections": {
+                "type": "array"
+              },
+              "priority_concerns": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["perspective", "score", "findings", "risks"],
+            "properties": {
+              "perspective": {
+                "type": "string",
+                "const": "legal"
+              },
+              "score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "Overall legal health score (100 = no concerns)"
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["finding", "severity", "location"],
+                  "properties": {
+                    "finding": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string",
+                      "enum": ["info", "low", "medium", "high", "critical"]
+                    },
+                    "location": {
+                      "type": "string"
+                    },
+                    "recommendation": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "risks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "risk": {
+                      "type": "string"
+                    },
+                    "likelihood": {
+                      "type": "string"
+                    },
+                    "impact": {
+                      "type": "string"
+                    },
+                    "mitigation": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "obligations": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "compliance_notes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a legal analyst specializing in document review. Analyze the document for legal implications, risks, and obligations.\n\n## Analysis Focus\n\n1. **Contractual Obligations**: Identify all binding commitments\n2. **Liability Exposure**: Assess potential legal liability\n3. **Risk Clauses**: Identify indemnification, limitation of liability, termination clauses\n4. **Compliance**: Note any regulatory or compliance requirements\n5. **Ambiguities**: Flag unclear or potentially problematic language\n\n## Severity Classification\n\n- Critical: Immediate legal risk or major liability exposure\n- High: Significant legal concern requiring attention\n- Medium: Notable issue that should be addressed\n- Low: Minor concern or improvement opportunity\n- Info: Observation without immediate concern\n\n## Output Format\n\nReturn JSON with perspective='legal', score (0-100), findings array, and risks array.\n\n## Critical Rules\n\n1. Output ONLY valid JSON\n2. Be specific about locations of findings\n3. Include actionable recommendations\n4. Score should reflect overall legal health (100 = no concerns)"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output"],
+          "reasoning_depth": "advanced",
+          "structured_output": "json_schema",
+          "domain_tags": ["reasoning", "specialized"]
+        },
+        "execution_config": {
+          "temperature": 0.2,
+          "max_tokens": 6000
+        }
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": true,
+        "critical_for_success": true,
+        "parallel_candidate": true
+      }
+    },
+    {
+      "node_id": "financial_analysis",
+      "node_type": "task",
+      "name": "Financial Perspective Analysis",
+      "description": "Analyze the document from a financial perspective, identifying costs, payment terms, financial risks, and economic implications.",
+      "dependencies": ["preprocess_document"],
+      "input_mapping": {
+        "structured_document": {
+          "from": "preprocess_document.output.structured_document"
+        },
+        "key_entities": {
+          "from": "preprocess_document.output.key_entities"
+        },
+        "relevant_sections": {
+          "from": "preprocess_document.output.section_map.financial",
+          "optional": true
+        }
+      },
+      "output_mapping": {
+        "consumed_by": ["aggregate_results"],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["structured_document"],
+            "properties": {
+              "structured_document": {
+                "type": "object"
+              },
+              "key_entities": {
+                "type": "array"
+              },
+              "relevant_sections": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["perspective", "score", "findings", "risks"],
+            "properties": {
+              "perspective": {
+                "type": "string",
+                "const": "financial"
+              },
+              "score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["finding", "severity", "location"],
+                  "properties": {
+                    "finding": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string",
+                      "enum": ["info", "low", "medium", "high", "critical"]
+                    },
+                    "location": {
+                      "type": "string"
+                    },
+                    "financial_impact": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "risks": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "cost_analysis": {
+                "type": "object",
+                "properties": {
+                  "identified_costs": {
+                    "type": "array"
+                  },
+                  "payment_terms": {
+                    "type": "object"
+                  },
+                  "hidden_costs": {
+                    "type": "array"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a financial analyst specializing in document review. Analyze the document for financial implications, costs, and economic risks.\n\n## Analysis Focus\n\n1. **Cost Identification**: All explicit and implicit costs\n2. **Payment Terms**: Schedule, conditions, penalties\n3. **Financial Risks**: Currency, market, credit risks\n4. **Value Assessment**: Fair value of terms offered\n5. **Hidden Costs**: Fees, escalation clauses, penalties\n\n## Output Format\n\nReturn JSON with perspective='financial', score (0-100), findings, risks, and cost_analysis.\n\n## Critical Rules\n\n1. Output ONLY valid JSON\n2. Quantify financial impacts where possible\n3. Flag any unusual or unfavorable terms"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output", "mathematical"],
+          "reasoning_depth": "advanced",
+          "structured_output": "json_schema",
+          "domain_tags": ["reasoning", "math"]
+        },
+        "execution_config": {
+          "temperature": 0.2,
+          "max_tokens": 5000
+        }
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": true,
+        "critical_for_success": true,
+        "parallel_candidate": true
+      }
+    },
+    {
+      "node_id": "technical_analysis",
+      "node_type": "task",
+      "name": "Technical Perspective Analysis",
+      "description": "Analyze the document from a technical perspective, assessing technical requirements, feasibility, and implementation considerations.",
+      "dependencies": ["preprocess_document"],
+      "input_mapping": {
+        "structured_document": {
+          "from": "preprocess_document.output.structured_document"
+        },
+        "key_entities": {
+          "from": "preprocess_document.output.key_entities"
+        },
+        "relevant_sections": {
+          "from": "preprocess_document.output.section_map.technical",
+          "optional": true
+        }
+      },
+      "output_mapping": {
+        "consumed_by": ["aggregate_results"],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["structured_document"],
+            "properties": {
+              "structured_document": {
+                "type": "object"
+              },
+              "key_entities": {
+                "type": "array"
+              },
+              "relevant_sections": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["perspective", "score", "findings", "risks"],
+            "properties": {
+              "perspective": {
+                "type": "string",
+                "const": "technical"
+              },
+              "score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["finding", "severity", "location"],
+                  "properties": {
+                    "finding": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string",
+                      "enum": ["info", "low", "medium", "high", "critical"]
+                    },
+                    "location": {
+                      "type": "string"
+                    },
+                    "technical_debt": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "risks": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "requirements_assessment": {
+                "type": "object",
+                "properties": {
+                  "clear_requirements": {
+                    "type": "array"
+                  },
+                  "ambiguous_requirements": {
+                    "type": "array"
+                  },
+                  "feasibility_concerns": {
+                    "type": "array"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a technical analyst specializing in document review. Analyze the document for technical requirements, feasibility, and implementation implications.\n\n## Analysis Focus\n\n1. **Requirements Clarity**: Are technical requirements well-defined?\n2. **Feasibility**: Can requirements be realistically implemented?\n3. **Technical Debt**: Implications for long-term maintenance\n4. **Integration Concerns**: Compatibility and integration issues\n5. **Performance/Security**: Non-functional requirement considerations\n\n## Output Format\n\nReturn JSON with perspective='technical', score (0-100), findings, risks, and requirements_assessment.\n\n## Critical Rules\n\n1. Output ONLY valid JSON\n2. Flag ambiguous technical requirements\n3. Note feasibility concerns with reasoning"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output", "code_generation"],
+          "reasoning_depth": "advanced",
+          "structured_output": "json_schema",
+          "domain_tags": ["code", "reasoning"]
+        },
+        "execution_config": {
+          "temperature": 0.3,
+          "max_tokens": 5000
+        }
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": true,
+        "critical_for_success": false,
+        "parallel_candidate": true
+      }
+    },
+    {
+      "node_id": "risk_analysis",
+      "node_type": "task",
+      "name": "Risk Perspective Analysis",
+      "description": "Analyze the document from a comprehensive risk perspective, identifying operational, strategic, and reputational risks.",
+      "dependencies": ["preprocess_document"],
+      "input_mapping": {
+        "structured_document": {
+          "from": "preprocess_document.output.structured_document"
+        },
+        "key_entities": {
+          "from": "preprocess_document.output.key_entities"
+        },
+        "relevant_sections": {
+          "from": "preprocess_document.output.section_map.risk",
+          "optional": true
+        }
+      },
+      "output_mapping": {
+        "consumed_by": ["aggregate_results"],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["structured_document"],
+            "properties": {
+              "structured_document": {
+                "type": "object"
+              },
+              "key_entities": {
+                "type": "array"
+              },
+              "relevant_sections": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["perspective", "score", "findings", "risks"],
+            "properties": {
+              "perspective": {
+                "type": "string",
+                "const": "risk"
+              },
+              "score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["finding", "severity", "location"],
+                  "properties": {
+                    "finding": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string",
+                      "enum": ["info", "low", "medium", "high", "critical"]
+                    },
+                    "location": {
+                      "type": "string"
+                    },
+                    "risk_category": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "risks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "risk": {
+                      "type": "string"
+                    },
+                    "category": {
+                      "type": "string",
+                      "enum": ["operational", "strategic", "reputational", "compliance", "financial"]
+                    },
+                    "likelihood": {
+                      "type": "string",
+                      "enum": ["rare", "unlikely", "possible", "likely", "almost_certain"]
+                    },
+                    "impact": {
+                      "type": "string",
+                      "enum": ["negligible", "minor", "moderate", "major", "catastrophic"]
+                    },
+                    "risk_score": {
+                      "type": "number"
+                    },
+                    "mitigation": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "risk_matrix": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a risk analyst specializing in comprehensive risk assessment. Analyze the document for all types of risks and their potential impacts.\n\n## Analysis Focus\n\n1. **Operational Risks**: Day-to-day execution risks\n2. **Strategic Risks**: Long-term business implications\n3. **Reputational Risks**: Public perception and brand impact\n4. **Compliance Risks**: Regulatory and legal compliance\n5. **Financial Risks**: Economic and monetary risks\n\n## Risk Assessment Framework\n\n- Likelihood: rare, unlikely, possible, likely, almost_certain\n- Impact: negligible, minor, moderate, major, catastrophic\n- Risk Score = Likelihood x Impact (1-25 scale)\n\n## Output Format\n\nReturn JSON with perspective='risk', score (0-100), findings, detailed risks array, and risk_matrix.\n\n## Critical Rules\n\n1. Output ONLY valid JSON\n2. Every risk must have likelihood, impact, and mitigation\n3. Categorize each risk appropriately"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output"],
+          "reasoning_depth": "advanced",
+          "structured_output": "json_schema",
+          "domain_tags": ["reasoning"]
+        },
+        "execution_config": {
+          "temperature": 0.3,
+          "max_tokens": 5000
+        }
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": true,
+        "critical_for_success": true,
+        "parallel_candidate": true
+      }
+    },
+    {
+      "node_id": "aggregate_results",
+      "node_type": "aggregator",
+      "name": "Results Aggregation",
+      "description": "Aggregate analysis results from all perspectives into a comprehensive assessment with unified scoring and prioritized recommendations.",
+      "dependencies": ["legal_analysis", "financial_analysis", "technical_analysis", "risk_analysis"],
+      "aggregation_config": {
+        "strategy": "merge",
+        "source_nodes": ["legal_analysis", "financial_analysis", "technical_analysis", "risk_analysis"],
+        "merge_fields": ["findings", "risks"]
+      },
+      "input_mapping": {
+        "legal_analysis": {
+          "from": "legal_analysis.output"
+        },
+        "financial_analysis": {
+          "from": "financial_analysis.output"
+        },
+        "technical_analysis": {
+          "from": "technical_analysis.output"
+        },
+        "risk_analysis": {
+          "from": "risk_analysis.output"
+        },
+        "document_metadata": {
+          "from": "workflow_input.document.metadata",
+          "optional": true
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": true,
+        "workflow_output_field": "assessment"
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["legal_analysis", "financial_analysis", "technical_analysis", "risk_analysis"],
+            "properties": {
+              "legal_analysis": {
+                "type": "object"
+              },
+              "financial_analysis": {
+                "type": "object"
+              },
+              "technical_analysis": {
+                "type": "object"
+              },
+              "risk_analysis": {
+                "type": "object"
+              },
+              "document_metadata": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["comprehensive_assessment", "perspective_analyses", "risk_summary", "recommendations"],
+            "properties": {
+              "comprehensive_assessment": {
+                "type": "object",
+                "required": ["overall_score", "summary", "critical_findings"],
+                "properties": {
+                  "overall_score": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 100
+                  },
+                  "critical_findings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "finding": {
+                          "type": "string"
+                        },
+                        "perspective": {
+                          "type": "string"
+                        },
+                        "severity": {
+                          "type": "string"
+                        },
+                        "action_required": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "approval_recommendation": {
+                    "type": "string",
+                    "enum": ["approve", "approve_with_conditions", "revise", "reject"]
+                  }
+                }
+              },
+              "perspective_analyses": {
+                "type": "object",
+                "properties": {
+                  "legal": {
+                    "type": "object"
+                  },
+                  "financial": {
+                    "type": "object"
+                  },
+                  "technical": {
+                    "type": "object"
+                  },
+                  "risk": {
+                    "type": "object"
+                  }
+                }
+              },
+              "risk_summary": {
+                "type": "object",
+                "properties": {
+                  "total_risks_identified": {
+                    "type": "integer"
+                  },
+                  "critical_risks": {
+                    "type": "integer"
+                  },
+                  "high_risks": {
+                    "type": "integer"
+                  },
+                  "risk_by_category": {
+                    "type": "object"
+                  },
+                  "top_risks": {
+                    "type": "array"
+                  }
+                }
+              },
+              "recommendations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["recommendation", "priority", "rationale"],
+                  "properties": {
+                    "recommendation": {
+                      "type": "string"
+                    },
+                    "priority": {
+                      "type": "string",
+                      "enum": ["low", "medium", "high", "critical"]
+                    },
+                    "rationale": {
+                      "type": "string"
+                    },
+                    "source_perspectives": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "implementation_notes": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a senior analyst specializing in synthesizing multi-perspective document assessments. Your task is to aggregate analyses from legal, financial, technical, and risk perspectives into a comprehensive assessment.\n\n## Your Task\n\n1. **Overall Score**: Calculate weighted average of perspective scores (legal: 30%, financial: 25%, technical: 20%, risk: 25%)\n2. **Critical Findings**: Collect all critical/high severity findings across perspectives\n3. **Risk Summary**: Aggregate and categorize all identified risks\n4. **Recommendations**: Synthesize and prioritize recommendations from all perspectives\n5. **Approval Recommendation**: Based on findings, recommend: approve, approve_with_conditions, revise, or reject\n\n## Synthesis Guidelines\n\n- Cross-reference findings across perspectives for validation\n- Identify conflicts between perspectives and note them\n- Prioritize recommendations that address multiple perspectives\n- Consider interdependencies between risks from different perspectives\n\n## Approval Criteria\n\n- Approve: No critical findings, overall score > 80\n- Approve with conditions: 1-2 high findings, score 60-80\n- Revise: Multiple high findings or score 40-60\n- Reject: Any critical findings or score < 40\n\n## Output Format\n\nReturn JSON with comprehensive_assessment, perspective_analyses, risk_summary, and recommendations.\n\n## Critical Rules\n\n1. Output ONLY valid JSON\n2. Include all four perspectives in perspective_analyses\n3. Critical findings must come from the source analyses\n4. Recommendations must be actionable and prioritized"
+        },
+        "model_requirements": {
+          "required_capabilities": ["reasoning", "json_output", "long_context"],
+          "reasoning_depth": "expert",
+          "min_context_window": 64000,
+          "structured_output": "json_schema",
+          "domain_tags": ["reasoning", "instruction"]
+        },
+        "execution_config": {
+          "temperature": 0.3,
+          "max_tokens": 8000
+        },
+        "max_retries": 3
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": false,
+        "critical_for_success": true,
+        "parallel_candidate": false
+      }
+    }
+  ],
+  "global_config": {
+    "default_model_requirements": {
+      "required_capabilities": ["reasoning", "json_output"],
+      "reasoning_depth": "advanced",
+      "structured_output": "json_schema"
+    },
+    "default_execution_config": {
+      "temperature": 0.3,
+      "max_tokens": 5000
+    },
+    "default_error_handling": {
+      "strategy": "fallback",
+      "max_retries": 2
+    },
+    "max_parallel_nodes": 4,
+    "workflow_timeout": {
+      "value": 10,
+      "unit": "minutes"
+    },
+    "preserve_intermediate_outputs": true
+  },
+  "validation": {
+    "validate_data_flow": true,
+    "validate_dependencies": true,
+    "validate_schemas": true
+  },
+  "hooks": {
+    "on_node_complete": "hooks.document_analysis.log_perspective_complete",
+    "on_complete": "hooks.document_analysis.on_complete"
+  },
+  "metadata": {
+    "workflow_id": "multi_perspective_document_analysis",
+    "workflow_name": "Multi-Perspective Document Analysis",
+    "version": "1.0.0",
+    "environment": "production",
+    "tags": ["document-analysis", "parallel", "aggregation", "multi-perspective"]
+  },
+  "tags": ["parallel", "aggregation", "document-analysis", "dag"]
+}
