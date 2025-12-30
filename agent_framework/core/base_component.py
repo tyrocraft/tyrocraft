@@ -2,10 +2,13 @@
 
 This module provides the abstract base class for all agent components,
 implementing common patterns for validation, execution, and error handling.
+
+DEPRECATED: This class is deprecated. Use PrebuiltLLMComponent instead.
 """
 
 import json
 import time
+import warnings
 from typing import Any, Dict, List, Tuple, Optional
 
 from .schema_manager import SchemaManager
@@ -53,6 +56,11 @@ class LLMError(RuntimeError):
 
 class BaseLLMComponent:
     """Base class for all LLM-based agent components.
+
+    .. deprecated::
+        BaseLLMComponent is deprecated. Use PrebuiltLLMComponent instead.
+        PrebuiltLLMComponent provides a simpler, convention-based approach
+        with automatic schema and prompt loading.
 
     This class provides a consistent interface and execution pipeline for
     components that interact with LLMs. It handles:
@@ -148,6 +156,12 @@ class BaseLLMComponent:
             ValueError: If neither schema_manager nor both input_schema and output_schema are provided,
                        or if neither prompt_directory nor system_prompt is provided
         """
+        warnings.warn(
+            "BaseLLMComponent is deprecated and will be removed in a future version. "
+            "Use PrebuiltLLMComponent instead for a simpler, convention-based approach.",
+            DeprecationWarning,
+            stacklevel=2
+        )
         self.component_name = component_name
         self.schema_manager = schema_manager
         self.llm_client = llm_client
