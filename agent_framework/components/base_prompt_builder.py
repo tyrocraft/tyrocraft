@@ -6,7 +6,7 @@ All prompt builders follow the same convention-based approach.
 from enum import Enum
 from typing import Any
 
-from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
 
 
 class AvailablePromptBuilders(str, Enum):
@@ -19,7 +19,7 @@ class AvailablePromptBuilders(str, Enum):
     zero_shot = "zero_shot"
 
 
-class BasePromptBuilder(BaseLLMComponent):
+class BasePromptBuilder(PrebuiltLLMComponent):
     """Base class for all prompt builders.
 
     This class provides a standard implementation for prompt builders.
@@ -36,23 +36,25 @@ class BasePromptBuilder(BaseLLMComponent):
     def __init__(
         self,
         builder_name: Enum[AvailablePromptBuilders],
-        schema_manager: SchemaManager,
         llm_client: Any,
+        schema_loader: SchemaLoader = SchemaLoader(),
+        prompt_loader: PromptLoader = PromptLoader(),
         max_retries: int = 3
     ):
         """Initialize the prompt builder.
 
         Args:
             builder_name: Name of the specific builder (e.g., "rice", "create")
-            schema_manager: SchemaManager instance for validation
             llm_client: LLM client (OpenAI-compatible interface)
+            schema_loader: SchemaLoader instance for loading pre-built schemas
+            prompt_loader: PromptLoader instance for loading pre-built prompts
             max_retries: Maximum retry attempts (default: 3)
         """
         self.builder_name = builder_name
         super().__init__(
             component_name=f"{builder_name}_prompt_builder",
-            schema_manager=schema_manager,
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries,
-            prompt_directory="./agent_framework/prompts/"
+            max_retries=max_retries
         )

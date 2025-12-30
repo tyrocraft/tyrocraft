@@ -6,10 +6,10 @@ agent inputs and outputs, ensuring clear data flow specifications.
 
 from typing import Any
 
-from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
 
 
-class DataContractDesigner(BaseLLMComponent):
+class DataContractDesigner(PrebuiltLLMComponent):
     """Designs data contracts and schemas for agent workflows.
 
     The DataContractDesigner creates comprehensive data contracts including:
@@ -22,9 +22,7 @@ class DataContractDesigner(BaseLLMComponent):
     Output Schema: data_contract_designer_output_schema
 
     Example:
-        >>> from agent_framework.core import SchemaManager
-        >>> schema_manager = SchemaManager("./agent_framework/schemas")
-        >>> designer = DataContractDesigner(schema_manager, llm_client)
+        >>> designer = DataContractDesigner(llm_client)
         >>>
         >>> input_data = {
         ...     "task_description": "Process customer orders",
@@ -40,21 +38,23 @@ class DataContractDesigner(BaseLLMComponent):
 
     def __init__(
         self,
-        schema_manager: SchemaManager,
         llm_client: Any,
+        schema_loader: SchemaLoader = SchemaLoader(),
+        prompt_loader: PromptLoader = PromptLoader(),
         max_retries: int = 3
     ):
         """Initialize the DataContractDesigner.
 
         Args:
-            schema_manager: SchemaManager instance for validation
             llm_client: LLM client (OpenAI-compatible interface)
+            schema_loader: SchemaLoader instance for loading pre-built schemas
+            prompt_loader: PromptLoader instance for loading pre-built prompts
             max_retries: Maximum retry attempts (default: 3)
         """
         super().__init__(
             component_name="data_contract_designer",
-            schema_manager=schema_manager,
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries,
-            prompt_directory="./agent_framework/prompts/"
+            max_retries=max_retries
         )

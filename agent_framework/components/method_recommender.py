@@ -6,10 +6,10 @@ a given task based on task characteristics and requirements.
 
 from typing import Any
 
-from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
 
 
-class MethodRecommender(BaseLLMComponent):
+class MethodRecommender(PrebuiltLLMComponent):
     """Recommends optimal prompt engineering method for tasks.
 
     The MethodRecommender analyzes task characteristics and selects the most
@@ -26,9 +26,7 @@ class MethodRecommender(BaseLLMComponent):
     Output Schema: prompt_method_recommender_output_schema
 
     Example:
-        >>> from agent_framework.core import SchemaManager
-        >>> schema_manager = SchemaManager("./agent_framework/schemas")
-        >>> recommender = MethodRecommender(schema_manager, llm_client)
+        >>> recommender = MethodRecommender(llm_client)
         >>>
         >>> input_data = {
         ...     "subtask_specification": {
@@ -44,21 +42,23 @@ class MethodRecommender(BaseLLMComponent):
 
     def __init__(
         self,
-        schema_manager: SchemaManager,
         llm_client: Any,
+        schema_loader: SchemaLoader = SchemaLoader(),
+        prompt_loader: PromptLoader = PromptLoader(),
         max_retries: int = 3
     ):
         """Initialize the MethodRecommender.
 
         Args:
-            schema_manager: SchemaManager instance for validation
             llm_client: LLM client (OpenAI-compatible interface)
+            schema_loader: SchemaLoader instance for loading pre-built schemas
+            prompt_loader: PromptLoader instance for loading pre-built prompts
             max_retries: Maximum retry attempts (default: 3)
         """
         super().__init__(
             component_name="method_recommender",
-            schema_manager=schema_manager,
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries,
-            prompt_directory="./agent_framework/prompts/"
+            max_retries=max_retries
         )

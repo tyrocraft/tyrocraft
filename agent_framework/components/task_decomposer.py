@@ -7,10 +7,10 @@ prompt engineering methods.
 
 from typing import Any
 
-from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
 
 
-class TaskDecomposer(BaseLLMComponent):
+class TaskDecomposer(PrebuiltLLMComponent):
     """Decomposes complex tasks into structured subtask workflows.
 
     The TaskDecomposer analyzes a task description and determines:
@@ -23,9 +23,7 @@ class TaskDecomposer(BaseLLMComponent):
     Output Schema: task_decomposer_output
 
     Example:
-        >>> from agent_framework.core import SchemaManager
-        >>> schema_manager = SchemaManager("./agent_framework/schemas")
-        >>> decomposer = TaskDecomposer(schema_manager, llm_client)
+        >>> decomposer = TaskDecomposer(llm_client)
         >>>
         >>> input_data = {
         ...     "task_description": "Analyze Q4 sales data and create executive report",
@@ -42,21 +40,23 @@ class TaskDecomposer(BaseLLMComponent):
 
     def __init__(
         self,
-        schema_manager: SchemaManager,
         llm_client: Any,
+        schema_loader: SchemaLoader = SchemaLoader(),
+        prompt_loader: PromptLoader = PromptLoader(),
         max_retries: int = 3
     ):
         """Initialize the TaskDecomposer.
 
         Args:
-            schema_manager: SchemaManager instance for validation
             llm_client: LLM client (OpenAI-compatible interface)
+            schema_loader: SchemaLoader instance for loading pre-built schemas
+            prompt_loader: PromptLoader instance for loading pre-built prompts
             max_retries: Maximum retry attempts (default: 3)
         """
         super().__init__(
             component_name="task_decomposer",
-            schema_manager=schema_manager,
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries,
-            prompt_directory="./agent_framework/prompts/"
+            max_retries=max_retries
         )

@@ -6,10 +6,10 @@ for a given subtask based on requirements and available models.
 
 from typing import Any
 
-from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
 
 
-class ModelRecommender(BaseLLMComponent):
+class ModelRecommender(PrebuiltLLMComponent):
     """Recommends optimal LLM model for task execution.
 
     The ModelRecommender analyzes task requirements and selects the most
@@ -24,9 +24,7 @@ class ModelRecommender(BaseLLMComponent):
     Output Schema: model_recommender_output_schema
 
     Example:
-        >>> from agent_framework.core import SchemaManager
-        >>> schema_manager = SchemaManager("./agent_framework/schemas")
-        >>> recommender = ModelRecommender(schema_manager, llm_client)
+        >>> recommender = ModelRecommender(llm_client)
         >>>
         >>> input_data = {
         ...     "subtask_id": "task_1",
@@ -50,21 +48,23 @@ class ModelRecommender(BaseLLMComponent):
 
     def __init__(
         self,
-        schema_manager: SchemaManager,
         llm_client: Any,
+        schema_loader: SchemaLoader = SchemaLoader(),
+        prompt_loader: PromptLoader = PromptLoader(),
         max_retries: int = 3
     ):
         """Initialize the ModelRecommender.
 
         Args:
-            schema_manager: SchemaManager instance for validation
             llm_client: LLM client (OpenAI-compatible interface)
+            schema_loader: SchemaLoader instance for loading pre-built schemas
+            prompt_loader: PromptLoader instance for loading pre-built prompts
             max_retries: Maximum retry attempts (default: 3)
         """
         super().__init__(
             component_name="model_recommender",
-            schema_manager=schema_manager,
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries,
-            prompt_directory="./agent_framework/prompts/"
+            max_retries=max_retries
         )

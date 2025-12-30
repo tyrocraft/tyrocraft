@@ -13,9 +13,10 @@ The framework provides six core infrastructure components:
    - **SchemaManager**: Unified facade providing backward-compatible API for all schema operations
    - **SchemaGuidance**: Generates human-readable schema guidance at three detail levels (simple, enhanced, full)
 2. **PromptLoader**: Instance-based prompt management with thread-safe caching and variable substitution
-3. **BaseLLMComponent**: Abstract base class for building validated LLM components
-4. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
-5. **ModelRegistry**: Intelligent model metadata storage and capability-based querying
+3. **PrebuiltLLMComponent**: Convention-based component with automatic schema and prompt loading (recommended)
+4. **BaseLLMComponent**: Legacy base class for building validated LLM components (DEPRECATED - use PrebuiltLLMComponent)
+5. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
+6. **ModelRegistry**: Intelligent model metadata storage and capability-based querying
 
 ### Design Philosophy
 
@@ -217,60 +218,50 @@ print(result["insights"])
 - Ideal for executing agent-generated subtasks
 - Full access to all BaseLLMComponent features (validation, retry, etc.)
 
-#### Option B: Traditional Subclassing (Recommended for Reusable Components)
+#### Option B: PrebuiltLLMComponent (Recommended for Reusable Components)
 
-For components you'll use repeatedly, create a subclass:
+For components you'll use repeatedly, use PrebuiltLLMComponent:
 
 ```python
 from typing import Any
-from agent_framework.core import BaseLLMComponent, SchemaManager
+from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltLLMComponent
 
-class TaskDecomposer(BaseLLMComponent):
+class TaskDecomposer(PrebuiltLLMComponent):
     """Decomposes complex tasks into subtask workflows.
 
     Follows standard conventions:
-    - Input schema: task_decomposer_input.json
-    - Output schema: task_decomposer_output.json
+    - Input schema: task_decomposer_input_schema.json
+    - Output schema: task_decomposer_output_schema.json
     - System prompt: prompts/task_decomposer/system.md
     """
 
-    def __init__(self, schema_manager: SchemaManager, llm_client: Any):
+    def __init__(
+        self,
+        llm_client: Any,
+        schema_loader: SchemaLoader = SchemaLoader(),
+        prompt_loader: PromptLoader = PromptLoader(),
+        max_retries: int = 3
+    ):
         super().__init__(
             component_name="task_decomposer",
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
             llm_client=llm_client,
-            schema_manager=schema_manager,
-            max_retries=3
+            max_retries=max_retries
         )
-
-    # Optional: Override schema names (default: {component_name}_input_schema)
-    def get_input_schema_name(self) -> str:
-        return "task_decomposer_input"
-
-    def get_output_schema_name(self) -> str:
-        return "task_decomposer_output"
-
-    # That's it! No need to override prepare_prompt()
-    # The default implementation automatically:
-    # 1. Loads system prompt from prompts/task_decomposer/system.md
-    # 2. Formats input data as JSON for the user prompt
-    # 3. Validates input/output against the specified schemas
 ```
 
-**Key Simplifications:**
-- No need to override `prepare_prompt()` - convention-based loading handles it
-- No need to import `load_prompt` - handled automatically
-- Schema names auto-generated if not overridden
-- Just define component and you're done!
+**Key Features:**
+- Convention-based: automatically loads schemas and prompts
+- No need to manage SchemaManager - uses SchemaLoader directly
+- Simple and consistent API
+- Full validation and retry logic included
 
 ### 4. Using Components
 
 ```python
-from agent_framework.core import SchemaManager
 from agent_framework.components import TaskDecomposer
 from openai import OpenAI
-
-# Setup
-schema_manager = SchemaManager("./agent_framework/schemas")
 
 # Configure LLM client (LM Studio with OpenAI-compatible API)
 llm_client = OpenAI(
@@ -278,8 +269,8 @@ llm_client = OpenAI(
     api_key="not-needed"  # LM Studio doesn't require API key
 )
 
-# Create component
-decomposer = TaskDecomposer(schema_manager, llm_client)
+# Create component (automatically loads schemas and prompts)
+decomposer = TaskDecomposer(llm_client)
 
 # Execute with automatic validation
 input_data = {
@@ -1422,11 +1413,10 @@ data/
 **Integration with Agent Workflow**:
 
 ```python
-from agent_framework.core import SchemaManager, ModelRegistry
+from agent_framework.core import ModelRegistry
 from agent_framework.components import ModelRecommender
 
 # Initialize components
-schema_manager = SchemaManager("./agent_framework/schemas")
 registry = ModelRegistry(db_path="./data/model_registry.db")
 
 # Get requirements from task decomposition
@@ -1449,7 +1439,7 @@ available_models = registry.query_models(
 )
 
 # Use ModelRecommender to select optimal model
-recommender = ModelRecommender(schema_manager, llm_client)
+recommender = ModelRecommender(llm_client)
 recommendation = recommender.execute({
     "subtask_id": "task_1",
     "orchestration_requirements": orchestration_requirements,
@@ -1530,7 +1520,7 @@ with open("deployment_configs/qwen-2.5-72b.json") as f:
     deployment_config = json.load(f)
 
 # 2. Curate metadata using ModelMetadataCurator
-curator = ModelMetadataCurator(schema_manager, llm_client)
+curator = ModelMetadataCurator(llm_client)
 curated_metadata = curator.execute({
     "model_id": "qwen-2.5-72b-q4",
     "huggingface_id": "Qwen/Qwen2.5-72B-Instruct",
@@ -1570,7 +1560,7 @@ The framework includes a complete set of agent-builder components that transform
 ```python
 from agent_framework.components import TaskDecomposer
 
-decomposer = TaskDecomposer(schema_manager, llm_client)
+decomposer = TaskDecomposer(llm_client)
 result = decomposer.execute({
     "task_description": "Analyze Q4 sales and create executive report",
     "user_context": "E-commerce company"
@@ -1587,7 +1577,7 @@ result = decomposer.execute({
 ```python
 from agent_framework.components import DataContractDesigner
 
-designer = DataContractDesigner(schema_manager, llm_client)
+designer = DataContractDesigner(llm_client)
 result = designer.execute({
     "task_description": "Process customer orders",
     "data_requirements": {
@@ -1607,7 +1597,7 @@ result = designer.execute({
 ```python
 from agent_framework.components import ModelMetadataCurator
 
-curator = ModelMetadataCurator(schema_manager, llm_client)
+curator = ModelMetadataCurator(llm_client)
 result = curator.execute({
     "model_name": "gpt-4",
     "provider": "openai",
@@ -1625,7 +1615,7 @@ result = curator.execute({
 ```python
 from agent_framework.components import ModelRecommender
 
-recommender = ModelRecommender(schema_manager, llm_client)
+recommender = ModelRecommender(llm_client)
 result = recommender.execute({
     "subtask_id": "task_1",
     "orchestration_requirements": {...},
@@ -1643,7 +1633,7 @@ result = recommender.execute({
 ```python
 from agent_framework.components import MethodRecommender
 
-recommender = MethodRecommender(schema_manager, llm_client)
+recommender = MethodRecommender(llm_client)
 result = recommender.execute({
     "subtask_specification": {
         "description": "Extract key findings from research papers",
@@ -1706,7 +1696,7 @@ from agent_framework.components import (
 )
 
 # Example: Using RICE prompt builder
-rice_builder = RicePromptBuilder(schema_manager, llm_client)
+rice_builder = RicePromptBuilder(llm_client)
 result = rice_builder.execute({
     "subtask_specification": {
         "description": "Extract customer sentiment from reviews",
@@ -1723,7 +1713,6 @@ result = rice_builder.execute({
 Here's how to use multiple components together to build a complete agent workflow:
 
 ```python
-from agent_framework.core import SchemaManager
 from agent_framework.components import (
     TaskDecomposer,
     MethodRecommender,
@@ -1732,18 +1721,17 @@ from agent_framework.components import (
 from openai import OpenAI
 
 # Setup
-schema_manager = SchemaManager("./agent_framework/schemas")
 llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
 
 # Step 1: Decompose the task
-decomposer = TaskDecomposer(schema_manager, llm_client)
+decomposer = TaskDecomposer(llm_client)
 decomposition = decomposer.execute({
     "task_description": "Analyze customer feedback and create report",
     "user_context": "E-commerce company"
 })
 
 # Step 2: For each subtask, recommend a method
-method_recommender = MethodRecommender(schema_manager, llm_client)
+method_recommender = MethodRecommender(llm_client)
 
 for subtask in decomposition["execution_plan"]["subtasks"]:
     # Get method recommendation
@@ -1753,7 +1741,7 @@ for subtask in decomposition["execution_plan"]["subtasks"]:
 
     # Step 3: Build the prompt using recommended method
     if recommendation["recommended_method"] == "create":
-        builder = CreatePromptBuilder(schema_manager, llm_client)
+        builder = CreatePromptBuilder(llm_client)
         prompt = builder.execute({
             "subtask_specification": subtask,
             "method_recommendation": recommendation
@@ -1768,7 +1756,7 @@ for subtask in decomposition["execution_plan"]["subtasks"]:
 All components inherit automatic metadata tracking from `BaseLLMComponent`:
 
 ```python
-component = TaskDecomposer(schema_manager, llm_client)
+component = TaskDecomposer(llm_client)
 result = component.execute(input_data)
 metadata = component.get_execution_metadata()
 
