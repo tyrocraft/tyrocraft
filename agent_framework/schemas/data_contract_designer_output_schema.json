@@ -1,9 +1,9 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Data Contract Designer Output Schema",
-  "description": "Output schema for the Data Contract Designer. Produces formal data contracts with JSON Schema specifications for workflow subtasks.",
+  "description": "Output schema for the Data Contract Designer. Produces formal data contracts with JSON Schema specifications for workflow subtasks, and enriches subtasks with workflow context previously handled by task_decomposer.",
   "type": "object",
-  "required": ["workflow_id", "data_contracts", "validation_report"],
+  "required": ["workflow_id", "enriched_subtasks", "data_contracts", "validation_report"],
   "properties": {
     "workflow_id": {
       "type": "string",
@@ -17,9 +17,49 @@
         "invoice_processing_workflow"
       ]
     },
+    "enriched_subtasks": {
+      "type": "array",
+      "description": "Subtasks from task_decomposer enriched with workflow context, data flow information, and orchestration hints",
+      "minItems": 1,
+      "items": {
+        "allOf": [
+          { "$ref": "common/subtask.json#/$defs/subtask_decomposition" },
+          {
+            "type": "object",
+            "required": ["position_in_workflow", "data_flow", "orchestration_hints"],
+            "properties": {
+              "position_in_workflow": {
+                "$ref": "common/decomposition_context.json#/$defs/position_in_workflow",
+                "description": "Position metadata within the workflow execution order"
+              },
+              "data_flow": {
+                "$ref": "common/decomposition_context.json#/$defs/data_flow_dependencies",
+                "description": "Data flow dependencies and format requirements"
+              },
+              "orchestration_hints": {
+                "$ref": "common/decomposition_context.json#/$defs/orchestration_hints",
+                "description": "Hints for workflow orchestration and execution"
+              },
+              "inherited_constraints": {
+                "$ref": "common/decomposition_context.json#/$defs/inherited_constraints",
+                "description": "Constraints inherited from the original task"
+              },
+              "input_contract": {
+                "$ref": "common/data_contract.json#/$defs/input_contract",
+                "description": "Formal input contract with sources and schema"
+              },
+              "output_contract": {
+                "$ref": "common/data_contract.json#/$defs/output_contract",
+                "description": "Formal output contract with schema and consumers"
+              }
+            }
+          }
+        ]
+      }
+    },
     "data_contracts": {
       "type": "array",
-      "description": "Array of data contracts, one per subtask",
+      "description": "Array of data contracts, one per subtask (legacy format for backwards compatibility)",
       "minItems": 1,
       "items": {
         "type": "object",
@@ -322,6 +362,134 @@
   "examples": [
     {
       "workflow_id": "customer_feedback_analysis",
+      "enriched_subtasks": [
+        {
+          "id": "subtask_1",
+          "description": "Analyze customer feedback to extract sentiment and key topics",
+          "operation_type": "analysis",
+          "estimated_complexity": "medium",
+          "position_in_workflow": {
+            "step_number": 1,
+            "total_steps": 2,
+            "is_final_step": false
+          },
+          "data_flow": {
+            "input_from": "user",
+            "expected_input_format": "Array of customer feedback strings",
+            "output_to": "subtask_2",
+            "required_output_format": "Structured JSON with sentiment and topics"
+          },
+          "orchestration_hints": {
+            "can_fail_gracefully": false,
+            "critical_for_success": true,
+            "parallel_candidate": false
+          },
+          "inherited_constraints": {
+            "domain": "customer service",
+            "tone": "professional",
+            "audience": "business stakeholders",
+            "token_budget": "moderate",
+            "error_tolerance": "low",
+            "other_constraints": []
+          },
+          "input_contract": {
+            "sources": {
+              "feedback_items": {
+                "from": "workflow_input",
+                "description": "Raw customer feedback texts to analyze"
+              }
+            },
+            "schema": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["feedback_items"],
+              "properties": {
+                "feedback_items": {
+                  "type": "array",
+                  "items": {"type": "string", "minLength": 1},
+                  "minItems": 1
+                }
+              }
+            }
+          },
+          "output_contract": {
+            "schema": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["overall_sentiment", "topics"],
+              "properties": {
+                "overall_sentiment": {"type": "string", "enum": ["positive", "neutral", "negative", "mixed"]},
+                "sentiment_score": {"type": "number", "minimum": -1, "maximum": 1},
+                "topics": {"type": "array", "items": {"type": "object"}}
+              }
+            },
+            "consumed_by": ["subtask_2"],
+            "is_final_output": false
+          }
+        },
+        {
+          "id": "subtask_2",
+          "description": "Generate executive summary from analysis results",
+          "operation_type": "generation",
+          "estimated_complexity": "medium",
+          "position_in_workflow": {
+            "step_number": 2,
+            "total_steps": 2,
+            "is_final_step": true
+          },
+          "data_flow": {
+            "input_from": "subtask_1",
+            "expected_input_format": "Structured JSON with sentiment and topics",
+            "output_to": "final",
+            "required_output_format": "Executive summary document"
+          },
+          "orchestration_hints": {
+            "can_fail_gracefully": false,
+            "critical_for_success": true,
+            "parallel_candidate": false
+          },
+          "inherited_constraints": {
+            "domain": "customer service",
+            "tone": "professional",
+            "audience": "business stakeholders",
+            "token_budget": "moderate",
+            "error_tolerance": "low",
+            "other_constraints": []
+          },
+          "input_contract": {
+            "sources": {
+              "sentiment_data": {
+                "from": "subtask_1.output",
+                "description": "Sentiment analysis results"
+              }
+            },
+            "schema": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["overall_sentiment", "topics"],
+              "properties": {
+                "overall_sentiment": {"type": "string"},
+                "sentiment_score": {"type": "number"},
+                "topics": {"type": "array"}
+              }
+            }
+          },
+          "output_contract": {
+            "schema": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["executive_summary", "key_insights", "recommendations"],
+              "properties": {
+                "executive_summary": {"type": "string", "minLength": 100},
+                "key_insights": {"type": "array", "items": {"type": "string"}},
+                "recommendations": {"type": "array", "items": {"type": "string"}}
+              }
+            },
+            "consumed_by": [],
+            "is_final_output": true
+          }
+        }
+      ],
       "data_contracts": [
         {
           "subtask_id": "subtask_1",
@@ -339,10 +507,7 @@
               "properties": {
                 "feedback_items": {
                   "type": "array",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1
-                  },
+                  "items": {"type": "string", "minLength": 1},
                   "minItems": 1,
                   "description": "Customer feedback texts for analysis"
                 }
@@ -355,46 +520,10 @@
               "type": "object",
               "required": ["overall_sentiment", "topics", "key_quotes"],
               "properties": {
-                "overall_sentiment": {
-                  "type": "string",
-                  "enum": ["positive", "neutral", "negative", "mixed"]
-                },
-                "sentiment_score": {
-                  "type": "number",
-                  "minimum": -1,
-                  "maximum": 1,
-                  "description": "Numeric sentiment (-1 negative to +1 positive)"
-                },
-                "topics": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "required": ["topic", "frequency", "sentiment"],
-                    "properties": {
-                      "topic": {"type": "string"},
-                      "frequency": {"type": "integer", "minimum": 1},
-                      "sentiment": {"type": "string", "enum": ["positive", "neutral", "negative"]}
-                    }
-                  },
-                  "minItems": 1
-                },
-                "key_quotes": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "required": ["quote", "sentiment"],
-                    "properties": {
-                      "quote": {"type": "string", "maxLength": 300},
-                      "sentiment": {"type": "string"},
-                      "topic": {"type": "string"}
-                    }
-                  },
-                  "maxItems": 10
-                },
-                "feedback_count": {
-                  "type": "integer",
-                  "minimum": 0
-                }
+                "overall_sentiment": {"type": "string", "enum": ["positive", "neutral", "negative", "mixed"]},
+                "sentiment_score": {"type": "number", "minimum": -1, "maximum": 1},
+                "topics": {"type": "array", "items": {"type": "object"}},
+                "key_quotes": {"type": "array", "items": {"type": "object"}}
               }
             },
             "consumed_by": ["subtask_2"],
@@ -420,10 +549,6 @@
               "key_quotes": {
                 "from": "subtask_1.output.key_quotes",
                 "description": "Representative customer quotes"
-              },
-              "feedback_count": {
-                "from": "subtask_1.output.feedback_count",
-                "description": "Total feedbacks analyzed"
               }
             },
             "schema": {
@@ -434,8 +559,7 @@
                 "overall_sentiment": {"type": "string"},
                 "sentiment_score": {"type": "number"},
                 "topics": {"type": "array", "items": {"type": "object"}},
-                "key_quotes": {"type": "array", "items": {"type": "object"}},
-                "feedback_count": {"type": "integer"}
+                "key_quotes": {"type": "array", "items": {"type": "object"}}
               }
             }
           },
@@ -445,33 +569,9 @@
               "type": "object",
               "required": ["executive_summary", "key_insights", "recommendations"],
               "properties": {
-                "executive_summary": {
-                  "type": "string",
-                  "minLength": 100,
-                  "maxLength": 1000,
-                  "description": "Concise overview of feedback analysis"
-                },
-                "key_insights": {
-                  "type": "array",
-                  "items": {"type": "string", "maxLength": 200},
-                  "minItems": 1,
-                  "maxItems": 5,
-                  "description": "Main findings. Transform: format as actionable bullet points"
-                },
-                "recommendations": {
-                  "type": "array",
-                  "items": {"type": "string", "maxLength": 200},
-                  "minItems": 1,
-                  "maxItems": 3,
-                  "description": "Suggested actions based on feedback"
-                },
-                "metrics": {
-                  "type": "object",
-                  "properties": {
-                    "total_analyzed": {"type": "integer"},
-                    "sentiment_distribution": {"type": "object"}
-                  }
-                }
+                "executive_summary": {"type": "string", "minLength": 100, "maxLength": 1000},
+                "key_insights": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5},
+                "recommendations": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3}
               }
             },
             "consumed_by": [],
@@ -487,8 +587,8 @@
         "warnings": []
       },
       "metadata": {
-        "contract_version": "1.0.0",
-        "generated_at": "2024-12-23T10:30:00Z",
+        "contract_version": "1.1.0",
+        "generated_at": "2024-12-31T10:30:00Z",
         "source_workflow_id": "wf_feedback_analysis_001",
         "total_subtasks": 2,
         "estimated_total_tokens": 450

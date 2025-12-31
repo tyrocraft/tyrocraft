@@ -1,17 +1,18 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "TaskDecompositionOutput",
-  "description": "Schema for task decomposition assistant output",
+  "description": "Schema for task decomposition assistant output. Focused on decomposition analysis and subtask identification; workflow context is added downstream by data_contract_designer.",
   "type": "object",
   "required": [
     "decomposition_analysis",
     "execution_plan",
-    "orchestration_notes",
+    "dependency_graph",
     "metadata"
   ],
   "properties": {
     "decomposition_analysis": {
       "type": "object",
+      "description": "Analysis of whether and how the task should be decomposed",
       "required": [
         "requires_decomposition",
         "complexity_score",
@@ -44,10 +45,12 @@
           },
           "description": "Types of operations identified in the task"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "execution_plan": {
       "type": "object",
+      "description": "Planned execution structure with subtasks",
       "required": [
         "type",
         "subtasks"
@@ -59,87 +62,62 @@
         },
         "subtasks": {
           "type": "array",
+          "description": "List of decomposed subtasks",
           "minItems": 1,
           "items": {
-            "type": "object",
-            "required": [
-              "subtask",
-              "context",
-              "orchestration_hints"
-            ],
-            "properties": {
-              "subtask": {
-                "$ref": "common/subtask.json#/$defs/subtask_decomposition"
-              },
-              "context": {
-                "type": "object",
-                "description": "Context information for subtask execution",
-                "required": [
-                  "original_task",
-                  "position_in_workflow",
-                  "dependencies",
-                  "inherited_constraints"
-                ],
-                "properties": {
-                  "original_task": {
-                    "type": "string",
-                    "description": "The complete original user task description"
-                  },
-                  "position_in_workflow": {
-                    "$ref": "common/workflow.json#/$defs/position_in_workflow",
-                    "description": "Position metadata within the workflow"
-                  },
-                  "dependencies": {
-                    "$ref": "common/workflow.json#/$defs/data_flow_dependencies",
-                    "description": "Data flow dependencies and format requirements"
-                  },
-                  "inherited_constraints": {
-                    "$ref": "common/workflow.json#/$defs/inherited_constraints",
-                    "description": "Constraints inherited from the original task"
-                  }
-                },
-                "additionalProperties": false
-              },
-              "orchestration_hints": {
-                "$ref": "common/workflow.json#/$defs/orchestration_hints",
-                "description": "Hints for workflow orchestration and execution"
-              }
-            }
+            "$ref": "common/subtask.json#/$defs/subtask_decomposition"
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
-    "orchestration_notes": {
+    "dependency_graph": {
       "type": "object",
+      "description": "Simple dependency information without workflow context. Expresses execution order constraints between subtasks.",
       "required": [
-        "parallel_opportunities",
-        "critical_path",
-        "error_handling"
+        "edges",
+        "parallel_groups"
       ],
       "properties": {
-        "parallel_opportunities": {
+        "edges": {
           "type": "array",
+          "description": "Directed edges representing dependencies between subtasks",
           "items": {
-            "type": "string"
-          },
-          "description": "Subtask IDs that can execute in parallel"
+            "type": "object",
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": "string",
+                "description": "Source subtask ID (dependency)",
+                "pattern": "^(task|subtask)_[0-9]+$"
+              },
+              "to": {
+                "type": "string",
+                "description": "Target subtask ID (depends on 'from')",
+                "pattern": "^(task|subtask)_[0-9]+$"
+              }
+            },
+            "additionalProperties": false
+          }
         },
-        "critical_path": {
+        "parallel_groups": {
           "type": "array",
+          "description": "Groups of subtask IDs that can execute in parallel",
           "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "description": "Ordered list of subtask IDs representing critical execution path"
-        },
-        "error_handling": {
-          "type": "string",
-          "description": "Strategy for handling subtask failures"
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(task|subtask)_[0-9]+$"
+            },
+            "minItems": 1
+          }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "metadata": {
       "type": "object",
+      "description": "Metadata about the decomposition analysis",
       "required": [
         "analysis_timestamp",
         "decomposer_version"
@@ -153,7 +131,98 @@
           "$ref": "common/metadata.json#/$defs/semantic_version",
           "description": "Version of decomposer that produced this output (e.g., 1.0 or 1.0.0)"
         }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "decomposition_analysis": {
+        "requires_decomposition": true,
+        "complexity_score": 6,
+        "decomposition_reasoning": [
+          "Task requires multiple distinct operations: extraction and summarization",
+          "Sequential dependency exists between extraction and summary generation",
+          "Separating concerns improves modularity and error handling"
+        ],
+        "identified_operations": ["extraction", "generation"]
+      },
+      "execution_plan": {
+        "type": "sequential",
+        "subtasks": [
+          {
+            "id": "subtask_1",
+            "description": "Extract key entities and relationships from the input document",
+            "operation_type": "extraction",
+            "estimated_complexity": "medium"
+          },
+          {
+            "id": "subtask_2",
+            "description": "Generate a concise summary based on extracted information",
+            "operation_type": "generation",
+            "estimated_complexity": "medium"
+          }
+        ]
+      },
+      "dependency_graph": {
+        "edges": [
+          {"from": "subtask_1", "to": "subtask_2"}
+        ],
+        "parallel_groups": []
+      },
+      "metadata": {
+        "analysis_timestamp": "2024-12-31T10:30:00Z",
+        "decomposer_version": "1.1"
+      }
+    },
+    {
+      "decomposition_analysis": {
+        "requires_decomposition": true,
+        "complexity_score": 7,
+        "decomposition_reasoning": [
+          "Task involves independent analysis streams that can run in parallel",
+          "Sentiment analysis and topic extraction are independent operations",
+          "Final summary depends on both analyses"
+        ],
+        "identified_operations": ["analysis", "extraction", "generation"]
+      },
+      "execution_plan": {
+        "type": "dag",
+        "subtasks": [
+          {
+            "id": "subtask_1",
+            "description": "Perform sentiment analysis on customer feedback",
+            "operation_type": "analysis",
+            "estimated_complexity": "medium"
+          },
+          {
+            "id": "subtask_2",
+            "description": "Extract main topics and themes from feedback",
+            "operation_type": "extraction",
+            "estimated_complexity": "medium"
+          },
+          {
+            "id": "subtask_3",
+            "description": "Generate executive summary combining sentiment and topics",
+            "operation_type": "generation",
+            "estimated_complexity": "high"
+          }
+        ]
+      },
+      "dependency_graph": {
+        "edges": [
+          {"from": "subtask_1", "to": "subtask_3"},
+          {"from": "subtask_2", "to": "subtask_3"}
+        ],
+        "parallel_groups": [
+          ["subtask_1", "subtask_2"]
+        ]
+      },
+      "metadata": {
+        "analysis_timestamp": "2024-12-31T10:30:00Z",
+        "decomposer_version": "1.1"
       }
     }
-  }
+  ]
 }
