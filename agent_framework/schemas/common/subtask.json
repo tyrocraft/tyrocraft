@@ -131,7 +131,7 @@
           "$ref": "fields.json#/$defs/operation_type"
         },
         "dependencies": {
-          "$ref": "workflow.json#/$defs/execution_dependencies",
+          "$ref": "decomposition_context.json#/$defs/execution_dependencies",
           "examples": [
             [],
             ["subtask_1"],
@@ -156,7 +156,7 @@
           "$ref": "fields.json#/$defs/estimated_complexity"
         },
         "position_in_workflow": {
-          "$ref": "workflow.json#/$defs/position_in_workflow"
+          "$ref": "decomposition_context.json#/$defs/position_in_workflow"
         }
       },
       "additionalProperties": true
@@ -226,7 +226,7 @@
           }
         },
         "dependencies": {
-          "$ref": "workflow.json#/$defs/execution_dependencies"
+          "$ref": "decomposition_context.json#/$defs/execution_dependencies"
         },
         "constraints": {
           "type": "array",
