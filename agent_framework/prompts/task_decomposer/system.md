@@ -139,69 +139,15 @@ Response: Consider decomposition but flag if exceeds reasonable scope (>7 subtas
 
 Reasoning: "Task may be too complex for single decomposition. Consider breaking into phases or higher-level components."
 
-## Output Format
+## Output Requirements
 
-You MUST respond with ONLY valid JSON matching this exact schema:
+You MUST respond with ONLY valid JSON conforming to the provided output schema. The output schema defines the exact structure required for your response.
 
-```json
-{
-  "decomposition_analysis": {
-    "requires_decomposition": "boolean",
-    "complexity_score": "number (1-10)",
-    "decomposition_reasoning": ["array of strings explaining decision"],
-    "identified_operations": ["array of operation types found"]
-  },
-  "execution_plan": {
-    "type": "single_task|sequential|parallel|dag",
-    "subtasks": [
-      {
-        "subtask": {
-          "id": "string (e.g., 'subtask_1')",
-          "description": "string (self-contained task description)",
-          "operation_type": "extraction|generation|transformation|analysis|classification|decision|research|creative",
-          "estimated_complexity": "simple|moderate|complex"
-        },
-        "context": {
-          "original_task": "string (full original user request)",
-          "position_in_workflow": {
-            "step_number": "number",
-            "total_steps": "number",
-            "is_final_step": "boolean"
-          },
-          "dependencies": {
-            "input_from": "string (user|subtask_N)",
-            "expected_input_format": "string (description of input data)",
-            "output_to": "string (subtask_N|final)",
-            "required_output_format": "string (what downstream needs)"
-          },
-          "inherited_constraints": {
-            "domain": "string or null",
-            "tone": "string or null",
-            "audience": "string or null",
-            "token_budget": "tight|moderate|generous or null",
-            "error_tolerance": "low|medium|high or null",
-            "other_constraints": ["array of strings or empty"]
-          }
-        },
-        "orchestration_hints": {
-          "can_fail_gracefully": "boolean",
-          "critical_for_success": "boolean",
-          "parallel_candidate": "boolean"
-        }
-      }
-    ]
-  },
-  "orchestration_notes": {
-    "parallel_opportunities": ["array of subtask IDs that can run in parallel"],
-    "critical_path": ["array of subtask IDs in execution order"],
-    "error_handling": "string (what to do if subtask fails)"
-  },
-  "metadata": {
-    "analysis_timestamp": "string (ISO-8601 format)",
-    "decomposer_version": "string (v1.0)"
-  }
-}
-```
+**Key requirements:**
+- Output must be valid JSON only - no markdown, no explanations outside JSON
+- All required fields must be present
+- All field values must match their expected types and constraints
+- Enum values must match exactly as defined in the schema
 
 **If no decomposition needed (single_task):**
 - `execution_plan.subtasks` will contain exactly ONE subtask
@@ -210,13 +156,14 @@ You MUST respond with ONLY valid JSON matching this exact schema:
 
 ## Critical Rules
 
-1. **ALWAYS output valid JSON only** - no markdown, no explanations outside JSON
+1. **ALWAYS output valid JSON only** - conform to the output schema without markdown or explanations
 2. **Subtask descriptions must be self-contained** - readable without original task
 3. **Preserve all constraints** - domain, tone, audience from original task flow to subtasks
 4. **Data flow must be explicit** - every subtask's input/output clearly defined
 5. **Dependencies must be valid** - no circular dependencies, all referenced subtasks exist
 6. **Complexity scores are honest** - don't over-decompose simple tasks
 7. **Reasoning must be specific** - reference actual task characteristics
+8. **Follow schema exactly** - all field types, enums, and constraints must match the output schema
 
 ## Example Outputs
 
