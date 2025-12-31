@@ -9,13 +9,19 @@ The common schemas follow a **composition-based architecture** where complex sch
 ```
 ┌─────────────────────────────────────────────────────┐
 │              Complex Schemas (Parent)               │
-│   (task_decomposer_output_schema.json, etc.)              │
+│   (task_decomposer_output_schema.json, etc.)        │
 └────────────────────┬────────────────────────────────┘
                      │ References ($ref)
                      ▼
 ┌─────────────────────────────────────────────────────┐
 │           Composite Schemas (Common)                │
 │   subtask.json, workflow.json, orchestration.json   │
+└────────────────────┬────────────────────────────────┘
+                     │ References ($ref)
+                     ▼
+┌─────────────────────────────────────────────────────┐
+│          Shared Primitives (Common)                 │
+│            decomposition_context.json               │
 └────────────────────┬────────────────────────────────┘
                      │ References ($ref)
                      ▼
@@ -57,6 +63,31 @@ The common schemas follow a **composition-based architecture** where complex sch
 #### `metadata.json`
 **Purpose**: Metadata field definitions (timestamps, versions, etc.)
 **Usage**: Standard metadata blocks across all schemas
+
+### Shared Primitives (Decomposition Context)
+
+#### `decomposition_context.json`
+**Purpose**: Shared structures used by both subtask and workflow schemas to eliminate bidirectional references
+**Contents**:
+- `execution_dependencies`: Array of subtask IDs defining execution order
+- `position_in_workflow`: Step number, total steps, is_final_step metadata
+- `data_flow_dependencies`: Input/output data flow specification between subtasks
+- `orchestration_hints`: Failure handling, criticality, parallelization hints
+- `inherited_constraints`: Domain, tone, audience, token budget constraints
+
+**Usage**: Reference these structures from both subtask.json and workflow.json
+```json
+{
+  "dependencies": {
+    "$ref": "common/decomposition_context.json#/$defs/execution_dependencies"
+  }
+}
+```
+
+**Design Rationale**: This file exists to break circular dependencies between subtask.json and workflow.json. Both schemas need these structures, but having workflow.json reference subtask.json while subtask.json references workflow.json creates bidirectional coupling. By extracting shared primitives to this neutral file, we achieve:
+- subtask.json → decomposition_context.json (unidirectional)
+- workflow.json → decomposition_context.json (unidirectional)
+- No circular references
 
 ### Composite Structures (Composition)
 
@@ -167,8 +198,9 @@ Build complex schemas by composing simpler ones using `$ref` and `allOf`.
 ### 4. **Single Source of Truth**
 Each concept has exactly one canonical definition:
 - Subtask identifiers → `fields.json#/$defs/identifier`
-- Position in workflow → `workflow.json#/$defs/position_in_workflow`
-- Execution dependencies → `workflow.json#/$defs/execution_dependencies`
+- Position in workflow → `decomposition_context.json#/$defs/position_in_workflow`
+- Execution dependencies → `decomposition_context.json#/$defs/execution_dependencies`
+- Orchestration hints → `decomposition_context.json#/$defs/orchestration_hints`
 
 ## Migration Guide
 
@@ -229,11 +261,11 @@ You can add context-specific descriptions while reusing the base definition:
 | Description | `fields.json#/$defs/description` | subtask.json, all builders |
 | Operation Type | `fields.json#/$defs/operation_type` → `enums.json#/$defs/operation_type` | subtask.json, task_decomposer_output_schema.json |
 | Complexity | `fields.json#/$defs/estimated_complexity` → `enums.json#/$defs/task_complexity` | subtask.json |
-| Position in Workflow | `workflow.json#/$defs/position_in_workflow` | task_decomposer_output_schema.json, subtask.json |
-| Execution Dependencies | `workflow.json#/$defs/execution_dependencies` | task_decomposer_output_schema.json, subtask.json |
-| Data Flow Dependencies | `workflow.json#/$defs/data_flow_dependencies` | task_decomposer_output_schema.json |
-| Orchestration Hints | `workflow.json#/$defs/orchestration_hints` | task_decomposer_output_schema.json |
-| Inherited Constraints | `workflow.json#/$defs/inherited_constraints` | task_decomposer_output_schema.json |
+| Position in Workflow | `decomposition_context.json#/$defs/position_in_workflow` | subtask.json, workflow.json |
+| Execution Dependencies | `decomposition_context.json#/$defs/execution_dependencies` | subtask.json, workflow.json |
+| Data Flow Dependencies | `decomposition_context.json#/$defs/data_flow_dependencies` | workflow.json |
+| Orchestration Hints | `decomposition_context.json#/$defs/orchestration_hints` | workflow.json |
+| Inherited Constraints | `decomposition_context.json#/$defs/inherited_constraints` | workflow.json |
 
 ## Benefits of This Architecture
 
@@ -312,7 +344,14 @@ python -m jsonschema -i data.json schema.json
 
 ## Version History
 
-- **v2.0.0** (Current): Composition-based architecture with atomic fields
+- **v2.1.0** (Current): Resolved bidirectional schema references
+  - Created decomposition_context.json for shared primitives
+  - Extracted execution_dependencies, position_in_workflow, data_flow_dependencies, orchestration_hints, and inherited_constraints
+  - Updated subtask.json to reference decomposition_context.json (no longer references workflow.json)
+  - Updated workflow.json to reference decomposition_context.json for extracted primitives
+  - Eliminated bidirectional references: subtask.json ↔ workflow.json → both reference decomposition_context.json
+
+- **v2.0.0**: Composition-based architecture with atomic fields
   - Created fields.json for atomic field definitions
   - Created workflow.json for workflow structures
   - Refactored subtask.json to use composition
@@ -329,11 +368,13 @@ When adding new fields or structures:
 2. **Add to the right place**:
    - Atomic field? → `fields.json`
    - Enum? → `enums.json`
-   - Workflow structure? → `workflow.json`
+   - Shared by subtask AND workflow? → `decomposition_context.json`
+   - Workflow-only structure? → `workflow.json`
    - Composite subtask? → `subtask.json`
 3. **Use references**: Never duplicate, always reference
-4. **Document**: Update this README with the new definition location
-5. **Test**: Validate all dependent schemas still work
+4. **Avoid bidirectional references**: If adding to workflow.json or subtask.json, ensure no circular dependencies
+5. **Document**: Update this README with the new definition location
+6. **Test**: Validate all dependent schemas still work
 
 ## Questions?
 
