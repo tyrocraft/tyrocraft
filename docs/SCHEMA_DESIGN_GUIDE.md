@@ -108,11 +108,12 @@ Common schemas (in `/schemas/common/`) are **shared building blocks** available 
 | `fields.json` | `enums.json` |
 | `metadata.json` | `enums.json` |
 | `confidence.json` | `enums.json` |
+| `decomposition_context.json` | `enums.json` |
 | `data_contract.json` | `enums.json`, `fields.json` |
 | `method_recommendation.json` | `enums.json`, `orchestration.json` |
 | `orchestration.json` | `enums.json`, `metadata.json` |
-| `subtask.json` | `enums.json`, `fields.json` |
-| `workflow.json` | `enums.json`, `fields.json`, `orchestration.json` |
+| `subtask.json` | `enums.json`, `fields.json`, `decomposition_context.json` |
+| `workflow.json` | `enums.json`, `fields.json`, `orchestration.json`, `decomposition_context.json`, `subtask.json` |
 
 ### 2.3 Component Schema Reference Rules
 
@@ -349,6 +350,7 @@ Each common schema file should have a clear, focused responsibility:
 | `fields.json` | Atomic field definitions with validation |
 | `metadata.json` | Metadata patterns (timestamps, versions, tags) |
 | `confidence.json` | Confidence scoring patterns |
+| `decomposition_context.json` | Shared primitives for subtask/workflow decomposition context |
 | `data_contract.json` | Input/output contract structures |
 | `method_recommendation.json` | Method selection patterns |
 | `orchestration.json` | Model requirements and execution config |
@@ -361,7 +363,7 @@ Lower levels change less frequently than higher levels:
 
 ```
 MOST STABLE    ▲  enums.json, fields.json
-               │  metadata.json, confidence.json
+               │  metadata.json, confidence.json, decomposition_context.json
                │  orchestration.json, data_contract.json
                │  subtask.json, workflow.json
                │  Component input/output schemas
@@ -496,28 +498,42 @@ npm run schema:check-duplicates
 
 | Rule | Status | Notes |
 |------|--------|-------|
-| Common schemas use only allowed references | ⚠️ PARTIAL | `subtask.json` references `workflow.json` and vice versa |
+| Common schemas use only allowed references | ✅ COMPLIANT | Resolved via `decomposition_context.json` extraction (see §10.1) |
 | Component schemas follow pipeline flow | ⚠️ PARTIAL | `task_decomposer` outputs workflow orchestration hints |
-| No circular dependencies | ⚠️ RISK | Bidirectional reference between subtask.json and workflow.json |
+| No circular dependencies | ✅ COMPLIANT | Bidirectional reference resolved via `decomposition_context.json` |
 | All enums in enums.json | ✅ COMPLIANT | |
 | All atomic fields in fields.json | ✅ COMPLIANT | |
 | task_clarifier exists | ❌ MISSING | Not yet implemented |
 
 ### 9.2 Identified Issues
 
-#### Issue 1: Bidirectional Common Schema Reference
+#### Issue 1: Bidirectional Common Schema Reference ✅ RESOLVED
 
-**Problem**: `subtask.json` and `workflow.json` reference each other.
+**Problem**: `subtask.json` and `workflow.json` referenced each other.
 
 ```
+[BEFORE - NOW RESOLVED]
 subtask.json ──references──▶ workflow.json#/$defs/execution_dependencies
 subtask.json ──references──▶ workflow.json#/$defs/position_in_workflow
 workflow.json ──references──▶ subtask.json#/$defs/subtask_specification
 ```
 
-**Impact**: Creates implicit coupling and potential resolution issues.
+**Resolution Applied** (Migration §10.1 COMPLETED):
+- Created `decomposition_context.json` with shared primitives
+- `subtask.json` now references `decomposition_context.json` (not `workflow.json`)
+- `workflow.json` re-exports from `decomposition_context.json` for backwards compatibility
+- `workflow.json` → `subtask.json` is one-way reference (allowed)
 
-**Resolution**: See Migration Path §10.1
+**Current Reference Pattern**:
+```
+decomposition_context.json (Level 1)
+       ▲           ▲
+       │           │
+subtask.json   workflow.json (Level 2)
+                   │
+                   ▼
+           subtask.json#/$defs/subtask_specification (one-way, allowed)
+```
 
 #### Issue 2: Task Decomposer Outputs Workflow Context
 
@@ -543,95 +559,27 @@ workflow.json ──references──▶ subtask.json#/$defs/subtask_specificatio
 
 ## 10. Migration Path
 
-### 10.1 Resolve Bidirectional Common Schema References
+### 10.1 Resolve Bidirectional Common Schema References ✅ COMPLETED
 
-**Phase 1: Extract Shared Primitives**
+> **Status**: Migration completed on 2024-12-31. See Issue 1 in §9.2 for details.
 
-Create a new `common/decomposition_context.json` for structures used by both subtask and workflow:
+**What Was Done:**
 
-```json
-// common/decomposition_context.json
-{
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Decomposition Context Primitives",
-  "$defs": {
-    "execution_dependencies": {
-      "type": "array",
-      "description": "IDs of subtasks this depends on",
-      "items": {
-        "type": "string",
-        "pattern": "^(task|subtask)_[0-9]+$"
-      },
-      "default": []
-    },
-    "position_in_workflow": {
-      "type": "object",
-      "required": ["step_number", "total_steps", "is_final_step"],
-      "properties": {
-        "step_number": { "type": "integer", "minimum": 1 },
-        "total_steps": { "type": "integer", "minimum": 1 },
-        "is_final_step": { "type": "boolean" }
-      }
-    },
-    "data_flow_dependencies": {
-      "type": "object",
-      "required": ["input_from", "output_to"],
-      "properties": {
-        "input_from": { "type": "string" },
-        "expected_input_format": { "type": "string" },
-        "output_to": { "type": "string" },
-        "required_output_format": { "type": "string" }
-      }
-    },
-    "orchestration_hints": {
-      "type": "object",
-      "properties": {
-        "can_fail_gracefully": { "type": "boolean" },
-        "critical_for_success": { "type": "boolean" },
-        "parallel_candidate": { "type": "boolean" }
-      }
-    },
-    "inherited_constraints": {
-      "type": "object",
-      "properties": {
-        "domain": { "type": ["string", "null"] },
-        "tone": { "type": ["string", "null"] },
-        "audience": { "type": ["string", "null"] },
-        "token_budget": { "type": ["string", "null"] },
-        "error_tolerance": { "type": ["string", "null"] },
-        "other_constraints": { "type": "array", "items": { "type": "string" } }
-      }
-    }
-  }
-}
-```
+1. **Phase 1 - Extract Shared Primitives**: Created `common/decomposition_context.json` with:
+   - `execution_dependencies`
+   - `position_in_workflow`
+   - `data_flow_dependencies`
+   - `orchestration_hints`
+   - `inherited_constraints`
 
-**Phase 2: Update References**
+2. **Phase 2 - Update References**:
+   - `subtask.json` now references `decomposition_context.json` for shared primitives
+   - `workflow.json` re-exports primitives from `decomposition_context.json` for backwards compatibility
 
-Update `subtask.json` to reference `decomposition_context.json`:
-```json
-// Before
-{ "$ref": "workflow.json#/$defs/execution_dependencies" }
-
-// After
-{ "$ref": "decomposition_context.json#/$defs/execution_dependencies" }
-```
-
-Update `workflow.json` to reference `decomposition_context.json`:
-```json
-// Before (inline definitions)
-"execution_dependencies": { ... }
-
-// After
-"execution_dependencies": { "$ref": "decomposition_context.json#/$defs/execution_dependencies" }
-```
-
-**Phase 3: Remove Bidirectional References**
-
-After migration:
-- `subtask.json` references: `fields.json`, `enums.json`, `decomposition_context.json`
-- `workflow.json` references: `fields.json`, `enums.json`, `orchestration.json`, `decomposition_context.json`
-- No bidirectional references remain
+3. **Phase 3 - Verified No Bidirectional References**:
+   - `subtask.json` references: `fields.json`, `enums.json`, `decomposition_context.json`
+   - `workflow.json` references: `fields.json`, `enums.json`, `orchestration.json`, `decomposition_context.json`, `subtask.json` (one-way)
+   - No circular dependencies exist
 
 ### 10.2 Refactor Task Decomposer Output
 
@@ -951,6 +899,7 @@ The data_contract_designer adds workflow context:
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.1.0 | 2024-12-31 | Completed §10.1 migration: resolved bidirectional schema references via `decomposition_context.json` |
 | 1.0.0 | 2024-12-31 | Initial schema design guide |
 
 ---
