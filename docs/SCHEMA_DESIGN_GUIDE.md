@@ -499,7 +499,7 @@ npm run schema:check-duplicates
 | Rule | Status | Notes |
 |------|--------|-------|
 | Common schemas use only allowed references | ✅ COMPLIANT | Resolved via `decomposition_context.json` extraction (see §10.1) |
-| Component schemas follow pipeline flow | ⚠️ PARTIAL | `task_decomposer` outputs workflow orchestration hints |
+| Component schemas follow pipeline flow | ✅ COMPLIANT | Task decomposer now outputs only decomposition; workflow context added by data_contract_designer (see §10.2) |
 | No circular dependencies | ✅ COMPLIANT | Bidirectional reference resolved via `decomposition_context.json` |
 | All enums in enums.json | ✅ COMPLIANT | |
 | All atomic fields in fields.json | ✅ COMPLIANT | |
@@ -535,17 +535,37 @@ subtask.json   workflow.json (Level 2)
            subtask.json#/$defs/subtask_specification (one-way, allowed)
 ```
 
-#### Issue 2: Task Decomposer Outputs Workflow Context
+#### Issue 2: Task Decomposer Outputs Workflow Context ✅ RESOLVED
 
-**Problem**: `task_decomposer_output_schema.json` includes workflow-specific structures:
+**Problem**: `task_decomposer_output_schema.json` included workflow-specific structures:
 - `position_in_workflow`
 - `data_flow_dependencies`
 - `inherited_constraints`
 - `orchestration_hints`
 
-**Impact**: Task decomposer is doing more than decomposition; it's pre-populating workflow orchestration data that should be added downstream.
+**Impact**: Task decomposer was doing more than decomposition; it was pre-populating workflow orchestration data that should be added downstream.
 
-**Resolution**: See Migration Path §10.2
+**Resolution Applied** (Migration §10.2 COMPLETED):
+- Refactored `task_decomposer_output_schema.json` to focus only on decomposition:
+  - Simplified `execution_plan.subtasks` to use only `subtask_decomposition` without nested context
+  - Replaced `orchestration_notes` with simple `dependency_graph` (edges + parallel_groups)
+  - Removed all workflow context fields (position, data_flow, orchestration_hints, inherited_constraints)
+- Enhanced `data_contract_designer_output_schema.json` with `enriched_subtasks`:
+  - Uses `allOf` to compose `subtask_decomposition` with workflow context
+  - Adds `position_in_workflow`, `data_flow`, `orchestration_hints`, `inherited_constraints`
+  - Includes `input_contract` and `output_contract` directly on each enriched subtask
+
+**Current Architecture**:
+```
+task_decomposer outputs:
+  ├─ decomposition_analysis
+  ├─ execution_plan (type + subtask_decomposition[])
+  ├─ dependency_graph (edges + parallel_groups)
+  └─ metadata
+
+data_contract_designer adds:
+  └─ enriched_subtasks (subtask_decomposition + workflow context + contracts)
+```
 
 #### Issue 3: Missing Task Clarifier
 
@@ -581,104 +601,72 @@ subtask.json   workflow.json (Level 2)
    - `workflow.json` references: `fields.json`, `enums.json`, `orchestration.json`, `decomposition_context.json`, `subtask.json` (one-way)
    - No circular dependencies exist
 
-### 10.2 Refactor Task Decomposer Output
+### 10.2 Refactor Task Decomposer Output ✅ COMPLETED
 
-**Current State**: Task decomposer outputs workflow orchestration information.
+> **Status**: Migration completed on 2024-12-31. See Issue 2 in §9.2 for details.
 
-**Target State**: Task decomposer outputs only decomposition results; workflow context is added by data_contract_designer.
+**What Was Done:**
 
-**Phase 1: Define Clean Decomposer Output**
+1. **Phase 1 - Refactored Task Decomposer Output**:
+   - Simplified `execution_plan.subtasks` to directly reference `subtask_decomposition`
+   - Replaced `orchestration_notes` with `dependency_graph` containing:
+     - `edges`: Array of `{from, to}` objects for dependency edges
+     - `parallel_groups`: Arrays of subtask IDs that can execute in parallel
+   - Removed all workflow context from decomposer output:
+     - No `position_in_workflow`
+     - No `data_flow_dependencies`
+     - No `inherited_constraints`
+     - No `orchestration_hints`
+
+2. **Phase 2 - Enhanced Data Contract Designer**:
+   - Added `enriched_subtasks` array using `allOf` composition:
+     - Base: `common/subtask.json#/$defs/subtask_decomposition`
+     - Added: `position_in_workflow`, `data_flow`, `orchestration_hints`
+     - Added: `inherited_constraints` (optional)
+     - Added: `input_contract`, `output_contract`
+   - Kept existing `data_contracts` array for backwards compatibility
+
+3. **Verified Clean Separation of Concerns**:
+   - Task decomposer: Analyzes task, identifies subtasks, determines execution order
+   - Data contract designer: Enriches subtasks with workflow context, defines formal contracts
+
+**Schema Structure Summary**:
 
 ```json
-// task_decomposer_output_schema.json (refactored)
+// task_decomposer_output_schema.json
 {
-  "properties": {
-    "decomposition_analysis": {
-      "type": "object",
-      "properties": {
-        "requires_decomposition": { "type": "boolean" },
-        "complexity_score": { "type": "number", "minimum": 1, "maximum": 10 },
-        "decomposition_reasoning": { "type": "array", "items": { "type": "string" } },
-        "identified_operations": {
-          "type": "array",
-          "items": { "$ref": "common/enums.json#/$defs/operation_type" }
-        }
-      }
-    },
-    "execution_plan": {
-      "type": "object",
-      "properties": {
-        "type": { "$ref": "common/enums.json#/$defs/execution_strategy" },
-        "subtasks": {
-          "type": "array",
-          "items": { "$ref": "common/subtask.json#/$defs/subtask_decomposition" }
-        }
-      }
-    },
-    "dependency_graph": {
-      "type": "object",
-      "description": "Simple dependency information without workflow context",
-      "properties": {
-        "edges": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "from": { "type": "string" },
-              "to": { "type": "string" }
-            }
-          }
-        },
-        "parallel_groups": {
-          "type": "array",
-          "items": { "type": "array", "items": { "type": "string" } }
-        }
-      }
-    },
-    "metadata": {
-      "type": "object",
-      "properties": {
-        "analysis_timestamp": { "$ref": "common/metadata.json#/$defs/timestamp" },
-        "decomposer_version": { "$ref": "common/metadata.json#/$defs/semantic_version" }
-      }
-    }
-  }
+  "decomposition_analysis": { /* analysis flags and reasoning */ },
+  "execution_plan": {
+    "type": "sequential|parallel|dag|single_task",
+    "subtasks": [{ "$ref": "subtask_decomposition" }]
+  },
+  "dependency_graph": {
+    "edges": [{ "from": "subtask_1", "to": "subtask_2" }],
+    "parallel_groups": [["subtask_1", "subtask_2"]]
+  },
+  "metadata": { /* timestamp, version */ }
 }
-```
 
-**Phase 2: Move Workflow Context to Data Contract Designer**
-
-The data_contract_designer adds workflow context:
-
-```json
-// data_contract_designer_output_schema.json (enhanced)
+// data_contract_designer_output_schema.json
 {
-  "properties": {
-    "enriched_subtasks": {
-      "type": "array",
-      "items": {
-        "allOf": [
-          { "$ref": "common/subtask.json#/$defs/subtask_decomposition" },
-          {
-            "type": "object",
-            "properties": {
-              "position_in_workflow": {
-                "$ref": "common/decomposition_context.json#/$defs/position_in_workflow"
-              },
-              "data_flow": {
-                "$ref": "common/decomposition_context.json#/$defs/data_flow_dependencies"
-              },
-              "orchestration_hints": {
-                "$ref": "common/decomposition_context.json#/$defs/orchestration_hints"
-              },
-              "input_contract": { "$ref": "common/data_contract.json#/$defs/input_contract" },
-              "output_contract": { "$ref": "common/data_contract.json#/$defs/output_contract" }
-            }
-          }
-        ]
-      }
-    }
-  }
+  "workflow_id": "...",
+  "enriched_subtasks": [{
+    // From subtask_decomposition
+    "id": "subtask_1",
+    "description": "...",
+    "operation_type": "...",
+    "estimated_complexity": "...",
+    // Added by data_contract_designer
+    "position_in_workflow": { /* step_number, total_steps, is_final_step */ },
+    "data_flow": { /* input_from, output_to, formats */ },
+    "orchestration_hints": { /* can_fail_gracefully, critical, parallel */ },
+    "inherited_constraints": { /* domain, tone, audience, etc. */ },
+    "input_contract": { /* sources, schema */ },
+    "output_contract": { /* schema, consumed_by, is_final_output */ }
+  }],
+  "data_contracts": [/* legacy format */],
+  "validation_report": { /* validation results */ },
+  "metadata": { /* contract metadata */ }
 }
 ```
 
@@ -899,6 +887,7 @@ The data_contract_designer adds workflow context:
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.2.0 | 2024-12-31 | Completed §10.2 migration: refactored task_decomposer to focus on decomposition only; workflow context moved to data_contract_designer via `enriched_subtasks` |
 | 1.1.0 | 2024-12-31 | Completed §10.1 migration: resolved bidirectional schema references via `decomposition_context.json` |
 | 1.0.0 | 2024-12-31 | Initial schema design guide |
 
