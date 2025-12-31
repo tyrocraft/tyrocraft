@@ -1,0 +1,588 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Workflow Definition Schema",
+  "description": "Comprehensive schema for defining agent workflows with support for sequential, parallel, DAG, and recursive execution patterns. Workflows specify complete task orchestration including AgentComponent configurations, data flow, dependencies, and result aggregation.",
+  "type": "object",
+  "required": [
+    "workflow_id",
+    "workflow_name",
+    "version",
+    "execution_strategy",
+    "workflow_input",
+    "workflow_output",
+    "nodes"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "const": "http://json-schema.org/draft-07/schema#"
+    },
+    "workflow_id": {
+      "type": "string",
+      "description": "Unique identifier for this workflow definition",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "minLength": 3,
+      "maxLength": 100,
+      "examples": [
+        "customer_feedback_analysis",
+        "code_review_pipeline",
+        "document_processing_workflow"
+      ]
+    },
+    "workflow_name": {
+      "type": "string",
+      "description": "Human-readable name for the workflow",
+      "minLength": 3,
+      "maxLength": 200,
+      "examples": [
+        "Customer Feedback Analysis Pipeline",
+        "Code Review and Documentation Workflow"
+      ]
+    },
+    "description": {
+      "$ref": "common/fields.json#/$defs/description",
+      "description": "Detailed description of what this workflow accomplishes"
+    },
+    "version": {
+      "$ref": "common/metadata.json#/$defs/semantic_version_strict",
+      "description": "Semantic version of this workflow definition"
+    },
+    "execution_strategy": {
+      "$ref": "common/enums.json#/$defs/execution_strategy",
+      "description": "Primary execution strategy for the workflow"
+    },
+    "workflow_input": {
+      "type": "object",
+      "description": "Schema and specification for workflow input data",
+      "required": ["schema"],
+      "properties": {
+        "schema": {
+          "$ref": "common/workflow.json#/$defs/schema_source",
+          "description": "JSON Schema defining valid workflow input"
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description of expected input"
+        },
+        "examples": {
+          "type": "array",
+          "items": {},
+          "description": "Example input values for documentation and testing"
+        },
+        "validation": {
+          "type": "object",
+          "description": "Additional validation configuration",
+          "properties": {
+            "strict": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether to enforce strict schema validation"
+            },
+            "coerce_types": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether to attempt type coercion on input"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_output": {
+      "type": "object",
+      "description": "Schema and specification for workflow output data",
+      "required": ["schema"],
+      "properties": {
+        "schema": {
+          "$ref": "common/workflow.json#/$defs/schema_source",
+          "description": "JSON Schema defining the workflow output structure"
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description of output"
+        },
+        "source_nodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Node IDs that contribute to the final output"
+        },
+        "aggregation": {
+          "$ref": "common/workflow.json#/$defs/aggregation_config",
+          "description": "How to aggregate outputs from multiple source nodes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "nodes": {
+      "type": "array",
+      "description": "Array of workflow nodes defining tasks, groups, and control flow",
+      "minItems": 1,
+      "items": {
+        "$ref": "common/workflow.json#/$defs/workflow_node"
+      }
+    },
+    "global_config": {
+      "$ref": "common/workflow.json#/$defs/global_workflow_config",
+      "description": "Global configuration defaults for the workflow"
+    },
+    "inherited_constraints": {
+      "$ref": "common/workflow.json#/$defs/inherited_constraints",
+      "description": "Constraints applied to all nodes in the workflow"
+    },
+    "validation": {
+      "type": "object",
+      "description": "Workflow-level validation configuration",
+      "properties": {
+        "validate_data_flow": {
+          "type": "boolean",
+          "default": true,
+          "description": "Validate that all node inputs have valid sources"
+        },
+        "validate_dependencies": {
+          "type": "boolean",
+          "default": true,
+          "description": "Validate that dependency graph has no cycles"
+        },
+        "validate_schemas": {
+          "type": "boolean",
+          "default": true,
+          "description": "Validate that output schemas match downstream input requirements"
+        },
+        "custom_validators": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "validator_ref": {
+                "type": "string",
+                "description": "Reference to custom validator function"
+              }
+            }
+          },
+          "description": "Custom validation functions to run"
+        }
+      },
+      "additionalProperties": false
+    },
+    "hooks": {
+      "type": "object",
+      "description": "Lifecycle hooks for workflow events",
+      "properties": {
+        "on_start": {
+          "type": "string",
+          "description": "Function reference to call when workflow starts"
+        },
+        "on_node_start": {
+          "type": "string",
+          "description": "Function reference to call before each node executes"
+        },
+        "on_node_complete": {
+          "type": "string",
+          "description": "Function reference to call after each node completes"
+        },
+        "on_node_error": {
+          "type": "string",
+          "description": "Function reference to call when a node fails"
+        },
+        "on_complete": {
+          "type": "string",
+          "description": "Function reference to call when workflow completes successfully"
+        },
+        "on_error": {
+          "type": "string",
+          "description": "Function reference to call when workflow fails"
+        }
+      },
+      "additionalProperties": false
+    },
+    "metadata": {
+      "$ref": "common/metadata.json#/$defs/workflow_metadata",
+      "description": "Workflow metadata for tracking and auditing"
+    },
+    "tags": {
+      "$ref": "common/metadata.json#/$defs/tags",
+      "description": "Categorization tags for the workflow"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "inline_workflow_input_schema": {
+      "type": "object",
+      "description": "Inline JSON Schema for workflow input (convenience definition)",
+      "properties": {
+        "$schema": {
+          "const": "http://json-schema.org/draft-07/schema#"
+        },
+        "type": {
+          "type": "string"
+        },
+        "properties": {
+          "type": "object"
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "task_node": {
+      "description": "Convenience definition for a task-type node",
+      "allOf": [
+        {
+          "$ref": "common/workflow.json#/$defs/workflow_node"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node_type": {
+              "const": "task"
+            }
+          },
+          "required": ["agent_component"]
+        }
+      ]
+    },
+    "group_node": {
+      "description": "Convenience definition for a group-type node",
+      "allOf": [
+        {
+          "$ref": "common/workflow.json#/$defs/workflow_node"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node_type": {
+              "const": "group"
+            }
+          },
+          "required": ["group_nodes", "group_execution"]
+        }
+      ]
+    },
+    "aggregator_node": {
+      "description": "Convenience definition for an aggregator-type node",
+      "allOf": [
+        {
+          "$ref": "common/workflow.json#/$defs/workflow_node"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node_type": {
+              "const": "aggregator"
+            }
+          },
+          "required": ["aggregation_config"]
+        }
+      ]
+    }
+  },
+  "examples": [
+    {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "workflow_id": "simple_text_analysis",
+      "workflow_name": "Simple Text Analysis Pipeline",
+      "description": "A simple sequential workflow that analyzes text content and generates a summary with key insights.",
+      "version": "1.0.0",
+      "execution_strategy": "sequential",
+      "workflow_input": {
+        "schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["text_content"],
+            "properties": {
+              "text_content": {
+                "type": "string",
+                "minLength": 10,
+                "description": "Text content to analyze"
+              },
+              "analysis_depth": {
+                "type": "string",
+                "enum": ["basic", "detailed"],
+                "default": "basic"
+              }
+            }
+          }
+        },
+        "description": "Text content with optional analysis depth specification"
+      },
+      "workflow_output": {
+        "schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["summary", "key_insights"],
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "key_insights": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "sentiment": {
+                "type": "string",
+                "enum": ["positive", "neutral", "negative"]
+              }
+            }
+          }
+        },
+        "source_nodes": ["generate_summary"]
+      },
+      "nodes": [
+        {
+          "node_id": "extract_topics",
+          "node_type": "task",
+          "name": "Extract Topics",
+          "description": "Identify main topics and themes from the input text content using natural language processing techniques.",
+          "dependencies": [],
+          "input_mapping": {
+            "text": {
+              "from": "workflow_input.text_content"
+            }
+          },
+          "output_mapping": {
+            "consumed_by": ["analyze_sentiment", "generate_summary"],
+            "is_workflow_output": false
+          },
+          "agent_component": {
+            "input_schema": {
+              "source_type": "inline",
+              "inline": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "output_schema": {
+              "source_type": "inline",
+              "inline": {
+                "type": "object",
+                "required": ["topics"],
+                "properties": {
+                  "topics": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "topic": {
+                          "type": "string"
+                        },
+                        "relevance_score": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "system_prompt": {
+              "source_type": "inline",
+              "inline": "You are a topic extraction specialist. Analyze the provided text and identify the main topics and themes. For each topic, provide a relevance score from 0 to 1."
+            },
+            "model_requirements": {
+              "required_capabilities": ["reasoning", "json_output"],
+              "reasoning_depth": "intermediate"
+            },
+            "execution_config": {
+              "temperature": 0.3,
+              "max_tokens": 2000
+            }
+          },
+          "orchestration_hints": {
+            "can_fail_gracefully": false,
+            "critical_for_success": true,
+            "parallel_candidate": false
+          }
+        },
+        {
+          "node_id": "analyze_sentiment",
+          "node_type": "task",
+          "name": "Analyze Sentiment",
+          "description": "Determine the overall sentiment of the text by analyzing emotional tone and language patterns.",
+          "dependencies": ["extract_topics"],
+          "input_mapping": {
+            "text": {
+              "from": "workflow_input.text_content"
+            },
+            "topics": {
+              "from": "extract_topics.output.topics"
+            }
+          },
+          "output_mapping": {
+            "consumed_by": ["generate_summary"],
+            "is_workflow_output": false
+          },
+          "agent_component": {
+            "input_schema": {
+              "source_type": "inline",
+              "inline": {
+                "type": "object",
+                "required": ["text", "topics"],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "topics": {
+                    "type": "array"
+                  }
+                }
+              }
+            },
+            "output_schema": {
+              "source_type": "inline",
+              "inline": {
+                "type": "object",
+                "required": ["sentiment", "confidence"],
+                "properties": {
+                  "sentiment": {
+                    "type": "string",
+                    "enum": ["positive", "neutral", "negative"]
+                  },
+                  "confidence": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "sentiment_by_topic": {
+                    "type": "array"
+                  }
+                }
+              }
+            },
+            "system_prompt": {
+              "source_type": "inline",
+              "inline": "You are a sentiment analysis expert. Analyze the emotional tone of the text considering the identified topics. Provide overall sentiment and per-topic sentiment breakdown."
+            },
+            "model_requirements": {
+              "required_capabilities": ["reasoning", "json_output"],
+              "reasoning_depth": "basic"
+            },
+            "execution_config": {
+              "temperature": 0.2,
+              "max_tokens": 1500
+            }
+          },
+          "orchestration_hints": {
+            "can_fail_gracefully": true,
+            "critical_for_success": false,
+            "parallel_candidate": false
+          }
+        },
+        {
+          "node_id": "generate_summary",
+          "node_type": "task",
+          "name": "Generate Summary",
+          "description": "Create a comprehensive summary combining topic analysis and sentiment insights into actionable key findings.",
+          "dependencies": ["extract_topics", "analyze_sentiment"],
+          "input_mapping": {
+            "original_text": {
+              "from": "workflow_input.text_content"
+            },
+            "topics": {
+              "from": "extract_topics.output.topics"
+            },
+            "sentiment": {
+              "from": "analyze_sentiment.output"
+            }
+          },
+          "output_mapping": {
+            "consumed_by": [],
+            "is_workflow_output": true,
+            "workflow_output_field": "result"
+          },
+          "agent_component": {
+            "input_schema": {
+              "source_type": "inline",
+              "inline": {
+                "type": "object",
+                "required": ["original_text", "topics", "sentiment"],
+                "properties": {
+                  "original_text": {
+                    "type": "string"
+                  },
+                  "topics": {
+                    "type": "array"
+                  },
+                  "sentiment": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "output_schema": {
+              "source_type": "inline",
+              "inline": {
+                "type": "object",
+                "required": ["summary", "key_insights", "sentiment"],
+                "properties": {
+                  "summary": {
+                    "type": "string",
+                    "minLength": 50
+                  },
+                  "key_insights": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  },
+                  "sentiment": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "system_prompt": {
+              "source_type": "inline",
+              "inline": "You are an expert summarizer. Synthesize the topic analysis and sentiment data into a clear, actionable summary. Provide key insights that would be valuable for decision-making."
+            },
+            "model_requirements": {
+              "required_capabilities": ["reasoning", "json_output", "creative_writing"],
+              "reasoning_depth": "intermediate"
+            },
+            "execution_config": {
+              "temperature": 0.5,
+              "max_tokens": 3000
+            }
+          },
+          "orchestration_hints": {
+            "can_fail_gracefully": false,
+            "critical_for_success": true,
+            "parallel_candidate": false
+          }
+        }
+      ],
+      "global_config": {
+        "default_error_handling": {
+          "strategy": "retry",
+          "max_retries": 3
+        },
+        "preserve_intermediate_outputs": true
+      },
+      "metadata": {
+        "workflow_id": "simple_text_analysis",
+        "workflow_name": "Simple Text Analysis Pipeline",
+        "version": "1.0.0",
+        "tags": ["text-analysis", "nlp", "summarization"]
+      }
+    }
+  ]
+}

@@ -114,6 +114,377 @@
         }
       },
       "additionalProperties": false
+    },
+    "schema_source": {
+      "type": "object",
+      "description": "Reference to a JSON schema, supporting inline, file, or $ref patterns",
+      "required": ["source_type"],
+      "properties": {
+        "source_type": {
+          "$ref": "enums.json#/$defs/schema_source_type"
+        },
+        "inline": {
+          "type": "object",
+          "description": "Inline JSON Schema (draft-07) when source_type is 'inline'"
+        },
+        "file_path": {
+          "type": "string",
+          "description": "Relative path to schema file when source_type is 'file'",
+          "pattern": "^[a-zA-Z0-9_./\\-]+\\.json$"
+        },
+        "reference": {
+          "type": "string",
+          "description": "JSON Schema $ref path when source_type is 'reference'",
+          "pattern": "^[a-zA-Z0-9_./\\-#]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "prompt_source": {
+      "type": "object",
+      "description": "Reference to a system prompt, supporting inline text, file, or prebuilt component",
+      "required": ["source_type"],
+      "properties": {
+        "source_type": {
+          "$ref": "enums.json#/$defs/prompt_source_type"
+        },
+        "inline": {
+          "type": "string",
+          "description": "Inline system prompt text when source_type is 'inline'",
+          "minLength": 50
+        },
+        "file_path": {
+          "type": "string",
+          "description": "Relative path to prompt file when source_type is 'file'",
+          "pattern": "^[a-zA-Z0-9_./\\-]+\\.(md|txt)$"
+        },
+        "component": {
+          "type": "string",
+          "description": "Prebuilt component name when source_type is 'component'",
+          "examples": ["task_decomposer", "data_contract_designer", "chain_of_thought_prompt_builder"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "agent_component_config": {
+      "type": "object",
+      "description": "Configuration for instantiating an AgentComponent at runtime",
+      "required": ["input_schema", "output_schema", "system_prompt", "model_requirements"],
+      "properties": {
+        "input_schema": {
+          "$ref": "#/$defs/schema_source",
+          "description": "JSON Schema defining valid input structure"
+        },
+        "output_schema": {
+          "$ref": "#/$defs/schema_source",
+          "description": "JSON Schema defining expected output structure"
+        },
+        "system_prompt": {
+          "$ref": "#/$defs/prompt_source",
+          "description": "System prompt for the LLM"
+        },
+        "model_requirements": {
+          "$ref": "orchestration.json#/$defs/model_requirements",
+          "description": "Model selection requirements"
+        },
+        "execution_config": {
+          "$ref": "orchestration.json#/$defs/execution_config",
+          "description": "LLM execution parameters"
+        },
+        "max_retries": {
+          "type": "integer",
+          "description": "Maximum retry attempts on failure",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 3
+        },
+        "correction_prompt": {
+          "$ref": "#/$defs/prompt_source",
+          "description": "Optional correction prompt for retry scenarios"
+        }
+      },
+      "additionalProperties": false
+    },
+    "input_mapping": {
+      "type": "object",
+      "description": "Mapping of node input fields to data sources in the workflow",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["from"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Source path: 'workflow_input', 'workflow_input.field', '{node_id}.output', or '{node_id}.output.field'",
+            "pattern": "^(workflow_input(\\.\\w+)*|[a-z0-9_]+\\.output(\\.\\w+)*)$"
+          },
+          "transform": {
+            "type": "string",
+            "description": "Optional transformation expression to apply to the source data"
+          },
+          "default": {
+            "description": "Default value if source is unavailable or optional"
+          },
+          "optional": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether this input is optional"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "output_mapping": {
+      "type": "object",
+      "description": "Mapping of node output fields to workflow outputs or downstream nodes",
+      "properties": {
+        "consumed_by": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "Node ID that consumes this output"
+          },
+          "description": "List of downstream node IDs"
+        },
+        "is_workflow_output": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether this output contributes to the final workflow output"
+        },
+        "workflow_output_field": {
+          "type": "string",
+          "description": "Field name in workflow output to map this to"
+        }
+      },
+      "additionalProperties": false
+    },
+    "loop_config": {
+      "type": "object",
+      "description": "Configuration for loop/iteration nodes",
+      "required": ["condition_type"],
+      "properties": {
+        "condition_type": {
+          "$ref": "enums.json#/$defs/loop_condition_type"
+        },
+        "max_iterations": {
+          "type": "integer",
+          "description": "Maximum number of iterations (safety limit)",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10
+        },
+        "count": {
+          "type": "integer",
+          "description": "Fixed iteration count when condition_type is 'count'",
+          "minimum": 1
+        },
+        "success_condition": {
+          "type": "string",
+          "description": "JSONPath or expression to evaluate for 'until_success' or 'until_condition'"
+        },
+        "iterate_over": {
+          "type": "string",
+          "description": "Input field path to iterate over when condition_type is 'for_each'"
+        },
+        "accumulate_results": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether to accumulate results from each iteration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "conditional_config": {
+      "type": "object",
+      "description": "Configuration for conditional branching nodes",
+      "required": ["condition", "if_true"],
+      "properties": {
+        "condition": {
+          "type": "string",
+          "description": "JSONPath expression or condition to evaluate"
+        },
+        "if_true": {
+          "type": "string",
+          "description": "Node ID to execute if condition is true"
+        },
+        "if_false": {
+          "type": "string",
+          "description": "Node ID to execute if condition is false"
+        }
+      },
+      "additionalProperties": false
+    },
+    "aggregation_config": {
+      "type": "object",
+      "description": "Configuration for aggregating results from multiple nodes",
+      "required": ["strategy", "source_nodes"],
+      "properties": {
+        "strategy": {
+          "$ref": "enums.json#/$defs/aggregation_strategy"
+        },
+        "source_nodes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "Node ID to aggregate from"
+          },
+          "minItems": 1,
+          "description": "Nodes whose outputs should be aggregated"
+        },
+        "merge_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Specific fields to merge when strategy is 'merge'"
+        },
+        "score_field": {
+          "type": "string",
+          "description": "Field containing score for 'best_score' strategy"
+        },
+        "custom_aggregator": {
+          "type": "string",
+          "description": "Reference to custom aggregation function when strategy is 'custom'"
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_node": {
+      "type": "object",
+      "description": "A node in the workflow graph representing a task, group, or control flow element",
+      "required": ["node_id", "node_type"],
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "description": "Unique identifier for this node within the workflow",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "minLength": 2,
+          "maxLength": 50
+        },
+        "node_type": {
+          "$ref": "enums.json#/$defs/node_type"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable name for the node",
+          "maxLength": 100
+        },
+        "description": {
+          "$ref": "fields.json#/$defs/description"
+        },
+        "dependencies": {
+          "$ref": "#/$defs/execution_dependencies",
+          "description": "Node IDs that must complete before this node executes"
+        },
+        "subtask": {
+          "$ref": "subtask.json#/$defs/subtask_specification",
+          "description": "Subtask specification when node_type is 'task'"
+        },
+        "agent_component": {
+          "$ref": "#/$defs/agent_component_config",
+          "description": "AgentComponent configuration for task execution"
+        },
+        "input_mapping": {
+          "$ref": "#/$defs/input_mapping",
+          "description": "How this node receives data from workflow input or other nodes"
+        },
+        "output_mapping": {
+          "$ref": "#/$defs/output_mapping",
+          "description": "How this node's output is consumed"
+        },
+        "orchestration_hints": {
+          "$ref": "#/$defs/orchestration_hints"
+        },
+        "group_nodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Child node IDs when node_type is 'group'"
+        },
+        "group_execution": {
+          "$ref": "enums.json#/$defs/execution_strategy",
+          "description": "Execution strategy for child nodes in a group"
+        },
+        "loop_config": {
+          "$ref": "#/$defs/loop_config",
+          "description": "Loop configuration when node_type is 'loop'"
+        },
+        "conditional_config": {
+          "$ref": "#/$defs/conditional_config",
+          "description": "Conditional branching when node_type is 'conditional'"
+        },
+        "aggregation_config": {
+          "$ref": "#/$defs/aggregation_config",
+          "description": "Aggregation configuration when node_type is 'aggregator'"
+        },
+        "error_handling": {
+          "$ref": "orchestration.json#/$defs/error_handling_config",
+          "description": "Node-specific error handling override"
+        },
+        "timeout": {
+          "type": "object",
+          "description": "Execution timeout for this node",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "unit": {
+              "$ref": "enums.json#/$defs/time_unit"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "global_workflow_config": {
+      "type": "object",
+      "description": "Global configuration defaults for the entire workflow",
+      "properties": {
+        "default_model_requirements": {
+          "$ref": "orchestration.json#/$defs/model_requirements",
+          "description": "Default model requirements applied to all nodes unless overridden"
+        },
+        "default_execution_config": {
+          "$ref": "orchestration.json#/$defs/execution_config",
+          "description": "Default execution parameters for all nodes"
+        },
+        "default_error_handling": {
+          "$ref": "orchestration.json#/$defs/error_handling_config",
+          "description": "Default error handling strategy"
+        },
+        "max_parallel_nodes": {
+          "type": "integer",
+          "description": "Maximum number of nodes that can execute in parallel",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 10
+        },
+        "workflow_timeout": {
+          "type": "object",
+          "description": "Maximum total execution time for the workflow",
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "unit": {
+              "$ref": "enums.json#/$defs/time_unit"
+            }
+          }
+        },
+        "retry_failed_workflow": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether to allow retrying the entire workflow on failure"
+        },
+        "preserve_intermediate_outputs": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether to keep outputs from intermediate nodes"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

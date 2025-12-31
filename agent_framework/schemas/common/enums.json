@@ -212,6 +212,36 @@
       "type": "string",
       "enum": ["startup", "small", "medium", "large", "enterprise"],
       "description": "Organization size category"
+    },
+    "execution_strategy": {
+      "type": "string",
+      "enum": ["sequential", "parallel", "dag", "single_task"],
+      "description": "Workflow execution strategy determining how subtasks are orchestrated"
+    },
+    "aggregation_strategy": {
+      "type": "string",
+      "enum": ["merge", "first_success", "all_required", "best_score", "concat", "custom"],
+      "description": "Strategy for combining results from parallel or recursive subtasks"
+    },
+    "node_type": {
+      "type": "string",
+      "enum": ["task", "group", "aggregator", "conditional", "loop"],
+      "description": "Type of node in a workflow graph"
+    },
+    "prompt_source_type": {
+      "type": "string",
+      "enum": ["inline", "file", "component"],
+      "description": "Source type for system prompts: inline text, file path, or prebuilt component reference"
+    },
+    "schema_source_type": {
+      "type": "string",
+      "enum": ["inline", "file", "reference"],
+      "description": "Source type for JSON schemas: inline definition, file path, or $ref to existing schema"
+    },
+    "loop_condition_type": {
+      "type": "string",
+      "enum": ["count", "until_success", "until_condition", "for_each"],
+      "description": "Type of loop termination condition"
     }
   }
 }
