@@ -133,7 +133,7 @@
     },
     "validation": {
       "type": "object",
-      "description": "Workflow-level validation configuration",
+      "description": "Workflow-level validation configuration. Custom validators are not supported; use conditional nodes, orchestration hints, or lifecycle hooks for custom validation logic.",
       "properties": {
         "validate_data_flow": {
           "type": "boolean",
@@ -149,22 +149,6 @@
           "type": "boolean",
           "default": true,
           "description": "Validate that output schemas match downstream input requirements"
-        },
-        "custom_validators": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "validator_ref": {
-                "type": "string",
-                "description": "Reference to custom validator function"
-              }
-            }
-          },
-          "description": "Custom validation functions to run"
         }
       },
       "additionalProperties": false
