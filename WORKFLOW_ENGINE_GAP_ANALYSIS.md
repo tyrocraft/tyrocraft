@@ -5,9 +5,10 @@
 This report analyzes the workflow-engine implementation against the workflow_definition_schema.md documentation. The implementation provides a solid foundation with core execution strategies, node types, and data routing capabilities. However, several documented features remain unimplemented or partially implemented.
 
 **Overall Assessment:**
-- ✅ **Core Functionality**: 85% complete
-- ⚠️ **Advanced Features**: 45% complete
+- ✅ **Core Functionality**: 90% complete
+- ⚠️ **Advanced Features**: 50% complete
 - ✅ **Configuration & Extensibility**: 100% complete (Global Configuration ✅, Inherited Constraints ✅ implemented)
+- ✅ **Loop Nodes**: for_each implementation complete ✅
 
 ---
 
@@ -446,54 +447,45 @@ def execute_node(self, node):
                 )
 ```
 
-### 2.7 Loop Node - for_each Implementation ⚠️
+### 2.7 Loop Node - for_each Implementation ✅
 
 **Documentation**: Lines 154-168 of workflow_definition_schema.md
 
-**Current State**:
-The loop implementation checks the length of items but doesn't actually iterate over individual items:
+**Status**: ✅ **IMPLEMENTED**
 
-```python
-# node_executor.py:486-492
-if condition_type == "for_each":
-    iterate_over = loop_config.get("iterate_over", "")
-    items = self._resolve_condition_path(
-        iterate_over, self._build_condition_context()
-    )
-    if items and iteration >= len(items):
-        break
+**Implementation Details**:
+
+The for_each loop implementation has been fully implemented with the following changes:
+
+1. **NodeExecutor** (`node_executor.py`):
+   - Refactored `_execute_loop_node()` method to handle for_each separately (lines 554-595)
+   - Resolves the `iterate_over` path to get the items array
+   - Iterates over items using `enumerate()` to get both index and item
+   - Before each iteration: Injects current item using `self._data_router.store_output(f"{node_id}_current_item", item)`
+   - Executes loop body with current item available in data router
+   - After each iteration: Cleans up using `self._data_router.clear_node_output(f"{node_id}_current_item")`
+   - Respects `max_iterations` limit for safety
+   - Uses try/finally block to ensure cleanup even on errors
+
+**Features Supported**:
+- ✅ Proper iteration over arrays from `iterate_over` path
+- ✅ Current item injection as `{node_id}_current_item` in data router
+- ✅ Loop body can reference current item via input_mapping
+- ✅ Automatic cleanup of current item after each iteration
+- ✅ Respects max_iterations limit
+- ✅ Accurate iteration count in result metadata
+
+**Usage**:
+Nodes within the loop body can now access the current item by referencing `{loop_node_id}_current_item` in their input_mapping:
+```json
+{
+  "input_mapping": {
+    "current_item": "process_items_current_item"
+  }
+}
 ```
 
-**Issue**: The current item isn't injected into the loop body's execution context
-
-**Implementation Guide**:
-
-```python
-def _execute_loop_node(self, node):
-    node_id = node.get("node_id", "unknown")
-    loop_config = node.get("loop_config", {})
-    condition_type = loop_config.get("condition_type", "count")
-
-    if condition_type == "for_each":
-        iterate_over = loop_config.get("iterate_over", "")
-        items = self._resolve_condition_path(
-            iterate_over, self._build_condition_context()
-        )
-
-        iteration_results = []
-        for iteration, item in enumerate(items):
-            # Inject current item into data router
-            self._data_router.store_output(f"{node_id}_current_item", item)
-
-            # Execute loop body with current item available
-            results = self._group_executor(loop_body, "sequential")
-
-            iteration_output = {r.node_id: r.output for r in results}
-            iteration_results.append(iteration_output)
-
-            # Clean up current item
-            self._data_router.clear_node_output(f"{node_id}_current_item")
-```
+This implementation enables true for_each iteration over arrays, with each loop body execution having access to the current item.
 
 ### 2.8 Conditional Node - JSONPath Support ⚠️
 
@@ -776,10 +768,10 @@ Referenced examples that should exist:
    - Currently limited to retries only
    - Effort: Medium
 
-3. **Loop Node for_each Fix** (2.7)
-   - Current implementation is incomplete
-   - Blocks real iteration use cases
-   - Effort: Low
+3. ~~**Loop Node for_each Fix** (2.7)~~ ✅ **COMPLETED**
+   - ✅ Implemented with proper current item injection
+   - ✅ Uses try/finally for cleanup
+   - ✅ Enables real for_each iteration use cases
 
 4. **Test Coverage** (3.1-3.2)
    - Critical for reliability
@@ -838,14 +830,13 @@ The workflow-engine implementation demonstrates:
 Key gaps include:
 - ❌ Missing lifecycle hooks
 - ❌ Limited error handling strategies
-- ❌ Incomplete loop implementation
 - ❌ No orchestration hint usage
 - ❌ Missing test coverage for NodeExecutor
 
 ### Path Forward
 
 **Phase 1 - Core Fixes (1-2 weeks)**
-- Fix loop node for_each implementation
+- ~~Fix loop node for_each implementation~~ ✅ **COMPLETED**
 - Add lifecycle hooks
 - Implement error handling strategies
 - Create test_node_executor.py
@@ -961,7 +952,7 @@ See sections 2.1-2.11 above for detailed implementation guides for each gap.
 | group | ✅ | ✅ | Complete |
 | aggregator | ✅ | ✅ | Complete |
 | conditional | ✅ | ⚠️ Basic only | Partial |
-| loop | ✅ | ⚠️ for_each broken | Partial |
+| loop | ✅ | ✅ | Complete |
 | **Execution Strategies** |
 | sequential | ✅ | ✅ | Complete |
 | parallel | ✅ | ✅ | Complete |
