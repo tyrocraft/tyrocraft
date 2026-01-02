@@ -40,6 +40,7 @@ class WorkflowExecutionResult:
         nodes_executed: Number of nodes successfully executed
         nodes_failed: Number of nodes that failed
         metadata: Additional execution metadata
+        tags: Workflow tags for categorization and search
     """
     workflow_id: str
     success: bool = True
@@ -50,6 +51,7 @@ class WorkflowExecutionResult:
     nodes_executed: int = 0
     nodes_failed: int = 0
     metadata: Dict[str, Any] = field(default_factory=dict)
+    tags: List[str] = field(default_factory=list)
 
 
 class WorkflowEngine:
@@ -198,6 +200,17 @@ class WorkflowEngine:
             output = self._build_workflow_output(workflow_definition)
             elapsed_ms = (time.time() - start_time) * 1000
 
+            # Extract metadata and tags from workflow definition
+            workflow_metadata = workflow_definition.get("metadata", {})
+            workflow_tags = workflow_definition.get("tags", [])
+
+            # Merge workflow metadata with execution metadata
+            combined_metadata = {
+                **workflow_metadata,
+                "execution_strategy": strategy,
+                "total_nodes": len(node_results),
+            }
+
             result = WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=True,
@@ -206,10 +219,8 @@ class WorkflowEngine:
                 node_results=node_results,
                 nodes_executed=len([r for r in node_results.values() if r.success]),
                 nodes_failed=len([r for r in node_results.values() if not r.success]),
-                metadata={
-                    "execution_strategy": strategy,
-                    "total_nodes": len(node_results),
-                },
+                metadata=combined_metadata,
+                tags=workflow_tags,
             )
 
             # Call on_complete hook
@@ -235,11 +246,17 @@ class WorkflowEngine:
                 "timestamp": time.time(),
             })
 
+            # Extract metadata and tags from workflow definition
+            workflow_metadata = workflow_definition.get("metadata", {})
+            workflow_tags = workflow_definition.get("tags", [])
+
             return WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=False,
                 error=str(e),
                 execution_time_ms=elapsed_ms,
+                metadata=workflow_metadata,
+                tags=workflow_tags,
             )
         except Exception as e:
             elapsed_ms = (time.time() - start_time) * 1000
@@ -253,11 +270,17 @@ class WorkflowEngine:
                 "timestamp": time.time(),
             })
 
+            # Extract metadata and tags from workflow definition
+            workflow_metadata = workflow_definition.get("metadata", {})
+            workflow_tags = workflow_definition.get("tags", [])
+
             return WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=False,
                 error=f"Unexpected error: {e}",
                 execution_time_ms=elapsed_ms,
+                metadata=workflow_metadata,
+                tags=workflow_tags,
             )
         finally:
             # Clean up execution state
