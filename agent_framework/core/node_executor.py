@@ -2,6 +2,7 @@
 
 This module provides node execution functionality for workflow nodes.
 """
+import importlib
 import re
 import time
 from dataclasses import dataclass, field
@@ -79,6 +80,7 @@ class NodeExecutor:
         workflow_id: Optional[str] = None,
         global_config: Optional[Dict[str, Any]] = None,
         inherited_constraints: Optional[Dict[str, Any]] = None,
+        hooks: Optional[Dict[str, str]] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -90,6 +92,7 @@ class NodeExecutor:
             workflow_id: Optional workflow ID for error messages
             global_config: Optional global configuration from workflow definition
             inherited_constraints: Optional inherited constraints from workflow definition
+            hooks: Optional lifecycle hooks from workflow definition
         """
         self._schema_resolver = schema_resolver
         self._llm_client = llm_client
@@ -98,6 +101,7 @@ class NodeExecutor:
         self._workflow_id = workflow_id
         self._global_config = global_config or {}
         self._inherited_constraints = inherited_constraints or {}
+        self._hooks = hooks or {}
         # Callbacks for group node execution
         self._group_executor: Optional[Callable] = None
         self._node_executor_callback: Optional[Callable] = None
@@ -129,6 +133,30 @@ class NodeExecutor:
         """
         self._node_executor_callback = callback
 
+    def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
+        """Call a lifecycle hook if it exists.
+
+        Args:
+            hook_name: Name of the hook (e.g., "on_node_start", "on_node_complete")
+            context: Context data to pass to the hook function
+        """
+        hook_ref = self._hooks.get(hook_name)
+        if not hook_ref:
+            return
+
+        try:
+            # Parse the hook reference (e.g., "hooks.workflow.on_node_start")
+            module_path, func_name = hook_ref.rsplit(".", 1)
+            # Import the module and get the function
+            module = importlib.import_module(module_path)
+            hook_func = getattr(module, func_name)
+            # Call the hook function with context
+            hook_func(context)
+        except Exception as e:
+            # Log hook errors but don't fail the node execution
+            # In a production system, this should use proper logging
+            print(f"Warning: Hook '{hook_name}' failed: {e}")
+
     def execute_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a single workflow node.
 
@@ -147,6 +175,14 @@ class NodeExecutor:
 
         # Check inherited constraints before execution
         node_timeout = self._get_node_timeout_from_constraints()
+
+        # Call on_node_start hook
+        self._call_hook("on_node_start", {
+            "node_id": node_id,
+            "node_type": node_type,
+            "workflow_id": self._workflow_id,
+            "timestamp": time.time(),
+        })
 
         try:
             if node_type == "task":
@@ -189,11 +225,47 @@ class NodeExecutor:
                 if node_timeout:
                     result.metadata["max_execution_time_seconds"] = node_timeout
 
+            # Call on_node_complete hook
+            self._call_hook("on_node_complete", {
+                "node_id": node_id,
+                "node_type": node_type,
+                "workflow_id": self._workflow_id,
+                "output": result.output,
+                "execution_time_ms": elapsed_ms,
+                "success": result.success,
+                "timestamp": time.time(),
+            })
+
             return result
-        except NodeExecutionError:
+        except NodeExecutionError as e:
+            elapsed_ms = (time.time() - start_time) * 1000
+
+            # Call on_node_error hook
+            self._call_hook("on_node_error", {
+                "node_id": node_id,
+                "node_type": node_type,
+                "workflow_id": self._workflow_id,
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "execution_time_ms": elapsed_ms,
+                "timestamp": time.time(),
+            })
+
             raise
         except Exception as e:
             elapsed_ms = (time.time() - start_time) * 1000
+
+            # Call on_node_error hook
+            self._call_hook("on_node_error", {
+                "node_id": node_id,
+                "node_type": node_type,
+                "workflow_id": self._workflow_id,
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "execution_time_ms": elapsed_ms,
+                "timestamp": time.time(),
+            })
+
             raise NodeExecutionError(
                 node_id=node_id,
                 node_type=node_type,

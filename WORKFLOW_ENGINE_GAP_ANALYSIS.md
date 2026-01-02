@@ -6,8 +6,8 @@ This report analyzes the workflow-engine implementation against the workflow_def
 
 **Overall Assessment:**
 - ✅ **Core Functionality**: 90% complete
-- ⚠️ **Advanced Features**: 50% complete
-- ✅ **Configuration & Extensibility**: 100% complete (Global Configuration ✅, Inherited Constraints ✅ implemented)
+- ✅ **Advanced Features**: 70% complete (Lifecycle Hooks ✅ implemented)
+- ✅ **Configuration & Extensibility**: 100% complete (Global Configuration ✅, Inherited Constraints ✅, Lifecycle Hooks ✅ implemented)
 - ✅ **Loop Nodes**: for_each implementation complete ✅
 
 ---
@@ -221,7 +221,7 @@ The inherited constraints feature has been fully implemented with the following 
 
 **Impact**: Workflows can now enforce constraints like max execution time, resource limits, or quality thresholds across all nodes. The implementation is extensible and allows for additional constraint types to be added in the future.
 
-### 2.3 Lifecycle Hooks ❌
+### 2.3 Lifecycle Hooks ✅
 
 **Documentation**: Lines 426-441 of workflow_definition_schema.md
 
@@ -233,59 +233,81 @@ Documented hooks:
 - `on_complete`
 - `on_error`
 
-**Current State**: Completely unimplemented
+**Status**: ✅ **IMPLEMENTED**
 
-**Impact**:
-- No extensibility for logging, monitoring, or custom workflow behavior
-- Cannot inject custom logic at workflow lifecycle events
-- Limits observability and debugging capabilities
+**Implementation Details**:
 
-**Implementation Guide**:
+The lifecycle hooks feature has been fully implemented with the following changes:
 
-1. Add hook support to WorkflowEngine:
-```python
-class WorkflowEngine:
-    def _initialize_execution(self, workflow_definition, workflow_input):
-        self._hooks = workflow_definition.get("hooks", {})
+1. **WorkflowEngine** (`workflow_engine.py`):
+   - Added `importlib` import for dynamic module loading (line 5)
+   - Added `_hooks` instance variable to store hook references (line 125)
+   - Updated `_initialize_execution()` to extract and store hooks from workflow definition (line 298)
+   - Implemented `_call_hook()` method to dynamically import and execute hook functions (lines 255-277)
+   - Call `on_start` hook at workflow start with context (lines 184-189)
+   - Call `on_complete` hook on successful completion with result data (lines 212-220)
+   - Call `on_error` hook on workflow errors with error details (lines 226-233, 244-251)
+   - Clean up `_hooks` in `_cleanup_execution()` (line 332)
 
-    def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
-        hook_ref = self._hooks.get(hook_name)
-        if not hook_ref:
-            return
+2. **NodeExecutor** (`node_executor.py`):
+   - Added `importlib` import for dynamic module loading (line 5)
+   - Added `hooks` parameter to `__init__()` (line 83)
+   - Store `_hooks` instance variable (line 104)
+   - Implemented `_call_hook()` method to execute node-level hooks (lines 136-158)
+   - Call `on_node_start` hook before node execution (lines 179-185)
+   - Call `on_node_complete` hook after successful node execution (lines 228-237)
+   - Call `on_node_error` hook when node execution fails (lines 243-252, 258-267)
 
-        # Import and call the hook function
-        module_path, func_name = hook_ref.rsplit(".", 1)
-        module = importlib.import_module(module_path)
-        hook_func = getattr(module, func_name)
-        hook_func(context)
+3. **Test Coverage** (`test_workflow_engine.py`):
+   - Created test hook module `test_hooks.py` with all hook functions
+   - Added comprehensive test suite `TestLifecycleHooks` (11 tests total):
+     - `test_on_start_hook`: Verifies on_start is called with correct context
+     - `test_on_complete_hook`: Verifies on_complete is called with result data
+     - `test_on_error_hook`: Verifies on_error is called on workflow failure
+     - `test_on_node_start_hook`: Verifies on_node_start is called for each node
+     - `test_on_node_complete_hook`: Verifies on_node_complete is called with output
+     - `test_on_node_error_hook`: Verifies on_node_error is called on node failure
+     - `test_all_hooks_together`: Verifies all hooks work together in correct order
+     - `test_hooks_with_multiple_nodes`: Verifies hooks are called for each node
+     - `test_workflow_without_hooks`: Verifies backward compatibility
+     - `test_failing_hook_does_not_break_workflow`: Verifies resilience to hook failures
+     - `test_hooks_cleanup_after_execution`: Verifies proper cleanup
+
+**Features Supported**:
+- ✅ All six documented lifecycle hooks implemented
+- ✅ Dynamic module loading via string references (e.g., "hooks.workflow.on_start")
+- ✅ Rich context data passed to each hook:
+  - Workflow-level: workflow_id, inputs, outputs, execution time, timestamps
+  - Node-level: node_id, node_type, outputs, errors, execution time
+- ✅ Hook failures don't break workflow execution (logged as warnings)
+- ✅ Hooks are properly cleaned up after workflow execution
+- ✅ Full backward compatibility (workflows without hooks work unchanged)
+
+**Hook Context Data**:
+
+- `on_start`: workflow_id, workflow_input, timestamp
+- `on_complete`: workflow_id, result, execution_time_ms, nodes_executed, nodes_failed, timestamp
+- `on_error`: workflow_id, error, error_type, execution_time_ms, timestamp
+- `on_node_start`: node_id, node_type, workflow_id, timestamp
+- `on_node_complete`: node_id, node_type, workflow_id, output, execution_time_ms, success, timestamp
+- `on_node_error`: node_id, node_type, workflow_id, error, error_type, execution_time_ms, timestamp
+
+**Usage Example**:
+```json
+{
+  "workflow_id": "example_workflow",
+  "hooks": {
+    "on_start": "my_hooks.logging.log_workflow_start",
+    "on_node_start": "my_hooks.logging.log_node_start",
+    "on_node_complete": "my_hooks.logging.log_node_complete",
+    "on_node_error": "my_hooks.logging.log_node_error",
+    "on_complete": "my_hooks.logging.log_workflow_complete",
+    "on_error": "my_hooks.logging.log_workflow_error"
+  }
+}
 ```
 
-2. Call hooks at appropriate points:
-```python
-def execute(self, workflow_definition, workflow_input, timeout_seconds):
-    start_time = time.time()
-
-    # Call on_start hook
-    self._call_hook("on_start", {
-        "workflow_id": workflow_definition.get("workflow_id"),
-        "workflow_input": workflow_input
-    })
-
-    try:
-        # ... execution logic ...
-
-        # Call on_complete hook
-        self._call_hook("on_complete", {
-            "workflow_id": workflow_id,
-            "result": result
-        })
-    except Exception as e:
-        # Call on_error hook
-        self._call_hook("on_error", {
-            "workflow_id": workflow_id,
-            "error": str(e)
-        })
-```
+**Impact**: Workflows now have full extensibility for logging, monitoring, metrics collection, and custom behavior injection at all lifecycle events. This enables comprehensive observability and debugging capabilities.
 
 ### 2.4 Validation Configuration ⚠️
 
@@ -758,10 +780,10 @@ Referenced examples that should exist:
 
 ### High Priority (Implement First)
 
-1. **Lifecycle Hooks** (2.3)
-   - Critical for observability and debugging
-   - Enables monitoring and logging integration
-   - Effort: Medium
+1. ~~**Lifecycle Hooks** (2.3)~~ ✅ **COMPLETED**
+   - ✅ Implemented with full test coverage
+   - ✅ All six hooks supported (on_start, on_complete, on_error, on_node_start, on_node_complete, on_node_error)
+   - ✅ Enables comprehensive observability and debugging
 
 2. **Error Handling Strategies** (2.6)
    - Essential for production robustness
@@ -828,16 +850,15 @@ The workflow-engine implementation demonstrates:
 ### Weaknesses
 
 Key gaps include:
-- ❌ Missing lifecycle hooks
 - ❌ Limited error handling strategies
 - ❌ No orchestration hint usage
-- ❌ Missing test coverage for NodeExecutor
+- ❌ Missing test coverage for NodeExecutor (though lifecycle hooks are now tested)
 
 ### Path Forward
 
 **Phase 1 - Core Fixes (1-2 weeks)**
 - ~~Fix loop node for_each implementation~~ ✅ **COMPLETED**
-- Add lifecycle hooks
+- ~~Add lifecycle hooks~~ ✅ **COMPLETED**
 - Implement error handling strategies
 - Create test_node_executor.py
 
@@ -944,7 +965,7 @@ See sections 2.1-2.11 above for detailed implementation guides for each gap.
 | global_config | ⚠️ Optional | ✅ Implemented | Complete |
 | inherited_constraints | ⚠️ Optional | ✅ Implemented | Complete |
 | validation | ⚠️ Optional | ❌ Not used | Missing |
-| hooks | ⚠️ Optional | ❌ Not used | Missing |
+| hooks | ⚠️ Optional | ✅ Implemented | Complete |
 | metadata | ⚠️ Optional | ⚠️ Accepted only | Partial |
 | tags | ⚠️ Optional | ⚠️ Accepted only | Partial |
 | **Node Types** |

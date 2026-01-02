@@ -1346,3 +1346,516 @@ class TestInheritedConstraints:
         assert result.success
         # Verify constraints were cleaned up after execution
         assert engine._inherited_constraints == {}
+
+class TestLifecycleHooks:
+    """Test suite for workflow lifecycle hooks."""
+
+    @pytest.fixture
+    def temp_dirs(self):
+        """Create temporary directories for schemas and prompts."""
+        with tempfile.TemporaryDirectory() as schema_dir, tempfile.TemporaryDirectory() as prompt_dir:
+            # Create required schema files
+            schema_path = Path(schema_dir)
+            (schema_path / "task_input.json").write_text(json.dumps({"type": "object"}))
+            (schema_path / "task_output.json").write_text(json.dumps({"type": "object"}))
+
+            # Create required prompt files
+            prompt_path = Path(prompt_dir)
+            (prompt_path / "task").mkdir(exist_ok=True)
+            (prompt_path / "task" / "system.md").write_text("Test system prompt")
+
+            yield schema_dir, prompt_dir
+
+    @pytest.fixture
+    def engine(self, temp_dirs):
+        """Create a WorkflowEngine instance."""
+        schema_dir, prompt_dir = temp_dirs
+        mock_llm = Mock()
+        mock_llm.generate.return_value = {"result": "success"}
+
+        return WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm,
+        )
+
+    def test_on_start_hook(self, engine):
+        """Test that on_start hook is called at workflow start."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_start": "agent_framework.tests.test_hooks.on_start",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify on_start hook was called
+        assert len(test_hooks.hook_calls) > 0
+        hook_name, context = test_hooks.hook_calls[0]
+        assert hook_name == "on_start"
+        assert context["workflow_id"] == "test_workflow"
+        assert "workflow_input" in context
+        assert "timestamp" in context
+
+    def test_on_complete_hook(self, engine):
+        """Test that on_complete hook is called at workflow completion."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_complete": "agent_framework.tests.test_hooks.on_complete",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify on_complete hook was called
+        on_complete_calls = [call for call in test_hooks.hook_calls if call[0] == "on_complete"]
+        assert len(on_complete_calls) == 1
+        hook_name, context = on_complete_calls[0]
+        assert context["workflow_id"] == "test_workflow"
+        assert "result" in context
+        assert "execution_time_ms" in context
+        assert "timestamp" in context
+
+    def test_on_error_hook(self, engine):
+        """Test that on_error hook is called when workflow fails."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_error": "agent_framework.tests.test_hooks.on_error",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "nonexistent.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert not result.success
+        # Verify on_error hook was called
+        on_error_calls = [call for call in test_hooks.hook_calls if call[0] == "on_error"]
+        assert len(on_error_calls) == 1
+        hook_name, context = on_error_calls[0]
+        assert context["workflow_id"] == "test_workflow"
+        assert "error" in context
+        assert "error_type" in context
+        assert "timestamp" in context
+
+    def test_on_node_start_hook(self, engine):
+        """Test that on_node_start hook is called when node starts."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_node_start": "agent_framework.tests.test_hooks.on_node_start",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify on_node_start hook was called
+        on_node_start_calls = [call for call in test_hooks.hook_calls if call[0] == "on_node_start"]
+        assert len(on_node_start_calls) == 1
+        hook_name, context = on_node_start_calls[0]
+        assert context["node_id"] == "task1"
+        assert context["node_type"] == "task"
+        assert context["workflow_id"] == "test_workflow"
+        assert "timestamp" in context
+
+    def test_on_node_complete_hook(self, engine):
+        """Test that on_node_complete hook is called when node completes."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_node_complete": "agent_framework.tests.test_hooks.on_node_complete",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify on_node_complete hook was called
+        on_node_complete_calls = [call for call in test_hooks.hook_calls if call[0] == "on_node_complete"]
+        assert len(on_node_complete_calls) == 1
+        hook_name, context = on_node_complete_calls[0]
+        assert context["node_id"] == "task1"
+        assert context["node_type"] == "task"
+        assert context["workflow_id"] == "test_workflow"
+        assert "output" in context
+        assert "execution_time_ms" in context
+        assert context["success"] is True
+        assert "timestamp" in context
+
+    def test_on_node_error_hook(self, engine):
+        """Test that on_node_error hook is called when node fails."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        # Mock LLM to raise an error
+        engine._llm_client.generate.side_effect = RuntimeError("LLM failed")
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_node_error": "agent_framework.tests.test_hooks.on_node_error",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert not result.success
+        # Verify on_node_error hook was called
+        on_node_error_calls = [call for call in test_hooks.hook_calls if call[0] == "on_node_error"]
+        assert len(on_node_error_calls) == 1
+        hook_name, context = on_node_error_calls[0]
+        assert context["node_id"] == "task1"
+        assert context["node_type"] == "task"
+        assert context["workflow_id"] == "test_workflow"
+        assert "error" in context
+        assert "error_type" in context
+        assert "timestamp" in context
+
+    def test_all_hooks_together(self, engine):
+        """Test that all hooks work together correctly."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_start": "agent_framework.tests.test_hooks.on_start",
+                "on_node_start": "agent_framework.tests.test_hooks.on_node_start",
+                "on_node_complete": "agent_framework.tests.test_hooks.on_node_complete",
+                "on_complete": "agent_framework.tests.test_hooks.on_complete",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify all hooks were called in the correct order
+        hook_names = [call[0] for call in test_hooks.hook_calls]
+        assert hook_names == ["on_start", "on_node_start", "on_node_complete", "on_complete"]
+
+    def test_hooks_with_multiple_nodes(self, engine):
+        """Test that node hooks are called for each node."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_node_start": "agent_framework.tests.test_hooks.on_node_start",
+                "on_node_complete": "agent_framework.tests.test_hooks.on_node_complete",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": ["task1"],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify hooks were called for both nodes
+        on_node_start_calls = [call for call in test_hooks.hook_calls if call[0] == "on_node_start"]
+        on_node_complete_calls = [call for call in test_hooks.hook_calls if call[0] == "on_node_complete"]
+
+        assert len(on_node_start_calls) == 2
+        assert len(on_node_complete_calls) == 2
+
+        # Verify node IDs
+        start_node_ids = [call[1]["node_id"] for call in on_node_start_calls]
+        assert "task1" in start_node_ids
+        assert "task2" in start_node_ids
+
+    def test_workflow_without_hooks(self, engine):
+        """Test that workflows without hooks still work correctly."""
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+
+    def test_failing_hook_does_not_break_workflow(self, engine, capsys):
+        """Test that a failing hook doesn't break the workflow execution."""
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_start": "agent_framework.tests.test_hooks.failing_hook",
+                "on_complete": "agent_framework.tests.test_hooks.on_complete",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Workflow should still succeed despite the failing hook
+        assert result.success
+
+        # Verify that on_complete hook was still called
+        on_complete_calls = [call for call in test_hooks.hook_calls if call[0] == "on_complete"]
+        assert len(on_complete_calls) == 1
+
+        # Verify warning was printed
+        captured = capsys.readouterr()
+        assert "Warning: Hook 'on_start' failed" in captured.out
+
+    def test_hooks_cleanup_after_execution(self, engine):
+        """Test that hooks are cleaned up after workflow execution."""
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": {
+                "on_start": "agent_framework.tests.test_hooks.on_start",
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify hooks were cleaned up after execution
+        assert engine._hooks == {}
