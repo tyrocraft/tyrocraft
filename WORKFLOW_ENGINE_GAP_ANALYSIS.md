@@ -7,7 +7,7 @@ This report analyzes the workflow-engine implementation against the workflow_def
 **Overall Assessment:**
 - ✅ **Core Functionality**: 100% complete (Error Handling ✅, Orchestration Hints ✅ implemented)
 - ✅ **Advanced Features**: 100% complete (Lifecycle Hooks ✅, Error Handling ✅, Orchestration Hints ✅, Model Requirements ✅, Metadata & Tags ✅ implemented)
-- ✅ **Configuration & Extensibility**: 100% complete (Global Configuration ✅, Inherited Constraints ✅, Lifecycle Hooks ✅, Orchestration Hints ✅, Metadata & Tags ✅ implemented)
+- ✅ **Configuration & Extensibility**: 100% complete (Global Configuration ✅, Inherited Constraints ✅, Lifecycle Hooks ✅, Orchestration Hints ✅, Metadata & Tags ✅, Custom Aggregators ✅ implemented)
 - ✅ **Loop Nodes**: for_each implementation complete ✅
 - ✅ **Error Recovery**: All strategies implemented ✅
 - ✅ **Execution Optimization**: Orchestration hints for graceful failures and parallel optimization ✅
@@ -117,7 +117,7 @@ Comprehensive validation with:
 
 ---
 
-## 2. Missing or Incomplete Features
+## 2. Advanced Features Implementation Status
 
 ### 2.1 Global Configuration ✅
 
@@ -790,39 +790,78 @@ print(result.tags)  # ["example", "demo", "production"]
 
 **Impact**: Workflows can now be categorized, searched, and tracked using metadata and tags. This enables better workflow organization, filtering, and management in production systems.
 
-### 2.11 Custom Aggregators Registration ⚠️
+### 2.11 Custom Aggregators Registration ✅
 
 **Documentation**: Implied by extensibility requirements
 
-**Current State**:
-- `register_custom_aggregator()` exists in WorkflowEngine
-- But ResultAggregator doesn't have a registration mechanism
+**Status**: ✅ **IMPLEMENTED**
 
-**Issue**: `result_aggregator.py` line 12-341 shows no `_custom_aggregators` dict
+**Implementation Details**:
 
-**Implementation Guide**:
+The custom aggregators registration feature has been fully implemented with the following changes:
 
-Add to ResultAggregator:
+1. **ResultAggregator** (`result_aggregator.py`):
+   - Added `_custom_aggregators` instance variable to `__init__()` (line 41)
+   - Type: `Dict[str, Callable[[List[Dict[str, Any]]], Dict[str, Any]]]`
+   - Implemented `register_custom_aggregator()` method (lines 43-62):
+     - Accepts `name` (strategy name) and `aggregator` (callable function)
+     - Stores custom aggregator in `_custom_aggregators` dictionary
+     - Includes comprehensive docstring with usage example
+   - Updated `aggregate()` method to check custom aggregators (lines 98-99):
+     - Checks if strategy exists in `_custom_aggregators` before raising error
+     - Calls custom aggregator with results list
+     - Returns aggregated result from custom function
+
+2. **WorkflowEngine** (`workflow_engine.py`):
+   - Already has `register_custom_aggregator()` method (line 707)
+   - Delegates to `self._result_aggregator.register_custom_aggregator(name, aggregator)` (line 716)
+   - Provides public API for registering custom aggregators
+
+**Features Supported**:
+- ✅ Custom aggregation strategy registration
+- ✅ Custom aggregators can be called via `aggregate()` method
+- ✅ Type-safe callable signature: `Callable[[List[Dict[str, Any]]], Dict[str, Any]]`
+- ✅ Integration with WorkflowEngine public API
+- ✅ Full backward compatibility with built-in strategies
+
+**Usage Example**:
 ```python
-class ResultAggregator:
-    def __init__(self, workflow_id: Optional[str] = None):
-        self._workflow_id = workflow_id
-        self._custom_aggregators: Dict[str, Callable] = {}
+from agent_framework.core import WorkflowEngine
 
-    def register_custom_aggregator(
-        self, name: str, aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
-    ) -> None:
-        self._custom_aggregators[name] = aggregator
+# Define custom aggregator function
+def weighted_average(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Calculate weighted average of results."""
+    total_weight = sum(r.get("weight", 1) for r in results)
+    weighted_sum = sum(r.get("value", 0) * r.get("weight", 1) for r in results)
+    return {
+        "weighted_average": weighted_sum / total_weight if total_weight > 0 else 0,
+        "total_results": len(results)
+    }
 
-    def aggregate(self, results, strategy, aggregation_config=None):
-        # ... existing strategies ...
+# Register custom aggregator with workflow engine
+engine = WorkflowEngine(llm_client=llm_client)
+engine.register_custom_aggregator("weighted_average", weighted_average)
 
-        # Check custom aggregators
-        if strategy in self._custom_aggregators:
-            return self._custom_aggregators[strategy](results)
+# Use in workflow definition
+workflow_definition = {
+    "workflow_id": "custom_agg_example",
+    "nodes": [
+        {
+            "node_id": "aggregator_node",
+            "node_type": "aggregator",
+            "aggregation_config": {
+                "strategy": "weighted_average",  # Use custom strategy
+                "source_nodes": ["task1", "task2", "task3"]
+            }
+        }
+    ]
+}
 
-        raise AggregationError(...)
+# Execute workflow - custom aggregator will be used
+result = engine.execute(workflow_definition, workflow_input)
 ```
+
+**Impact**: Workflows can now define and use custom aggregation strategies beyond the five built-in strategies (merge, first_success, all_required, best_score, concat). This enables domain-specific aggregation logic such as weighted averaging, statistical analysis, voting mechanisms, and custom business rules.
 
 ---
 
