@@ -1,37 +1,21 @@
 """Workflow Engine for Agent Framework.
 
-
-
 This module provides the main workflow orchestration engine.
-
 """
-
 import time
-
 from concurrent.futures import ThreadPoolExecutor, as_completed
-
 from dataclasses import dataclass, field
-
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from .schema_loader import SchemaLoader
-
 from .schema_validator import SchemaValidator
-
 from .prompt_loader import PromptLoader
-
 from .workflow_validator import WorkflowValidator
-
 from .dependency_graph import DependencyGraph
-
 from .schema_resolver import SchemaResolver
-
 from .data_router import DataRouter
-
 from .result_aggregator import ResultAggregator
-
 from .node_executor import NodeExecutor, NodeExecutionResult
-
 from .workflow_exceptions import (
     WorkflowError,
     WorkflowValidationError,
@@ -45,114 +29,61 @@ from .workflow_exceptions import (
 class WorkflowExecutionResult:
     """Result of executing a workflow.
 
-
-
     Attributes:
-
         workflow_id: The workflow ID
-
         success: Whether execution completed successfully
-
         output: The workflow output data
-
         error: Error message if execution failed
-
         execution_time_ms: Total execution time in milliseconds
-
         node_results: Dictionary of individual node results
-
         nodes_executed: Number of nodes successfully executed
-
         nodes_failed: Number of nodes that failed
-
         metadata: Additional execution metadata
-
     """
-
     workflow_id: str
-
     success: bool = True
-
     output: Dict[str, Any] = field(default_factory=dict)
-
     error: Optional[str] = None
-
     execution_time_ms: float = 0.0
-
     node_results: Dict[str, NodeExecutionResult] = field(default_factory=dict)
-
     nodes_executed: int = 0
-
     nodes_failed: int = 0
-
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 class WorkflowEngine:
     """Main orchestration engine for executing agent workflows.
 
-
-
     The WorkflowEngine is the central class that:
-
     1. Validates workflow definitions against the schema
-
     2. Resolves all schema references and file paths
-
     3. Builds a dependency graph from node dependencies
-
     4. Schedules nodes based on execution strategy and dependencies
-
     5. Instantiates AgentComponents for each task node
-
     6. Routes data according to input/output mappings
-
     7. Aggregates results from parallel/group nodes
-
     8. Produces final workflow output
 
-
-
     The engine supports multiple execution strategies:
-
     - sequential: Execute nodes one at a time in dependency order
-
     - parallel: Execute independent nodes concurrently
-
     - dag: Execute nodes respecting dependency graph
-
     - single_task: Execute a single task node
 
-
-
     Attributes:
-
         schema_loader: SchemaLoader for loading schemas
-
         prompt_loader: PromptLoader for loading prompts
-
         llm_client: LLM client for executing task nodes
-
         max_parallel: Maximum number of parallel node executions
 
-
-
     Example:
-
         >>> engine = WorkflowEngine(
-
         ...     schema_loader=schema_loader,
-
         ...     prompt_loader=prompt_loader,
-
         ...     llm_client=llm_client
-
         ... )
-
         >>> result = engine.execute(workflow_definition, workflow_input)
-
     """
-
     def __init__(
         self,
         schema_loader: Optional[SchemaLoader] = None,
@@ -165,71 +96,38 @@ class WorkflowEngine:
     ):
         """Initialize the WorkflowEngine.
 
-
-
         Args:
-
             schema_loader: Optional SchemaLoader instance
-
             prompt_loader: Optional PromptLoader instance
-
             llm_client: LLM client for task node execution
-
             schema_directory: Path to schema directory
-
             prompt_directory: Path to prompt directory
-
             max_parallel: Maximum parallel node executions
-
             default_timeout_seconds: Default workflow timeout
-
         """
-
         self._schema_loader = schema_loader or SchemaLoader(schema_directory)
-
         self._prompt_loader = prompt_loader or PromptLoader(prompt_directory)
-
         self._llm_client = llm_client
-
         self._max_parallel = max_parallel
-
         self._default_timeout_seconds = default_timeout_seconds
-
         # Initialize validators and resolvers
-
         self._validator = WorkflowValidator(self._schema_loader)
-
         self._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
-
         self._result_aggregator = ResultAggregator()
-
         # Execution state
-
         self._current_workflow: Optional[Dict[str, Any]] = None
-
         self._dependency_graph: Optional[DependencyGraph] = None
-
         self._data_router: Optional[DataRouter] = None
-
         self._node_executor: Optional[NodeExecutor] = None
 
     def validate(self, workflow_definition: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate a workflow definition.
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Returns:
-
             Tuple of (is_valid, error_messages)
-
         """
-
         return self._validator.validate(workflow_definition)
 
     def execute(
@@ -240,80 +138,40 @@ class WorkflowEngine:
     ) -> WorkflowExecutionResult:
         """Execute a complete workflow.
 
-
-
         This is the main entry point for workflow execution. It:
-
         1. Validates the workflow definition
-
         2. Initializes execution context
-
         3. Builds dependency graph
-
         4. Executes nodes according to strategy
-
         5. Collects and returns results
 
-
-
         Args:
-
             workflow_definition: The workflow definition
-
             workflow_input: Input data for the workflow
-
             timeout_seconds: Optional timeout override
-
-
-
         Returns:
-
             WorkflowExecutionResult with output and metadata
-
-
-
         Raises:
-
             WorkflowValidationError: If validation fails
-
             WorkflowTimeoutError: If execution times out
-
             NodeExecutionError: If a node fails
-
         """
-
         start_time = time.time()
-
         workflow_id = workflow_definition.get("workflow_id", "unknown")
-
         timeout = timeout_seconds or self._default_timeout_seconds
-
         try:
-
             # Step 1: Validate workflow definition
-
             self._validate_workflow(workflow_definition)
-
             # Step 2: Validate workflow input
-
             self._validate_workflow_input(workflow_definition, workflow_input)
-
             # Step 3: Initialize execution context
-
             self._initialize_execution(workflow_definition, workflow_input)
-
             # Step 4: Execute nodes based on strategy
-
             strategy = workflow_definition.get("execution_strategy", "sequential")
-
             node_results = self._execute_with_strategy(strategy, timeout, start_time)
-
             # Step 5: Build workflow output
-
             output = self._build_workflow_output(workflow_definition)
-
             elapsed_ms = (time.time() - start_time) * 1000
-
             return WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=True,
@@ -327,52 +185,34 @@ class WorkflowEngine:
                     "total_nodes": len(node_results),
                 },
             )
-
         except WorkflowError as e:
-
             elapsed_ms = (time.time() - start_time) * 1000
-
             return WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=False,
                 error=str(e),
                 execution_time_ms=elapsed_ms,
             )
-
         except Exception as e:
-
             elapsed_ms = (time.time() - start_time) * 1000
-
             return WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=False,
                 error=f"Unexpected error: {e}",
                 execution_time_ms=elapsed_ms,
             )
-
         finally:
-
             # Clean up execution state
-
             self._cleanup_execution()
 
     def _validate_workflow(self, workflow_definition: Dict[str, Any]) -> None:
         """Validate the workflow definition.
 
-
-
         Args:
-
             workflow_definition: The workflow definition
-
-
-
         Raises:
-
             WorkflowValidationError: If validation fails
-
         """
-
         self._validator.validate_and_raise(workflow_definition)
 
     def _validate_workflow_input(
@@ -380,32 +220,18 @@ class WorkflowEngine:
     ) -> None:
         """Validate the workflow input against the input schema.
 
-
-
         Args:
-
             workflow_definition: The workflow definition
-
             workflow_input: The workflow input data
-
-
-
         Raises:
-
             WorkflowValidationError: If input validation fails
-
         """
-
         workflow_schemas = self._schema_resolver.resolve_workflow_schemas(
             workflow_definition
         )
-
         input_schema = workflow_schemas.get("input_schema")
-
         if input_schema:
-
             is_valid, errors = SchemaValidator.validate(workflow_input, input_schema)
-
             if not is_valid:
                 raise WorkflowValidationError(
                     errors=[f"Input validation: {e}" for e in errors],
@@ -417,36 +243,20 @@ class WorkflowEngine:
     ) -> None:
         """Initialize the execution context.
 
-
-
         Creates the dependency graph, data router, and node executor.
 
-
-
         Args:
-
             workflow_definition: The workflow definition
-
             workflow_input: The workflow input data
-
         """
-
         workflow_id = workflow_definition.get("workflow_id", "unknown")
-
         # Store current workflow
-
         self._current_workflow = workflow_definition
-
         # Build dependency graph
-
         self._dependency_graph = DependencyGraph(workflow_definition)
-
         # Initialize data router
-
         self._data_router = DataRouter(workflow_input, workflow_id)
-
         # Initialize node executor
-
         self._node_executor = NodeExecutor(
             schema_resolver=self._schema_resolver,
             llm_client=self._llm_client,
@@ -454,22 +264,15 @@ class WorkflowEngine:
             result_aggregator=self._result_aggregator,
             workflow_id=workflow_id,
         )
-
         # Set up callbacks for group/conditional execution
-
         self._node_executor.set_group_executor(self._execute_group)
-
         self._node_executor.set_node_executor_callback(self._execute_single_node)
 
     def _cleanup_execution(self) -> None:
         """Clean up execution state."""
-
         self._current_workflow = None
-
         self._dependency_graph = None
-
         self._data_router = None
-
         self._node_executor = None
 
     def _execute_with_strategy(
@@ -477,50 +280,25 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute nodes according to the specified strategy.
 
-
-
         Args:
-
             strategy: Execution strategy name
-
             timeout: Timeout in seconds
-
             start_time: Execution start time
-
-
-
         Returns:
-
             Dictionary of node results
-
-
-
         Raises:
-
             WorkflowTimeoutError: If execution times out
-
         """
-
         if strategy == "sequential":
-
             return self._execute_sequential(timeout, start_time)
-
         elif strategy == "parallel":
-
             return self._execute_parallel(timeout, start_time)
-
         elif strategy == "dag":
-
             return self._execute_dag(timeout, start_time)
-
         elif strategy == "single_task":
-
             return self._execute_single_task(timeout, start_time)
-
         else:
-
             # Default to DAG execution
-
             return self._execute_dag(timeout, start_time)
 
     def _execute_sequential(
@@ -528,53 +306,30 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute nodes sequentially in dependency order.
 
-
-
         Args:
-
             timeout: Timeout in seconds
-
             start_time: Execution start time
-
-
-
         Returns:
-
             Dictionary of node results
-
         """
-
         results: Dict[str, NodeExecutionResult] = {}
-
         for node_id in self._dependency_graph.get_execution_order():
-
             # Check timeout
-
             if time.time() - start_time > timeout:
                 raise WorkflowTimeoutError(
                     timeout_seconds=timeout,
                     current_node=node_id,
                     workflow_id=self._current_workflow.get("workflow_id"),
                 )
-
             # Execute node
-
             result = self._execute_single_node_by_id(node_id)
-
             results[node_id] = result
-
             # Store output for downstream nodes
-
             if result.success:
-
                 self._data_router.store_output(node_id, result.output)
-
             else:
-
                 # Stop on failure
-
                 break
-
         return results
 
     def _execute_parallel(
@@ -582,80 +337,48 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute all ready nodes in parallel.
 
-
-
         Args:
-
             timeout: Timeout in seconds
-
             start_time: Execution start time
-
-
-
         Returns:
-
             Dictionary of node results
-
         """
-
         results: Dict[str, NodeExecutionResult] = {}
-
         completed: Set[str] = set()
-
         with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
-
             while completed != self._dependency_graph.get_all_node_ids():
-
                 # Check timeout
-
                 if time.time() - start_time > timeout:
                     raise WorkflowTimeoutError(
                         timeout_seconds=timeout,
                         workflow_id=self._current_workflow.get("workflow_id"),
                     )
-
                 # Get nodes ready for execution
-
                 ready_nodes = self._dependency_graph.get_ready_nodes(completed)
-
                 if not ready_nodes:
                     break  # No more nodes to execute
-
                 # Submit ready nodes for parallel execution
-
                 futures = {
                     executor.submit(self._execute_single_node_by_id, node_id): node_id
                     for node_id in ready_nodes
                 }
-
                 # Collect results
-
                 for future in as_completed(futures):
-
                     node_id = futures[future]
-
                     try:
-
                         result = future.result()
-
                         results[node_id] = result
-
                         completed.add(node_id)
-
                         if result.success:
                             self._data_router.store_output(node_id, result.output)
-
                     except Exception as e:
-
                         results[node_id] = NodeExecutionResult(
                             node_id=node_id,
                             node_type="unknown",
                             success=False,
                             error=str(e),
                         )
-
                         completed.add(node_id)
-
         return results
 
     def _execute_dag(
@@ -663,26 +386,14 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute nodes respecting the dependency DAG.
 
-
-
         Similar to parallel execution but respects dependencies.
 
-
-
         Args:
-
             timeout: Timeout in seconds
-
             start_time: Execution start time
-
-
-
         Returns:
-
             Dictionary of node results
-
         """
-
         return self._execute_parallel(timeout, start_time)
 
     def _execute_single_task(
@@ -690,92 +401,49 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute a single task node.
 
-
-
         Used for workflows with only one node.
 
-
-
         Args:
-
             timeout: Timeout in seconds
-
             start_time: Execution start time
-
-
-
         Returns:
-
             Dictionary with single node result
-
         """
-
         nodes = list(self._dependency_graph.get_all_node_ids())
-
         if not nodes:
             return {}
-
         node_id = nodes[0]
-
         result = self._execute_single_node_by_id(node_id)
-
         if result.success:
             self._data_router.store_output(node_id, result.output)
-
         return {node_id: result}
 
     def _execute_single_node_by_id(self, node_id: str) -> NodeExecutionResult:
         """Execute a single node by its ID.
 
-
-
         Args:
-
             node_id: The node ID
-
-
-
         Returns:
-
             NodeExecutionResult
-
         """
-
         node = self._dependency_graph.get_node(node_id)
-
         return self._node_executor.execute_node(node)
 
     def _execute_single_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a single node definition.
 
-
-
         Used as callback for conditional/loop nodes.
 
-
-
         Args:
-
             node: Node definition or node reference
-
-
-
         Returns:
-
             NodeExecutionResult
-
         """
-
         if "node_id" in node and len(node) == 1:
-
             # This is a reference, look up the actual node
-
             return self._execute_single_node_by_id(node["node_id"])
-
         else:
-
             # This is a full node definition
-
             return self._node_executor.execute_node(node)
 
     def _execute_group(
@@ -783,59 +451,33 @@ class WorkflowEngine:
     ) -> List[NodeExecutionResult]:
         """Execute a group of nodes.
 
-
-
         Args:
-
             node_ids: List of node IDs to execute
-
             strategy: Execution strategy (sequential or parallel)
-
-
-
         Returns:
-
             List of NodeExecutionResults
-
         """
-
         results: List[NodeExecutionResult] = []
-
         if strategy == "sequential":
-
             for node_id in node_ids:
-
                 result = self._execute_single_node_by_id(node_id)
-
                 results.append(result)
-
                 if result.success:
                     self._data_router.store_output(node_id, result.output)
-
         elif strategy == "parallel":
-
             with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
-
                 futures = {
                     executor.submit(self._execute_single_node_by_id, node_id): node_id
                     for node_id in node_ids
                 }
-
                 for future in as_completed(futures):
-
                     node_id = futures[future]
-
                     try:
-
                         result = future.result()
-
                         results.append(result)
-
                         if result.success:
                             self._data_router.store_output(node_id, result.output)
-
                     except Exception as e:
-
                         results.append(
                             NodeExecutionResult(
                                 node_id=node_id,
@@ -844,20 +486,13 @@ class WorkflowEngine:
                                 error=str(e),
                             )
                         )
-
         else:
-
             # Default to sequential
-
             for node_id in node_ids:
-
                 result = self._execute_single_node_by_id(node_id)
-
                 results.append(result)
-
                 if result.success:
                     self._data_router.store_output(node_id, result.output)
-
         return results
 
     def _build_workflow_output(
@@ -865,59 +500,32 @@ class WorkflowEngine:
     ) -> Dict[str, Any]:
         """Build the final workflow output.
 
-
-
         Args:
-
             workflow_definition: The workflow definition
-
-
-
         Returns:
-
             Workflow output dictionary
-
         """
-
         output_nodes = [
             self._dependency_graph.get_node(node_id)
             for node_id in self._dependency_graph.get_workflow_output_nodes()
         ]
-
         return self._data_router.build_workflow_output(output_nodes)
 
     def get_execution_plan(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Get the execution plan for a workflow without executing.
-
-
-
         Useful for understanding how a workflow will be executed.
 
-
-
         Args:
-
             workflow_definition: The workflow definition
-
-
-
         Returns:
-
             Execution plan with order, parallel groups, and dependencies
-
         """
-
         # Validate first
-
         is_valid, errors = self.validate(workflow_definition)
-
         if not is_valid:
             return {"valid": False, "errors": errors}
-
         # Build dependency graph
-
         graph = DependencyGraph(workflow_definition)
-
         return {
             "valid": True,
             "workflow_id": workflow_definition.get("workflow_id"),
@@ -936,40 +544,24 @@ class WorkflowEngine:
     ) -> None:
         """Register a custom result aggregation function.
 
-
-
         Args:
-
             name: Name identifier for the aggregator
-
             aggregator: Aggregation function
-
         """
-
         self._result_aggregator.register_custom_aggregator(name, aggregator)
 
     def set_llm_client(self, llm_client: Any) -> None:
         """Set or update the LLM client.
 
-
-
         Args:
-
             llm_client: LLM client instance
-
         """
-
         self._llm_client = llm_client
 
     def get_workflow_schema(self) -> Dict[str, Any]:
         """Get the workflow definition schema.
 
-
-
         Returns:
-
             The resolved workflow definition schema
-
         """
-
         return self._schema_loader.get_resolved_schema("workflow_definition_schema")

@@ -1,13 +1,9 @@
 """Data Router for Workflow Engine.
 
-
-
 This module provides data routing functionality for workflow node inputs and outputs.
-
 """
 
 import copy
-
 from typing import Any, Dict, List, Optional
 
 from .workflow_exceptions import DataRoutingError
@@ -16,214 +12,119 @@ from .workflow_exceptions import DataRoutingError
 class DataRouter:
     """Routes data between workflow nodes according to input/output mappings.
 
-
-
     This class is responsible for:
-
     - Resolving data from workflow input or previous node outputs
-
     - Applying field transformations
-
     - Handling default values for optional fields
-
     - Mapping outputs to workflow output
-
     - Managing the workflow execution context (node outputs)
 
-
-
     The DataRouter maintains a context of all node outputs during workflow
-
     execution, allowing nodes to access outputs from their dependencies.
 
-
-
     Attributes:
-
         workflow_input: The workflow input data
-
         node_outputs: Dictionary mapping node_id to output data
-
         workflow_id: Optional workflow ID for error messages
 
-
-
     Example:
-
         >>> router = DataRouter(workflow_input={"data": [1, 2, 3]})
-
         >>> node_input = router.route_input(input_mapping, node_id)
-
         >>> router.store_output("node_1", result)
-
         >>> workflow_output = router.build_workflow_output(output_mapping)
-
     """
-
     def __init__(
         self, workflow_input: Dict[str, Any], workflow_id: Optional[str] = None
     ):
         """Initialize the DataRouter.
 
-
-
         Args:
-
             workflow_input: The workflow input data
-
             workflow_id: Optional workflow ID for error messages
-
         """
-
         self._workflow_input = workflow_input
-
         self._workflow_id = workflow_id
-
         self._node_outputs: Dict[str, Dict[str, Any]] = {}
 
     @property
     def workflow_input(self) -> Dict[str, Any]:
         """Get the workflow input data."""
-
         return self._workflow_input
 
     @property
     def node_outputs(self) -> Dict[str, Dict[str, Any]]:
         """Get all node outputs."""
-
         return self._node_outputs
 
     def store_output(self, node_id: str, output: Dict[str, Any]) -> None:
         """Store the output of a node.
 
-
-
         Args:
-
             node_id: The node ID
-
             output: The node's output data
-
         """
-
         self._node_outputs[node_id] = output
 
     def get_output(self, node_id: str) -> Optional[Dict[str, Any]]:
         """Get the output of a specific node.
 
-
-
         Args:
-
             node_id: The node ID
-
-
-
         Returns:
-
             The node's output data, or None if not available
-
         """
-
         return self._node_outputs.get(node_id)
 
     def has_output(self, node_id: str) -> bool:
         """Check if a node has produced output.
 
-
-
         Args:
-
             node_id: The node ID
-
-
-
         Returns:
-
             True if node has output
-
         """
-
         return node_id in self._node_outputs
 
     def route_input(
         self, input_mapping: Dict[str, Any], node_id: str
     ) -> Dict[str, Any]:
         """Route input data to a node based on its input mapping.
-
-
-
         Resolves each field in the input mapping from either workflow_input
-
         or previous node outputs, applying transforms and defaults as needed.
 
-
-
         Args:
-
             input_mapping: The input_mapping from node definition
-
             node_id: The node ID (for error messages)
-
-
-
         Returns:
-
             Dictionary with resolved input data
-
-
-
         Raises:
-
             DataRoutingError: If required data cannot be resolved
 
-
-
         Example:
-
             >>> input_mapping = {
-
             ...     "data": {
-
             ...         "from": "workflow_input.raw_data",
-
             ...         "optional": False
-
             ...     },
-
             ...     "config": {
-
             ...         "from": "step_1.output.config",
-
             ...         "default": {}
-
             ...     }
-
             ... }
-
             >>> resolved = router.route_input(input_mapping, "step_2")
-
         """
-
         result: Dict[str, Any] = {}
 
         for field_name, mapping in input_mapping.items():
-
             try:
-
                 value = self._resolve_mapping(mapping, node_id, field_name)
-
                 if value is not None:
                     result[field_name] = value
-
             except DataRoutingError:
-
                 raise
 
             except Exception as e:
-
                 source = mapping.get("from", "<unknown>")
-
                 raise DataRoutingError(
                     field_name=field_name,
                     source_path=source,
@@ -239,52 +140,29 @@ class DataRouter:
     ) -> Any:
         """Resolve a single input mapping.
 
-
-
         Args:
-
             mapping: The mapping specification
-
             node_id: The node ID
-
             field_name: The field name
-
-
-
         Returns:
-
             Resolved value
-
-
-
         Raises:
-
             DataRoutingError: If required value cannot be resolved
-
         """
-
         source = mapping.get("from", "")
-
         is_optional = mapping.get("optional", False)
-
         default = mapping.get("default")
-
         transform = mapping.get("transform")
 
         # Resolve the value from source
-
         value = self._get_value_from_source(source)
 
         # Handle missing value
-
         if value is None:
-
             if default is not None:
                 return copy.deepcopy(default)
-
             if is_optional:
                 return None
-
             raise DataRoutingError(
                 field_name=field_name,
                 source_path=source,
@@ -294,7 +172,6 @@ class DataRouter:
             )
 
         # Apply transform if specified
-
         if transform:
             value = self._apply_transform(value, transform)
 
@@ -303,46 +180,25 @@ class DataRouter:
     def _get_value_from_source(self, source: str) -> Any:
         """Get a value from the specified source path.
 
-
-
         Args:
-
             source: Source path (e.g., "workflow_input.data" or "node_1.output.result")
-
-
-
         Returns:
-
             The resolved value, or None if not found
-
         """
-
         if not source:
             return None
-
         parts = source.split(".")
-
         if parts[0] == "workflow_input":
-
             # Source is from workflow input
-
             return self._navigate_path(self._workflow_input, parts[1:])
-
         else:
-
             # Source is from a node output
-
             node_id = parts[0]
-
             output = self._node_outputs.get(node_id)
-
             if output is None:
                 return None
-
             # Skip "output" prefix if present
-
             remaining_parts = parts[1:]
-
             if remaining_parts and remaining_parts[0] == "output":
                 remaining_parts = remaining_parts[1:]
 
@@ -351,56 +207,30 @@ class DataRouter:
     def _navigate_path(self, data: Any, path: List[str]) -> Any:
         """Navigate a path through nested data structures.
 
-
-
         Args:
-
             data: The data to navigate
-
             path: List of path segments
-
-
-
         Returns:
-
             The value at the path, or None if not found
-
         """
-
         current = data
 
         for segment in path:
-
             if isinstance(current, dict):
-
                 if segment in current:
-
                     current = current[segment]
-
                 else:
-
                     return None
-
             elif isinstance(current, list):
-
                 try:
-
                     index = int(segment)
-
                     if 0 <= index < len(current):
-
                         current = current[index]
-
                     else:
-
                         return None
-
                 except ValueError:
-
                     return None
-
             else:
-
                 return None
 
         return current
@@ -408,93 +238,49 @@ class DataRouter:
     def _apply_transform(self, value: Any, transform: str) -> Any:
         """Apply a simple transform expression to a value.
 
-
-
         Supported transforms:
-
         - Field access: "field_name" or "nested.field"
-
         - Array index: "0", "1", etc.
-
         - Length: "length" (for arrays and strings)
-
         - Keys: "keys" (for dictionaries)
-
         - Values: "values" (for dictionaries)
 
-
-
         Args:
-
             value: The value to transform
-
             transform: Transform expression
 
-
-
         Returns:
-
             Transformed value
-
         """
-
         if not transform:
             return value
-
         parts = transform.split(".")
-
         current = value
-
         for part in parts:
-
             if part == "length":
-
                 if isinstance(current, (list, str)):
-
                     current = len(current)
-
                 else:
-
                     raise ValueError(f"Cannot get length of {type(current)}")
-
             elif part == "keys":
-
                 if isinstance(current, dict):
-
                     current = list(current.keys())
-
                 else:
-
                     raise ValueError(f"Cannot get keys of {type(current)}")
-
             elif part == "values":
-
                 if isinstance(current, dict):
-
                     current = list(current.values())
-
                 else:
-
                     raise ValueError(f"Cannot get values of {type(current)}")
-
             elif part.isdigit():
-
                 index = int(part)
-
                 if isinstance(current, list) and 0 <= index < len(current):
-
                     current = current[index]
-
                 else:
-
                     raise ValueError(f"Invalid index {index} for list")
-
             elif isinstance(current, dict) and part in current:
-
                 current = current[part]
-
             else:
-
                 raise ValueError(f"Cannot navigate to '{part}'")
 
         return current
@@ -503,77 +289,40 @@ class DataRouter:
         self, output_nodes: List[Dict[str, Any]]
     ) -> Dict[str, Any]:
         """Build the workflow output from node outputs.
-
-
-
         Collects outputs from nodes marked as workflow output and
-
         maps them according to workflow_output_field mappings.
 
-
-
         Args:
-
             output_nodes: List of node definitions that contribute to output
-
-
-
         Returns:
-
             The combined workflow output
 
-
-
         Example:
-
             >>> output_nodes = [
-
             ...     {
-
             ...         "node_id": "final_step",
-
             ...         "output_mapping": {
-
             ...             "is_workflow_output": True,
-
             ...             "workflow_output_field": "result"
-
             ...         }
-
             ...     }
-
             ... ]
-
             >>> output = router.build_workflow_output(output_nodes)
-
         """
-
         result: Dict[str, Any] = {}
-
         for node in output_nodes:
-
             node_id = node.get("node_id", "")
-
             output_mapping = node.get("output_mapping", {})
-
             if not output_mapping.get("is_workflow_output", False):
                 continue
-
             node_output = self._node_outputs.get(node_id)
-
             if node_output is None:
                 continue
-
             output_field = output_mapping.get("workflow_output_field")
-
             if output_field:
-
                 result[output_field] = node_output
-
             else:
-
                 # Merge entire output into result
-
                 result.update(node_output)
 
         return result
@@ -582,97 +331,54 @@ class DataRouter:
         self, input_mapping: Dict[str, Any], node_id: str
     ) -> Dict[str, Any]:
         """Get a preview of what input data a node would receive.
-
-
-
         Similar to route_input but returns debug info instead of raising errors.
 
-
-
         Args:
-
             input_mapping: The input_mapping from node definition
-
             node_id: The node ID
-
-
-
         Returns:
-
             Dictionary with field status (resolved, pending, error)
-
         """
-
         preview: Dict[str, Any] = {}
-
         for field_name, mapping in input_mapping.items():
-
             source = mapping.get("from", "")
-
             is_optional = mapping.get("optional", False)
-
             default = mapping.get("default")
-
             try:
-
                 value = self._get_value_from_source(source)
-
                 if value is not None:
-
                     preview[field_name] = {"status": "resolved", "value": value}
-
                 elif default is not None:
-
                     preview[field_name] = {"status": "default", "value": default}
-
                 elif is_optional:
-
                     preview[field_name] = {"status": "optional_missing"}
-
                 else:
-
                     preview[field_name] = {"status": "pending", "source": source}
-
             except Exception as e:
-
                 preview[field_name] = {"status": "error", "error": str(e)}
 
         return preview
 
     def clear_node_output(self, node_id: str) -> None:
         """Clear the output of a specific node.
-
-
-
         Useful for re-executing nodes or cleaning up.
 
-
-
         Args:
-
             node_id: The node ID
-
         """
-
         if node_id in self._node_outputs:
             del self._node_outputs[node_id]
 
     def clear_all_outputs(self) -> None:
         """Clear all node outputs."""
-
         self._node_outputs.clear()
 
     def get_context_snapshot(self) -> Dict[str, Any]:
         """Get a snapshot of the current routing context.
 
-
-
         Returns:
-
             Dictionary with workflow_input and all node_outputs
-
         """
-
         return {
             "workflow_input": copy.deepcopy(self._workflow_input),
             "node_outputs": copy.deepcopy(self._node_outputs),
@@ -681,14 +387,8 @@ class DataRouter:
     def restore_context(self, snapshot: Dict[str, Any]) -> None:
         """Restore routing context from a snapshot.
 
-
-
         Args:
-
             snapshot: Context snapshot from get_context_snapshot
-
         """
-
         self._workflow_input = copy.deepcopy(snapshot.get("workflow_input", {}))
-
         self._node_outputs = copy.deepcopy(snapshot.get("node_outputs", {}))

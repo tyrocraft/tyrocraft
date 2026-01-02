@@ -1,27 +1,16 @@
 """Node Executor for Workflow Engine.
 
-
-
 This module provides node execution functionality for workflow nodes.
-
 """
-
 import re
-
 import time
-
 from dataclasses import dataclass, field
-
 from typing import Any, Callable, Dict, List, Optional
 
 from .agent_component import AgentComponent
-
 from .schema_resolver import SchemaResolver
-
 from .data_router import DataRouter
-
 from .result_aggregator import ResultAggregator
-
 from .workflow_exceptions import (
     NodeExecutionError,
     ConditionEvaluationError,
@@ -33,100 +22,54 @@ from .workflow_exceptions import (
 class NodeExecutionResult:
     """Result of executing a single node.
 
-
-
     Attributes:
-
         node_id: The executed node's ID
-
         node_type: The type of node executed
-
         output: The output data from the node
-
         success: Whether execution succeeded
-
         error: Error message if execution failed
-
         execution_time_ms: Time taken to execute in milliseconds
-
         attempts: Number of execution attempts (for retries)
-
         confidence: Confidence score (for task nodes)
-
         metadata: Additional execution metadata
-
     """
-
     node_id: str
-
     node_type: str
-
     output: Dict[str, Any] = field(default_factory=dict)
-
     success: bool = True
-
     error: Optional[str] = None
-
     execution_time_ms: float = 0.0
-
     attempts: int = 1
-
     confidence: float = 1.0
-
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 class NodeExecutor:
     """Executes individual workflow nodes.
 
-
-
     This class is responsible for:
-
     - Executing task nodes using AgentComponent
-
     - Executing group nodes (sequential or parallel sub-nodes)
-
     - Executing conditional nodes (branch selection)
-
     - Executing loop nodes (iteration control)
-
     - Executing aggregator nodes (result combination)
 
-
-
     The NodeExecutor works with SchemaResolver for loading configurations
-
     and DataRouter for data flow between nodes.
 
-
-
     Attributes:
-
         schema_resolver: Resolver for schemas and prompts
-
         llm_client: LLM client for task node execution
-
         data_router: Data router for input/output mapping
 
-
-
     Example:
-
         >>> executor = NodeExecutor(
-
         ...     schema_resolver=resolver,
-
         ...     llm_client=llm_client,
-
         ...     data_router=router
-
         ... )
-
         >>> result = executor.execute_node(node_definition)
-
     """
-
     def __init__(
         self,
         schema_resolver: SchemaResolver,
@@ -137,36 +80,20 @@ class NodeExecutor:
     ):
         """Initialize the NodeExecutor.
 
-
-
         Args:
-
             schema_resolver: SchemaResolver for loading schemas and prompts
-
             llm_client: LLM client instance (OpenAI-compatible)
-
             data_router: DataRouter for handling data flow
-
             result_aggregator: Optional ResultAggregator instance
-
             workflow_id: Optional workflow ID for error messages
-
         """
-
         self._schema_resolver = schema_resolver
-
         self._llm_client = llm_client
-
         self._data_router = data_router
-
         self._result_aggregator = result_aggregator or ResultAggregator(workflow_id)
-
         self._workflow_id = workflow_id
-
         # Callbacks for group node execution
-
         self._group_executor: Optional[Callable] = None
-
         self._node_executor_callback: Optional[Callable] = None
 
     def set_group_executor(
@@ -174,22 +101,13 @@ class NodeExecutor:
     ) -> None:
         """Set the callback for executing group nodes.
 
-
-
         This callback is called when a group node needs to execute its
-
         sub-nodes. The callback receives the list of node IDs and the
-
         execution strategy.
 
-
-
         Args:
-
             executor: Callback function (node_ids, strategy) -> results
-
         """
-
         self._group_executor = executor
 
     def set_node_executor_callback(
@@ -197,100 +115,54 @@ class NodeExecutor:
     ) -> None:
         """Set the callback for executing individual nodes.
 
-
-
         This callback is used for conditional and loop nodes to execute
-
         their branches.
 
-
-
         Args:
-
             callback: Callback function (node_definition) -> result
-
         """
-
         self._node_executor_callback = callback
 
     def execute_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a single workflow node.
 
-
-
         Dispatches to the appropriate executor based on node type.
 
-
-
         Args:
-
             node: Node definition dictionary
-
-
-
         Returns:
-
             NodeExecutionResult with output or error
-
-
-
         Raises:
-
             NodeExecutionError: If execution fails
-
         """
-
         node_id = node.get("node_id", "unknown")
-
         node_type = node.get("node_type", "task")
-
         start_time = time.time()
-
         try:
-
             if node_type == "task":
-
                 result = self._execute_task_node(node)
-
             elif node_type == "group":
-
                 result = self._execute_group_node(node)
-
             elif node_type == "conditional":
-
                 result = self._execute_conditional_node(node)
-
             elif node_type == "loop":
-
                 result = self._execute_loop_node(node)
-
             elif node_type == "aggregator":
-
                 result = self._execute_aggregator_node(node)
-
             else:
-
                 raise NodeExecutionError(
                     node_id=node_id,
                     node_type=node_type,
                     original_error=ValueError(f"Unknown node type: {node_type}"),
                     workflow_id=self._workflow_id,
                 )
-
             elapsed_ms = (time.time() - start_time) * 1000
-
             result.execution_time_ms = elapsed_ms
-
             return result
-
         except NodeExecutionError:
-
             raise
-
         except Exception as e:
-
             elapsed_ms = (time.time() - start_time) * 1000
-
             raise NodeExecutionError(
                 node_id=node_id,
                 node_type=node_type,
@@ -301,40 +173,22 @@ class NodeExecutor:
     def _execute_task_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a task node using AgentComponent.
 
-
-
         Args:
-
             node: Task node definition
-
-
-
         Returns:
-
             NodeExecutionResult with LLM output
-
         """
-
         node_id = node.get("node_id", "unknown")
-
         agent_config = node.get("agent_component", {})
-
         # Resolve schemas and prompts
-
         resolved_config = self._schema_resolver.resolve_agent_component_config(
             agent_config, node_id
         )
-
         # Get input data from router
-
         input_mapping = node.get("input_mapping", {})
-
         input_data = self._data_router.route_input(input_mapping, node_id)
-
         # Create AgentComponent
-
         max_retries = resolved_config.get("max_retries", 3)
-
         component = AgentComponent(
             input_schema=resolved_config["input_schema"],
             output_schema=resolved_config["output_schema"],
@@ -343,15 +197,10 @@ class NodeExecutor:
             max_retries=max_retries,
             custom_correction_prompt=resolved_config.get("correction_prompt"),
         )
-
         # Execute
-
         output = component.execute(input_data)
-
         exec_metadata = component.get_execution_metadata()
-
         # Convert ExecutionMetadata dataclass to dict for storage
-
         metadata_dict = {
             "attempts": exec_metadata.attempts,
             "confidence": exec_metadata.confidence,
@@ -362,7 +211,6 @@ class NodeExecutor:
             "total_tokens": exec_metadata.total_tokens,
             "execution_time_ms": exec_metadata.execution_time_ms,
         }
-
         return NodeExecutionResult(
             node_id=node_id,
             node_type="task",
@@ -376,26 +224,14 @@ class NodeExecutor:
     def _execute_group_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a group node containing sub-nodes.
 
-
-
         Args:
-
             node: Group node definition
-
-
-
         Returns:
-
             NodeExecutionResult with combined outputs
-
         """
-
         node_id = node.get("node_id", "unknown")
-
         group_nodes = node.get("group_nodes", [])
-
         execution_strategy = node.get("group_execution_strategy", "sequential")
-
         if not self._group_executor:
             raise NodeExecutionError(
                 node_id=node_id,
@@ -403,32 +239,22 @@ class NodeExecutor:
                 original_error=ValueError("Group executor not configured"),
                 workflow_id=self._workflow_id,
             )
-
         # Execute sub-nodes
-
         results = self._group_executor(group_nodes, execution_strategy)
-
         # Check for failures
-
         failed_nodes = [r for r in results if not r.success]
-
         if failed_nodes:
             errors = "; ".join(f"{r.node_id}: {r.error}" for r in failed_nodes)
-
             return NodeExecutionResult(
                 node_id=node_id,
                 node_type="group",
                 success=False,
                 error=f"Group execution failed: {errors}",
             )
-
         # Combine outputs
-
         combined_output: Dict[str, Any] = {}
-
         for result in results:
             combined_output[result.node_id] = result.output
-
         return NodeExecutionResult(
             node_id=node_id,
             node_type="group",
@@ -439,57 +265,32 @@ class NodeExecutor:
 
     def _execute_conditional_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a conditional node.
-
-
-
         Evaluates the condition and executes the appropriate branch.
 
-
-
         Args:
-
             node: Conditional node definition
-
-
-
         Returns:
-
             NodeExecutionResult from the selected branch
-
         """
-
         node_id = node.get("node_id", "unknown")
-
         conditional_config = node.get("conditional_config", {})
-
         condition = conditional_config.get("condition", "")
-
         # Evaluate condition
-
         condition_result = self._evaluate_condition(condition, node_id)
-
         # Determine which branch to execute
-
         if condition_result:
-
             branch_id = conditional_config.get("if_true")
-
         else:
-
             branch_id = conditional_config.get("if_false")
-
         if not branch_id:
             # No branch to execute
-
             return NodeExecutionResult(
                 node_id=node_id,
                 node_type="conditional",
                 output={"condition_result": condition_result, "branch_executed": None},
                 success=True,
             )
-
         # Execute the branch
-
         if not self._node_executor_callback:
             raise NodeExecutionError(
                 node_id=node_id,
@@ -497,11 +298,8 @@ class NodeExecutor:
                 original_error=ValueError("Node executor callback not configured"),
                 workflow_id=self._workflow_id,
             )
-
         # Get branch node definition from the callback
-
         branch_result = self._node_executor_callback({"node_id": branch_id})
-
         return NodeExecutionResult(
             node_id=node_id,
             node_type="conditional",
@@ -518,74 +316,38 @@ class NodeExecutor:
     def _evaluate_condition(self, condition: str, node_id: str) -> bool:
         """Evaluate a condition expression.
 
-
-
         Supports simple expressions like:
-
         - "node_id.output.field == value"
-
         - "workflow_input.field > 10"
-
         - "node_id.output.success"
 
-
-
         Args:
-
             condition: Condition expression
-
             node_id: Node ID for error messages
-
-
-
         Returns:
-
             Boolean result of condition evaluation
-
-
-
         Raises:
-
             ConditionEvaluationError: If condition cannot be evaluated
-
         """
-
         if not condition:
             return True
-
         try:
-
             # Build evaluation context
-
             context = self._build_condition_context()
-
             # Simple pattern matching for common conditions
-
             # Pattern: path operator value
-
             match = re.match(r"^\s*(\S+)\s*(==|!=|>|>=|<|<=)\s*(.+?)\s*$", condition)
-
             if match:
                 path, operator, value_str = match.groups()
-
                 left_value = self._resolve_condition_path(path, context)
-
                 right_value = self._parse_condition_value(value_str, context)
-
                 return self._compare_values(left_value, operator, right_value)
-
             # Pattern: just a path (truthy check)
-
             left_value = self._resolve_condition_path(condition.strip(), context)
-
             return bool(left_value)
-
         except ConditionEvaluationError:
-
             raise
-
         except Exception as e:
-
             raise ConditionEvaluationError(
                 condition=condition,
                 node_id=node_id,
@@ -596,190 +358,103 @@ class NodeExecutor:
     def _build_condition_context(self) -> Dict[str, Any]:
         """Build the context for condition evaluation.
 
-
-
         Returns:
-
             Dictionary with workflow_input and node outputs
-
         """
-
         context = {"workflow_input": self._data_router.workflow_input}
-
         for node_id, output in self._data_router.node_outputs.items():
             context[node_id] = {"output": output}
-
         return context
 
     def _resolve_condition_path(self, path: str, context: Dict[str, Any]) -> Any:
         """Resolve a path in the condition context.
 
-
-
         Args:
-
             path: Dot-separated path
-
             context: Evaluation context
-
-
-
         Returns:
-
             Value at the path
-
         """
-
         parts = path.split(".")
-
         current = context
-
         for part in parts:
-
             if isinstance(current, dict) and part in current:
-
                 current = current[part]
-
             else:
-
                 return None
-
         return current
 
     def _parse_condition_value(self, value_str: str, context: Dict[str, Any]) -> Any:
         """Parse a condition value string.
 
-
-
         Args:
-
             value_str: String representation of value
-
             context: Evaluation context
-
-
-
         Returns:
-
             Parsed value (number, string, boolean, or resolved path)
-
         """
-
         value_str = value_str.strip()
-
         # Boolean
-
         if value_str.lower() == "true":
             return True
-
         if value_str.lower() == "false":
             return False
-
         # None
-
         if value_str.lower() == "none" or value_str.lower() == "null":
             return None
-
         # String (quoted)
-
         if (value_str.startswith('"') and value_str.endswith('"')) or (
             value_str.startswith("'") and value_str.endswith("'")
         ):
             return value_str[1:-1]
-
         # Number
-
         try:
-
             if "." in value_str:
                 return float(value_str)
-
             return int(value_str)
-
         except ValueError:
-
             pass
-
         # Path reference
-
         return self._resolve_condition_path(value_str, context)
 
     def _compare_values(self, left: Any, operator: str, right: Any) -> bool:
         """Compare two values using an operator.
 
-
-
         Args:
-
             left: Left operand
-
             operator: Comparison operator
-
             right: Right operand
-
-
-
         Returns:
-
             Boolean result
-
         """
-
         if operator == "==":
-
             return left == right
-
         elif operator == "!=":
-
             return left != right
-
         elif operator == ">":
-
             return left > right
-
         elif operator == ">=":
-
             return left >= right
-
         elif operator == "<":
-
             return left < right
-
         elif operator == "<=":
-
             return left <= right
-
         else:
-
             raise ValueError(f"Unknown operator: {operator}")
 
     def _execute_loop_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a loop node.
 
-
-
         Args:
-
             node: Loop node definition
-
-
-
         Returns:
-
             NodeExecutionResult with accumulated outputs
-
         """
-
         node_id = node.get("node_id", "unknown")
-
         loop_config = node.get("loop_config", {})
-
         condition_type = loop_config.get("condition_type", "count")
-
         max_iterations = loop_config.get("max_iterations", 10)
-
         loop_body = loop_config.get("loop_body", [])
-
         if not self._group_executor:
             raise NodeExecutionError(
                 node_id=node_id,
@@ -787,67 +462,39 @@ class NodeExecutor:
                 original_error=ValueError("Group executor not configured"),
                 workflow_id=self._workflow_id,
             )
-
         iteration_results: List[Dict[str, Any]] = []
-
         iteration = 0
-
         try:
-
             while iteration < max_iterations:
-
                 iteration += 1
-
                 # Check condition before executing (for count type, just iterate)
-
                 if condition_type == "until_condition":
-
                     condition = loop_config.get("condition", "")
-
                     if self._evaluate_condition(condition, node_id):
                         break
-
                 # Execute loop body
-
                 results = self._group_executor(loop_body, "sequential")
-
                 # Store iteration output
-
                 iteration_output = {r.node_id: r.output for r in results}
-
                 iteration_results.append(iteration_output)
-
                 # Check for success condition
-
                 if condition_type == "until_success":
-
                     all_success = all(r.success for r in results)
-
                     if all_success:
                         break
-
                 # Check for_each
-
                 if condition_type == "for_each":
-
                     iterate_over = loop_config.get("iterate_over", "")
-
                     items = self._resolve_condition_path(
                         iterate_over, self._build_condition_context()
                     )
-
                     if items and iteration >= len(items):
                         break
-
                 # Count-based iteration
-
                 if condition_type == "count":
-
                     count = loop_config.get("count", max_iterations)
-
                     if iteration >= count:
                         break
-
             return NodeExecutionResult(
                 node_id=node_id,
                 node_type="loop",
@@ -859,9 +506,7 @@ class NodeExecutor:
                     "actual_iterations": iteration,
                 },
             )
-
         except Exception as e:
-
             raise LoopExecutionError(
                 node_id=node_id,
                 iteration=iteration,
@@ -873,45 +518,25 @@ class NodeExecutor:
     def _execute_aggregator_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute an aggregator node.
 
-
-
         Args:
-
             node: Aggregator node definition
-
-
-
         Returns:
-
             NodeExecutionResult with aggregated output
-
         """
-
         node_id = node.get("node_id", "unknown")
-
         aggregation_config = node.get("aggregation_config", {})
-
         source_nodes = aggregation_config.get("source_nodes", [])
-
         strategy = aggregation_config.get("strategy", "merge")
-
         # Collect results from source nodes
-
         results: List[Dict[str, Any]] = []
-
         for source_id in source_nodes:
-
             output = self._data_router.get_output(source_id)
-
             if output is not None:
                 results.append(output)
-
         # Aggregate results
-
         aggregated = self._result_aggregator.aggregate(
             results, strategy, aggregation_config
         )
-
         return NodeExecutionResult(
             node_id=node_id,
             node_type="aggregator",

@@ -1,17 +1,11 @@
 """Workflow Validator for Agent Framework.
 
-
-
 This module provides validation functionality for workflow definitions.
-
 """
-
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .schema_loader import SchemaLoader
-
 from .schema_validator import SchemaValidator
-
 from .workflow_exceptions import (
     WorkflowValidationError,
     DependencyCycleError,
@@ -22,48 +16,26 @@ from .workflow_exceptions import (
 class WorkflowValidator:
     """Validates workflow definitions against schema and structural rules.
 
-
-
     This class is responsible for:
-
     - Validating workflow definitions against the workflow schema
-
     - Checking node dependencies for consistency
-
     - Detecting circular dependencies
-
     - Validating data flow connections
-
     - Ensuring all referenced nodes exist
-
-
 
     The WorkflowValidator can be used standalone or as part of WorkflowEngine.
 
-
-
     Attributes:
-
         schema_loader: SchemaLoader instance for loading workflow schema
-
         _workflow_schema: Cached resolved workflow definition schema
 
-
-
     Example:
-
         >>> validator = WorkflowValidator(schema_loader)
-
         >>> is_valid, errors = validator.validate(workflow_definition)
-
         >>> if not is_valid:
-
         ...     for error in errors:
-
         ...         print(f"  - {error}")
-
     """
-
     def __init__(
         self,
         schema_loader: Optional[SchemaLoader] = None,
@@ -71,126 +43,71 @@ class WorkflowValidator:
     ):
         """Initialize the WorkflowValidator.
 
-
-
         Args:
-
             schema_loader: Optional SchemaLoader instance. If not provided,
-
                 a new instance will be created.
-
             schema_directory: Path to schema directory (used if schema_loader
-
                 is not provided).
-
         """
-
         self._schema_loader = schema_loader or SchemaLoader(schema_directory)
-
         self._workflow_schema: Optional[Dict[str, Any]] = None
 
     def _get_workflow_schema(self) -> Dict[str, Any]:
         """Get the cached workflow definition schema.
 
-
-
         Returns:
-
             Resolved workflow definition schema
-
         """
-
         if self._workflow_schema is None:
             self._workflow_schema = self._schema_loader.get_resolved_schema(
                 "workflow_definition_schema"
             )
-
         return self._workflow_schema
 
     def validate(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate a workflow definition comprehensively.
 
-
-
         Performs the following validations:
-
         1. Schema validation against workflow_definition_schema
-
         2. Node existence validation (all dependencies exist)
-
         3. Circular dependency detection
-
         4. Data flow validation (input sources exist)
-
         5. Aggregation source validation
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Returns:
-
             Tuple of (is_valid, error_messages):
-
                 - is_valid: True if workflow is valid, False otherwise
-
                 - error_messages: List of validation errors (empty if valid)
 
-
-
         Example:
-
             >>> is_valid, errors = validator.validate(workflow_def)
-
         """
-
         all_errors: List[str] = []
-
         # Step 1: Schema validation
-
         schema_valid, schema_errors = self.validate_schema(workflow_definition)
-
         if not schema_valid:
             all_errors.extend(schema_errors)
-
             # Return early if schema is invalid - other checks may fail
-
             return False, all_errors
-
         # Step 2: Node existence validation
-
         node_valid, node_errors = self.validate_node_references(workflow_definition)
-
         if not node_valid:
             all_errors.extend(node_errors)
-
         # Step 3: Circular dependency detection
-
         cycle_valid, cycle_errors = self.validate_no_cycles(workflow_definition)
-
         if not cycle_valid:
             all_errors.extend(cycle_errors)
-
         # Step 4: Data flow validation
-
         flow_valid, flow_errors = self.validate_data_flow(workflow_definition)
-
         if not flow_valid:
             all_errors.extend(flow_errors)
-
         # Step 5: Aggregation source validation
-
         agg_valid, agg_errors = self.validate_aggregation_sources(workflow_definition)
-
         if not agg_valid:
             all_errors.extend(agg_errors)
-
         is_valid = len(all_errors) == 0
-
         return is_valid, all_errors
 
     def validate_schema(
@@ -198,22 +115,12 @@ class WorkflowValidator:
     ) -> Tuple[bool, List[str]]:
         """Validate workflow definition against the JSON schema.
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Returns:
-
             Tuple of (is_valid, error_messages)
-
         """
-
         schema = self._get_workflow_schema()
-
         return SchemaValidator.validate(workflow_definition, schema)
 
     def validate_node_references(
@@ -221,217 +128,121 @@ class WorkflowValidator:
     ) -> Tuple[bool, List[str]]:
         """Validate that all node references exist.
 
-
-
         Checks:
-
         - All dependency references point to existing nodes
-
         - All consumed_by references point to existing nodes
-
         - All group_nodes references point to existing nodes
-
         - All conditional branch references point to existing nodes
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Returns:
-
             Tuple of (is_valid, error_messages)
-
         """
-
         errors: List[str] = []
-
         nodes = workflow_definition.get("nodes", [])
-
         node_ids = self._get_all_node_ids(nodes)
-
         for node in nodes:
-
             node_id = node.get("node_id", "unknown")
-
             # Check dependencies
-
             dependencies = node.get("dependencies", [])
-
             for dep_id in dependencies:
-
                 if dep_id not in node_ids:
                     errors.append(
                         f"Node '{node_id}' has dependency on non-existent node '{dep_id}'"
                     )
-
             # Check consumed_by in output_mapping
-
             output_mapping = node.get("output_mapping", {})
-
             consumed_by = output_mapping.get("consumed_by", [])
-
             for consumer_id in consumed_by:
-
                 if consumer_id not in node_ids:
                     errors.append(
                         f"Node '{node_id}' output consumed by non-existent node '{consumer_id}'"
                     )
-
             # Check group_nodes for group type
-
             if node.get("node_type") == "group":
-
                 group_nodes = node.get("group_nodes", [])
-
                 for group_node_id in group_nodes:
-
                     if group_node_id not in node_ids:
                         errors.append(
                             f"Group node '{node_id}' references non-existent node '{group_node_id}'"
                         )
-
             # Check conditional branches
-
             if node.get("node_type") == "conditional":
-
                 conditional_config = node.get("conditional_config", {})
-
                 if_true = conditional_config.get("if_true")
-
                 if_false = conditional_config.get("if_false")
-
                 if if_true and if_true not in node_ids:
                     errors.append(
                         f"Conditional node '{node_id}' if_true references non-existent node '{if_true}'"
                     )
-
                 if if_false and if_false not in node_ids:
                     errors.append(
                         f"Conditional node '{node_id}' if_false references non-existent node '{if_false}'"
                     )
-
         is_valid = len(errors) == 0
-
         return is_valid, errors
 
     def validate_no_cycles(
         self, workflow_definition: Dict[str, Any]
     ) -> Tuple[bool, List[str]]:
         """Detect circular dependencies in the workflow graph.
-
-
-
         Uses depth-first search to detect cycles in the dependency graph.
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Returns:
-
             Tuple of (is_valid, error_messages)
-
         """
-
         errors: List[str] = []
-
         nodes = workflow_definition.get("nodes", [])
-
         # Build adjacency list
-
         graph: Dict[str, List[str]] = {}
-
         for node in nodes:
             node_id = node.get("node_id", "")
-
             dependencies = node.get("dependencies", [])
-
             graph[node_id] = dependencies
-
         # Detect cycles using DFS
-
         cycle = self._find_cycle(graph)
-
         if cycle:
             cycle_path = " -> ".join(cycle)
-
             errors.append(f"Circular dependency detected: {cycle_path}")
-
         is_valid = len(errors) == 0
-
         return is_valid, errors
 
     def _find_cycle(self, graph: Dict[str, List[str]]) -> Optional[List[str]]:
         """Find a cycle in the dependency graph using DFS.
 
-
-
         Args:
-
             graph: Adjacency list representing dependencies
-
-
-
         Returns:
-
             List of node IDs forming a cycle, or None if no cycle exists
-
         """
-
         visited: Set[str] = set()
-
         rec_stack: Set[str] = set()
-
         path: List[str] = []
 
         def dfs(node: str) -> Optional[List[str]]:
-
             visited.add(node)
-
             rec_stack.add(node)
-
             path.append(node)
-
             for neighbor in graph.get(node, []):
-
                 if neighbor not in visited:
-
                     result = dfs(neighbor)
-
                     if result:
                         return result
-
                 elif neighbor in rec_stack:
-
                     # Found cycle
-
                     cycle_start = path.index(neighbor)
-
                     return path[cycle_start:] + [neighbor]
-
             path.pop()
-
             rec_stack.remove(node)
-
             return None
-
         for node in graph:
-
             if node not in visited:
-
                 cycle = dfs(node)
-
                 if cycle:
                     return cycle
-
         return None
 
     def validate_data_flow(
@@ -439,93 +250,53 @@ class WorkflowValidator:
     ) -> Tuple[bool, List[str]]:
         """Validate that all input sources are valid.
 
-
-
         Checks:
-
         - Input mapping sources reference valid paths
-
         - workflow_input references exist in workflow input schema
-
         - Node output references point to nodes that are dependencies
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Returns:
-
             Tuple of (is_valid, error_messages)
-
         """
-
         errors: List[str] = []
-
         nodes = workflow_definition.get("nodes", [])
-
         node_ids = self._get_all_node_ids(nodes)
-
         for node in nodes:
-
             node_id = node.get("node_id", "unknown")
-
             dependencies = set(node.get("dependencies", []))
-
             input_mapping = node.get("input_mapping", {})
-
             for field_name, mapping in input_mapping.items():
-
                 source = mapping.get("from", "")
-
                 # Validate source format
-
                 if not source:
                     continue
-
                 if source.startswith("workflow_input"):
-
                     # Valid workflow input reference
-
                     continue
-
                 elif "." in source:
-
                     # Node output reference
-
                     parts = source.split(".")
-
                     source_node_id = parts[0]
-
                     if source_node_id not in node_ids:
-
                         errors.append(
                             f"Node '{node_id}' input mapping '{field_name}' references "
                             f"non-existent node '{source_node_id}'"
                         )
-
                     elif source_node_id not in dependencies and not mapping.get(
                         "optional", False
                     ):
-
                         # Source node should be a dependency (unless optional)
-
                         errors.append(
                             f"Node '{node_id}' input mapping '{field_name}' references "
                             f"node '{source_node_id}' which is not listed as a dependency"
                         )
-
                 else:
-
                     errors.append(
                         f"Node '{node_id}' has invalid input mapping source format: '{source}'"
                     )
-
         is_valid = len(errors) == 0
-
         return is_valid, errors
 
     def validate_aggregation_sources(
@@ -533,74 +304,42 @@ class WorkflowValidator:
     ) -> Tuple[bool, List[str]]:
         """Validate that aggregator nodes have valid source configurations.
 
-
-
         Checks:
-
         - All source_nodes exist
-
         - Source nodes are dependencies of the aggregator
-
         - Aggregation strategy is valid for the configuration
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Returns:
-
             Tuple of (is_valid, error_messages)
-
         """
-
         errors: List[str] = []
-
         nodes = workflow_definition.get("nodes", [])
-
         node_ids = self._get_all_node_ids(nodes)
-
         for node in nodes:
-
             if node.get("node_type") != "aggregator":
                 continue
-
             node_id = node.get("node_id", "unknown")
-
             dependencies = set(node.get("dependencies", []))
-
             aggregation_config = node.get("aggregation_config", {})
-
             source_nodes = aggregation_config.get("source_nodes", [])
-
             for source_id in source_nodes:
-
                 if source_id not in node_ids:
-
                     errors.append(
                         f"Aggregator '{node_id}' references non-existent source node '{source_id}'"
                     )
-
                 elif source_id not in dependencies:
-
                     errors.append(
                         f"Aggregator '{node_id}' source node '{source_id}' is not listed as a dependency"
                     )
-
             # Validate strategy-specific requirements
-
             strategy = aggregation_config.get("strategy", "")
-
             if strategy == "best_score" and not aggregation_config.get("score_field"):
                 errors.append(
                     f"Aggregator '{node_id}' uses 'best_score' strategy but has no 'score_field'"
                 )
-
         is_valid = len(errors) == 0
-
         return is_valid, errors
 
     def validate_task_nodes(
@@ -608,112 +347,62 @@ class WorkflowValidator:
     ) -> Tuple[bool, List[str]]:
         """Validate that task nodes have required agent_component configuration.
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Returns:
-
             Tuple of (is_valid, error_messages)
-
         """
-
         errors: List[str] = []
-
         nodes = workflow_definition.get("nodes", [])
-
         for node in nodes:
-
             if node.get("node_type") != "task":
                 continue
-
             node_id = node.get("node_id", "unknown")
-
             agent_component = node.get("agent_component")
-
             if not agent_component:
                 errors.append(
                     f"Task node '{node_id}' is missing agent_component configuration"
                 )
-
                 continue
-
             # Check required fields
-
             required_fields = ["input_schema", "output_schema", "system_prompt"]
-
             for field in required_fields:
-
                 if field not in agent_component:
                     errors.append(
                         f"Task node '{node_id}' agent_component is missing '{field}'"
                     )
-
         is_valid = len(errors) == 0
-
         return is_valid, errors
 
     def _get_all_node_ids(self, nodes: List[Dict[str, Any]]) -> Set[str]:
         """Extract all node IDs from nodes list.
 
-
-
         Args:
-
             nodes: List of node definitions
-
-
-
         Returns:
-
             Set of all node IDs
-
         """
-
         return {node.get("node_id", "") for node in nodes if node.get("node_id")}
 
     def get_workflow_id(self, workflow_definition: Dict[str, Any]) -> str:
         """Extract workflow ID from definition.
 
-
-
         Args:
-
             workflow_definition: The workflow definition
-
-
-
         Returns:
-
             Workflow ID or "unknown" if not present
-
         """
-
         return workflow_definition.get("workflow_id", "unknown")
 
     def validate_and_raise(self, workflow_definition: Dict[str, Any]) -> None:
         """Validate workflow and raise exception if invalid.
 
-
-
         Args:
-
             workflow_definition: The workflow definition to validate
-
-
-
         Raises:
-
             WorkflowValidationError: If validation fails
-
         """
-
         is_valid, errors = self.validate(workflow_definition)
-
         if not is_valid:
             raise WorkflowValidationError(
                 errors=errors,

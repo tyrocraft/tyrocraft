@@ -1,164 +1,91 @@
 """Dependency Graph for Workflow Engine.
 
-
-
 This module provides dependency graph construction and traversal for workflow nodes.
-
 """
 
 from collections import deque
-
 from typing import Any, Dict, List, Optional, Set, Tuple
-
 from .workflow_exceptions import DependencyCycleError, NodeNotFoundError
 
 
 class DependencyGraph:
     """Builds and manages the dependency graph for workflow execution.
 
-
-
     This class is responsible for:
-
     - Building a directed graph from workflow node dependencies
-
     - Performing topological sorting for execution order
-
     - Identifying nodes ready for execution (all dependencies satisfied)
-
     - Finding parallel execution opportunities
-
     - Supporting different execution strategies (sequential, parallel, dag)
 
-
-
     The graph is represented using adjacency lists for both forward
-
     (dependency) and reverse (dependent) relationships.
 
-
-
     Attributes:
-
         nodes: Dictionary mapping node_id to node definition
-
         dependencies: Forward adjacency list (node -> its dependencies)
-
         dependents: Reverse adjacency list (node -> nodes that depend on it)
-
         execution_order: Topologically sorted list of node IDs
 
-
-
     Example:
-
         >>> graph = DependencyGraph(workflow_definition)
-
         >>> order = graph.get_execution_order()
-
         >>> ready = graph.get_ready_nodes(completed_nodes=set())
-
     """
 
     def __init__(self, workflow_definition: Dict[str, Any]):
         """Initialize the DependencyGraph from a workflow definition.
 
-
-
         Args:
-
             workflow_definition: The workflow definition containing nodes
-
-
-
         Raises:
-
             DependencyCycleError: If circular dependencies are detected
-
         """
-
         self._workflow_definition = workflow_definition
-
         self._workflow_id = workflow_definition.get("workflow_id", "unknown")
-
         self._execution_strategy = workflow_definition.get(
             "execution_strategy", "sequential"
         )
 
         # Build graph structures
-
         self.nodes: Dict[str, Dict[str, Any]] = {}
-
         self.dependencies: Dict[str, List[str]] = {}
-
         self.dependents: Dict[str, List[str]] = {}
-
         self._build_graph(workflow_definition.get("nodes", []))
-
         self._execution_order: Optional[List[str]] = None
 
     def _build_graph(self, nodes: List[Dict[str, Any]]) -> None:
         """Build the dependency graph from workflow nodes.
 
-
-
         Args:
-
             nodes: List of node definitions from workflow
-
-
-
         Raises:
-
             DependencyCycleError: If circular dependencies are detected
-
         """
-
         # Index nodes by ID
-
         for node in nodes:
-
             node_id = node.get("node_id", "")
-
             if node_id:
                 self.nodes[node_id] = node
-
                 self.dependencies[node_id] = node.get("dependencies", [])
-
                 self.dependents[node_id] = []
 
         # Build reverse adjacency list (dependents)
-
         for node_id, deps in self.dependencies.items():
-
             for dep_id in deps:
-
                 if dep_id in self.dependents:
                     self.dependents[dep_id].append(node_id)
 
     def get_execution_order(self) -> List[str]:
         """Get the topologically sorted execution order.
-
-
-
         Returns a list of node IDs in an order where all dependencies
-
         of a node appear before that node.
 
-
-
         Returns:
-
             List of node IDs in execution order
-
-
-
         Raises:
-
             DependencyCycleError: If circular dependencies are detected
-
         """
-
         if self._execution_order is not None:
             return self._execution_order
 
@@ -169,57 +96,36 @@ class DependencyGraph:
     def _topological_sort(self) -> List[str]:
         """Perform topological sort using Kahn's algorithm.
 
-
-
         Returns:
-
             Topologically sorted list of node IDs
-
-
-
         Raises:
-
             DependencyCycleError: If circular dependencies are detected
-
         """
-
         # Calculate in-degree for each node
-
         in_degree: Dict[str, int] = {node_id: 0 for node_id in self.nodes}
 
         for node_id in self.nodes:
-
             for dep_id in self.dependencies.get(node_id, []):
-
                 if dep_id in in_degree:
                     in_degree[node_id] += 1
 
         # Find all nodes with no dependencies (in-degree 0)
-
         queue = deque([node_id for node_id, degree in in_degree.items() if degree == 0])
-
         result: List[str] = []
 
         while queue:
-
             node_id = queue.popleft()
-
             result.append(node_id)
 
             # Reduce in-degree for dependents
-
             for dependent_id in self.dependents.get(node_id, []):
-
                 in_degree[dependent_id] -= 1
-
                 if in_degree[dependent_id] == 0:
                     queue.append(dependent_id)
 
         # Check if all nodes are processed (no cycle)
-
         if len(result) != len(self.nodes):
             # Find nodes involved in cycle
-
             remaining = [n for n in self.nodes if n not in result]
 
             raise DependencyCycleError(
@@ -230,36 +136,20 @@ class DependencyGraph:
 
     def get_ready_nodes(self, completed_nodes: Set[str]) -> List[str]:
         """Get nodes that are ready for execution.
-
-
-
         A node is ready when all its dependencies have completed.
 
-
-
         Args:
-
             completed_nodes: Set of node IDs that have completed execution
-
-
-
         Returns:
-
             List of node IDs ready for execution
-
         """
-
         ready: List[str] = []
-
         for node_id in self.nodes:
-
             if node_id in completed_nodes:
                 continue
 
             # Check if all dependencies are complete
-
             deps = self.dependencies.get(node_id, [])
-
             if all(dep in completed_nodes for dep in deps):
                 ready.append(node_id)
 
@@ -267,38 +157,22 @@ class DependencyGraph:
 
     def get_parallel_groups(self) -> List[List[str]]:
         """Get groups of nodes that can execute in parallel.
-
-
-
         Nodes in the same group have no dependencies on each other
-
         and can be executed concurrently.
 
-
-
         Returns:
-
             List of lists, where each inner list contains node IDs
-
             that can execute in parallel
-
         """
-
         groups: List[List[str]] = []
-
         completed: Set[str] = set()
-
         all_nodes = set(self.nodes.keys())
 
         while completed != all_nodes:
-
             ready = self.get_ready_nodes(completed)
-
             if not ready:
                 break  # Should not happen if no cycles
-
             groups.append(ready)
-
             completed.update(ready)
 
         return groups
@@ -306,26 +180,13 @@ class DependencyGraph:
     def get_node(self, node_id: str) -> Dict[str, Any]:
         """Get a node definition by ID.
 
-
-
         Args:
-
             node_id: The node ID to look up
-
-
-
         Returns:
-
             The node definition dictionary
-
-
-
         Raises:
-
             NodeNotFoundError: If node doesn't exist
-
         """
-
         if node_id not in self.nodes:
             raise NodeNotFoundError(node_id=node_id, workflow_id=self._workflow_id)
 
@@ -334,26 +195,13 @@ class DependencyGraph:
     def get_node_dependencies(self, node_id: str) -> List[str]:
         """Get the dependencies of a specific node.
 
-
-
         Args:
-
             node_id: The node ID to look up
-
-
-
         Returns:
-
             List of node IDs that this node depends on
-
-
-
         Raises:
-
             NodeNotFoundError: If node doesn't exist
-
         """
-
         if node_id not in self.nodes:
             raise NodeNotFoundError(node_id=node_id, workflow_id=self._workflow_id)
 
@@ -362,26 +210,13 @@ class DependencyGraph:
     def get_node_dependents(self, node_id: str) -> List[str]:
         """Get the nodes that depend on a specific node.
 
-
-
         Args:
-
             node_id: The node ID to look up
-
-
-
         Returns:
-
             List of node IDs that depend on this node
-
-
-
         Raises:
-
             NodeNotFoundError: If node doesn't exist
-
         """
-
         if node_id not in self.nodes:
             raise NodeNotFoundError(node_id=node_id, workflow_id=self._workflow_id)
 
@@ -389,15 +224,9 @@ class DependencyGraph:
 
     def get_root_nodes(self) -> List[str]:
         """Get nodes with no dependencies (entry points).
-
-
-
         Returns:
-
             List of node IDs with no dependencies
-
         """
-
         return [
             node_id for node_id in self.nodes if not self.dependencies.get(node_id, [])
         ]
@@ -405,14 +234,9 @@ class DependencyGraph:
     def get_leaf_nodes(self) -> List[str]:
         """Get nodes with no dependents (exit points).
 
-
-
         Returns:
-
             List of node IDs with no dependents
-
         """
-
         return [
             node_id for node_id in self.nodes if not self.dependents.get(node_id, [])
         ]
@@ -420,25 +244,17 @@ class DependencyGraph:
     def get_workflow_output_nodes(self) -> List[str]:
         """Get nodes that contribute to workflow output.
 
-
-
         Returns:
-
             List of node IDs marked as workflow output
-
         """
-
         output_nodes: List[str] = []
 
         for node_id, node in self.nodes.items():
-
             output_mapping = node.get("output_mapping", {})
-
             if output_mapping.get("is_workflow_output", False):
                 output_nodes.append(node_id)
 
         # If no explicit output nodes, use leaf nodes
-
         if not output_nodes:
             output_nodes = self.get_leaf_nodes()
 
@@ -447,66 +263,37 @@ class DependencyGraph:
     def get_node_type(self, node_id: str) -> str:
         """Get the type of a specific node.
 
-
-
         Args:
-
             node_id: The node ID to look up
-
-
-
         Returns:
-
             Node type (task, group, aggregator, conditional, loop)
-
-
-
         Raises:
-
             NodeNotFoundError: If node doesn't exist
-
         """
-
         node = self.get_node(node_id)
-
         return node.get("node_type", "task")
 
     def get_all_node_ids(self) -> Set[str]:
         """Get all node IDs in the graph.
 
-
-
         Returns:
-
             Set of all node IDs
-
         """
-
         return set(self.nodes.keys())
 
     def get_subgraph(self, node_ids: Set[str]) -> "DependencyGraph":
         """Create a subgraph containing only specified nodes.
 
-
-
         Args:
-
             node_ids: Set of node IDs to include in subgraph
-
-
-
         Returns:
-
             New DependencyGraph containing only the specified nodes
-
         """
-
         filtered_nodes = [
             self.nodes[node_id] for node_id in node_ids if node_id in self.nodes
         ]
 
         # Create a new workflow definition with filtered nodes
-
         subworkflow = {
             "workflow_id": f"{self._workflow_id}_subgraph",
             "workflow_name": "Subgraph",
@@ -516,49 +303,29 @@ class DependencyGraph:
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
             "nodes": filtered_nodes,
         }
-
         return DependencyGraph(subworkflow)
 
     def get_execution_strategy(self) -> str:
         """Get the workflow execution strategy.
 
-
-
         Returns:
-
             Execution strategy (sequential, parallel, dag, single_task)
-
         """
-
         return self._execution_strategy
 
     def is_parallelizable(self, node_ids: List[str]) -> bool:
         """Check if a set of nodes can execute in parallel.
-
-
-
         Nodes can execute in parallel if none of them depends on another.
 
-
-
         Args:
-
             node_ids: List of node IDs to check
-
-
-
         Returns:
-
             True if nodes can execute in parallel
-
         """
-
         node_set = set(node_ids)
 
         for node_id in node_ids:
-
             deps = set(self.dependencies.get(node_id, []))
-
             if deps & node_set:
                 return False
 
@@ -566,70 +333,42 @@ class DependencyGraph:
 
     def get_critical_path(self) -> List[str]:
         """Get the critical path (longest path) through the workflow.
-
-
-
         This is useful for understanding the minimum execution time
-
         in a parallel execution scenario.
 
-
-
         Returns:
-
             List of node IDs on the critical path
-
         """
-
         # Calculate longest path to each node
-
         longest_to: Dict[str, int] = {}
-
         predecessors: Dict[str, Optional[str]] = {}
 
         for node_id in self.get_execution_order():
-
             deps = self.dependencies.get(node_id, [])
-
             if not deps:
-
                 longest_to[node_id] = 1
-
                 predecessors[node_id] = None
-
             else:
-
                 max_path = 0
-
                 max_pred = None
-
                 for dep in deps:
-
                     if dep in longest_to and longest_to[dep] > max_path:
                         max_path = longest_to[dep]
-
                         max_pred = dep
-
                 longest_to[node_id] = max_path + 1
-
                 predecessors[node_id] = max_pred
 
         # Find node with longest path
-
         if not longest_to:
             return []
 
         end_node = max(longest_to, key=lambda n: longest_to[n])
 
         # Reconstruct path
-
         path: List[str] = []
-
         current: Optional[str] = end_node
-
         while current is not None:
             path.append(current)
-
             current = predecessors.get(current)
 
         return list(reversed(path))
@@ -637,44 +376,25 @@ class DependencyGraph:
     def __len__(self) -> int:
         """Get the number of nodes in the graph.
 
-
-
         Returns:
-
             Number of nodes
-
         """
-
         return len(self.nodes)
 
     def __contains__(self, node_id: str) -> bool:
         """Check if a node exists in the graph.
 
-
-
         Args:
-
             node_id: The node ID to check
-
-
-
         Returns:
-
             True if node exists
-
         """
-
         return node_id in self.nodes
 
     def __iter__(self):
         """Iterate over node IDs in execution order.
 
-
-
         Returns:
-
             Iterator over node IDs
-
         """
-
         return iter(self.get_execution_order())
