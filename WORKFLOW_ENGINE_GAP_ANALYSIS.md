@@ -314,58 +314,38 @@ The lifecycle hooks feature has been fully implemented with the following change
 
 ### 2.4 Validation Configuration ⚠️
 
-**Documentation**: Lines 401-425 of workflow_definition_schema.md
+**Documentation**: Lines 401-420 of workflow_definition_schema.md
 
 ```json
 {
   "validation": {
     "validate_data_flow": true,
     "validate_dependencies": true,
-    "validate_schemas": true,
-    "custom_validators": [...]
+    "validate_schemas": true
   }
 }
 ```
 
 **Current State**:
 - All validation is hardcoded to run
-- `custom_validators` not supported
 - No way to disable specific validation checks
 
-**Impact**: Cannot customize validation behavior or add domain-specific validation
+**Status**: Not planned for implementation
 
-**Implementation Guide**:
+**Rationale**:
+- Custom validators add unnecessary complexity to the workflow engine
+- The existing validation framework is comprehensive and covers all essential checks
+- Additional validation and conditional execution can be achieved through:
+  - Conditional nodes for runtime validation logic
+  - Orchestration hints for controlling execution flow
+  - Error handling strategies for graceful failure handling
+  - Lifecycle hooks for external validation integration
 
-1. Update WorkflowValidator.validate() to respect configuration:
-```python
-def validate(self, workflow_definition):
-    validation_config = workflow_definition.get("validation", {})
-    all_errors = []
-
-    # Schema validation (always run)
-    schema_valid, schema_errors = self.validate_schema(workflow_definition)
-    if not schema_valid:
-        all_errors.extend(schema_errors)
-        return False, all_errors
-
-    # Conditional validation based on config
-    if validation_config.get("validate_dependencies", True):
-        _, errors = self.validate_node_references(workflow_definition)
-        all_errors.extend(errors)
-
-        _, errors = self.validate_no_cycles(workflow_definition)
-        all_errors.extend(errors)
-
-    if validation_config.get("validate_data_flow", True):
-        _, errors = self.validate_data_flow(workflow_definition)
-        all_errors.extend(errors)
-
-    # Custom validators
-    for validator_config in validation_config.get("custom_validators", []):
-        validator = self._load_custom_validator(validator_config)
-        _, errors = validator(workflow_definition)
-        all_errors.extend(errors)
-```
+**Alternative Approaches**:
+If validation customization is needed, users can:
+1. Use conditional nodes to implement custom validation logic
+2. Use lifecycle hooks (e.g., `on_node_complete`) to run external validators
+3. Implement validation as a dedicated task node at the start of the workflow
 
 ### 2.5 Orchestration Hints ✅
 

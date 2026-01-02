@@ -407,13 +407,7 @@ The schema supports built-in validation:
   "validation": {
     "validate_data_flow": true,
     "validate_dependencies": true,
-    "validate_schemas": true,
-    "custom_validators": [
-      {
-        "name": "business_rule_check",
-        "validator_ref": "validators.check_business_rules"
-      }
-    ]
+    "validate_schemas": true
   }
 }
 ```
@@ -422,6 +416,8 @@ The schema supports built-in validation:
 - **Data Flow**: All input sources exist and are valid
 - **Dependencies**: No circular dependencies
 - **Schemas**: Output schemas match downstream input requirements
+
+**Note**: Custom validators are not supported. The workflow engine provides comprehensive built-in validation, and additional validation or conditional execution logic can be implemented using conditional nodes, orchestration hints, and error handling strategies.
 
 ## Lifecycle Hooks
 
