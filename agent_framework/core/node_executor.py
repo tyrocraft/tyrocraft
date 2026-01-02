@@ -77,6 +77,7 @@ class NodeExecutor:
         data_router: DataRouter,
         result_aggregator: Optional[ResultAggregator] = None,
         workflow_id: Optional[str] = None,
+        global_config: Optional[Dict[str, Any]] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -86,12 +87,14 @@ class NodeExecutor:
             data_router: DataRouter for handling data flow
             result_aggregator: Optional ResultAggregator instance
             workflow_id: Optional workflow ID for error messages
+            global_config: Optional global configuration from workflow definition
         """
         self._schema_resolver = schema_resolver
         self._llm_client = llm_client
         self._data_router = data_router
         self._result_aggregator = result_aggregator or ResultAggregator(workflow_id)
         self._workflow_id = workflow_id
+        self._global_config = global_config or {}
         # Callbacks for group node execution
         self._group_executor: Optional[Callable] = None
         self._node_executor_callback: Optional[Callable] = None
@@ -179,7 +182,34 @@ class NodeExecutor:
             NodeExecutionResult with LLM output
         """
         node_id = node.get("node_id", "unknown")
-        agent_config = node.get("agent_component", {})
+        agent_config = node.get("agent_component", {}).copy()
+
+        # Apply global configuration defaults
+        if self._global_config:
+            # Apply default_model_requirements
+            default_model_reqs = self._global_config.get("default_model_requirements", {})
+            if default_model_reqs:
+                node_model_reqs = agent_config.setdefault("model_requirements", {})
+                for key, value in default_model_reqs.items():
+                    if key not in node_model_reqs:
+                        node_model_reqs[key] = value
+
+            # Apply default_execution_config
+            default_exec_config = self._global_config.get("default_execution_config", {})
+            if default_exec_config:
+                node_exec_config = agent_config.setdefault("execution_config", {})
+                for key, value in default_exec_config.items():
+                    if key not in node_exec_config:
+                        node_exec_config[key] = value
+
+            # Apply default_error_handling
+            default_error_handling = self._global_config.get("default_error_handling", {})
+            if default_error_handling:
+                node_error_handling = agent_config.setdefault("error_handling", {})
+                for key, value in default_error_handling.items():
+                    if key not in node_error_handling:
+                        node_error_handling[key] = value
+
         # Resolve schemas and prompts
         resolved_config = self._schema_resolver.resolve_agent_component_config(
             agent_config, node_id

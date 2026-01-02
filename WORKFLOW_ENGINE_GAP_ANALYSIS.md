@@ -7,7 +7,7 @@ This report analyzes the workflow-engine implementation against the workflow_def
 **Overall Assessment:**
 - ✅ **Core Functionality**: 85% complete
 - ⚠️ **Advanced Features**: 40% complete
-- ❌ **Configuration & Extensibility**: 30% complete
+- ⚠️ **Configuration & Extensibility**: 40% complete (Global Configuration ✅ implemented)
 
 ---
 
@@ -110,7 +110,7 @@ Comprehensive validation with:
 
 ## 2. Missing or Incomplete Features
 
-### 2.1 Global Configuration ❌
+### 2.1 Global Configuration ✅
 
 **Documentation**: Lines 287-314 of workflow_definition_schema.md
 
@@ -126,38 +126,50 @@ The documentation specifies a `global_config` object with:
 }
 ```
 
-**Current State**:
-- `max_parallel_nodes` is supported via constructor parameter only
-- `workflow_timeout` is supported via constructor parameter only
-- Other global defaults are **NOT implemented**
+**Status**: ✅ **IMPLEMENTED**
 
-**Impact**: Users cannot set workflow-level defaults that cascade to all nodes
+**Implementation Details**:
 
-**Implementation Guide**:
+The global configuration feature has been fully implemented with the following changes:
 
-1. Update `WorkflowEngine._initialize_execution()` to extract global_config:
-```python
-def _initialize_execution(self, workflow_definition, workflow_input):
-    global_config = workflow_definition.get("global_config", {})
-    self._global_config = global_config
+1. **WorkflowEngine** (`workflow_engine.py`):
+   - Added `_global_config` instance variable (line 122)
+   - Updated `_initialize_execution()` to extract and store `global_config` (line 255)
+   - Applied `max_parallel_nodes` override from global_config (lines 257-259)
+   - Applied `workflow_timeout` in `execute()` method (lines 163-171)
+   - Pass `global_config` to NodeExecutor constructor (line 274)
+   - Clean up `_global_config` in `_cleanup_execution()` (line 296)
 
-    # Apply max_parallel if specified
-    if "max_parallel_nodes" in global_config:
-        self._max_parallel = global_config["max_parallel_nodes"]
-```
+2. **NodeExecutor** (`node_executor.py`):
+   - Added `global_config` parameter to `__init__()` (line 80)
+   - Store `_global_config` instance variable (line 97)
+   - Updated `_execute_task_node()` to apply global defaults (lines 187-211):
+     - `default_model_requirements`: Applied to nodes without explicit model requirements
+     - `default_execution_config`: Applied to nodes without explicit execution config
+     - `default_error_handling`: Applied to nodes without explicit error handling
+   - Node-level configuration takes precedence over global defaults
 
-2. Update `NodeExecutor._execute_task_node()` to apply global defaults:
-```python
-def _execute_task_node(self, node):
-    agent_config = node.get("agent_component", {})
+3. **Test Coverage** (`test_workflow_engine.py`):
+   - Added comprehensive test suite `TestGlobalConfiguration` (lines 652-1035)
+   - Tests for `max_parallel_nodes` override
+   - Tests for `workflow_timeout` configuration
+   - Tests for `default_execution_config` application
+   - Tests for `default_model_requirements` application
+   - Tests for `default_error_handling` application
+   - Tests for `preserve_intermediate_outputs` flag
+   - Tests for node-level config overriding global config
 
-    # Apply global defaults
-    if self._global_config:
-        defaults = self._global_config.get("default_execution_config", {})
-        for key, value in defaults.items():
-            if key not in agent_config.get("execution_config", {}):
-                agent_config.setdefault("execution_config", {})[key] = value
-```
+**Features Supported**:
+- ✅ `max_parallel_nodes`: Overrides constructor parameter during workflow execution
+- ✅ `workflow_timeout`: Used in execute() method with proper precedence (parameter > global_config > default)
+- ✅ `default_model_requirements`: Applied to all task nodes unless overridden
+- ✅ `default_execution_config`: Applied to all task nodes unless overridden
+- ✅ `default_error_handling`: Applied to all task nodes unless overridden
+- ✅ `preserve_intermediate_outputs`: Recognized and stored (ready for future use)
+
+**Precedence Chain**: Parameter > Node-level Config > Global Config > System Default
+
+This implementation allows users to set workflow-level defaults that cascade to all nodes while preserving the ability to override at the node level.
 
 ### 2.2 Inherited Constraints ❌
 
@@ -755,10 +767,10 @@ Referenced examples that should exist:
 
 ### Medium Priority
 
-5. **Global Configuration** (2.1)
-   - Improves usability
-   - Reduces boilerplate
-   - Effort: Low
+5. ~~**Global Configuration** (2.1)~~ ✅ **COMPLETED**
+   - ✅ Implemented with full test coverage
+   - ✅ All documented features supported
+   - ✅ Node-level overrides working correctly
 
 6. **Orchestration Hints** (2.5)
    - Enables optimization
@@ -917,7 +929,7 @@ See sections 2.1-2.11 above for detailed implementation guides for each gap.
 | workflow_input | ✅ Required | ✅ Resolved | Complete |
 | workflow_output | ✅ Required | ✅ Resolved | Complete |
 | nodes | ✅ Required | ✅ Validated | Complete |
-| global_config | ⚠️ Optional | ❌ Not used | Missing |
+| global_config | ⚠️ Optional | ✅ Implemented | Complete |
 | inherited_constraints | ⚠️ Optional | ❌ Not used | Missing |
 | validation | ⚠️ Optional | ❌ Not used | Missing |
 | hooks | ⚠️ Optional | ❌ Not used | Missing |
