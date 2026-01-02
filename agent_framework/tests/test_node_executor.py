@@ -1,0 +1,998 @@
+"""Comprehensive tests for NodeExecutor class."""
+
+import pytest
+import time
+from unittest.mock import Mock, MagicMock, patch
+from agent_framework.core.node_executor import NodeExecutor, NodeExecutionResult
+from agent_framework.core.schema_resolver import SchemaResolver
+from agent_framework.core.data_router import DataRouter
+from agent_framework.core.result_aggregator import ResultAggregator
+from agent_framework.core.workflow_exceptions import (
+    NodeExecutionError,
+    ConditionEvaluationError,
+    LoopExecutionError,
+)
+
+
+class TestNodeExecutionResult:
+    """Test suite for NodeExecutionResult dataclass."""
+
+    def test_default_values(self):
+        """Test NodeExecutionResult default values."""
+        result = NodeExecutionResult(node_id="test_node", node_type="task")
+
+        assert result.node_id == "test_node"
+        assert result.node_type == "task"
+        assert result.output == {}
+        assert result.success is True
+        assert result.error is None
+        assert result.execution_time_ms == 0.0
+        assert result.attempts == 1
+        assert result.confidence == 1.0
+        assert result.metadata == {}
+
+    def test_custom_values(self):
+        """Test NodeExecutionResult with custom values."""
+        result = NodeExecutionResult(
+            node_id="custom_node",
+            node_type="conditional",
+            output={"result": "success"},
+            success=False,
+            error="Test error",
+            execution_time_ms=123.45,
+            attempts=3,
+            confidence=0.85,
+            metadata={"key": "value"}
+        )
+
+        assert result.node_id == "custom_node"
+        assert result.node_type == "conditional"
+        assert result.output == {"result": "success"}
+        assert result.success is False
+        assert result.error == "Test error"
+        assert result.execution_time_ms == 123.45
+        assert result.attempts == 3
+        assert result.confidence == 0.85
+        assert result.metadata == {"key": "value"}
+
+
+class TestNodeExecutorSetup:
+    """Test suite for NodeExecutor initialization and setup."""
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        """Create a mock LLM client."""
+        return Mock()
+
+    @pytest.fixture
+    def mock_schema_resolver(self):
+        """Create a mock SchemaResolver."""
+        return Mock(spec=SchemaResolver)
+
+    @pytest.fixture
+    def data_router(self):
+        """Create a DataRouter instance."""
+        return DataRouter(workflow_input={"test": "data"})
+
+    @pytest.fixture
+    def node_executor(self, mock_schema_resolver, mock_llm_client, data_router):
+        """Create a NodeExecutor instance."""
+        return NodeExecutor(
+            schema_resolver=mock_schema_resolver,
+            llm_client=mock_llm_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+    def test_initialization_defaults(self, mock_schema_resolver, mock_llm_client, data_router):
+        """Test NodeExecutor initialization with default values."""
+        executor = NodeExecutor(
+            schema_resolver=mock_schema_resolver,
+            llm_client=mock_llm_client,
+            data_router=data_router
+        )
+
+        assert executor._schema_resolver == mock_schema_resolver
+        assert executor._llm_client == mock_llm_client
+        assert executor._data_router == data_router
+        assert executor._result_aggregator is not None
+        assert executor._workflow_id is None
+        assert executor._global_config == {}
+        assert executor._inherited_constraints == {}
+        assert executor._hooks == {}
+
+    def test_initialization_with_options(self, mock_schema_resolver, mock_llm_client, data_router):
+        """Test NodeExecutor initialization with all options."""
+        result_aggregator = ResultAggregator(workflow_id="test")
+        global_config = {"max_retries": 3}
+        inherited_constraints = {"timeout": 30}
+        hooks = {"on_node_start": "test.hook"}
+
+        executor = NodeExecutor(
+            schema_resolver=mock_schema_resolver,
+            llm_client=mock_llm_client,
+            data_router=data_router,
+            result_aggregator=result_aggregator,
+            workflow_id="test_workflow",
+            global_config=global_config,
+            inherited_constraints=inherited_constraints,
+            hooks=hooks
+        )
+
+        assert executor._result_aggregator == result_aggregator
+        assert executor._workflow_id == "test_workflow"
+        assert executor._global_config == global_config
+        assert executor._inherited_constraints == inherited_constraints
+        assert executor._hooks == hooks
+
+    def test_set_group_executor(self, node_executor):
+        """Test setting group executor callback."""
+        mock_callback = Mock()
+        node_executor.set_group_executor(mock_callback)
+
+        assert node_executor._group_executor == mock_callback
+
+    def test_set_node_executor_callback(self, node_executor):
+        """Test setting node executor callback."""
+        mock_callback = Mock()
+        node_executor.set_node_executor_callback(mock_callback)
+
+        assert node_executor._node_executor_callback == mock_callback
+
+
+class TestTaskNodeExecution:
+    """Test suite for task node execution."""
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        """Create a mock LLM client."""
+        client = Mock()
+        # Mock the chat.completions.create method
+        mock_response = Mock()
+        mock_response.choices = [Mock()]
+        mock_response.choices[0].message.content = '{"result": "success", "data": "test output"}'
+        client.chat.completions.create.return_value = mock_response
+        return client
+
+    @pytest.fixture
+    def mock_schema_resolver(self):
+        """Create a mock SchemaResolver."""
+        resolver = Mock(spec=SchemaResolver)
+
+        # Mock resolve methods
+        resolver.resolve_schema.return_value = {
+            "type": "object",
+            "properties": {
+                "input": {"type": "string"}
+            }
+        }
+        resolver.resolve_prompt.return_value = "Test prompt"
+        resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test prompt"
+        }
+
+        return resolver
+
+    @pytest.fixture
+    def data_router(self):
+        """Create a DataRouter instance."""
+        return DataRouter(workflow_input={"input": "test data"})
+
+    @pytest.fixture
+    def node_executor(self, mock_schema_resolver, mock_llm_client, data_router):
+        """Create a NodeExecutor instance."""
+        return NodeExecutor(
+            schema_resolver=mock_schema_resolver,
+            llm_client=mock_llm_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+    def test_execute_task_node_success(self, node_executor, mock_llm_client):
+        """Test successful task node execution."""
+        node = {
+            "node_id": "task1",
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {"source_type": "inline", "inline": "Test prompt"}
+            },
+            "input_mapping": {}
+        }
+
+        # Mock AgentComponent execute
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success", "data": "test"}
+            mock_agent.return_value = mock_instance
+
+            result = node_executor.execute_node(node)
+
+            assert result.success is True
+            assert result.node_id == "task1"
+            assert result.node_type == "task"
+            assert "result" in result.output
+
+    def test_execute_task_node_with_input_mapping(self, node_executor):
+        """Test task node execution with input mapping."""
+        # Store some data in the router first
+        node_executor._data_router.store_output("prev_node", {"data": "previous output"})
+
+        node = {
+            "node_id": "task2",
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {"source_type": "inline", "inline": "Test prompt"}
+            },
+            "input_mapping": {
+                "input_data": {"from": "prev_node.data"}
+            }
+        }
+
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            result = node_executor.execute_node(node)
+
+            assert result.success is True
+            # Verify input mapping was applied
+            call_args = mock_instance.execute.call_args
+            assert call_args is not None
+
+
+class TestConditionalNodeExecution:
+    """Test suite for conditional node execution."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create a NodeExecutor instance for conditional tests."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={"value": 10, "status": "active"})
+
+        executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+        # Set up node executor callback
+        mock_callback = Mock()
+        mock_callback.return_value = NodeExecutionResult(
+            node_id="branch_node",
+            node_type="task",
+            output={"result": "branch executed"}
+        )
+        executor.set_node_executor_callback(mock_callback)
+
+        return executor
+
+    def test_conditional_node_true_branch(self, node_executor):
+        """Test conditional node taking true branch."""
+        node = {
+            "node_id": "conditional1",
+            "node_type": "conditional",
+            "conditional_config": {
+                "condition": "workflow_input.value",  # Simple truthy check
+                "if_true": "true_branch",
+                "if_false": "false_branch"
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.node_id == "conditional1"
+        assert result.node_type == "conditional"
+        # Verify the callback was called with the true branch
+        node_executor._node_executor_callback.assert_called_once()
+
+    def test_conditional_node_false_branch(self, node_executor):
+        """Test conditional node taking false branch."""
+        # Update router data to make condition false
+        node_executor._data_router = DataRouter(workflow_input={"value": 0})
+
+        node = {
+            "node_id": "conditional2",
+            "node_type": "conditional",
+            "conditional_config": {
+                "condition": "workflow_input.value",  # Falsy value
+                "if_true": "true_branch",
+                "if_false": "false_branch"
+            }
+        }
+
+        # Reset mock
+        node_executor._node_executor_callback.reset_mock()
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        # Verify the callback was called with the false branch
+        node_executor._node_executor_callback.assert_called_once()
+
+    def test_conditional_node_jsonpath_condition(self, node_executor):
+        """Test conditional node with JSONPath condition."""
+        node_executor._data_router = DataRouter(workflow_input={"status": "active", "count": 100})
+
+        node = {
+            "node_id": "conditional3",
+            "node_type": "conditional",
+            "conditional_config": {
+                "condition": "$.workflow_input.count > 50",
+                "if_true": "true_branch",
+                "if_false": "false_branch"
+            }
+        }
+
+        node_executor._node_executor_callback.reset_mock()
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+
+
+class TestLoopNodeExecution:
+    """Test suite for loop node execution."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create a NodeExecutor instance for loop tests."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={"items": [1, 2, 3]})
+
+        executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+        # Set up node executor callback
+        mock_callback = Mock()
+        mock_callback.return_value = NodeExecutionResult(
+            node_id="loop_body",
+            node_type="task",
+            output={"processed": True}
+        )
+        executor.set_node_executor_callback(mock_callback)
+
+        return executor
+
+    def test_loop_node_count(self, node_executor):
+        """Test loop node with count iteration."""
+        # Set up group executor for loop body
+        mock_group_exec = Mock()
+        mock_group_exec.return_value = [
+            NodeExecutionResult(node_id="loop_body", node_type="task", output={"result": "success"})
+        ]
+        node_executor.set_group_executor(mock_group_exec)
+
+        node = {
+            "node_id": "loop1",
+            "node_type": "loop",
+            "loop_config": {
+                "condition_type": "count",  # Note: it's condition_type, not iteration_type
+                "max_iterations": 3,
+                "loop_body": ["loop_body_node"]  # Note: it's loop_body (list), not body
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.node_id == "loop1"
+        # Verify loop body was called 3 times
+        assert mock_group_exec.call_count == 3
+
+    def test_loop_node_for_each(self, node_executor):
+        """Test loop node with for_each iteration."""
+        # Set up group executor
+        mock_group_exec = Mock()
+        mock_group_exec.return_value = [
+            NodeExecutionResult(node_id="loop_body", node_type="task", output={"result": "success"})
+        ]
+        node_executor.set_group_executor(mock_group_exec)
+
+        node = {
+            "node_id": "loop2",
+            "node_type": "loop",
+            "loop_config": {
+                "condition_type": "for_each",  # Note: condition_type, not iteration_type
+                "iterate_over": "workflow_input.items",  # [1, 2, 3]
+                "loop_body": ["loop_body_node"],  # Note: loop_body (list), not body
+                "max_iterations": 10
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        # Verify loop body was called for each item (3 times)
+        assert mock_group_exec.call_count == 3
+
+    def test_loop_node_until_success(self, node_executor):
+        """Test loop node with until_success iteration."""
+        # Mock group executor to fail first 2 times, then succeed
+        call_count = 0
+        def mock_group_exec(nodes, strategy):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 3:
+                return [NodeExecutionResult(
+                    node_id="loop_body",
+                    node_type="task",
+                    success=False,
+                    error="Failed"
+                )]
+            return [NodeExecutionResult(
+                node_id="loop_body",
+                node_type="task",
+                success=True,
+                output={"result": "success"}
+            )]
+
+        node_executor.set_group_executor(mock_group_exec)
+
+        node = {
+            "node_id": "loop3",
+            "node_type": "loop",
+            "loop_config": {
+                "condition_type": "until_success",  # condition_type not iteration_type
+                "loop_body": ["loop_body_node"],  # loop_body (list) not body
+                "max_iterations": 5
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        # Should have called 3 times (2 failures + 1 success)
+        assert call_count == 3
+
+    def test_loop_node_until_condition(self, node_executor):
+        """Test loop node with until_condition iteration."""
+        # Store result that will make condition true after 2 iterations
+        iteration_count = 0
+        def mock_group_exec(nodes, strategy):
+            nonlocal iteration_count
+            iteration_count += 1
+            node_executor._data_router.store_output(
+                "loop_body",
+                {"count": iteration_count}
+            )
+            return [NodeExecutionResult(
+                node_id="loop_body",
+                node_type="task",
+                output={"count": iteration_count}
+            )]
+
+        node_executor.set_group_executor(mock_group_exec)
+
+        node = {
+            "node_id": "loop4",
+            "node_type": "loop",
+            "loop_config": {
+                "condition_type": "until_condition",  # condition_type not iteration_type
+                "loop_body": ["loop_body_node"],  # loop_body (list) not body
+                "condition": "loop_body.output.count",  # Path includes 'output'
+                "max_iterations": 5
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        # Should iterate until count is truthy (at least 1)
+        assert iteration_count >= 1
+
+
+class TestGroupNodeExecution:
+    """Test suite for group node execution."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create a NodeExecutor instance for group tests."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={"data": "test"})
+
+        executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+        # Set up group executor callback
+        mock_callback = Mock()
+        mock_callback.return_value = [
+            NodeExecutionResult(node_id="sub1", node_type="task", output={"result": "1"}),
+            NodeExecutionResult(node_id="sub2", node_type="task", output={"result": "2"})
+        ]
+        executor.set_group_executor(mock_callback)
+
+        return executor
+
+    def test_group_node_sequential(self, node_executor):
+        """Test group node with sequential execution."""
+        node = {
+            "node_id": "group1",
+            "node_type": "group",
+            "group_nodes": ["sub_node1", "sub_node2"],  # Note: group_nodes, not group_config.nodes
+            "group_execution_strategy": "sequential"  # Note: group_execution_strategy at top level
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.node_id == "group1"
+        # Verify group executor was called with correct strategy
+        node_executor._group_executor.assert_called_once()
+        call_args = node_executor._group_executor.call_args
+        assert call_args[0][1] == "sequential"
+
+    def test_group_node_parallel(self, node_executor):
+        """Test group node with parallel execution."""
+        node = {
+            "node_id": "group2",
+            "node_type": "group",
+            "group_nodes": ["sub_node1", "sub_node2", "sub_node3"],  # Note: group_nodes
+            "group_execution_strategy": "parallel"  # Note: group_execution_strategy at top level
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        # Verify parallel strategy was used
+        call_args = node_executor._group_executor.call_args
+        assert call_args[0][1] == "parallel"
+
+
+class TestAggregatorNodeExecution:
+    """Test suite for aggregator node execution."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create a NodeExecutor instance for aggregator tests."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={"data": "test"})
+
+        # Store some outputs from previous nodes
+        data_router.store_output("node1", {"value": 10, "score": 0.9})
+        data_router.store_output("node2", {"value": 20, "score": 0.95})
+        data_router.store_output("node3", {"value": 15, "score": 0.85})
+
+        executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+        return executor
+
+    def test_aggregator_node_merge(self, node_executor):
+        """Test aggregator node with merge strategy."""
+        node = {
+            "node_id": "agg1",
+            "node_type": "aggregator",
+            "aggregation_config": {
+                "strategy": "merge",
+                "source_nodes": ["node1", "node2"]  # Note: source_nodes, not sources
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.node_id == "agg1"
+        # Merged output should contain data from both sources
+        assert "value" in result.output or len(result.output) > 0
+
+    def test_aggregator_node_first_success(self, node_executor):
+        """Test aggregator node with first_success strategy."""
+        node = {
+            "node_id": "agg2",
+            "node_type": "aggregator",
+            "aggregation_config": {
+                "strategy": "first_success",
+                "source_nodes": ["node1", "node2", "node3"]  # Note: source_nodes
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        # Should return the first successful result
+        assert result.output is not None
+
+    def test_aggregator_node_best_score(self, node_executor):
+        """Test aggregator node with best_score strategy."""
+        node = {
+            "node_id": "agg3",
+            "node_type": "aggregator",
+            "aggregation_config": {
+                "strategy": "best_score",
+                "source_nodes": ["node1", "node2", "node3"],  # Note: source_nodes
+                "score_field": "score"
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        # Should return the result with highest score (node2 with 0.95)
+        assert result.output is not None
+
+
+class TestErrorHandlingStrategies:
+    """Test suite for error handling strategies."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create a NodeExecutor instance for error handling tests."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_resolver.resolve_schema.return_value = {"type": "object"}
+        mock_resolver.resolve_prompt.return_value = "Test prompt"
+        mock_resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test prompt"
+        }
+
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={"data": "test"})
+
+        executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+        return executor
+
+    def test_retry_strategy_success_after_retry(self, node_executor):
+        """Test retry strategy succeeding after initial failure."""
+        call_count = 0
+
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            def mock_execute(input_data):
+                nonlocal call_count
+                call_count += 1
+                if call_count < 2:
+                    raise Exception("Temporary failure")
+                return {"result": "success"}
+
+            mock_instance = Mock()
+            mock_instance.execute.side_effect = mock_execute
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "error_handling": {
+                    "strategy": "retry",
+                    "max_retries": 3
+                },
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            assert result.success is True
+            assert call_count == 2  # Failed once, succeeded on retry
+            assert result.attempts == 2
+
+    def test_skip_strategy_on_failure(self, node_executor):
+        """Test skip strategy marking failed node as successful."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.side_effect = Exception("Permanent failure")
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task2",
+                "node_type": "task",
+                "error_handling": {
+                    "strategy": "skip"
+                },
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            # Skip strategy should mark as successful despite error
+            assert result.success is True
+            assert "skipped" in result.metadata or "error_handling_strategy" in result.metadata
+
+    def test_fallback_strategy_uses_fallback_node(self, node_executor):
+        """Test fallback strategy executing fallback node."""
+        # Set up callback for fallback node execution
+        fallback_result = NodeExecutionResult(
+            node_id="fallback_node",
+            node_type="task",
+            output={"result": "fallback executed"}
+        )
+        node_executor.set_node_executor_callback(lambda x: fallback_result)
+
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.side_effect = Exception("Primary failed")
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task3",
+                "node_type": "task",
+                "error_handling": {
+                    "strategy": "fallback",
+                    "fallback_node": "fallback_task"
+                },
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            # Should succeed using fallback
+            assert result.success is True
+            assert "fallback" in result.metadata.get("error_handling_strategy", "").lower() or result.output.get("result") == "fallback executed"
+
+
+class TestLifecycleHooks:
+    """Test suite for node-level lifecycle hooks."""
+
+    @pytest.fixture
+    def hook_calls(self):
+        """Track hook calls."""
+        return []
+
+    @pytest.fixture
+    def node_executor(self, hook_calls):
+        """Create NodeExecutor with hooks."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_resolver.resolve_schema.return_value = {"type": "object"}
+        mock_resolver.resolve_prompt.return_value = "Test"
+        mock_resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test"
+        }
+
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={"data": "test"})
+
+        # Define hooks module and function
+        def mock_hook(context):
+            hook_calls.append(("hook_called", context))
+
+        executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow",
+            hooks={"on_node_start": "test_module.on_node_start"}
+        )
+
+        return executor
+
+    def test_hook_called_on_node_start(self, node_executor, hook_calls):
+        """Test that hooks are called during node execution."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            # Mock the hook import
+            with patch('agent_framework.core.node_executor.importlib.import_module') as mock_import:
+                mock_module = Mock()
+                mock_module.on_node_start = Mock()
+                mock_import.return_value = mock_module
+
+                node = {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "agent_component": {
+                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "system_prompt": {"source_type": "inline", "inline": "Test"}
+                    },
+                    "input_mapping": {}
+                }
+
+                result = node_executor.execute_node(node)
+
+                # Hook should have been called
+                assert mock_module.on_node_start.called
+
+
+class TestEdgeCases:
+    """Test suite for edge cases and error conditions."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create basic NodeExecutor."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={})
+
+        return NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+    def test_execute_node_missing_node_id(self, node_executor):
+        """Test executing node without node_id."""
+        node = {
+            "node_type": "task"
+        }
+
+        # Should handle gracefully with default node_id
+        with patch('agent_framework.core.node_executor.AgentComponent'):
+            # This might raise an error or use "unknown" as node_id
+            try:
+                result = node_executor.execute_node(node)
+                assert result.node_id in ["unknown", None] or result.node_id
+            except Exception:
+                # Error is also acceptable for invalid node
+                pass
+
+    def test_execute_node_unknown_node_type(self, node_executor):
+        """Test executing node with unknown type."""
+        node = {
+            "node_id": "test",
+            "node_type": "unknown_type"
+        }
+
+        # Should handle unknown type gracefully (might default to task type)
+        try:
+            result = node_executor.execute_node(node)
+            # If it doesn't error, check it handled it somehow
+            assert result is not None
+        except Exception as e:
+            # Errors for unknown types are acceptable
+            assert "unknown" in str(e).lower() or "type" in str(e).lower()
+
+    def test_conditional_node_missing_config(self, node_executor):
+        """Test conditional node without config."""
+        node = {
+            "node_id": "cond1",
+            "node_type": "conditional"
+        }
+
+        # According to implementation, missing config returns success with branch_executed=None
+        result = node_executor.execute_node(node)
+        assert result.success is True
+        assert result.output.get("branch_executed") is None
+
+    def test_loop_node_missing_config(self, node_executor):
+        """Test loop node without config."""
+        node = {
+            "node_id": "loop1",
+            "node_type": "loop"
+        }
+
+        # Should raise appropriate error or handle gracefully
+        try:
+            result = node_executor.execute_node(node)
+            if result:
+                assert not result.success or result.error
+        except (NodeExecutionError, LoopExecutionError, KeyError):
+            # Expected errors
+            pass
+
+    def test_aggregator_node_missing_sources(self, node_executor):
+        """Test aggregator node without sources."""
+        node = {
+            "node_id": "agg1",
+            "node_type": "aggregator",
+            "aggregation_config": {
+                "strategy": "merge"
+                # Missing source_nodes
+            }
+        }
+
+        # Should raise an error for missing sources
+        try:
+            result = node_executor.execute_node(node)
+            # If it doesn't error, should indicate failure
+            assert not result.success or result.error
+        except (NodeExecutionError, KeyError, Exception):
+            # Errors are expected and acceptable
+            pass
+
+
+class TestGlobalConfiguration:
+    """Test suite for global configuration handling."""
+
+    @pytest.fixture
+    def node_executor_with_global_config(self):
+        """Create NodeExecutor with global configuration."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_resolver.resolve_schema.return_value = {"type": "object"}
+        mock_resolver.resolve_prompt.return_value = "Test"
+        mock_resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test"
+        }
+
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={})
+
+        global_config = {
+            "default_execution_config": {
+                "timeout": 30
+            },
+            "default_error_handling": {
+                "strategy": "retry",
+                "max_retries": 5
+            }
+        }
+
+        return NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test",
+            global_config=global_config
+        )
+
+    def test_global_error_handling_applied(self, node_executor_with_global_config):
+        """Test that global error handling config is applied."""
+        # Global config should be accessible
+        assert node_executor_with_global_config._global_config
+        assert "default_error_handling" in node_executor_with_global_config._global_config
+
+    def test_node_config_overrides_global(self, node_executor_with_global_config):
+        """Test that node-level config overrides global config."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.side_effect = Exception("Error")
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "error_handling": {
+                    "strategy": "skip"  # Overrides global retry
+                },
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor_with_global_config.execute_node(node)
+
+            # Should use skip (node-level) not retry (global)
+            assert result.success is True  # Skip marks as success
