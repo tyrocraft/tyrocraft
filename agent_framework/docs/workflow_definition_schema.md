@@ -148,7 +148,6 @@ Combines outputs from multiple source nodes.
 - `all_required`: Require all sources to succeed
 - `best_score`: Select result with highest score
 - `concat`: Concatenate array outputs
-- `custom`: Use custom aggregation function
 
 ### Loop Node
 
