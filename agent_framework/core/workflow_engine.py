@@ -2,6 +2,7 @@
 
 This module provides the main workflow orchestration engine.
 """
+import importlib
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -121,6 +122,7 @@ class WorkflowEngine:
         self._node_executor: Optional[NodeExecutor] = None
         self._global_config: Dict[str, Any] = {}
         self._inherited_constraints: Dict[str, Any] = {}
+        self._hooks: Dict[str, str] = {}
 
     def validate(self, workflow_definition: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate a workflow definition.
@@ -178,13 +180,22 @@ class WorkflowEngine:
             self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
             self._initialize_execution(workflow_definition, workflow_input)
+
+            # Call on_start hook
+            self._call_hook("on_start", {
+                "workflow_id": workflow_id,
+                "workflow_input": workflow_input,
+                "timestamp": time.time(),
+            })
+
             # Step 4: Execute nodes based on strategy
             strategy = workflow_definition.get("execution_strategy", "sequential")
             node_results = self._execute_with_strategy(strategy, timeout, start_time)
             # Step 5: Build workflow output
             output = self._build_workflow_output(workflow_definition)
             elapsed_ms = (time.time() - start_time) * 1000
-            return WorkflowExecutionResult(
+
+            result = WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=True,
                 output=output,
@@ -197,8 +208,30 @@ class WorkflowEngine:
                     "total_nodes": len(node_results),
                 },
             )
+
+            # Call on_complete hook
+            self._call_hook("on_complete", {
+                "workflow_id": workflow_id,
+                "result": output,
+                "execution_time_ms": elapsed_ms,
+                "nodes_executed": result.nodes_executed,
+                "nodes_failed": result.nodes_failed,
+                "timestamp": time.time(),
+            })
+
+            return result
         except WorkflowError as e:
             elapsed_ms = (time.time() - start_time) * 1000
+
+            # Call on_error hook
+            self._call_hook("on_error", {
+                "workflow_id": workflow_id,
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "execution_time_ms": elapsed_ms,
+                "timestamp": time.time(),
+            })
+
             return WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=False,
@@ -207,6 +240,16 @@ class WorkflowEngine:
             )
         except Exception as e:
             elapsed_ms = (time.time() - start_time) * 1000
+
+            # Call on_error hook
+            self._call_hook("on_error", {
+                "workflow_id": workflow_id,
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "execution_time_ms": elapsed_ms,
+                "timestamp": time.time(),
+            })
+
             return WorkflowExecutionResult(
                 workflow_id=workflow_id,
                 success=False,
@@ -250,6 +293,30 @@ class WorkflowEngine:
                     workflow_id=workflow_definition.get("workflow_id"),
                 )
 
+    def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
+        """Call a lifecycle hook if it exists.
+
+        Args:
+            hook_name: Name of the hook (e.g., "on_start", "on_complete")
+            context: Context data to pass to the hook function
+        """
+        hook_ref = self._hooks.get(hook_name)
+        if not hook_ref:
+            return
+
+        try:
+            # Parse the hook reference (e.g., "hooks.workflow.on_start")
+            module_path, func_name = hook_ref.rsplit(".", 1)
+            # Import the module and get the function
+            module = importlib.import_module(module_path)
+            hook_func = getattr(module, func_name)
+            # Call the hook function with context
+            hook_func(context)
+        except Exception as e:
+            # Log hook errors but don't fail the workflow
+            # In a production system, this should use proper logging
+            print(f"Warning: Hook '{hook_name}' failed: {e}")
+
     def _initialize_execution(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
     ) -> None:
@@ -267,6 +334,9 @@ class WorkflowEngine:
 
         # Extract and store inherited constraints
         self._inherited_constraints = workflow_definition.get("inherited_constraints", {})
+
+        # Extract and store lifecycle hooks
+        self._hooks = workflow_definition.get("hooks", {})
 
         # Apply max_parallel_nodes if specified in global_config
         if "max_parallel_nodes" in self._global_config:
@@ -287,6 +357,7 @@ class WorkflowEngine:
             workflow_id=workflow_id,
             global_config=self._global_config,
             inherited_constraints=self._inherited_constraints,
+            hooks=self._hooks,
         )
         # Set up callbacks for group/conditional execution
         self._node_executor.set_group_executor(self._execute_group)
@@ -300,6 +371,7 @@ class WorkflowEngine:
         self._node_executor = None
         self._global_config = {}
         self._inherited_constraints = {}
+        self._hooks = {}
 
     def _execute_with_strategy(
         self, strategy: str, timeout: float, start_time: float
