@@ -61,15 +61,8 @@ class DataRouter:
     """
 
     def __init__(
-
-            self,
-
-            workflow_input: Dict[str, Any],
-
-            workflow_id: Optional[str] = None
-
+        self, workflow_input: Dict[str, Any], workflow_id: Optional[str] = None
     ):
-
         """Initialize the DataRouter.
 
 
@@ -90,20 +83,17 @@ class DataRouter:
 
     @property
     def workflow_input(self) -> Dict[str, Any]:
-
         """Get the workflow input data."""
 
         return self._workflow_input
 
     @property
     def node_outputs(self) -> Dict[str, Dict[str, Any]]:
-
         """Get all node outputs."""
 
         return self._node_outputs
 
     def store_output(self, node_id: str, output: Dict[str, Any]) -> None:
-
         """Store the output of a node.
 
 
@@ -119,7 +109,6 @@ class DataRouter:
         self._node_outputs[node_id] = output
 
     def get_output(self, node_id: str) -> Optional[Dict[str, Any]]:
-
         """Get the output of a specific node.
 
 
@@ -139,7 +128,6 @@ class DataRouter:
         return self._node_outputs.get(node_id)
 
     def has_output(self, node_id: str) -> bool:
-
         """Check if a node has produced output.
 
 
@@ -159,15 +147,8 @@ class DataRouter:
         return node_id in self._node_outputs
 
     def route_input(
-
-            self,
-
-            input_mapping: Dict[str, Any],
-
-            node_id: str
-
+        self, input_mapping: Dict[str, Any], node_id: str
     ) -> Dict[str, Any]:
-
         """Route input data to a node based on its input mapping.
 
 
@@ -244,33 +225,18 @@ class DataRouter:
                 source = mapping.get("from", "<unknown>")
 
                 raise DataRoutingError(
-
                     field_name=field_name,
-
                     source_path=source,
-
                     node_id=node_id,
-
                     reason=str(e),
-
-                    workflow_id=self._workflow_id
-
+                    workflow_id=self._workflow_id,
                 )
 
         return result
 
     def _resolve_mapping(
-
-            self,
-
-            mapping: Dict[str, Any],
-
-            node_id: str,
-
-            field_name: str
-
+        self, mapping: Dict[str, Any], node_id: str, field_name: str
     ) -> Any:
-
         """Resolve a single input mapping.
 
 
@@ -320,17 +286,11 @@ class DataRouter:
                 return None
 
             raise DataRoutingError(
-
                 field_name=field_name,
-
                 source_path=source,
-
                 node_id=node_id,
-
                 reason="Source not found and no default provided",
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         # Apply transform if specified
@@ -341,7 +301,6 @@ class DataRouter:
         return value
 
     def _get_value_from_source(self, source: str) -> Any:
-
         """Get a value from the specified source path.
 
 
@@ -390,7 +349,6 @@ class DataRouter:
             return self._navigate_path(output, remaining_parts)
 
     def _navigate_path(self, data: Any, path: List[str]) -> Any:
-
         """Navigate a path through nested data structures.
 
 
@@ -448,7 +406,6 @@ class DataRouter:
         return current
 
     def _apply_transform(self, value: Any, transform: str) -> Any:
-
         """Apply a simple transform expression to a value.
 
 
@@ -543,13 +500,8 @@ class DataRouter:
         return current
 
     def build_workflow_output(
-
-            self,
-
-            output_nodes: List[Dict[str, Any]]
-
+        self, output_nodes: List[Dict[str, Any]]
     ) -> Dict[str, Any]:
-
         """Build the workflow output from node outputs.
 
 
@@ -627,15 +579,8 @@ class DataRouter:
         return result
 
     def get_node_input_preview(
-
-            self,
-
-            input_mapping: Dict[str, Any],
-
-            node_id: str
-
+        self, input_mapping: Dict[str, Any], node_id: str
     ) -> Dict[str, Any]:
-
         """Get a preview of what input data a node would receive.
 
 
@@ -695,7 +640,6 @@ class DataRouter:
         return preview
 
     def clear_node_output(self, node_id: str) -> None:
-
         """Clear the output of a specific node.
 
 
@@ -714,13 +658,11 @@ class DataRouter:
             del self._node_outputs[node_id]
 
     def clear_all_outputs(self) -> None:
-
         """Clear all node outputs."""
 
         self._node_outputs.clear()
 
     def get_context_snapshot(self) -> Dict[str, Any]:
-
         """Get a snapshot of the current routing context.
 
 
@@ -732,15 +674,11 @@ class DataRouter:
         """
 
         return {
-
             "workflow_input": copy.deepcopy(self._workflow_input),
-
-            "node_outputs": copy.deepcopy(self._node_outputs)
-
+            "node_outputs": copy.deepcopy(self._node_outputs),
         }
 
     def restore_context(self, snapshot: Dict[str, Any]) -> None:
-
         """Restore routing context from a snapshot.
 
 
@@ -754,4 +692,3 @@ class DataRouter:
         self._workflow_input = copy.deepcopy(snapshot.get("workflow_input", {}))
 
         self._node_outputs = copy.deepcopy(snapshot.get("node_outputs", {}))
-

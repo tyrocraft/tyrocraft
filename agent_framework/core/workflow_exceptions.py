@@ -19,19 +19,19 @@ class WorkflowValidationError(WorkflowError):
     """Raised when workflow definition fails schema validation."""
 
     def __init__(
-            self,
-            errors: List[str],
-            workflow_id: Optional[str] = None,
-            workflow_definition: Optional[Dict[str, Any]] = None
+        self,
+        errors: List[str],
+        workflow_id: Optional[str] = None,
+        workflow_definition: Optional[Dict[str, Any]] = None,
     ):
         self.errors = errors
         self.workflow_definition = workflow_definition
 
         message = (
-                f"Workflow validation failed"
-                + (f" for '{workflow_id}'" if workflow_id else "")
-                + ":\n"
-                + "\n".join(f"  - {e}" for e in errors)
+            f"Workflow validation failed"
+            + (f" for '{workflow_id}'" if workflow_id else "")
+            + ":\n"
+            + "\n".join(f"  - {e}" for e in errors)
         )
 
         super().__init__(message, workflow_id)
@@ -41,11 +41,11 @@ class WorkflowSchemaResolutionError(WorkflowError):
     """Raised when schema or prompt source cannot be resolved."""
 
     def __init__(
-            self,
-            source_type: str,
-            source_path: str,
-            node_id: Optional[str] = None,
-            original_error: Optional[Exception] = None
+        self,
+        source_type: str,
+        source_path: str,
+        node_id: Optional[str] = None,
+        original_error: Optional[Exception] = None,
     ):
         self.source_type = source_type
         self.source_path = source_path
@@ -53,9 +53,9 @@ class WorkflowSchemaResolutionError(WorkflowError):
         self.original_error = original_error
 
         message = (
-                f"Failed to resolve {source_type} source '{source_path}'"
-                + (f" for node '{node_id}'" if node_id else "")
-                + (f": {original_error}" if original_error else "")
+            f"Failed to resolve {source_type} source '{source_path}'"
+            + (f" for node '{node_id}'" if node_id else "")
+            + (f": {original_error}" if original_error else "")
         )
 
         super().__init__(message)
@@ -64,11 +64,7 @@ class WorkflowSchemaResolutionError(WorkflowError):
 class DependencyCycleError(WorkflowError):
     """Raised when a circular dependency is detected in the workflow."""
 
-    def __init__(
-            self,
-            cycle_nodes: List[str],
-            workflow_id: Optional[str] = None
-    ):
+    def __init__(self, cycle_nodes: List[str], workflow_id: Optional[str] = None):
         self.cycle_nodes = cycle_nodes
         cycle_path = " -> ".join(cycle_nodes)
 
@@ -81,10 +77,10 @@ class NodeNotFoundError(WorkflowError):
     """Raised when a referenced node does not exist."""
 
     def __init__(
-            self,
-            node_id: str,
-            referenced_by: Optional[str] = None,
-            workflow_id: Optional[str] = None
+        self,
+        node_id: str,
+        referenced_by: Optional[str] = None,
+        workflow_id: Optional[str] = None,
     ):
         self.node_id = node_id
         self.referenced_by = referenced_by
@@ -101,12 +97,12 @@ class DataRoutingError(WorkflowError):
     """Raised when data cannot be routed according to input/output mappings."""
 
     def __init__(
-            self,
-            field_name: str,
-            source_path: str,
-            node_id: str,
-            reason: str,
-            workflow_id: Optional[str] = None
+        self,
+        field_name: str,
+        source_path: str,
+        node_id: str,
+        reason: str,
+        workflow_id: Optional[str] = None,
     ):
         self.field_name = field_name
         self.source_path = source_path
@@ -125,13 +121,12 @@ class NodeExecutionError(WorkflowError):
     """Raised when a node fails to execute."""
 
     def __init__(
-            self,
-            node_id: str,
-            node_type: str,
-            original_error: Exception,
-            workflow_id: Optional[str] = None,
-            attempts: int = 0
-
+        self,
+        node_id: str,
+        node_type: str,
+        original_error: Exception,
+        workflow_id: Optional[str] = None,
+        attempts: int = 0,
     ):
         self.node_id = node_id
         self.node_type = node_type
@@ -139,9 +134,9 @@ class NodeExecutionError(WorkflowError):
         self.attempts = attempts
 
         message = (
-                f"Node '{node_id}' ({node_type}) execution failed"
-                + (f" after {attempts} attempts" if attempts > 0 else "")
-                + f": {original_error}"
+            f"Node '{node_id}' ({node_type}) execution failed"
+            + (f" after {attempts} attempts" if attempts > 0 else "")
+            + f": {original_error}"
         )
 
         super().__init__(message, workflow_id)
@@ -151,11 +146,11 @@ class AggregationError(WorkflowError):
     """Raised when result aggregation fails."""
 
     def __init__(
-            self,
-            strategy: str,
-            source_nodes: List[str],
-            reason: str,
-            workflow_id: Optional[str] = None
+        self,
+        strategy: str,
+        source_nodes: List[str],
+        reason: str,
+        workflow_id: Optional[str] = None,
     ):
         self.strategy = strategy
         self.source_nodes = source_nodes
@@ -173,10 +168,10 @@ class WorkflowTimeoutError(WorkflowError):
     """Raised when workflow execution exceeds timeout."""
 
     def __init__(
-            self,
-            timeout_seconds: float,
-            workflow_id: Optional[str] = None,
-            current_node: Optional[str] = None
+        self,
+        timeout_seconds: float,
+        workflow_id: Optional[str] = None,
+        current_node: Optional[str] = None,
     ):
         self.timeout_seconds = timeout_seconds
         self.current_node = current_node
@@ -193,11 +188,11 @@ class ConditionEvaluationError(WorkflowError):
     """Raised when a conditional expression cannot be evaluated."""
 
     def __init__(
-            self,
-            condition: str,
-            node_id: str,
-            reason: str,
-            workflow_id: Optional[str] = None
+        self,
+        condition: str,
+        node_id: str,
+        reason: str,
+        workflow_id: Optional[str] = None,
     ):
         self.condition = condition
         self.node_id = node_id
@@ -213,19 +208,17 @@ class LoopExecutionError(WorkflowError):
     """Raised when loop execution fails or exceeds limits."""
 
     def __init__(
-            self,
-            node_id: str,
-            iteration: int,
-            max_iterations: int,
-            reason: str,
-            workflow_id: Optional[str] = None
+        self,
+        node_id: str,
+        iteration: int,
+        max_iterations: int,
+        reason: str,
+        workflow_id: Optional[str] = None,
     ):
         self.node_id = node_id
         self.iteration = iteration
         self.max_iterations = max_iterations
         self.reason = reason
 
-        message = (
-            f"Loop node '{node_id}' failed at iteration {iteration}/{max_iterations}: {reason}"
-        )
+        message = f"Loop node '{node_id}' failed at iteration {iteration}/{max_iterations}: {reason}"
         super().__init__(message, workflow_id)

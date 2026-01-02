@@ -23,13 +23,9 @@ from .data_router import DataRouter
 from .result_aggregator import ResultAggregator
 
 from .workflow_exceptions import (
-
     NodeExecutionError,
-
     ConditionEvaluationError,
-
-    LoopExecutionError
-
+    LoopExecutionError,
 )
 
 
@@ -132,21 +128,13 @@ class NodeExecutor:
     """
 
     def __init__(
-
-            self,
-
-            schema_resolver: SchemaResolver,
-
-            llm_client: Any,
-
-            data_router: DataRouter,
-
-            result_aggregator: Optional[ResultAggregator] = None,
-
-            workflow_id: Optional[str] = None
-
+        self,
+        schema_resolver: SchemaResolver,
+        llm_client: Any,
+        data_router: DataRouter,
+        result_aggregator: Optional[ResultAggregator] = None,
+        workflow_id: Optional[str] = None,
     ):
-
         """Initialize the NodeExecutor.
 
 
@@ -182,13 +170,8 @@ class NodeExecutor:
         self._node_executor_callback: Optional[Callable] = None
 
     def set_group_executor(
-
-            self,
-
-            executor: Callable[[List[str], str], List[NodeExecutionResult]]
-
+        self, executor: Callable[[List[str], str], List[NodeExecutionResult]]
     ) -> None:
-
         """Set the callback for executing group nodes.
 
 
@@ -210,13 +193,8 @@ class NodeExecutor:
         self._group_executor = executor
 
     def set_node_executor_callback(
-
-            self,
-
-            callback: Callable[[Dict[str, Any]], NodeExecutionResult]
-
+        self, callback: Callable[[Dict[str, Any]], NodeExecutionResult]
     ) -> None:
-
         """Set the callback for executing individual nodes.
 
 
@@ -236,7 +214,6 @@ class NodeExecutor:
         self._node_executor_callback = callback
 
     def execute_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
-
         """Execute a single workflow node.
 
 
@@ -294,15 +271,10 @@ class NodeExecutor:
             else:
 
                 raise NodeExecutionError(
-
                     node_id=node_id,
-
                     node_type=node_type,
-
                     original_error=ValueError(f"Unknown node type: {node_type}"),
-
-                    workflow_id=self._workflow_id
-
+                    workflow_id=self._workflow_id,
                 )
 
             elapsed_ms = (time.time() - start_time) * 1000
@@ -310,8 +282,6 @@ class NodeExecutor:
             result.execution_time_ms = elapsed_ms
 
             return result
-
-
 
         except NodeExecutionError:
 
@@ -322,19 +292,13 @@ class NodeExecutor:
             elapsed_ms = (time.time() - start_time) * 1000
 
             raise NodeExecutionError(
-
                 node_id=node_id,
-
                 node_type=node_type,
-
                 original_error=e,
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
     def _execute_task_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
-
         """Execute a task node using AgentComponent.
 
 
@@ -358,11 +322,7 @@ class NodeExecutor:
         # Resolve schemas and prompts
 
         resolved_config = self._schema_resolver.resolve_agent_component_config(
-
-            agent_config,
-
-            node_id
-
+            agent_config, node_id
         )
 
         # Get input data from router
@@ -376,19 +336,12 @@ class NodeExecutor:
         max_retries = resolved_config.get("max_retries", 3)
 
         component = AgentComponent(
-
             input_schema=resolved_config["input_schema"],
-
             output_schema=resolved_config["output_schema"],
-
             system_prompt=resolved_config["system_prompt"],
-
             llm_client=self._llm_client,
-
             max_retries=max_retries,
-
-            custom_correction_prompt=resolved_config.get("correction_prompt")
-
+            custom_correction_prompt=resolved_config.get("correction_prompt"),
         )
 
         # Execute
@@ -400,45 +353,27 @@ class NodeExecutor:
         # Convert ExecutionMetadata dataclass to dict for storage
 
         metadata_dict = {
-
             "attempts": exec_metadata.attempts,
-
             "confidence": exec_metadata.confidence,
-
             "validation_errors": exec_metadata.validation_errors,
-
             "input_valid": exec_metadata.input_valid,
-
             "output_valid": exec_metadata.output_valid,
-
             "requires_human_review": exec_metadata.requires_human_review,
-
             "total_tokens": exec_metadata.total_tokens,
-
-            "execution_time_ms": exec_metadata.execution_time_ms
-
+            "execution_time_ms": exec_metadata.execution_time_ms,
         }
 
         return NodeExecutionResult(
-
             node_id=node_id,
-
             node_type="task",
-
             output=output,
-
             success=True,
-
             attempts=exec_metadata.attempts,
-
             confidence=exec_metadata.confidence,
-
-            metadata=metadata_dict
-
+            metadata=metadata_dict,
         )
 
     def _execute_group_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
-
         """Execute a group node containing sub-nodes.
 
 
@@ -463,15 +398,10 @@ class NodeExecutor:
 
         if not self._group_executor:
             raise NodeExecutionError(
-
                 node_id=node_id,
-
                 node_type="group",
-
                 original_error=ValueError("Group executor not configured"),
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         # Execute sub-nodes
@@ -486,15 +416,10 @@ class NodeExecutor:
             errors = "; ".join(f"{r.node_id}: {r.error}" for r in failed_nodes)
 
             return NodeExecutionResult(
-
                 node_id=node_id,
-
                 node_type="group",
-
                 success=False,
-
-                error=f"Group execution failed: {errors}"
-
+                error=f"Group execution failed: {errors}",
             )
 
         # Combine outputs
@@ -505,21 +430,14 @@ class NodeExecutor:
             combined_output[result.node_id] = result.output
 
         return NodeExecutionResult(
-
             node_id=node_id,
-
             node_type="group",
-
             output=combined_output,
-
             success=True,
-
-            metadata={"sub_node_count": len(results)}
-
+            metadata={"sub_node_count": len(results)},
         )
 
     def _execute_conditional_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
-
         """Execute a conditional node.
 
 
@@ -564,30 +482,20 @@ class NodeExecutor:
             # No branch to execute
 
             return NodeExecutionResult(
-
                 node_id=node_id,
-
                 node_type="conditional",
-
                 output={"condition_result": condition_result, "branch_executed": None},
-
-                success=True
-
+                success=True,
             )
 
         # Execute the branch
 
         if not self._node_executor_callback:
             raise NodeExecutionError(
-
                 node_id=node_id,
-
                 node_type="conditional",
-
                 original_error=ValueError("Node executor callback not configured"),
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         # Get branch node definition from the callback
@@ -595,31 +503,19 @@ class NodeExecutor:
         branch_result = self._node_executor_callback({"node_id": branch_id})
 
         return NodeExecutionResult(
-
             node_id=node_id,
-
             node_type="conditional",
-
             output={
-
                 "condition_result": condition_result,
-
                 "branch_executed": branch_id,
-
-                "branch_output": branch_result.output
-
+                "branch_output": branch_result.output,
             },
-
             success=branch_result.success,
-
             error=branch_result.error,
-
-            metadata={"evaluated_condition": condition}
-
+            metadata={"evaluated_condition": condition},
         )
 
     def _evaluate_condition(self, condition: str, node_id: str) -> bool:
-
         """Evaluate a condition expression.
 
 
@@ -667,13 +563,7 @@ class NodeExecutor:
 
             # Pattern: path operator value
 
-            match = re.match(
-
-                r"^\s*(\S+)\s*(==|!=|>|>=|<|<=)\s*(.+?)\s*$",
-
-                condition
-
-            )
+            match = re.match(r"^\s*(\S+)\s*(==|!=|>|>=|<|<=)\s*(.+?)\s*$", condition)
 
             if match:
                 path, operator, value_str = match.groups()
@@ -690,8 +580,6 @@ class NodeExecutor:
 
             return bool(left_value)
 
-
-
         except ConditionEvaluationError:
 
             raise
@@ -699,19 +587,13 @@ class NodeExecutor:
         except Exception as e:
 
             raise ConditionEvaluationError(
-
                 condition=condition,
-
                 node_id=node_id,
-
                 reason=str(e),
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
     def _build_condition_context(self) -> Dict[str, Any]:
-
         """Build the context for condition evaluation.
 
 
@@ -722,11 +604,7 @@ class NodeExecutor:
 
         """
 
-        context = {
-
-            "workflow_input": self._data_router.workflow_input
-
-        }
+        context = {"workflow_input": self._data_router.workflow_input}
 
         for node_id, output in self._data_router.node_outputs.items():
             context[node_id] = {"output": output}
@@ -734,7 +612,6 @@ class NodeExecutor:
         return context
 
     def _resolve_condition_path(self, path: str, context: Dict[str, Any]) -> Any:
-
         """Resolve a path in the condition context.
 
 
@@ -770,7 +647,6 @@ class NodeExecutor:
         return current
 
     def _parse_condition_value(self, value_str: str, context: Dict[str, Any]) -> Any:
-
         """Parse a condition value string.
 
 
@@ -806,7 +682,9 @@ class NodeExecutor:
 
         # String (quoted)
 
-        if (value_str.startswith('"') and value_str.endswith('"')) or (value_str.startswith("'") and value_str.endswith("'")):
+        if (value_str.startswith('"') and value_str.endswith('"')) or (
+            value_str.startswith("'") and value_str.endswith("'")
+        ):
             return value_str[1:-1]
 
         # Number
@@ -825,7 +703,6 @@ class NodeExecutor:
         # Path reference
 
         return self._resolve_condition_path(value_str, context)
-
 
     def _compare_values(self, left: Any, operator: str, right: Any) -> bool:
         """Compare two values using an operator.
@@ -876,7 +753,6 @@ class NodeExecutor:
 
             raise ValueError(f"Unknown operator: {operator}")
 
-
     def _execute_loop_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a loop node.
 
@@ -906,15 +782,10 @@ class NodeExecutor:
 
         if not self._group_executor:
             raise NodeExecutionError(
-
                 node_id=node_id,
-
                 node_type="loop",
-
                 original_error=ValueError("Group executor not configured"),
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         iteration_results: List[Dict[str, Any]] = []
@@ -962,11 +833,7 @@ class NodeExecutor:
                     iterate_over = loop_config.get("iterate_over", "")
 
                     items = self._resolve_condition_path(
-
-                        iterate_over,
-
-                        self._build_condition_context()
-
+                        iterate_over, self._build_condition_context()
                     )
 
                     if items and iteration >= len(items):
@@ -982,51 +849,26 @@ class NodeExecutor:
                         break
 
             return NodeExecutionResult(
-
                 node_id=node_id,
-
                 node_type="loop",
-
-                output={
-
-                    "iterations": iteration,
-
-                    "results": iteration_results
-
-                },
-
+                output={"iterations": iteration, "results": iteration_results},
                 success=True,
-
                 metadata={
-
                     "condition_type": condition_type,
-
                     "max_iterations": max_iterations,
-
-                    "actual_iterations": iteration
-
-                }
-
+                    "actual_iterations": iteration,
+                },
             )
-
-
 
         except Exception as e:
 
             raise LoopExecutionError(
-
                 node_id=node_id,
-
                 iteration=iteration,
-
                 max_iterations=max_iterations,
-
                 reason=str(e),
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
-
 
     def _execute_aggregator_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute an aggregator node.
@@ -1067,32 +909,13 @@ class NodeExecutor:
         # Aggregate results
 
         aggregated = self._result_aggregator.aggregate(
-
-            results,
-
-            strategy,
-
-            aggregation_config
-
+            results, strategy, aggregation_config
         )
 
         return NodeExecutionResult(
-
             node_id=node_id,
-
             node_type="aggregator",
-
             output=aggregated,
-
             success=True,
-
-            metadata={
-
-                "strategy": strategy,
-
-                "source_count": len(results)
-
-            }
-
+            metadata={"strategy": strategy, "source_count": len(results)},
         )
-

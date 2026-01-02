@@ -20,13 +20,9 @@ class TestResultAggregatorMerge:
         """Test simple merge of results."""
 
         results = [
-
             {"field_a": "value_a"},
-
             {"field_b": "value_b"},
-
-            {"field_c": "value_c"}
-
+            {"field_c": "value_c"},
         ]
 
         merged = aggregator.aggregate(results, "merge")
@@ -41,13 +37,9 @@ class TestResultAggregatorMerge:
         """Test that later values override earlier ones."""
 
         results = [
-
             {"status": "pending"},
-
             {"status": "processing"},
-
-            {"status": "complete"}
-
+            {"status": "complete"},
         ]
 
         merged = aggregator.aggregate(results, "merge")
@@ -58,11 +50,8 @@ class TestResultAggregatorMerge:
         """Test deep merge of nested objects."""
 
         results = [
-
             {"config": {"a": 1, "b": 2}},
-
             {"config": {"c": 3}},
-
         ]
 
         merged = aggregator.aggregate(results, "merge")
@@ -78,13 +67,7 @@ class TestResultAggregatorMerge:
     def test_merge_lists_concatenate(self, aggregator):
         """Test that lists are concatenated."""
 
-        results = [
-
-            {"items": [1, 2]},
-
-            {"items": [3, 4]}
-
-        ]
+        results = [{"items": [1, 2]}, {"items": [3, 4]}]
 
         merged = aggregator.aggregate(results, "merge")
 
@@ -93,13 +76,7 @@ class TestResultAggregatorMerge:
     def test_merge_specific_fields(self, aggregator):
         """Test merge with specific fields."""
 
-        results = [
-
-            {"keep": "a", "ignore": "x"},
-
-            {"keep": "b", "ignore": "y"}
-
-        ]
+        results = [{"keep": "a", "ignore": "x"}, {"keep": "b", "ignore": "y"}]
 
         config = {"merge_fields": ["keep"]}
 
@@ -130,13 +107,9 @@ class TestResultAggregatorFirstSuccess:
         """Test getting first successful result."""
 
         results = [
-
             {"error": "failed"},
-
             {"result": "success", "data": [1, 2, 3]},
-
-            {"result": "also success"}
-
+            {"result": "also success"},
         ]
 
         selected = aggregator.aggregate(results, "first_success")
@@ -148,13 +121,7 @@ class TestResultAggregatorFirstSuccess:
     def test_first_success_all_errors(self, aggregator):
         """Test error when all results failed."""
 
-        results = [
-
-            {"error": "fail 1"},
-
-            {"error": "fail 2"}
-
-        ]
+        results = [{"error": "fail 1"}, {"error": "fail 2"}]
 
         with pytest.raises(AggregationError) as exc_info:
             aggregator.aggregate(results, "first_success")
@@ -173,11 +140,8 @@ class TestResultAggregatorFirstSuccess:
         """Test first_success with custom success field."""
 
         results = [
-
             {"complete": False, "data": "pending"},
-
-            {"complete": True, "data": "done"}
-
+            {"complete": True, "data": "done"},
         ]
 
         config = {"success_field": "complete"}
@@ -199,15 +163,7 @@ class TestResultAggregatorAllRequired:
     def test_all_required_success(self, aggregator):
         """Test all_required when all succeed."""
 
-        results = [
-
-            {"result_1": "ok"},
-
-            {"result_2": "ok"},
-
-            {"result_3": "ok"}
-
-        ]
+        results = [{"result_1": "ok"}, {"result_2": "ok"}, {"result_3": "ok"}]
 
         merged = aggregator.aggregate(results, "all_required")
 
@@ -220,15 +176,7 @@ class TestResultAggregatorAllRequired:
     def test_all_required_one_failure(self, aggregator):
         """Test all_required when one fails."""
 
-        results = [
-
-            {"result": "ok"},
-
-            {"error": "something failed"},
-
-            {"result": "ok"}
-
-        ]
+        results = [{"result": "ok"}, {"error": "something failed"}, {"result": "ok"}]
 
         with pytest.raises(AggregationError) as exc_info:
             aggregator.aggregate(results, "all_required")
@@ -255,13 +203,9 @@ class TestResultAggregatorBestScore:
         """Test selecting result with best score."""
 
         results = [
-
             {"data": "low", "confidence": 0.3},
-
             {"data": "high", "confidence": 0.9},
-
-            {"data": "medium", "confidence": 0.6}
-
+            {"data": "medium", "confidence": 0.6},
         ]
 
         config = {"score_field": "confidence"}
@@ -276,11 +220,8 @@ class TestResultAggregatorBestScore:
         """Test best_score with nested score field."""
 
         results = [
-
             {"data": "a", "metadata": {"score": 0.5}},
-
-            {"data": "b", "metadata": {"score": 0.8}}
-
+            {"data": "b", "metadata": {"score": 0.8}},
         ]
 
         config = {"score_field": "metadata.score"}
@@ -302,13 +243,7 @@ class TestResultAggregatorBestScore:
     def test_best_score_missing_field(self, aggregator):
         """Test error when no results have score field."""
 
-        results = [
-
-            {"data": "a"},
-
-            {"data": "b"}
-
-        ]
+        results = [{"data": "a"}, {"data": "b"}]
 
         config = {"score_field": "nonexistent"}
 
@@ -331,13 +266,9 @@ class TestResultAggregatorConcat:
         """Test concatenating arrays."""
 
         results = [
-
             {"items": [1, 2], "name": "first"},
-
             {"items": [3, 4], "name": "second"},
-
-            {"items": [5], "name": "third"}
-
+            {"items": [5], "name": "third"},
         ]
 
         concatenated = aggregator.aggregate(results, "concat")
@@ -347,13 +278,7 @@ class TestResultAggregatorConcat:
     def test_concat_specific_fields(self, aggregator):
         """Test concatenating specific fields."""
 
-        results = [
-
-            {"keep": [1], "ignore": [10]},
-
-            {"keep": [2], "ignore": [20]}
-
-        ]
+        results = [{"keep": [1], "ignore": [10]}, {"keep": [2], "ignore": [20]}]
 
         config = {"concat_fields": ["keep"]}
 
@@ -365,11 +290,8 @@ class TestResultAggregatorConcat:
         """Test that non-array fields from first result are preserved."""
 
         results = [
-
             {"items": [1], "status": "original"},
-
-            {"items": [2], "status": "should_not_appear"}
-
+            {"items": [2], "status": "should_not_appear"},
         ]
 
         concatenated = aggregator.aggregate(results, "concat")
@@ -405,15 +327,7 @@ class TestResultAggregatorCustom:
 
         aggregator.register_custom_aggregator("sum_values", sum_values)
 
-        results = [
-
-            {"value": 10},
-
-            {"value": 20},
-
-            {"value": 30}
-
-        ]
+        results = [{"value": 10}, {"value": 20}, {"value": 30}]
 
         config = {"custom_aggregator": "sum_values"}
 
@@ -454,13 +368,7 @@ class TestResultAggregatorMetadata:
     def test_aggregate_with_metadata(self, aggregator):
         """Test aggregation includes metadata."""
 
-        results = [
-
-            {"data": "a"},
-
-            {"data": "b"}
-
-        ]
+        results = [{"data": "a"}, {"data": "b"}]
 
         config = {"source_nodes": ["node_1", "node_2"]}
 
@@ -472,7 +380,10 @@ class TestResultAggregatorMetadata:
 
         assert aggregated["_aggregation_metadata"]["source_count"] == 2
 
-        assert aggregated["_aggregation_metadata"]["source_nodes"] == ["node_1", "node_2"]
+        assert aggregated["_aggregation_metadata"]["source_nodes"] == [
+            "node_1",
+            "node_2",
+        ]
 
 
 class TestResultAggregatorUnknownStrategy:
@@ -491,4 +402,3 @@ class TestResultAggregatorUnknownStrategy:
             aggregator.aggregate([{}], "nonexistent_strategy")
 
         assert "Unknown aggregation strategy" in str(exc_info.value)
-

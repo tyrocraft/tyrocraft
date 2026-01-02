@@ -17,11 +17,8 @@ from agent_framework.core.schema_loader import SchemaLoader
 from agent_framework.core.prompt_loader import PromptLoader
 
 from agent_framework.core.workflow_exceptions import (
-
     WorkflowValidationError,
-
-    WorkflowTimeoutError
-
+    WorkflowTimeoutError,
 )
 
 
@@ -44,31 +41,18 @@ class TestWorkflowEngineSetup:
             # Create workflow definition schema
 
             workflow_schema = {
-
                 "$schema": "http://json-schema.org/draft-07/schema#",
-
                 "type": "object",
-
                 "required": ["workflow_id", "workflow_name", "version", "nodes"],
-
                 "properties": {
-
                     "workflow_id": {"type": "string"},
-
                     "workflow_name": {"type": "string"},
-
                     "version": {"type": "string"},
-
                     "execution_strategy": {"type": "string"},
-
                     "workflow_input": {"type": "object"},
-
                     "workflow_output": {"type": "object"},
-
-                    "nodes": {"type": "array"}
-
-                }
-
+                    "nodes": {"type": "array"},
+                },
             }
 
             with open(schema_dir / "workflow_definition_schema.json", "w") as f:
@@ -82,11 +66,7 @@ class TestWorkflowEngineSetup:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
+            schema_directory=schema_dir, prompt_directory=prompt_dir
         )
 
         assert engine._max_parallel == 10
@@ -103,17 +83,11 @@ class TestWorkflowEngineSetup:
         mock_llm = Mock()
 
         engine = WorkflowEngine(
-
             schema_directory=schema_dir,
-
             prompt_directory=prompt_dir,
-
             llm_client=mock_llm,
-
             max_parallel=5,
-
-            default_timeout_seconds=120.0
-
+            default_timeout_seconds=120.0,
         )
 
         assert engine._max_parallel == 5
@@ -132,11 +106,7 @@ class TestWorkflowEngineSetup:
         prompt_loader = PromptLoader(prompt_dir)
 
         engine = WorkflowEngine(
-
-            schema_loader=schema_loader,
-
-            prompt_loader=prompt_loader
-
+            schema_loader=schema_loader, prompt_loader=prompt_loader
         )
 
         assert engine._schema_loader == schema_loader
@@ -153,13 +123,7 @@ class TestWorkflowEngineValidation:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return WorkflowEngine(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     @pytest.fixture
     def temp_dirs(self):
@@ -175,31 +139,18 @@ class TestWorkflowEngineValidation:
             prompt_dir.mkdir()
 
             workflow_schema = {
-
                 "$schema": "http://json-schema.org/draft-07/schema#",
-
                 "type": "object",
-
                 "required": ["workflow_id", "workflow_name", "version", "nodes"],
-
                 "properties": {
-
                     "workflow_id": {"type": "string"},
-
                     "workflow_name": {"type": "string"},
-
                     "version": {"type": "string"},
-
                     "execution_strategy": {"type": "string"},
-
                     "workflow_input": {"type": "object"},
-
                     "workflow_output": {"type": "object"},
-
-                    "nodes": {"type": "array"}
-
-                }
-
+                    "nodes": {"type": "array"},
+                },
             }
 
             with open(schema_dir / "workflow_definition_schema.json", "w") as f:
@@ -212,33 +163,13 @@ class TestWorkflowEngineValidation:
         """Create a valid workflow definition."""
 
         return {
-
             "workflow_id": "test_workflow",
-
             "workflow_name": "Test Workflow",
-
             "version": "1.0.0",
-
             "execution_strategy": "sequential",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
-            "nodes": [
-
-                {
-
-                    "node_id": "step_1",
-
-                    "node_type": "task",
-
-                    "dependencies": []
-
-                }
-
-            ]
-
+            "nodes": [{"node_id": "step_1", "node_type": "task", "dependencies": []}],
         }
 
     def test_validate_valid_workflow(self, engine, valid_workflow):
@@ -254,11 +185,8 @@ class TestWorkflowEngineValidation:
         """Test validating an invalid workflow."""
 
         invalid_workflow = {
-
             "workflow_id": "test"
-
             # Missing required fields
-
         }
 
         is_valid, errors = engine.validate(invalid_workflow)
@@ -277,13 +205,7 @@ class TestWorkflowEngineExecutionPlan:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return WorkflowEngine(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     @pytest.fixture
     def temp_dirs(self):
@@ -299,31 +221,18 @@ class TestWorkflowEngineExecutionPlan:
             prompt_dir.mkdir()
 
             workflow_schema = {
-
                 "$schema": "http://json-schema.org/draft-07/schema#",
-
                 "type": "object",
-
                 "required": ["workflow_id", "workflow_name", "version", "nodes"],
-
                 "properties": {
-
                     "workflow_id": {"type": "string"},
-
                     "workflow_name": {"type": "string"},
-
                     "version": {"type": "string"},
-
                     "execution_strategy": {"type": "string"},
-
                     "workflow_input": {"type": "object"},
-
                     "workflow_output": {"type": "object"},
-
-                    "nodes": {"type": "array"}
-
-                }
-
+                    "nodes": {"type": "array"},
+                },
             }
 
             with open(schema_dir / "workflow_definition_schema.json", "w") as f:
@@ -335,31 +244,18 @@ class TestWorkflowEngineExecutionPlan:
         """Test getting execution plan for valid workflow."""
 
         workflow = {
-
             "workflow_id": "test",
-
             "workflow_name": "Test",
-
             "version": "1.0.0",
-
             "execution_strategy": "dag",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "a", "node_type": "task", "dependencies": []},
-
                 {"node_id": "b", "node_type": "task", "dependencies": ["a"]},
-
                 {"node_id": "c", "node_type": "task", "dependencies": ["a"]},
-
-                {"node_id": "d", "node_type": "task", "dependencies": ["b", "c"]}
-
-            ]
-
+                {"node_id": "d", "node_type": "task", "dependencies": ["b", "c"]},
+            ],
         }
 
         plan = engine.get_execution_plan(workflow)
@@ -384,11 +280,8 @@ class TestWorkflowEngineExecutionPlan:
         """Test getting execution plan for invalid workflow."""
 
         invalid_workflow = {
-
             "workflow_id": "test"
-
             # Missing required fields
-
         }
 
         plan = engine.get_execution_plan(invalid_workflow)
@@ -417,31 +310,18 @@ class TestWorkflowEngineExecution:
             # Create workflow schema
 
             workflow_schema = {
-
                 "$schema": "http://json-schema.org/draft-07/schema#",
-
                 "type": "object",
-
                 "required": ["workflow_id", "workflow_name", "version", "nodes"],
-
                 "properties": {
-
                     "workflow_id": {"type": "string"},
-
                     "workflow_name": {"type": "string"},
-
                     "version": {"type": "string"},
-
                     "execution_strategy": {"type": "string"},
-
                     "workflow_input": {"type": "object"},
-
                     "workflow_output": {"type": "object"},
-
-                    "nodes": {"type": "array"}
-
-                }
-
+                    "nodes": {"type": "array"},
+                },
             }
 
             with open(schema_dir / "workflow_definition_schema.json", "w") as f:
@@ -449,9 +329,15 @@ class TestWorkflowEngineExecution:
 
             # Create task schemas
 
-            input_schema = {"type": "object", "properties": {"text": {"type": "string"}}}
+            input_schema = {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            }
 
-            output_schema = {"type": "object", "properties": {"result": {"type": "string"}}}
+            output_schema = {
+                "type": "object",
+                "properties": {"result": {"type": "string"}},
+            }
 
             with open(schema_dir / "task_input.json", "w") as f:
                 json.dump(input_schema, f)
@@ -497,60 +383,44 @@ class TestWorkflowEngineExecution:
         schema_dir, prompt_dir = temp_dirs
 
         return WorkflowEngine(
-
             schema_directory=schema_dir,
-
             prompt_directory=prompt_dir,
-
-            llm_client=mock_llm_client
-
+            llm_client=mock_llm_client,
         )
 
     def test_execute_single_task(self, engine):
         """Test executing a single task workflow."""
 
         workflow = {
-
             "workflow_id": "single_task",
-
             "workflow_name": "Single Task",
-
             "version": "1.0.0",
-
             "execution_strategy": "single_task",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {
-
                     "node_id": "task_1",
-
                     "node_type": "task",
-
                     "dependencies": [],
-
                     "input_mapping": {},
-
                     "output_mapping": {"is_workflow_output": True},
-
                     "agent_component": {
-
-                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
-
-                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-
-                        "system_prompt": {"source_type": "inline", "inline": "Process."}
-
-                    }
-
+                        "input_schema": {
+                            "source_type": "inline",
+                            "inline": {"type": "object"},
+                        },
+                        "output_schema": {
+                            "source_type": "inline",
+                            "inline": {"type": "object"},
+                        },
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Process.",
+                        },
+                    },
                 }
-
-            ]
-
+            ],
         }
 
         result = engine.execute(workflow, {})
@@ -567,65 +437,47 @@ class TestWorkflowEngineExecution:
         """Test executing a sequential workflow."""
 
         workflow = {
-
             "workflow_id": "sequential",
-
             "workflow_name": "Sequential",
-
             "version": "1.0.0",
-
             "execution_strategy": "sequential",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {
-
                     "node_id": "step_1",
-
                     "node_type": "task",
-
                     "dependencies": [],
-
                     "agent_component": {
-
-                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
-
-                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-
-                        "system_prompt": {"source_type": "inline", "inline": "Step 1."}
-
-                    }
-
+                        "input_schema": {
+                            "source_type": "inline",
+                            "inline": {"type": "object"},
+                        },
+                        "output_schema": {
+                            "source_type": "inline",
+                            "inline": {"type": "object"},
+                        },
+                        "system_prompt": {"source_type": "inline", "inline": "Step 1."},
+                    },
                 },
-
                 {
-
                     "node_id": "step_2",
-
                     "node_type": "task",
-
                     "dependencies": ["step_1"],
-
                     "output_mapping": {"is_workflow_output": True},
-
                     "agent_component": {
-
-                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
-
-                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-
-                        "system_prompt": {"source_type": "inline", "inline": "Step 2."}
-
-                    }
-
-                }
-
-            ]
-
+                        "input_schema": {
+                            "source_type": "inline",
+                            "inline": {"type": "object"},
+                        },
+                        "output_schema": {
+                            "source_type": "inline",
+                            "inline": {"type": "object"},
+                        },
+                        "system_prompt": {"source_type": "inline", "inline": "Step 2."},
+                    },
+                },
+            ],
         }
 
         result = engine.execute(workflow, {})
@@ -638,11 +490,8 @@ class TestWorkflowEngineExecution:
         """Test executing an invalid workflow."""
 
         invalid_workflow = {
-
             "workflow_id": "invalid"
-
             # Missing required fields
-
         }
 
         result = engine.execute(invalid_workflow, {})
@@ -661,13 +510,7 @@ class TestWorkflowEngineCustomAggregator:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return WorkflowEngine(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     @pytest.fixture
     def temp_dirs(self):
@@ -683,25 +526,15 @@ class TestWorkflowEngineCustomAggregator:
             prompt_dir.mkdir()
 
             workflow_schema = {
-
                 "$schema": "http://json-schema.org/draft-07/schema#",
-
                 "type": "object",
-
                 "required": ["workflow_id", "workflow_name", "version", "nodes"],
-
                 "properties": {
-
                     "workflow_id": {"type": "string"},
-
                     "workflow_name": {"type": "string"},
-
                     "version": {"type": "string"},
-
-                    "nodes": {"type": "array"}
-
-                }
-
+                    "nodes": {"type": "array"},
+                },
             }
 
             with open(schema_dir / "workflow_definition_schema.json", "w") as f:
@@ -731,13 +564,7 @@ class TestWorkflowEngineLLMClient:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return WorkflowEngine(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     @pytest.fixture
     def temp_dirs(self):
@@ -753,25 +580,15 @@ class TestWorkflowEngineLLMClient:
             prompt_dir.mkdir()
 
             workflow_schema = {
-
                 "$schema": "http://json-schema.org/draft-07/schema#",
-
                 "type": "object",
-
                 "required": ["workflow_id", "workflow_name", "version", "nodes"],
-
                 "properties": {
-
                     "workflow_id": {"type": "string"},
-
                     "workflow_name": {"type": "string"},
-
                     "version": {"type": "string"},
-
-                    "nodes": {"type": "array"}
-
-                }
-
+                    "nodes": {"type": "array"},
+                },
             }
 
             with open(schema_dir / "workflow_definition_schema.json", "w") as f:
@@ -819,15 +636,10 @@ class TestWorkflowExecutionResult:
         """Test custom values in result."""
 
         result = WorkflowExecutionResult(
-
             workflow_id="custom",
-
             success=False,
-
             error="Something failed",
-
-            nodes_failed=2
-
+            nodes_failed=2,
         )
 
         assert not result.success
@@ -835,4 +647,3 @@ class TestWorkflowExecutionResult:
         assert result.error == "Something failed"
 
         assert result.nodes_failed == 2
-

@@ -5,11 +5,8 @@ import pytest
 from agent_framework.core.dependency_graph import DependencyGraph
 
 from agent_framework.core.workflow_exceptions import (
-
     DependencyCycleError,
-
-    NodeNotFoundError
-
+    NodeNotFoundError,
 )
 
 
@@ -21,29 +18,17 @@ class TestDependencyGraphConstruction:
         """Create a simple linear workflow."""
 
         return {
-
             "workflow_id": "simple_test",
-
             "workflow_name": "Simple Test",
-
             "version": "1.0.0",
-
             "execution_strategy": "sequential",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "step_1", "node_type": "task", "dependencies": []},
-
                 {"node_id": "step_2", "node_type": "task", "dependencies": ["step_1"]},
-
-                {"node_id": "step_3", "node_type": "task", "dependencies": ["step_2"]}
-
-            ]
-
+                {"node_id": "step_3", "node_type": "task", "dependencies": ["step_2"]},
+            ],
         }
 
     @pytest.fixture
@@ -51,33 +36,23 @@ class TestDependencyGraphConstruction:
         """Create a workflow with parallel branches."""
 
         return {
-
             "workflow_id": "parallel_test",
-
             "workflow_name": "Parallel Test",
-
             "version": "1.0.0",
-
             "execution_strategy": "parallel",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "start", "node_type": "task", "dependencies": []},
-
                 {"node_id": "branch_a", "node_type": "task", "dependencies": ["start"]},
-
                 {"node_id": "branch_b", "node_type": "task", "dependencies": ["start"]},
-
                 {"node_id": "branch_c", "node_type": "task", "dependencies": ["start"]},
-
-                {"node_id": "merge", "node_type": "task", "dependencies": ["branch_a", "branch_b", "branch_c"]}
-
-            ]
-
+                {
+                    "node_id": "merge",
+                    "node_type": "task",
+                    "dependencies": ["branch_a", "branch_b", "branch_c"],
+                },
+            ],
         }
 
     @pytest.fixture
@@ -85,31 +60,22 @@ class TestDependencyGraphConstruction:
         """Create a diamond-shaped dependency graph."""
 
         return {
-
             "workflow_id": "diamond_test",
-
             "workflow_name": "Diamond Test",
-
             "version": "1.0.0",
-
             "execution_strategy": "dag",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "top", "node_type": "task", "dependencies": []},
-
                 {"node_id": "left", "node_type": "task", "dependencies": ["top"]},
-
                 {"node_id": "right", "node_type": "task", "dependencies": ["top"]},
-
-                {"node_id": "bottom", "node_type": "task", "dependencies": ["left", "right"]}
-
-            ]
-
+                {
+                    "node_id": "bottom",
+                    "node_type": "task",
+                    "dependencies": ["left", "right"],
+                },
+            ],
         }
 
     def test_build_simple_graph(self, simple_workflow):
@@ -132,7 +98,11 @@ class TestDependencyGraphConstruction:
 
         assert len(graph) == 5
 
-        assert graph.get_node_dependencies("merge") == ["branch_a", "branch_b", "branch_c"]
+        assert graph.get_node_dependencies("merge") == [
+            "branch_a",
+            "branch_b",
+            "branch_c",
+        ]
 
     def test_dependencies_and_dependents(self, parallel_workflow):
         """Test dependency and dependent relationships."""
@@ -143,7 +113,11 @@ class TestDependencyGraphConstruction:
 
         assert graph.get_node_dependencies("start") == []
 
-        assert set(graph.get_node_dependents("start")) == {"branch_a", "branch_b", "branch_c"}
+        assert set(graph.get_node_dependents("start")) == {
+            "branch_a",
+            "branch_b",
+            "branch_c",
+        }
 
         # merge depends on all branches
 
@@ -158,29 +132,17 @@ class TestDependencyGraphExecution:
         """Create a simple linear workflow."""
 
         return {
-
             "workflow_id": "simple_test",
-
             "workflow_name": "Simple Test",
-
             "version": "1.0.0",
-
             "execution_strategy": "sequential",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "step_1", "node_type": "task", "dependencies": []},
-
                 {"node_id": "step_2", "node_type": "task", "dependencies": ["step_1"]},
-
-                {"node_id": "step_3", "node_type": "task", "dependencies": ["step_2"]}
-
-            ]
-
+                {"node_id": "step_3", "node_type": "task", "dependencies": ["step_2"]},
+            ],
         }
 
     @pytest.fixture
@@ -188,31 +150,22 @@ class TestDependencyGraphExecution:
         """Create a workflow with parallel branches."""
 
         return {
-
             "workflow_id": "parallel_test",
-
             "workflow_name": "Parallel Test",
-
             "version": "1.0.0",
-
             "execution_strategy": "parallel",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "start", "node_type": "task", "dependencies": []},
-
                 {"node_id": "branch_a", "node_type": "task", "dependencies": ["start"]},
-
                 {"node_id": "branch_b", "node_type": "task", "dependencies": ["start"]},
-
-                {"node_id": "merge", "node_type": "task", "dependencies": ["branch_a", "branch_b"]}
-
-            ]
-
+                {
+                    "node_id": "merge",
+                    "node_type": "task",
+                    "dependencies": ["branch_a", "branch_b"],
+                },
+            ],
         }
 
     def test_execution_order_linear(self, simple_workflow):
@@ -304,37 +257,24 @@ class TestDependencyGraphNodes:
         """Create a workflow with output mappings."""
 
         return {
-
             "workflow_id": "output_test",
-
             "workflow_name": "Output Test",
-
             "version": "1.0.0",
-
             "execution_strategy": "sequential",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "step_1", "node_type": "task", "dependencies": []},
-
                 {
-
                     "node_id": "step_2",
-
                     "node_type": "task",
-
                     "dependencies": ["step_1"],
-
-                    "output_mapping": {"is_workflow_output": True, "workflow_output_field": "result"}
-
-                }
-
-            ]
-
+                    "output_mapping": {
+                        "is_workflow_output": True,
+                        "workflow_output_field": "result",
+                    },
+                },
+            ],
         }
 
     def test_get_node(self, workflow_with_outputs):
@@ -409,29 +349,17 @@ class TestDependencyGraphCycleDetection:
         """Test that cycles are detected."""
 
         cyclic_workflow = {
-
             "workflow_id": "cyclic",
-
             "workflow_name": "Cyclic",
-
             "version": "1.0.0",
-
             "execution_strategy": "sequential",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "a", "node_type": "task", "dependencies": ["c"]},
-
                 {"node_id": "b", "node_type": "task", "dependencies": ["a"]},
-
-                {"node_id": "c", "node_type": "task", "dependencies": ["b"]}
-
-            ]
-
+                {"node_id": "c", "node_type": "task", "dependencies": ["b"]},
+            ],
         }
 
         graph = DependencyGraph(cyclic_workflow)
@@ -443,31 +371,22 @@ class TestDependencyGraphCycleDetection:
         """Test that diamond patterns aren't falsely detected as cycles."""
 
         diamond_workflow = {
-
             "workflow_id": "diamond",
-
             "workflow_name": "Diamond",
-
             "version": "1.0.0",
-
             "execution_strategy": "dag",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "top", "node_type": "task", "dependencies": []},
-
                 {"node_id": "left", "node_type": "task", "dependencies": ["top"]},
-
                 {"node_id": "right", "node_type": "task", "dependencies": ["top"]},
-
-                {"node_id": "bottom", "node_type": "task", "dependencies": ["left", "right"]}
-
-            ]
-
+                {
+                    "node_id": "bottom",
+                    "node_type": "task",
+                    "dependencies": ["left", "right"],
+                },
+            ],
         }
 
         graph = DependencyGraph(diamond_workflow)
@@ -491,35 +410,20 @@ class TestDependencyGraphAdvanced:
         """Create a complex workflow for advanced tests."""
 
         return {
-
             "workflow_id": "complex",
-
             "workflow_name": "Complex",
-
             "version": "1.0.0",
-
             "execution_strategy": "dag",
-
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-
             "nodes": [
-
                 {"node_id": "a", "node_type": "task", "dependencies": []},
-
                 {"node_id": "b", "node_type": "task", "dependencies": ["a"]},
-
                 {"node_id": "c", "node_type": "task", "dependencies": ["a"]},
-
                 {"node_id": "d", "node_type": "task", "dependencies": ["b"]},
-
                 {"node_id": "e", "node_type": "task", "dependencies": ["b", "c"]},
-
-                {"node_id": "f", "node_type": "task", "dependencies": ["d", "e"]}
-
-            ]
-
+                {"node_id": "f", "node_type": "task", "dependencies": ["d", "e"]},
+            ],
         }
 
     def test_critical_path(self, complex_workflow):
@@ -582,4 +486,3 @@ class TestDependencyGraphAdvanced:
         assert "a" in graph
 
         assert "z" not in graph
-
