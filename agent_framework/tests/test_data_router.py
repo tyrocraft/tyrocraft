@@ -15,19 +15,9 @@ class TestDataRouterBasics:
         """Create sample workflow input."""
 
         return {
-
             "text": "Hello, world!",
-
-            "config": {
-
-                "max_length": 100,
-
-                "format": "json"
-
-            },
-
-            "items": [1, 2, 3, 4, 5]
-
+            "config": {"max_length": 100, "format": "json"},
+            "items": [1, 2, 3, 4, 5],
         }
 
     def test_initialization(self, sample_input):
@@ -69,33 +59,17 @@ class TestDataRouterInputRouting:
     def router_with_outputs(self):
         """Create router with some node outputs."""
 
-        workflow_input = {
-
-            "data": [1, 2, 3],
-
-            "config": {"threshold": 0.5}
-
-        }
+        workflow_input = {"data": [1, 2, 3], "config": {"threshold": 0.5}}
 
         router = DataRouter(workflow_input)
 
         # Add some node outputs
 
-        router.store_output("step_1", {
+        router.store_output(
+            "step_1", {"processed": [10, 20, 30], "metadata": {"count": 3}}
+        )
 
-            "processed": [10, 20, 30],
-
-            "metadata": {"count": 3}
-
-        })
-
-        router.store_output("step_2", {
-
-            "analysis": "Good",
-
-            "score": 0.85
-
-        })
+        router.store_output("step_2", {"analysis": "Good", "score": 0.85})
 
         return router
 
@@ -103,11 +77,8 @@ class TestDataRouterInputRouting:
         """Test routing data from workflow input."""
 
         input_mapping = {
-
             "input_data": {"from": "workflow_input.data"},
-
-            "threshold": {"from": "workflow_input.config.threshold"}
-
+            "threshold": {"from": "workflow_input.config.threshold"},
         }
 
         result = router_with_outputs.route_input(input_mapping, "test_node")
@@ -120,11 +91,8 @@ class TestDataRouterInputRouting:
         """Test routing data from node output."""
 
         input_mapping = {
-
             "previous_result": {"from": "step_1.output.processed"},
-
-            "count": {"from": "step_1.output.metadata.count"}
-
+            "count": {"from": "step_1.output.metadata.count"},
         }
 
         result = router_with_outputs.route_input(input_mapping, "test_node")
@@ -137,11 +105,8 @@ class TestDataRouterInputRouting:
         """Test routing with default value."""
 
         input_mapping = {
-
             "existing": {"from": "step_1.output.processed"},
-
-            "missing": {"from": "step_999.output.data", "default": "fallback"}
-
+            "missing": {"from": "step_999.output.data", "default": "fallback"},
         }
 
         result = router_with_outputs.route_input(input_mapping, "test_node")
@@ -154,11 +119,8 @@ class TestDataRouterInputRouting:
         """Test routing optional field that's missing."""
 
         input_mapping = {
-
             "required": {"from": "step_1.output.processed"},
-
-            "optional": {"from": "step_999.output.data", "optional": True}
-
+            "optional": {"from": "step_999.output.data", "optional": True},
         }
 
         result = router_with_outputs.route_input(input_mapping, "test_node")
@@ -170,11 +132,7 @@ class TestDataRouterInputRouting:
     def test_route_required_missing_error(self, router_with_outputs):
         """Test error when required field is missing."""
 
-        input_mapping = {
-
-            "required": {"from": "nonexistent_node.output.data"}
-
-        }
+        input_mapping = {"required": {"from": "nonexistent_node.output.data"}}
 
         with pytest.raises(DataRoutingError) as exc_info:
             router_with_outputs.route_input(input_mapping, "test_node")
@@ -192,22 +150,15 @@ class TestDataRouterTransforms:
         """Create router with sample data."""
 
         workflow_input = {
-
             "items": [{"name": "a"}, {"name": "b"}, {"name": "c"}],
-
-            "config": {"keys": ["x", "y", "z"]}
-
+            "config": {"keys": ["x", "y", "z"]},
         }
 
         router = DataRouter(workflow_input)
 
-        router.store_output("processor", {
-
-            "results": [10, 20, 30, 40],
-
-            "mapping": {"a": 1, "b": 2}
-
-        })
+        router.store_output(
+            "processor", {"results": [10, 20, 30, 40], "mapping": {"a": 1, "b": 2}}
+        )
 
         return router
 
@@ -215,9 +166,7 @@ class TestDataRouterTransforms:
         """Test length transform."""
 
         input_mapping = {
-
             "count": {"from": "processor.output.results", "transform": "length"}
-
         }
 
         result = router_with_data.route_input(input_mapping, "test")
@@ -228,9 +177,7 @@ class TestDataRouterTransforms:
         """Test keys transform."""
 
         input_mapping = {
-
             "key_list": {"from": "processor.output.mapping", "transform": "keys"}
-
         }
 
         result = router_with_data.route_input(input_mapping, "test")
@@ -241,9 +188,7 @@ class TestDataRouterTransforms:
         """Test values transform."""
 
         input_mapping = {
-
             "value_list": {"from": "processor.output.mapping", "transform": "values"}
-
         }
 
         result = router_with_data.route_input(input_mapping, "test")
@@ -254,11 +199,8 @@ class TestDataRouterTransforms:
         """Test array index access."""
 
         input_mapping = {
-
             "first": {"from": "processor.output.results", "transform": "0"},
-
-            "second": {"from": "processor.output.results", "transform": "1"}
-
+            "second": {"from": "processor.output.results", "transform": "1"},
         }
 
         result = router_with_data.route_input(input_mapping, "test")
@@ -271,9 +213,7 @@ class TestDataRouterTransforms:
         """Test nested field access via transform."""
 
         input_mapping = {
-
             "first_name": {"from": "workflow_input.items", "transform": "0.name"}
-
         }
 
         result = router_with_data.route_input(input_mapping, "test")
@@ -292,21 +232,13 @@ class TestDataRouterWorkflowOutput:
         router.store_output("final", {"result": "success"})
 
         output_nodes = [
-
             {
-
                 "node_id": "final",
-
                 "output_mapping": {
-
                     "is_workflow_output": True,
-
-                    "workflow_output_field": "final_result"
-
-                }
-
+                    "workflow_output_field": "final_result",
+                },
             }
-
         ]
 
         output = router.build_workflow_output(output_nodes)
@@ -323,23 +255,8 @@ class TestDataRouterWorkflowOutput:
         router.store_output("step_2", {"score": 0.95})
 
         output_nodes = [
-
-            {
-
-                "node_id": "step_1",
-
-                "output_mapping": {"is_workflow_output": True}
-
-            },
-
-            {
-
-                "node_id": "step_2",
-
-                "output_mapping": {"is_workflow_output": True}
-
-            }
-
+            {"node_id": "step_1", "output_mapping": {"is_workflow_output": True}},
+            {"node_id": "step_2", "output_mapping": {"is_workflow_output": True}},
         ]
 
         output = router.build_workflow_output(output_nodes)
@@ -358,11 +275,8 @@ class TestDataRouterWorkflowOutput:
         router.store_output("final", {"result": "success"})
 
         output_nodes = [
-
             {"node_id": "internal", "output_mapping": {"is_workflow_output": False}},
-
-            {"node_id": "final", "output_mapping": {"is_workflow_output": True}}
-
+            {"node_id": "final", "output_mapping": {"is_workflow_output": True}},
         ]
 
         output = router.build_workflow_output(output_nodes)
@@ -438,17 +352,11 @@ class TestDataRouterContextManagement:
         router.store_output("step_1", {"result": "ok"})
 
         input_mapping = {
-
             "available": {"from": "workflow_input.data"},
-
             "from_node": {"from": "step_1.output.result"},
-
             "missing": {"from": "step_2.output.data"},
-
             "optional_missing": {"from": "step_3.output.data", "optional": True},
-
-            "with_default": {"from": "step_4.output.data", "default": "fallback"}
-
+            "with_default": {"from": "step_4.output.data", "default": "fallback"},
         }
 
         preview = router.get_node_input_preview(input_mapping, "test")
@@ -462,4 +370,3 @@ class TestDataRouterContextManagement:
         assert preview["optional_missing"]["status"] == "optional_missing"
 
         assert preview["with_default"]["status"] == "default"
-

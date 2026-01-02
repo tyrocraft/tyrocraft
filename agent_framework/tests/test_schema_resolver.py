@@ -47,13 +47,7 @@ class TestSchemaResolverSetup:
             common_dir.mkdir()
 
             enums = {
-
-                "$defs": {
-
-                    "status": {"type": "string", "enum": ["active", "inactive"]}
-
-                }
-
+                "$defs": {"status": {"type": "string", "enum": ["active", "inactive"]}}
             }
 
             with open(common_dir / "enums.json", "w") as f:
@@ -91,11 +85,7 @@ class TestSchemaResolverSetup:
         schema_dir, prompt_dir = temp_dirs
 
         resolver = SchemaResolver(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
+            schema_directory=schema_dir, prompt_directory=prompt_dir
         )
 
         assert resolver._schema_loader is not None
@@ -112,13 +102,7 @@ class TestSchemaResolverInline:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return SchemaResolver(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return SchemaResolver(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     @pytest.fixture
     def temp_dirs(self):
@@ -139,17 +123,8 @@ class TestSchemaResolverInline:
         """Test resolving inline schema."""
 
         schema_source = {
-
             "source_type": "inline",
-
-            "inline": {
-
-                "type": "object",
-
-                "properties": {"name": {"type": "string"}}
-
-            }
-
+            "inline": {"type": "object", "properties": {"name": {"type": "string"}}},
         }
 
         resolved = resolver.resolve_schema(schema_source)
@@ -162,11 +137,8 @@ class TestSchemaResolverInline:
         """Test error when inline field is missing."""
 
         schema_source = {
-
             "source_type": "inline"
-
             # Missing "inline" field
-
         }
 
         with pytest.raises(WorkflowSchemaResolutionError) as exc_info:
@@ -177,13 +149,7 @@ class TestSchemaResolverInline:
     def test_resolve_inline_prompt(self, resolver):
         """Test resolving inline prompt."""
 
-        prompt_source = {
-
-            "source_type": "inline",
-
-            "inline": "You are a data analyst."
-
-        }
+        prompt_source = {"source_type": "inline", "inline": "You are a data analyst."}
 
         resolved = resolver.resolve_prompt(prompt_source)
 
@@ -192,11 +158,7 @@ class TestSchemaResolverInline:
     def test_resolve_inline_prompt_missing_inline(self, resolver):
         """Test error when inline prompt is missing."""
 
-        prompt_source = {
-
-            "source_type": "inline"
-
-        }
+        prompt_source = {"source_type": "inline"}
 
         with pytest.raises(WorkflowSchemaResolutionError):
             resolver.resolve_prompt(prompt_source)
@@ -221,13 +183,9 @@ class TestSchemaResolverFile:
             # Create sample schema
 
             schema = {
-
                 "type": "object",
-
                 "required": ["id"],
-
-                "properties": {"id": {"type": "string"}}
-
+                "properties": {"id": {"type": "string"}},
             }
 
             with open(schema_dir / "sample_schema.json", "w") as f:
@@ -253,24 +211,12 @@ class TestSchemaResolverFile:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return SchemaResolver(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return SchemaResolver(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     def test_resolve_file_schema(self, resolver):
         """Test resolving schema from file."""
 
-        schema_source = {
-
-            "source_type": "file",
-
-            "file_path": "sample_schema.json"
-
-        }
+        schema_source = {"source_type": "file", "file_path": "sample_schema.json"}
 
         resolved = resolver.resolve_schema(schema_source)
 
@@ -281,13 +227,7 @@ class TestSchemaResolverFile:
     def test_resolve_file_schema_without_extension(self, resolver):
         """Test resolving schema without .json extension."""
 
-        schema_source = {
-
-            "source_type": "file",
-
-            "file_path": "sample_schema"
-
-        }
+        schema_source = {"source_type": "file", "file_path": "sample_schema"}
 
         resolved = resolver.resolve_schema(schema_source)
 
@@ -296,11 +236,7 @@ class TestSchemaResolverFile:
     def test_resolve_file_schema_missing_path(self, resolver):
         """Test error when file_path is missing."""
 
-        schema_source = {
-
-            "source_type": "file"
-
-        }
+        schema_source = {"source_type": "file"}
 
         with pytest.raises(WorkflowSchemaResolutionError):
             resolver.resolve_schema(schema_source)
@@ -308,13 +244,7 @@ class TestSchemaResolverFile:
     def test_resolve_file_schema_not_found(self, resolver):
         """Test error when schema file not found."""
 
-        schema_source = {
-
-            "source_type": "file",
-
-            "file_path": "nonexistent_schema.json"
-
-        }
+        schema_source = {"source_type": "file", "file_path": "nonexistent_schema.json"}
 
         with pytest.raises(WorkflowSchemaResolutionError):
             resolver.resolve_schema(schema_source)
@@ -341,27 +271,13 @@ class TestSchemaResolverReference:
             # Create enums schema with definitions
 
             enums = {
-
                 "$defs": {
-
                     "status": {
-
                         "type": "string",
-
-                        "enum": ["pending", "active", "completed"]
-
+                        "enum": ["pending", "active", "completed"],
                     },
-
-                    "priority": {
-
-                        "type": "string",
-
-                        "enum": ["low", "medium", "high"]
-
-                    }
-
+                    "priority": {"type": "string", "enum": ["low", "medium", "high"]},
                 }
-
             }
 
             with open(common_dir / "enums.json", "w") as f:
@@ -369,17 +285,7 @@ class TestSchemaResolverReference:
 
             # Create a full schema
 
-            full_schema = {
-
-                "type": "object",
-
-                "properties": {
-
-                    "name": {"type": "string"}
-
-                }
-
-            }
+            full_schema = {"type": "object", "properties": {"name": {"type": "string"}}}
 
             with open(schema_dir / "full_schema.json", "w") as f:
                 json.dump(full_schema, f)
@@ -394,24 +300,12 @@ class TestSchemaResolverReference:
 
         Path(prompt_dir).mkdir(exist_ok=True)
 
-        return SchemaResolver(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return SchemaResolver(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     def test_resolve_reference_full_schema(self, resolver):
         """Test resolving reference to full schema."""
 
-        schema_source = {
-
-            "source_type": "reference",
-
-            "reference": "full_schema"
-
-        }
+        schema_source = {"source_type": "reference", "reference": "full_schema"}
 
         resolved = resolver.resolve_schema(schema_source)
 
@@ -423,11 +317,8 @@ class TestSchemaResolverReference:
         """Test resolving reference with JSON pointer."""
 
         schema_source = {
-
             "source_type": "reference",
-
-            "reference": "common/enums#/$defs/status"
-
+            "reference": "common/enums#/$defs/status",
         }
 
         resolved = resolver.resolve_schema(schema_source)
@@ -440,11 +331,8 @@ class TestSchemaResolverReference:
         """Test error for invalid pointer."""
 
         schema_source = {
-
             "source_type": "reference",
-
-            "reference": "common/enums#/$defs/nonexistent"
-
+            "reference": "common/enums#/$defs/nonexistent",
         }
 
         with pytest.raises(WorkflowSchemaResolutionError):
@@ -453,11 +341,7 @@ class TestSchemaResolverReference:
     def test_resolve_reference_missing_reference_field(self, resolver):
         """Test error when reference field is missing."""
 
-        schema_source = {
-
-            "source_type": "reference"
-
-        }
+        schema_source = {"source_type": "reference"}
 
         with pytest.raises(WorkflowSchemaResolutionError):
             resolver.resolve_schema(schema_source)
@@ -499,23 +383,14 @@ class TestSchemaResolverPromptComponent:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return SchemaResolver(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return SchemaResolver(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     def test_resolve_component_prompt_system(self, resolver):
         """Test resolving component system prompt."""
 
         prompt_source = {
-
             "source_type": "component",
-
-            "component_name": "task_decomposer"
-
+            "component_name": "task_decomposer",
         }
 
         resolved = resolver.resolve_prompt(prompt_source)
@@ -526,13 +401,9 @@ class TestSchemaResolverPromptComponent:
         """Test resolving component correction prompt."""
 
         prompt_source = {
-
             "source_type": "component",
-
             "component_name": "task_decomposer",
-
-            "prompt_type": "correction"
-
+            "prompt_type": "correction",
         }
 
         resolved = resolver.resolve_prompt(prompt_source)
@@ -542,11 +413,7 @@ class TestSchemaResolverPromptComponent:
     def test_resolve_component_missing_name(self, resolver):
         """Test error when component_name is missing."""
 
-        prompt_source = {
-
-            "source_type": "component"
-
-        }
+        prompt_source = {"source_type": "component"}
 
         with pytest.raises(WorkflowSchemaResolutionError):
             resolver.resolve_prompt(prompt_source)
@@ -571,13 +438,9 @@ class TestSchemaResolverAgentComponent:
             # Create input schema
 
             input_schema = {
-
                 "type": "object",
-
                 "required": ["text"],
-
-                "properties": {"text": {"type": "string"}}
-
+                "properties": {"text": {"type": "string"}},
             }
 
             with open(schema_dir / "analyzer_input.json", "w") as f:
@@ -586,13 +449,9 @@ class TestSchemaResolverAgentComponent:
             # Create output schema
 
             output_schema = {
-
                 "type": "object",
-
                 "required": ["result"],
-
-                "properties": {"result": {"type": "object"}}
-
+                "properties": {"result": {"type": "object"}},
             }
 
             with open(schema_dir / "analyzer_output.json", "w") as f:
@@ -618,55 +477,24 @@ class TestSchemaResolverAgentComponent:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return SchemaResolver(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return SchemaResolver(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     def test_resolve_full_agent_component(self, resolver):
         """Test resolving complete agent_component configuration."""
 
         agent_config = {
-
-            "input_schema": {
-
-                "source_type": "file",
-
-                "file_path": "analyzer_input.json"
-
-            },
-
+            "input_schema": {"source_type": "file", "file_path": "analyzer_input.json"},
             "output_schema": {
-
                 "source_type": "file",
-
-                "file_path": "analyzer_output.json"
-
+                "file_path": "analyzer_output.json",
             },
-
-            "system_prompt": {
-
-                "source_type": "component",
-
-                "component_name": "analyzer"
-
-            },
-
+            "system_prompt": {"source_type": "component", "component_name": "analyzer"},
             "correction_prompt": {
-
                 "source_type": "component",
-
                 "component_name": "analyzer",
-
-                "prompt_type": "correction"
-
+                "prompt_type": "correction",
             },
-
-            "max_retries": 3
-
+            "max_retries": 3,
         }
 
         resolved = resolver.resolve_agent_component_config(agent_config, "test_node")
@@ -685,31 +513,9 @@ class TestSchemaResolverAgentComponent:
         """Test resolving agent_component with inline schemas."""
 
         agent_config = {
-
-            "input_schema": {
-
-                "source_type": "inline",
-
-                "inline": {"type": "object"}
-
-            },
-
-            "output_schema": {
-
-                "source_type": "inline",
-
-                "inline": {"type": "object"}
-
-            },
-
-            "system_prompt": {
-
-                "source_type": "inline",
-
-                "inline": "Process this."
-
-            }
-
+            "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "system_prompt": {"source_type": "inline", "inline": "Process this."},
         }
 
         resolved = resolver.resolve_agent_component_config(agent_config)
@@ -738,13 +544,9 @@ class TestSchemaResolverWorkflowSchemas:
             # Create workflow input schema
 
             input_schema = {
-
                 "type": "object",
-
                 "required": ["data"],
-
-                "properties": {"data": {"type": "array"}}
-
+                "properties": {"data": {"type": "array"}},
             }
 
             with open(schema_dir / "workflow_input.json", "w") as f:
@@ -758,45 +560,19 @@ class TestSchemaResolverWorkflowSchemas:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return SchemaResolver(
-
-            schema_directory=schema_dir,
-
-            prompt_directory=prompt_dir
-
-        )
+        return SchemaResolver(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
     def test_resolve_workflow_schemas(self, resolver):
         """Test resolving workflow input/output schemas."""
 
         workflow_definition = {
-
             "workflow_id": "test",
-
             "workflow_input": {
-
-                "schema": {
-
-                    "source_type": "file",
-
-                    "file_path": "workflow_input.json"
-
-                }
-
+                "schema": {"source_type": "file", "file_path": "workflow_input.json"}
             },
-
             "workflow_output": {
-
-                "schema": {
-
-                    "source_type": "inline",
-
-                    "inline": {"type": "object"}
-
-                }
-
-            }
-
+                "schema": {"source_type": "inline", "inline": {"type": "object"}}
+            },
         }
 
         resolved = resolver.resolve_workflow_schemas(workflow_definition)
@@ -809,11 +585,8 @@ class TestSchemaResolverWorkflowSchemas:
         """Test resolving workflow with missing schemas."""
 
         workflow_definition = {
-
             "workflow_id": "test"
-
             # No workflow_input or workflow_output
-
         }
 
         resolved = resolver.resolve_workflow_schemas(workflow_definition)
@@ -840,21 +613,13 @@ class TestSchemaResolverUnknownType:
             prompt_dir.mkdir()
 
             yield SchemaResolver(
-
-                schema_directory=str(schema_dir),
-
-                prompt_directory=str(prompt_dir)
-
+                schema_directory=str(schema_dir), prompt_directory=str(prompt_dir)
             )
 
     def test_unknown_schema_source_type(self, resolver):
         """Test error on unknown schema source type."""
 
-        schema_source = {
-
-            "source_type": "unknown_type"
-
-        }
+        schema_source = {"source_type": "unknown_type"}
 
         with pytest.raises(WorkflowSchemaResolutionError) as exc_info:
             resolver.resolve_schema(schema_source)
@@ -864,14 +629,9 @@ class TestSchemaResolverUnknownType:
     def test_unknown_prompt_source_type(self, resolver):
         """Test error on unknown prompt source type."""
 
-        prompt_source = {
-
-            "source_type": "unknown_type"
-
-        }
+        prompt_source = {"source_type": "unknown_type"}
 
         with pytest.raises(WorkflowSchemaResolutionError) as exc_info:
             resolver.resolve_prompt(prompt_source)
 
         assert "unknown_type" in str(exc_info.value).lower()
-

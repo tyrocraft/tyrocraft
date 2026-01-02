@@ -63,19 +63,12 @@ class SchemaResolver:
     """
 
     def __init__(
-
-            self,
-
-            schema_loader: Optional[SchemaLoader] = None,
-
-            prompt_loader: Optional[PromptLoader] = None,
-
-            schema_directory: str = "./schemas/",
-
-            prompt_directory: str = "./prompts/"
-
+        self,
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
+        schema_directory: str = "./schemas/",
+        prompt_directory: str = "./prompts/",
     ):
-
         """Initialize the SchemaResolver.
 
 
@@ -105,15 +98,8 @@ class SchemaResolver:
         self._prompt_loader = prompt_loader or PromptLoader(prompt_directory)
 
     def resolve_schema(
-
-            self,
-
-            schema_source: Dict[str, Any],
-
-            node_id: Optional[str] = None
-
+        self, schema_source: Dict[str, Any], node_id: Optional[str] = None
     ) -> Dict[str, Any]:
-
         """Resolve a schema source to a schema definition.
 
 
@@ -181,15 +167,10 @@ class SchemaResolver:
             else:
 
                 raise WorkflowSchemaResolutionError(
-
                     source_type=source_type,
-
                     source_path="unknown",
-
                     node_id=node_id,
-
-                    original_error=ValueError(f"Unknown source type: {source_type}")
-
+                    original_error=ValueError(f"Unknown source type: {source_type}"),
                 )
 
         except WorkflowSchemaResolutionError:
@@ -201,19 +182,13 @@ class SchemaResolver:
             source_path = self._get_source_path(schema_source)
 
             raise WorkflowSchemaResolutionError(
-
                 source_type=source_type,
-
                 source_path=source_path,
-
                 node_id=node_id,
-
-                original_error=e
-
+                original_error=e,
             )
 
     def _resolve_inline_schema(self, schema_source: Dict[str, Any]) -> Dict[str, Any]:
-
         """Resolve an inline schema source.
 
 
@@ -241,7 +216,6 @@ class SchemaResolver:
         return inline
 
     def _resolve_file_schema(self, schema_source: Dict[str, Any]) -> Dict[str, Any]:
-
         """Resolve a file-based schema source.
 
 
@@ -271,8 +245,9 @@ class SchemaResolver:
 
         return self._schema_loader.get_resolved_schema(schema_name)
 
-    def _resolve_reference_schema(self, schema_source: Dict[str, Any]) -> Dict[str, Any]:
-
+    def _resolve_reference_schema(
+        self, schema_source: Dict[str, Any]
+    ) -> Dict[str, Any]:
         """Resolve a reference-based schema source.
 
 
@@ -319,7 +294,6 @@ class SchemaResolver:
             return self._schema_loader.get_resolved_schema(reference)
 
     def _navigate_pointer(self, schema: Dict[str, Any], pointer: str) -> Dict[str, Any]:
-
         """Navigate a JSON pointer within a schema.
 
 
@@ -353,7 +327,9 @@ class SchemaResolver:
 
             else:
 
-                raise ValueError(f"Cannot navigate pointer '{pointer}': '{part}' not found")
+                raise ValueError(
+                    f"Cannot navigate pointer '{pointer}': '{part}' not found"
+                )
 
         if not isinstance(current, dict):
             raise ValueError(f"Pointer '{pointer}' does not resolve to a schema object")
@@ -361,15 +337,8 @@ class SchemaResolver:
         return current
 
     def resolve_prompt(
-
-            self,
-
-            prompt_source: Dict[str, Any],
-
-            node_id: Optional[str] = None
-
+        self, prompt_source: Dict[str, Any], node_id: Optional[str] = None
     ) -> str:
-
         """Resolve a prompt source to a prompt string.
 
 
@@ -437,15 +406,10 @@ class SchemaResolver:
             else:
 
                 raise WorkflowSchemaResolutionError(
-
                     source_type=source_type,
-
                     source_path="unknown",
-
                     node_id=node_id,
-
-                    original_error=ValueError(f"Unknown source type: {source_type}")
-
+                    original_error=ValueError(f"Unknown source type: {source_type}"),
                 )
 
         except WorkflowSchemaResolutionError:
@@ -457,19 +421,13 @@ class SchemaResolver:
             source_path = self._get_prompt_source_path(prompt_source)
 
             raise WorkflowSchemaResolutionError(
-
                 source_type=source_type,
-
                 source_path=source_path,
-
                 node_id=node_id,
-
-                original_error=e
-
+                original_error=e,
             )
 
     def _resolve_inline_prompt(self, prompt_source: Dict[str, Any]) -> str:
-
         """Resolve an inline prompt source.
 
 
@@ -497,7 +455,6 @@ class SchemaResolver:
         return inline
 
     def _resolve_file_prompt(self, prompt_source: Dict[str, Any]) -> str:
-
         """Resolve a file-based prompt source.
 
 
@@ -544,7 +501,6 @@ class SchemaResolver:
         return self._prompt_loader.load_prompt(component_name, prompt_type)
 
     def _resolve_component_prompt(self, prompt_source: Dict[str, Any]) -> str:
-
         """Resolve a component-based prompt source.
 
 
@@ -571,7 +527,6 @@ class SchemaResolver:
         return self._prompt_loader.load_prompt(component_name, prompt_type)
 
     def _get_source_path(self, schema_source: Dict[str, Any]) -> str:
-
         """Get a descriptive source path for error messages.
 
 
@@ -605,7 +560,6 @@ class SchemaResolver:
         return "<unknown>"
 
     def _get_prompt_source_path(self, prompt_source: Dict[str, Any]) -> str:
-
         """Get a descriptive source path for error messages.
 
 
@@ -639,15 +593,8 @@ class SchemaResolver:
         return "<unknown>"
 
     def resolve_agent_component_config(
-
-            self,
-
-            agent_component_config: Dict[str, Any],
-
-            node_id: Optional[str] = None
-
+        self, agent_component_config: Dict[str, Any], node_id: Optional[str] = None
     ) -> Dict[str, Any]:
-
         """Resolve all schemas and prompts in an agent_component configuration.
 
 
@@ -684,44 +631,28 @@ class SchemaResolver:
 
         if "input_schema" in agent_component_config:
             resolved["input_schema"] = self.resolve_schema(
-
-                agent_component_config["input_schema"],
-
-                node_id
-
+                agent_component_config["input_schema"], node_id
             )
 
         # Resolve output schema
 
         if "output_schema" in agent_component_config:
             resolved["output_schema"] = self.resolve_schema(
-
-                agent_component_config["output_schema"],
-
-                node_id
-
+                agent_component_config["output_schema"], node_id
             )
 
         # Resolve system prompt
 
         if "system_prompt" in agent_component_config:
             resolved["system_prompt"] = self.resolve_prompt(
-
-                agent_component_config["system_prompt"],
-
-                node_id
-
+                agent_component_config["system_prompt"], node_id
             )
 
         # Resolve correction prompt if present
 
         if "correction_prompt" in agent_component_config:
             resolved["correction_prompt"] = self.resolve_prompt(
-
-                agent_component_config["correction_prompt"],
-
-                node_id
-
+                agent_component_config["correction_prompt"], node_id
             )
 
         # Copy other configuration fields directly
@@ -734,13 +665,8 @@ class SchemaResolver:
         return resolved
 
     def resolve_workflow_schemas(
-
-            self,
-
-            workflow_definition: Dict[str, Any]
-
+        self, workflow_definition: Dict[str, Any]
     ) -> Dict[str, Any]:
-
         """Resolve workflow input/output schemas.
 
 
@@ -765,11 +691,7 @@ class SchemaResolver:
 
         if "schema" in workflow_input:
             resolved["input_schema"] = self.resolve_schema(
-
-                workflow_input["schema"],
-
-                node_id="workflow_input"
-
+                workflow_input["schema"], node_id="workflow_input"
             )
 
         # Resolve workflow output schema
@@ -778,12 +700,7 @@ class SchemaResolver:
 
         if "schema" in workflow_output:
             resolved["output_schema"] = self.resolve_schema(
-
-                workflow_output["schema"],
-
-                node_id="workflow_output"
-
+                workflow_output["schema"], node_id="workflow_output"
             )
 
         return resolved
-

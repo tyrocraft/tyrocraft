@@ -33,17 +33,11 @@ from .result_aggregator import ResultAggregator
 from .node_executor import NodeExecutor, NodeExecutionResult
 
 from .workflow_exceptions import (
-
     WorkflowError,
-
     WorkflowValidationError,
-
     WorkflowTimeoutError,
-
     NodeExecutionError,
-
-    NodeNotFoundError
-
+    NodeNotFoundError,
 )
 
 
@@ -160,25 +154,15 @@ class WorkflowEngine:
     """
 
     def __init__(
-
-            self,
-
-            schema_loader: Optional[SchemaLoader] = None,
-
-            prompt_loader: Optional[PromptLoader] = None,
-
-            llm_client: Any = None,
-
-            schema_directory: str = "./schemas/",
-
-            prompt_directory: str = "./prompts/",
-
-            max_parallel: int = 10,
-
-            default_timeout_seconds: float = 300.0
-
+        self,
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
+        llm_client: Any = None,
+        schema_directory: str = "./schemas/",
+        prompt_directory: str = "./prompts/",
+        max_parallel: int = 10,
+        default_timeout_seconds: float = 300.0,
     ):
-
         """Initialize the WorkflowEngine.
 
 
@@ -215,13 +199,7 @@ class WorkflowEngine:
 
         self._validator = WorkflowValidator(self._schema_loader)
 
-        self._schema_resolver = SchemaResolver(
-
-            self._schema_loader,
-
-            self._prompt_loader
-
-        )
+        self._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
 
         self._result_aggregator = ResultAggregator()
 
@@ -235,14 +213,7 @@ class WorkflowEngine:
 
         self._node_executor: Optional[NodeExecutor] = None
 
-    def validate(
-
-            self,
-
-            workflow_definition: Dict[str, Any]
-
-    ) -> tuple[bool, List[str]]:
-
+    def validate(self, workflow_definition: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate a workflow definition.
 
 
@@ -262,17 +233,11 @@ class WorkflowEngine:
         return self._validator.validate(workflow_definition)
 
     def execute(
-
-            self,
-
-            workflow_definition: Dict[str, Any],
-
-            workflow_input: Dict[str, Any],
-
-            timeout_seconds: Optional[float] = None
-
+        self,
+        workflow_definition: Dict[str, Any],
+        workflow_input: Dict[str, Any],
+        timeout_seconds: Optional[float] = None,
     ) -> WorkflowExecutionResult:
-
         """Execute a complete workflow.
 
 
@@ -350,47 +315,28 @@ class WorkflowEngine:
             elapsed_ms = (time.time() - start_time) * 1000
 
             return WorkflowExecutionResult(
-
                 workflow_id=workflow_id,
-
                 success=True,
-
                 output=output,
-
                 execution_time_ms=elapsed_ms,
-
                 node_results=node_results,
-
                 nodes_executed=len([r for r in node_results.values() if r.success]),
-
                 nodes_failed=len([r for r in node_results.values() if not r.success]),
-
                 metadata={
-
                     "execution_strategy": strategy,
-
-                    "total_nodes": len(node_results)
-
-                }
-
+                    "total_nodes": len(node_results),
+                },
             )
-
-
 
         except WorkflowError as e:
 
             elapsed_ms = (time.time() - start_time) * 1000
 
             return WorkflowExecutionResult(
-
                 workflow_id=workflow_id,
-
                 success=False,
-
                 error=str(e),
-
-                execution_time_ms=elapsed_ms
-
+                execution_time_ms=elapsed_ms,
             )
 
         except Exception as e:
@@ -398,15 +344,10 @@ class WorkflowEngine:
             elapsed_ms = (time.time() - start_time) * 1000
 
             return WorkflowExecutionResult(
-
                 workflow_id=workflow_id,
-
                 success=False,
-
                 error=f"Unexpected error: {e}",
-
-                execution_time_ms=elapsed_ms
-
+                execution_time_ms=elapsed_ms,
             )
 
         finally:
@@ -416,7 +357,6 @@ class WorkflowEngine:
             self._cleanup_execution()
 
     def _validate_workflow(self, workflow_definition: Dict[str, Any]) -> None:
-
         """Validate the workflow definition.
 
 
@@ -436,15 +376,8 @@ class WorkflowEngine:
         self._validator.validate_and_raise(workflow_definition)
 
     def _validate_workflow_input(
-
-            self,
-
-            workflow_definition: Dict[str, Any],
-
-            workflow_input: Dict[str, Any]
-
+        self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
     ) -> None:
-
         """Validate the workflow input against the input schema.
 
 
@@ -464,9 +397,7 @@ class WorkflowEngine:
         """
 
         workflow_schemas = self._schema_resolver.resolve_workflow_schemas(
-
             workflow_definition
-
         )
 
         input_schema = workflow_schemas.get("input_schema")
@@ -477,23 +408,13 @@ class WorkflowEngine:
 
             if not is_valid:
                 raise WorkflowValidationError(
-
                     errors=[f"Input validation: {e}" for e in errors],
-
-                    workflow_id=workflow_definition.get("workflow_id")
-
+                    workflow_id=workflow_definition.get("workflow_id"),
                 )
 
     def _initialize_execution(
-
-            self,
-
-            workflow_definition: Dict[str, Any],
-
-            workflow_input: Dict[str, Any]
-
+        self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
     ) -> None:
-
         """Initialize the execution context.
 
 
@@ -527,17 +448,11 @@ class WorkflowEngine:
         # Initialize node executor
 
         self._node_executor = NodeExecutor(
-
             schema_resolver=self._schema_resolver,
-
             llm_client=self._llm_client,
-
             data_router=self._data_router,
-
             result_aggregator=self._result_aggregator,
-
-            workflow_id=workflow_id
-
+            workflow_id=workflow_id,
         )
 
         # Set up callbacks for group/conditional execution
@@ -547,7 +462,6 @@ class WorkflowEngine:
         self._node_executor.set_node_executor_callback(self._execute_single_node)
 
     def _cleanup_execution(self) -> None:
-
         """Clean up execution state."""
 
         self._current_workflow = None
@@ -559,17 +473,8 @@ class WorkflowEngine:
         self._node_executor = None
 
     def _execute_with_strategy(
-
-            self,
-
-            strategy: str,
-
-            timeout: float,
-
-            start_time: float
-
+        self, strategy: str, timeout: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
-
         """Execute nodes according to the specified strategy.
 
 
@@ -619,15 +524,8 @@ class WorkflowEngine:
             return self._execute_dag(timeout, start_time)
 
     def _execute_sequential(
-
-            self,
-
-            timeout: float,
-
-            start_time: float
-
+        self, timeout: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
-
         """Execute nodes sequentially in dependency order.
 
 
@@ -654,13 +552,9 @@ class WorkflowEngine:
 
             if time.time() - start_time > timeout:
                 raise WorkflowTimeoutError(
-
                     timeout_seconds=timeout,
-
                     current_node=node_id,
-
-                    workflow_id=self._current_workflow.get("workflow_id")
-
+                    workflow_id=self._current_workflow.get("workflow_id"),
                 )
 
             # Execute node
@@ -684,15 +578,8 @@ class WorkflowEngine:
         return results
 
     def _execute_parallel(
-
-            self,
-
-            timeout: float,
-
-            start_time: float
-
+        self, timeout: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
-
         """Execute all ready nodes in parallel.
 
 
@@ -723,11 +610,8 @@ class WorkflowEngine:
 
                 if time.time() - start_time > timeout:
                     raise WorkflowTimeoutError(
-
                         timeout_seconds=timeout,
-
-                        workflow_id=self._current_workflow.get("workflow_id")
-
+                        workflow_id=self._current_workflow.get("workflow_id"),
                     )
 
                 # Get nodes ready for execution
@@ -740,11 +624,8 @@ class WorkflowEngine:
                 # Submit ready nodes for parallel execution
 
                 futures = {
-
                     executor.submit(self._execute_single_node_by_id, node_id): node_id
-
                     for node_id in ready_nodes
-
                 }
 
                 # Collect results
@@ -767,15 +648,10 @@ class WorkflowEngine:
                     except Exception as e:
 
                         results[node_id] = NodeExecutionResult(
-
                             node_id=node_id,
-
                             node_type="unknown",
-
                             success=False,
-
-                            error=str(e)
-
+                            error=str(e),
                         )
 
                         completed.add(node_id)
@@ -783,15 +659,8 @@ class WorkflowEngine:
         return results
 
     def _execute_dag(
-
-            self,
-
-            timeout: float,
-
-            start_time: float
-
+        self, timeout: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
-
         """Execute nodes respecting the dependency DAG.
 
 
@@ -817,15 +686,8 @@ class WorkflowEngine:
         return self._execute_parallel(timeout, start_time)
 
     def _execute_single_task(
-
-            self,
-
-            timeout: float,
-
-            start_time: float
-
+        self, timeout: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
-
         """Execute a single task node.
 
 
@@ -863,7 +725,6 @@ class WorkflowEngine:
         return {node_id: result}
 
     def _execute_single_node_by_id(self, node_id: str) -> NodeExecutionResult:
-
         """Execute a single node by its ID.
 
 
@@ -885,7 +746,6 @@ class WorkflowEngine:
         return self._node_executor.execute_node(node)
 
     def _execute_single_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
-
         """Execute a single node definition.
 
 
@@ -919,15 +779,8 @@ class WorkflowEngine:
             return self._node_executor.execute_node(node)
 
     def _execute_group(
-
-            self,
-
-            node_ids: List[str],
-
-            strategy: str
-
+        self, node_ids: List[str], strategy: str
     ) -> List[NodeExecutionResult]:
-
         """Execute a group of nodes.
 
 
@@ -964,11 +817,8 @@ class WorkflowEngine:
             with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
 
                 futures = {
-
                     executor.submit(self._execute_single_node_by_id, node_id): node_id
-
                     for node_id in node_ids
-
                 }
 
                 for future in as_completed(futures):
@@ -986,17 +836,14 @@ class WorkflowEngine:
 
                     except Exception as e:
 
-                        results.append(NodeExecutionResult(
-
-                            node_id=node_id,
-
-                            node_type="unknown",
-
-                            success=False,
-
-                            error=str(e)
-
-                        ))
+                        results.append(
+                            NodeExecutionResult(
+                                node_id=node_id,
+                                node_type="unknown",
+                                success=False,
+                                error=str(e),
+                            )
+                        )
 
         else:
 
@@ -1014,13 +861,8 @@ class WorkflowEngine:
         return results
 
     def _build_workflow_output(
-
-            self,
-
-            workflow_definition: Dict[str, Any]
-
+        self, workflow_definition: Dict[str, Any]
     ) -> Dict[str, Any]:
-
         """Build the final workflow output.
 
 
@@ -1038,23 +880,13 @@ class WorkflowEngine:
         """
 
         output_nodes = [
-
             self._dependency_graph.get_node(node_id)
-
             for node_id in self._dependency_graph.get_workflow_output_nodes()
-
         ]
 
         return self._data_router.build_workflow_output(output_nodes)
 
-    def get_execution_plan(
-
-            self,
-
-            workflow_definition: Dict[str, Any]
-
-    ) -> Dict[str, Any]:
-
+    def get_execution_plan(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Get the execution plan for a workflow without executing.
 
 
@@ -1080,52 +912,28 @@ class WorkflowEngine:
         is_valid, errors = self.validate(workflow_definition)
 
         if not is_valid:
-            return {
-
-                "valid": False,
-
-                "errors": errors
-
-            }
+            return {"valid": False, "errors": errors}
 
         # Build dependency graph
 
         graph = DependencyGraph(workflow_definition)
 
         return {
-
             "valid": True,
-
             "workflow_id": workflow_definition.get("workflow_id"),
-
             "execution_strategy": workflow_definition.get("execution_strategy"),
-
             "execution_order": graph.get_execution_order(),
-
             "parallel_groups": graph.get_parallel_groups(),
-
             "root_nodes": graph.get_root_nodes(),
-
             "leaf_nodes": graph.get_leaf_nodes(),
-
             "output_nodes": graph.get_workflow_output_nodes(),
-
             "critical_path": graph.get_critical_path(),
-
-            "total_nodes": len(graph)
-
+            "total_nodes": len(graph),
         }
 
     def register_custom_aggregator(
-
-            self,
-
-            name: str,
-
-            aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
-
+        self, name: str, aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
     ) -> None:
-
         """Register a custom result aggregation function.
 
 
@@ -1141,7 +949,6 @@ class WorkflowEngine:
         self._result_aggregator.register_custom_aggregator(name, aggregator)
 
     def set_llm_client(self, llm_client: Any) -> None:
-
         """Set or update the LLM client.
 
 
@@ -1155,7 +962,6 @@ class WorkflowEngine:
         self._llm_client = llm_client
 
     def get_workflow_schema(self) -> Dict[str, Any]:
-
         """Get the workflow definition schema.
 
 
@@ -1167,4 +973,3 @@ class WorkflowEngine:
         """
 
         return self._schema_loader.get_resolved_schema("workflow_definition_schema")
-

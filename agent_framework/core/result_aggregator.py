@@ -59,7 +59,6 @@ class ResultAggregator:
     """
 
     def __init__(self, workflow_id: Optional[str] = None):
-
         """Initialize the ResultAggregator.
 
 
@@ -75,15 +74,8 @@ class ResultAggregator:
         self._custom_aggregators: Dict[str, Callable] = {}
 
     def register_custom_aggregator(
-
-            self,
-
-            name: str,
-
-            aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
-
+        self, name: str, aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
     ) -> None:
-
         """Register a custom aggregation function.
 
 
@@ -99,17 +91,11 @@ class ResultAggregator:
         self._custom_aggregators[name] = aggregator
 
     def aggregate(
-
-            self,
-
-            results: List[Dict[str, Any]],
-
-            strategy: str,
-
-            aggregation_config: Optional[Dict[str, Any]] = None
-
+        self,
+        results: List[Dict[str, Any]],
+        strategy: str,
+        aggregation_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-
         """Aggregate results using the specified strategy.
 
 
@@ -177,15 +163,10 @@ class ResultAggregator:
             else:
 
                 raise AggregationError(
-
                     strategy=strategy,
-
                     source_nodes=source_nodes,
-
                     reason=f"Unknown aggregation strategy: {strategy}",
-
-                    workflow_id=self._workflow_id
-
+                    workflow_id=self._workflow_id,
                 )
 
         except AggregationError:
@@ -195,27 +176,15 @@ class ResultAggregator:
         except Exception as e:
 
             raise AggregationError(
-
                 strategy=strategy,
-
                 source_nodes=source_nodes,
-
                 reason=str(e),
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
     def merge(
-
-            self,
-
-            results: List[Dict[str, Any]],
-
-            config: Dict[str, Any]
-
+        self, results: List[Dict[str, Any]], config: Dict[str, Any]
     ) -> Dict[str, Any]:
-
         """Merge all results into a single object.
 
 
@@ -267,7 +236,6 @@ class ResultAggregator:
         return merged
 
     def _deep_merge(self, base: Dict[str, Any], overlay: Dict[str, Any]) -> None:
-
         """Deep merge overlay into base dictionary.
 
 
@@ -286,7 +254,9 @@ class ResultAggregator:
 
                 self._deep_merge(base[key], value)
 
-            elif key in base and isinstance(base[key], list) and isinstance(value, list):
+            elif (
+                key in base and isinstance(base[key], list) and isinstance(value, list)
+            ):
 
                 # Concatenate lists
 
@@ -297,15 +267,8 @@ class ResultAggregator:
                 base[key] = copy.deepcopy(value)
 
     def first_success(
-
-            self,
-
-            results: List[Dict[str, Any]],
-
-            config: Dict[str, Any]
-
+        self, results: List[Dict[str, Any]], config: Dict[str, Any]
     ) -> Dict[str, Any]:
-
         """Return the first successful result.
 
 
@@ -338,15 +301,10 @@ class ResultAggregator:
 
         if not results:
             raise AggregationError(
-
                 strategy="first_success",
-
                 source_nodes=config.get("source_nodes", []),
-
                 reason="No results to aggregate",
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         success_field = config.get("success_field", "error")
@@ -372,27 +330,15 @@ class ResultAggregator:
         # No success found
 
         raise AggregationError(
-
             strategy="first_success",
-
             source_nodes=config.get("source_nodes", []),
-
             reason="No successful result found",
-
-            workflow_id=self._workflow_id
-
+            workflow_id=self._workflow_id,
         )
 
     def all_required(
-
-            self,
-
-            results: List[Dict[str, Any]],
-
-            config: Dict[str, Any]
-
+        self, results: List[Dict[str, Any]], config: Dict[str, Any]
     ) -> Dict[str, Any]:
-
         """Require all results to be successful and merge them.
 
 
@@ -419,15 +365,10 @@ class ResultAggregator:
 
         if not results:
             raise AggregationError(
-
                 strategy="all_required",
-
                 source_nodes=config.get("source_nodes", []),
-
                 reason="No results to aggregate",
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         # Check all results are successful
@@ -436,15 +377,10 @@ class ResultAggregator:
 
             if result.get("error"):
                 raise AggregationError(
-
                     strategy="all_required",
-
                     source_nodes=config.get("source_nodes", []),
-
                     reason=f"Result {i} failed: {result.get('error')}",
-
-                    workflow_id=self._workflow_id
-
+                    workflow_id=self._workflow_id,
                 )
 
         # All successful, merge them
@@ -452,15 +388,8 @@ class ResultAggregator:
         return self.merge(results, config)
 
     def best_score(
-
-            self,
-
-            results: List[Dict[str, Any]],
-
-            config: Dict[str, Any]
-
+        self, results: List[Dict[str, Any]], config: Dict[str, Any]
     ) -> Dict[str, Any]:
-
         """Select the result with the highest score.
 
 
@@ -487,30 +416,20 @@ class ResultAggregator:
 
         if not results:
             raise AggregationError(
-
                 strategy="best_score",
-
                 source_nodes=config.get("source_nodes", []),
-
                 reason="No results to aggregate",
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         score_field = config.get("score_field")
 
         if not score_field:
             raise AggregationError(
-
                 strategy="best_score",
-
                 source_nodes=config.get("source_nodes", []),
-
                 reason="score_field not specified in configuration",
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         # Find result with highest score
@@ -530,29 +449,17 @@ class ResultAggregator:
 
         if best_result is None:
             raise AggregationError(
-
                 strategy="best_score",
-
                 source_nodes=config.get("source_nodes", []),
-
                 reason=f"No results have score field '{score_field}'",
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         return best_result
 
     def concat(
-
-            self,
-
-            results: List[Dict[str, Any]],
-
-            config: Dict[str, Any]
-
+        self, results: List[Dict[str, Any]], config: Dict[str, Any]
     ) -> Dict[str, Any]:
-
         """Concatenate array fields from all results.
 
 
@@ -627,15 +534,8 @@ class ResultAggregator:
         return concatenated
 
     def custom(
-
-            self,
-
-            results: List[Dict[str, Any]],
-
-            config: Dict[str, Any]
-
+        self, results: List[Dict[str, Any]], config: Dict[str, Any]
     ) -> Dict[str, Any]:
-
         """Apply a custom aggregation function.
 
 
@@ -664,28 +564,18 @@ class ResultAggregator:
 
         if not aggregator_name:
             raise AggregationError(
-
                 strategy="custom",
-
                 source_nodes=config.get("source_nodes", []),
-
                 reason="custom_aggregator not specified in configuration",
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         if aggregator_name not in self._custom_aggregators:
             raise AggregationError(
-
                 strategy="custom",
-
                 source_nodes=config.get("source_nodes", []),
-
                 reason=f"Custom aggregator '{aggregator_name}' not registered",
-
-                workflow_id=self._workflow_id
-
+                workflow_id=self._workflow_id,
             )
 
         aggregator = self._custom_aggregators[aggregator_name]
@@ -693,7 +583,6 @@ class ResultAggregator:
         return aggregator(results)
 
     def _get_nested_value(self, data: Dict[str, Any], path: str) -> Any:
-
         """Get a nested value from a dictionary using dot notation.
 
 
@@ -729,17 +618,11 @@ class ResultAggregator:
         return current
 
     def aggregate_with_metadata(
-
-            self,
-
-            results: List[Dict[str, Any]],
-
-            strategy: str,
-
-            aggregation_config: Optional[Dict[str, Any]] = None
-
+        self,
+        results: List[Dict[str, Any]],
+        strategy: str,
+        aggregation_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-
         """Aggregate results and include aggregation metadata.
 
 
@@ -765,14 +648,9 @@ class ResultAggregator:
         # Add metadata
 
         aggregated["_aggregation_metadata"] = {
-
             "strategy": strategy,
-
             "source_count": len(results),
-
-            "source_nodes": (aggregation_config or {}).get("source_nodes", [])
-
+            "source_nodes": (aggregation_config or {}).get("source_nodes", []),
         }
 
         return aggregated
-
