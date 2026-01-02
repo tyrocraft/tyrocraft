@@ -3,6 +3,7 @@
 This module provides node execution functionality for workflow nodes.
 """
 import importlib
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -12,11 +13,14 @@ from .agent_component import AgentComponent
 from .schema_resolver import SchemaResolver
 from .data_router import DataRouter
 from .result_aggregator import ResultAggregator
+from .model_registry import ModelRegistry
 from .workflow_exceptions import (
     NodeExecutionError,
     ConditionEvaluationError,
     LoopExecutionError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -81,6 +85,8 @@ class NodeExecutor:
         global_config: Optional[Dict[str, Any]] = None,
         inherited_constraints: Optional[Dict[str, Any]] = None,
         hooks: Optional[Dict[str, str]] = None,
+        model_registry: Optional[ModelRegistry] = None,
+        model_registry_path: Optional[str] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -93,6 +99,8 @@ class NodeExecutor:
             global_config: Optional global configuration from workflow definition
             inherited_constraints: Optional inherited constraints from workflow definition
             hooks: Optional lifecycle hooks from workflow definition
+            model_registry: Optional ModelRegistry instance for model validation
+            model_registry_path: Optional path to model registry database
         """
         self._schema_resolver = schema_resolver
         self._llm_client = llm_client
@@ -102,6 +110,10 @@ class NodeExecutor:
         self._global_config = global_config or {}
         self._inherited_constraints = inherited_constraints or {}
         self._hooks = hooks or {}
+        # Initialize model registry for model requirement validation
+        self._model_registry = model_registry
+        if self._model_registry is None and model_registry_path:
+            self._model_registry = ModelRegistry(db_path=model_registry_path)
         # Callbacks for group node execution
         self._group_executor: Optional[Callable] = None
         self._node_executor_callback: Optional[Callable] = None
@@ -752,6 +764,146 @@ class NodeExecutor:
 
         return None
 
+    def _validate_model_requirements(
+        self, model_id: str, requirements: Dict[str, Any]
+    ) -> bool:
+        """Validate if a model meets the specified requirements.
+
+        Args:
+            model_id: The model identifier to validate
+            requirements: Model requirements dictionary
+
+        Returns:
+            True if model meets all requirements, False otherwise
+        """
+        if not self._model_registry:
+            # No registry available, cannot validate
+            logger.warning(
+                "Model registry not available, skipping model requirement validation"
+            )
+            return True
+
+        # Get model from registry
+        model = self._model_registry.get_model(model_id)
+        if not model:
+            logger.debug(f"Model {model_id} not found in registry")
+            return False
+
+        # Extract requirements
+        required_caps = requirements.get("required_capabilities", [])
+        min_context = requirements.get("min_context_window", 0)
+        reasoning_depth = requirements.get("reasoning_depth")
+
+        # Get model data
+        capability_scores = model.get("capability_scores", {})
+        model_context = model.get("basic_info", {}).get("context_window", 0)
+
+        # Check required capabilities
+        for cap in required_caps:
+            cap_score = capability_scores.get(cap, 0.0)
+            if cap_score < ModelRegistry.CAPABILITY_THRESHOLD_REQUIRED:
+                logger.debug(
+                    f"Model {model_id} does not meet required capability {cap}: "
+                    f"score {cap_score} < {ModelRegistry.CAPABILITY_THRESHOLD_REQUIRED}"
+                )
+                return False
+
+        # Check context window
+        if min_context > 0 and model_context < min_context:
+            logger.debug(
+                f"Model {model_id} does not meet context window requirement: "
+                f"{model_context} < {min_context}"
+            )
+            return False
+
+        # Check reasoning depth
+        if reasoning_depth:
+            required_reasoning_score = ModelRegistry.REASONING_DEPTH_SCORES.get(
+                reasoning_depth, 0.5
+            )
+            actual_reasoning_score = capability_scores.get("reasoning", 0.0)
+            if actual_reasoning_score < required_reasoning_score:
+                logger.debug(
+                    f"Model {model_id} does not meet reasoning depth requirement: "
+                    f"{actual_reasoning_score} < {required_reasoning_score}"
+                )
+                return False
+
+        return True
+
+    def _select_best_model(
+        self, requirements: Dict[str, Any], node_id: str
+    ) -> Optional[str]:
+        """Select the best model based on requirements with fallback logic.
+
+        Implements the following fallback strategy:
+        1. Try component-specific suggested_model if specified
+        2. Fall back to global configuration suggested_model
+        3. Query model registry for best fitting model
+
+        Args:
+            requirements: Model requirements dictionary
+            node_id: Node ID for logging
+
+        Returns:
+            Selected model ID, or None if no suitable model found
+        """
+        # Step 1: Try component-specific suggested_model
+        suggested_model = requirements.get("suggested_model")
+        if suggested_model:
+            if self._validate_model_requirements(suggested_model, requirements):
+                logger.info(
+                    f"Node {node_id}: Using component-specific model {suggested_model}"
+                )
+                return suggested_model
+            else:
+                logger.warning(
+                    f"Node {node_id}: Component-specific model {suggested_model} "
+                    "does not meet requirements, falling back to global config"
+                )
+
+        # Step 2: Fall back to global configuration
+        global_model_reqs = self._global_config.get("default_model_requirements", {})
+        global_suggested_model = global_model_reqs.get("suggested_model")
+        if global_suggested_model:
+            if self._validate_model_requirements(global_suggested_model, requirements):
+                logger.info(
+                    f"Node {node_id}: Using global config model {global_suggested_model}"
+                )
+                return global_suggested_model
+            else:
+                logger.warning(
+                    f"Node {node_id}: Global config model {global_suggested_model} "
+                    "does not meet requirements, querying registry for best fit"
+                )
+
+        # Step 3: Query model registry for best fit
+        if not self._model_registry:
+            logger.error(
+                f"Node {node_id}: No model registry available and no valid model found"
+            )
+            return None
+
+        # Query registry for top models
+        top_models = self._model_registry.query_models(
+            requirements=requirements, top_n=1, min_score=0.5
+        )
+
+        if top_models:
+            best_model = top_models[0]
+            model_id = best_model.get("model_id")
+            match_score = best_model.get("_match_score", 0.0)
+            logger.info(
+                f"Node {node_id}: Selected best fit model {model_id} "
+                f"from registry (match score: {match_score:.2f})"
+            )
+            return model_id
+        else:
+            logger.error(
+                f"Node {node_id}: No suitable model found in registry for requirements"
+            )
+            return None
+
     def _execute_task_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a task node using AgentComponent.
 
@@ -788,6 +940,32 @@ class NodeExecutor:
                 for key, value in default_error_handling.items():
                     if key not in node_error_handling:
                         node_error_handling[key] = value
+
+        # Validate and select model based on requirements
+        model_reqs = agent_config.get("model_requirements", {})
+        if model_reqs and self._model_registry:
+            # Select the best model based on requirements with fallback logic
+            selected_model = self._select_best_model(model_reqs, node_id)
+
+            if selected_model is None:
+                # No suitable model found
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type="task",
+                    original_error=ValueError(
+                        f"No suitable model found for requirements: {model_reqs}"
+                    ),
+                    workflow_id=self._workflow_id,
+                )
+
+            # Update model_requirements with selected model
+            model_reqs["selected_model"] = selected_model
+            agent_config["model_requirements"] = model_reqs
+
+            logger.info(
+                f"Node {node_id}: Model requirement enforcement complete. "
+                f"Selected model: {selected_model}"
+            )
 
         # Resolve schemas and prompts
         resolved_config = self._schema_resolver.resolve_agent_component_config(

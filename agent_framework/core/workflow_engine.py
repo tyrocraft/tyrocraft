@@ -94,6 +94,7 @@ class WorkflowEngine:
         prompt_directory: str = "./prompts/",
         max_parallel: int = 10,
         default_timeout_seconds: float = 300.0,
+        model_registry_path: Optional[str] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -105,12 +106,14 @@ class WorkflowEngine:
             prompt_directory: Path to prompt directory
             max_parallel: Maximum parallel node executions
             default_timeout_seconds: Default workflow timeout
+            model_registry_path: Optional path to model registry database
         """
         self._schema_loader = schema_loader or SchemaLoader(schema_directory)
         self._prompt_loader = prompt_loader or PromptLoader(prompt_directory)
         self._llm_client = llm_client
         self._max_parallel = max_parallel
         self._default_timeout_seconds = default_timeout_seconds
+        self._model_registry_path = model_registry_path
         # Initialize validators and resolvers
         self._validator = WorkflowValidator(self._schema_loader)
         self._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
@@ -358,6 +361,7 @@ class WorkflowEngine:
             global_config=self._global_config,
             inherited_constraints=self._inherited_constraints,
             hooks=self._hooks,
+            model_registry_path=self._model_registry_path,
         )
         # Set up callbacks for group/conditional execution
         self._node_executor.set_group_executor(self._execute_group)
