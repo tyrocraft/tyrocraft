@@ -161,6 +161,7 @@ class NodeExecutor:
         """Execute a single workflow node.
 
         Dispatches to the appropriate executor based on node type.
+        Applies error handling strategy if configured.
 
         Args:
             node: Node definition dictionary
@@ -171,10 +172,10 @@ class NodeExecutor:
         """
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
-        start_time = time.time()
 
-        # Check inherited constraints before execution
-        node_timeout = self._get_node_timeout_from_constraints()
+        # Get error handling configuration (node-level overrides global)
+        error_handling = self._get_error_handling_config(node)
+        strategy = error_handling.get("strategy", "retry")
 
         # Call on_node_start hook
         self._call_hook("on_node_start", {
@@ -184,24 +185,156 @@ class NodeExecutor:
             "timestamp": time.time(),
         })
 
+        # Execute node with error handling strategy
+        if strategy == "retry":
+            return self._execute_with_retry(node, error_handling)
+        elif strategy == "skip":
+            return self._execute_with_skip(node, error_handling)
+        elif strategy == "fallback":
+            return self._execute_with_fallback(node, error_handling)
+        elif strategy == "escalate":
+            return self._execute_with_escalate(node, error_handling)
+        else:
+            # Default to retry strategy
+            return self._execute_with_retry(node, error_handling)
+
+    def _get_error_handling_config(self, node: Dict[str, Any]) -> Dict[str, Any]:
+        """Get error handling configuration for a node.
+
+        Node-level configuration takes precedence over global configuration.
+
+        Args:
+            node: Node definition
+        Returns:
+            Error handling configuration dictionary
+        """
+        # Start with global default
+        error_handling = self._global_config.get("default_error_handling", {}).copy()
+
+        # Override with node-level config
+        node_error_handling = node.get("error_handling", {})
+        error_handling.update(node_error_handling)
+
+        return error_handling
+
+    def _execute_with_retry(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
+        """Execute node with retry strategy.
+
+        Retries execution on failure up to max_retries.
+
+        Args:
+            node: Node definition
+            error_handling: Error handling configuration
+        Returns:
+            NodeExecutionResult
+        """
+        node_id = node.get("node_id", "unknown")
+        node_type = node.get("node_type", "task")
+        max_retries = error_handling.get("max_retries", 3)
+        start_time = time.time()
+
+        # Check inherited constraints before execution
+        node_timeout = self._get_node_timeout_from_constraints()
+
+        last_error = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                result = self._execute_node_impl(node)
+
+                elapsed_ms = (time.time() - start_time) * 1000
+
+                # Check if node execution exceeded constraint timeout
+                if node_timeout and elapsed_ms > (node_timeout * 1000):
+                    raise NodeExecutionError(
+                        node_id=node_id,
+                        node_type=node_type,
+                        original_error=TimeoutError(
+                            f"Node execution time {elapsed_ms:.2f}ms exceeded "
+                            f"constraint limit of {node_timeout}s"
+                        ),
+                        workflow_id=self._workflow_id,
+                    )
+
+                result.execution_time_ms = elapsed_ms
+                result.attempts = attempt
+
+                # Add constraint information to metadata
+                if self._inherited_constraints:
+                    result.metadata["inherited_constraints_applied"] = True
+                    if node_timeout:
+                        result.metadata["max_execution_time_seconds"] = node_timeout
+
+                # Add error handling info to metadata
+                result.metadata["error_handling_strategy"] = "retry"
+                result.metadata["max_retries"] = max_retries
+
+                # Call on_node_complete hook
+                self._call_hook("on_node_complete", {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "output": result.output,
+                    "execution_time_ms": elapsed_ms,
+                    "success": result.success,
+                    "timestamp": time.time(),
+                })
+
+                return result
+            except Exception as e:
+                last_error = e
+                if attempt == max_retries:
+                    # Final attempt failed
+                    break
+                # Wait before retrying (optional exponential backoff)
+                if attempt < max_retries:
+                    import time as time_module
+                    time_module.sleep(0.1 * attempt)
+
+        # All retries exhausted
+        elapsed_ms = (time.time() - start_time) * 1000
+
+        # Call on_node_error hook
+        self._call_hook("on_node_error", {
+            "node_id": node_id,
+            "node_type": node_type,
+            "workflow_id": self._workflow_id,
+            "error": str(last_error),
+            "error_type": type(last_error).__name__,
+            "execution_time_ms": elapsed_ms,
+            "timestamp": time.time(),
+        })
+
+        if isinstance(last_error, NodeExecutionError):
+            raise last_error
+        else:
+            raise NodeExecutionError(
+                node_id=node_id,
+                node_type=node_type,
+                original_error=last_error,
+                workflow_id=self._workflow_id,
+                attempts=max_retries,
+            )
+
+    def _execute_with_skip(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
+        """Execute node with skip strategy.
+
+        If execution fails, mark as success and continue.
+
+        Args:
+            node: Node definition
+            error_handling: Error handling configuration
+        Returns:
+            NodeExecutionResult (always success=True)
+        """
+        node_id = node.get("node_id", "unknown")
+        node_type = node.get("node_type", "task")
+        start_time = time.time()
+
+        # Check inherited constraints before execution
+        node_timeout = self._get_node_timeout_from_constraints()
+
         try:
-            if node_type == "task":
-                result = self._execute_task_node(node)
-            elif node_type == "group":
-                result = self._execute_group_node(node)
-            elif node_type == "conditional":
-                result = self._execute_conditional_node(node)
-            elif node_type == "loop":
-                result = self._execute_loop_node(node)
-            elif node_type == "aggregator":
-                result = self._execute_aggregator_node(node)
-            else:
-                raise NodeExecutionError(
-                    node_id=node_id,
-                    node_type=node_type,
-                    original_error=ValueError(f"Unknown node type: {node_type}"),
-                    workflow_id=self._workflow_id,
-                )
+            result = self._execute_node_impl(node)
 
             elapsed_ms = (time.time() - start_time) * 1000
 
@@ -225,6 +358,9 @@ class NodeExecutor:
                 if node_timeout:
                     result.metadata["max_execution_time_seconds"] = node_timeout
 
+            # Add error handling info to metadata
+            result.metadata["error_handling_strategy"] = "skip"
+
             # Call on_node_complete hook
             self._call_hook("on_node_complete", {
                 "node_id": node_id,
@@ -237,41 +373,356 @@ class NodeExecutor:
             })
 
             return result
-        except NodeExecutionError as e:
-            elapsed_ms = (time.time() - start_time) * 1000
-
-            # Call on_node_error hook
-            self._call_hook("on_node_error", {
-                "node_id": node_id,
-                "node_type": node_type,
-                "workflow_id": self._workflow_id,
-                "error": str(e),
-                "error_type": type(e).__name__,
-                "execution_time_ms": elapsed_ms,
-                "timestamp": time.time(),
-            })
-
-            raise
         except Exception as e:
+            # Skip the error and continue
             elapsed_ms = (time.time() - start_time) * 1000
 
-            # Call on_node_error hook
-            self._call_hook("on_node_error", {
+            # Call on_node_complete (not on_node_error since we're skipping)
+            self._call_hook("on_node_complete", {
                 "node_id": node_id,
                 "node_type": node_type,
                 "workflow_id": self._workflow_id,
-                "error": str(e),
-                "error_type": type(e).__name__,
+                "output": {},
                 "execution_time_ms": elapsed_ms,
+                "success": True,
                 "timestamp": time.time(),
             })
 
-            raise NodeExecutionError(
+            return NodeExecutionResult(
                 node_id=node_id,
                 node_type=node_type,
-                original_error=e,
-                workflow_id=self._workflow_id,
+                success=True,  # Mark as success
+                output={},
+                execution_time_ms=elapsed_ms,
+                metadata={
+                    "error_handling_strategy": "skip",
+                    "skipped_due_to_error": str(e),
+                    "error_type": type(e).__name__,
+                },
             )
+
+    def _execute_with_fallback(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
+        """Execute node with fallback strategy.
+
+        If execution fails, execute the fallback node instead.
+
+        Args:
+            node: Node definition
+            error_handling: Error handling configuration
+        Returns:
+            NodeExecutionResult from primary or fallback node
+        """
+        node_id = node.get("node_id", "unknown")
+        node_type = node.get("node_type", "task")
+        start_time = time.time()
+
+        # Check inherited constraints before execution
+        node_timeout = self._get_node_timeout_from_constraints()
+
+        try:
+            result = self._execute_node_impl(node)
+
+            elapsed_ms = (time.time() - start_time) * 1000
+
+            # Check if node execution exceeded constraint timeout
+            if node_timeout and elapsed_ms > (node_timeout * 1000):
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type=node_type,
+                    original_error=TimeoutError(
+                        f"Node execution time {elapsed_ms:.2f}ms exceeded "
+                        f"constraint limit of {node_timeout}s"
+                    ),
+                    workflow_id=self._workflow_id,
+                )
+
+            result.execution_time_ms = elapsed_ms
+
+            # Add constraint information to metadata
+            if self._inherited_constraints:
+                result.metadata["inherited_constraints_applied"] = True
+                if node_timeout:
+                    result.metadata["max_execution_time_seconds"] = node_timeout
+
+            # Add error handling info to metadata
+            result.metadata["error_handling_strategy"] = "fallback"
+            result.metadata["fallback_used"] = False
+
+            # Call on_node_complete hook
+            self._call_hook("on_node_complete", {
+                "node_id": node_id,
+                "node_type": node_type,
+                "workflow_id": self._workflow_id,
+                "output": result.output,
+                "execution_time_ms": elapsed_ms,
+                "success": result.success,
+                "timestamp": time.time(),
+            })
+
+            return result
+        except Exception as e:
+            # Execute fallback node
+            fallback_node_id = error_handling.get("fallback_node")
+            if not fallback_node_id:
+                # No fallback configured, raise the error
+                elapsed_ms = (time.time() - start_time) * 1000
+
+                # Call on_node_error hook
+                self._call_hook("on_node_error", {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                    "execution_time_ms": elapsed_ms,
+                    "timestamp": time.time(),
+                })
+
+                if isinstance(e, NodeExecutionError):
+                    raise
+                else:
+                    raise NodeExecutionError(
+                        node_id=node_id,
+                        node_type=node_type,
+                        original_error=e,
+                        workflow_id=self._workflow_id,
+                    )
+
+            if not self._node_executor_callback:
+                elapsed_ms = (time.time() - start_time) * 1000
+
+                # Call on_node_error hook
+                self._call_hook("on_node_error", {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "error": "Node executor callback not configured",
+                    "error_type": "ValueError",
+                    "execution_time_ms": elapsed_ms,
+                    "timestamp": time.time(),
+                })
+
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type=node_type,
+                    original_error=ValueError("Node executor callback not configured for fallback"),
+                    workflow_id=self._workflow_id,
+                )
+
+            # Execute fallback node
+            try:
+                fallback_result = self._node_executor_callback({"node_id": fallback_node_id})
+
+                elapsed_ms = (time.time() - start_time) * 1000
+
+                # Wrap fallback result with original node_id
+                result = NodeExecutionResult(
+                    node_id=node_id,
+                    node_type=node_type,
+                    output=fallback_result.output,
+                    success=fallback_result.success,
+                    error=fallback_result.error,
+                    execution_time_ms=elapsed_ms,
+                    attempts=fallback_result.attempts,
+                    confidence=fallback_result.confidence,
+                    metadata={
+                        **fallback_result.metadata,
+                        "error_handling_strategy": "fallback",
+                        "fallback_used": True,
+                        "fallback_node": fallback_node_id,
+                        "primary_error": str(e),
+                        "primary_error_type": type(e).__name__,
+                    },
+                )
+
+                # Call on_node_complete hook
+                self._call_hook("on_node_complete", {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "output": result.output,
+                    "execution_time_ms": elapsed_ms,
+                    "success": result.success,
+                    "timestamp": time.time(),
+                })
+
+                return result
+            except Exception as fallback_error:
+                elapsed_ms = (time.time() - start_time) * 1000
+
+                # Call on_node_error hook
+                self._call_hook("on_node_error", {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "error": str(fallback_error),
+                    "error_type": type(fallback_error).__name__,
+                    "execution_time_ms": elapsed_ms,
+                    "timestamp": time.time(),
+                })
+
+                # Both primary and fallback failed
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type=node_type,
+                    original_error=Exception(
+                        f"Primary execution failed: {e}. Fallback execution also failed: {fallback_error}"
+                    ),
+                    workflow_id=self._workflow_id,
+                )
+
+    def _execute_with_escalate(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
+        """Execute node with escalate strategy.
+
+        If execution fails, call the escalation handler.
+
+        Args:
+            node: Node definition
+            error_handling: Error handling configuration
+        Returns:
+            NodeExecutionResult
+        Raises:
+            NodeExecutionError: Always raises after calling escalation handler
+        """
+        node_id = node.get("node_id", "unknown")
+        node_type = node.get("node_type", "task")
+        start_time = time.time()
+
+        # Check inherited constraints before execution
+        node_timeout = self._get_node_timeout_from_constraints()
+
+        try:
+            result = self._execute_node_impl(node)
+
+            elapsed_ms = (time.time() - start_time) * 1000
+
+            # Check if node execution exceeded constraint timeout
+            if node_timeout and elapsed_ms > (node_timeout * 1000):
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type=node_type,
+                    original_error=TimeoutError(
+                        f"Node execution time {elapsed_ms:.2f}ms exceeded "
+                        f"constraint limit of {node_timeout}s"
+                    ),
+                    workflow_id=self._workflow_id,
+                )
+
+            result.execution_time_ms = elapsed_ms
+
+            # Add constraint information to metadata
+            if self._inherited_constraints:
+                result.metadata["inherited_constraints_applied"] = True
+                if node_timeout:
+                    result.metadata["max_execution_time_seconds"] = node_timeout
+
+            # Add error handling info to metadata
+            result.metadata["error_handling_strategy"] = "escalate"
+
+            # Call on_node_complete hook
+            self._call_hook("on_node_complete", {
+                "node_id": node_id,
+                "node_type": node_type,
+                "workflow_id": self._workflow_id,
+                "output": result.output,
+                "execution_time_ms": elapsed_ms,
+                "success": result.success,
+                "timestamp": time.time(),
+            })
+
+            return result
+        except Exception as e:
+            # Call escalation handler
+            escalation_handler = error_handling.get("escalation_handler")
+            if escalation_handler:
+                try:
+                    # Parse the handler reference (e.g., "handlers.error.escalate")
+                    module_path, func_name = escalation_handler.rsplit(".", 1)
+                    # Import the module and get the function
+                    module = importlib.import_module(module_path)
+                    handler_func = getattr(module, func_name)
+                    # Call the handler with error context
+                    handler_func({
+                        "node_id": node_id,
+                        "node_type": node_type,
+                        "workflow_id": self._workflow_id,
+                        "error": str(e),
+                        "error_type": type(e).__name__,
+                        "timestamp": time.time(),
+                    })
+                except Exception as handler_error:
+                    print(f"Warning: Escalation handler '{escalation_handler}' failed: {handler_error}")
+
+            elapsed_ms = (time.time() - start_time) * 1000
+
+            # Call on_node_error hook
+            self._call_hook("on_node_error", {
+                "node_id": node_id,
+                "node_type": node_type,
+                "workflow_id": self._workflow_id,
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "execution_time_ms": elapsed_ms,
+                "timestamp": time.time(),
+            })
+
+            # Always raise the error after escalation
+            if isinstance(e, NodeExecutionError):
+                raise
+            else:
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type=node_type,
+                    original_error=e,
+                    workflow_id=self._workflow_id,
+                )
+
+    def _execute_node_impl(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """Execute a node without error handling.
+
+        Internal implementation that dispatches to the appropriate executor
+        based on node type.
+
+        Args:
+            node: Node definition dictionary
+        Returns:
+            NodeExecutionResult with output or error
+        Raises:
+            NodeExecutionError: If execution fails
+        """
+        node_id = node.get("node_id", "unknown")
+        node_type = node.get("node_type", "task")
+
+        try:
+            if node_type == "task":
+                result = self._execute_task_node(node)
+            elif node_type == "group":
+                result = self._execute_group_node(node)
+            elif node_type == "conditional":
+                result = self._execute_conditional_node(node)
+            elif node_type == "loop":
+                result = self._execute_loop_node(node)
+            elif node_type == "aggregator":
+                result = self._execute_aggregator_node(node)
+            else:
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type=node_type,
+                    original_error=ValueError(f"Unknown node type: {node_type}"),
+                    workflow_id=self._workflow_id,
+                )
+
+            return result
+        except Exception as e:
+            if isinstance(e, NodeExecutionError):
+                raise
+            else:
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type=node_type,
+                    original_error=e,
+                    workflow_id=self._workflow_id,
+                )
 
     def _get_node_timeout_from_constraints(self) -> Optional[float]:
         """Extract node timeout from inherited constraints.
