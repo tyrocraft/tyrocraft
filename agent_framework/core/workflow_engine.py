@@ -426,14 +426,26 @@ class WorkflowEngine:
             if result.success:
                 self._data_router.store_output(node_id, result.output)
             else:
-                # Stop on failure
-                break
+                # Check if node can fail gracefully
+                node = self._dependency_graph.get_node(node_id)
+                hints = node.get("orchestration_hints", {})
+                can_fail_gracefully = hints.get("can_fail_gracefully", False)
+
+                # Add orchestration hint usage to result metadata
+                result.metadata["can_fail_gracefully"] = can_fail_gracefully
+
+                if not can_fail_gracefully:
+                    # Stop execution for critical nodes
+                    break
+                # Otherwise continue with next node
         return results
 
     def _execute_parallel(
         self, timeout: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
         """Execute all ready nodes in parallel.
+
+        Prioritizes nodes marked as parallel_candidate in orchestration hints.
 
         Args:
             timeout: Timeout in seconds
@@ -455,6 +467,10 @@ class WorkflowEngine:
                 ready_nodes = self._dependency_graph.get_ready_nodes(completed)
                 if not ready_nodes:
                     break  # No more nodes to execute
+
+                # Optimize execution order based on parallel_candidate hint
+                ready_nodes = self._optimize_parallel_execution(ready_nodes)
+
                 # Submit ready nodes for parallel execution
                 futures = {
                     executor.submit(self._execute_single_node_by_id, node_id): node_id
@@ -592,6 +608,30 @@ class WorkflowEngine:
                 if result.success:
                     self._data_router.store_output(node_id, result.output)
         return results
+
+    def _optimize_parallel_execution(self, ready_nodes: List[str]) -> List[str]:
+        """Optimize the order of ready nodes based on orchestration hints.
+
+        Prioritizes nodes marked as parallel_candidate.
+
+        Args:
+            ready_nodes: List of node IDs ready for execution
+        Returns:
+            Reordered list with parallel candidates prioritized
+        """
+        parallel_candidates = []
+        non_candidates = []
+
+        for node_id in ready_nodes:
+            node = self._dependency_graph.get_node(node_id)
+            hints = node.get("orchestration_hints", {})
+            if hints.get("parallel_candidate", False):
+                parallel_candidates.append(node_id)
+            else:
+                non_candidates.append(node_id)
+
+        # Return parallel candidates first, then others
+        return parallel_candidates + non_candidates
 
     def _build_workflow_output(
         self, workflow_definition: Dict[str, Any]
