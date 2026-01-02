@@ -38,6 +38,28 @@ class ResultAggregator:
             workflow_id: Optional workflow ID for error messages
         """
         self._workflow_id = workflow_id
+        self._custom_aggregators: Dict[str, Callable[[List[Dict[str, Any]]], Dict[str, Any]]] = {}
+
+    def register_custom_aggregator(
+        self,
+        name: str,
+        aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
+    ) -> None:
+        """Register a custom aggregation strategy.
+
+        Args:
+            name: Name of the custom aggregation strategy
+            aggregator: Callable that takes a list of result dictionaries and returns
+                       an aggregated result dictionary
+
+        Example:
+            >>> def custom_avg(results):
+            ...     total = sum(r.get("value", 0) for r in results)
+            ...     return {"average": total / len(results) if results else 0}
+            >>> aggregator.register_custom_aggregator("custom_avg", custom_avg)
+            >>> result = aggregator.aggregate(results, "custom_avg")
+        """
+        self._custom_aggregators[name] = aggregator
 
     def aggregate(
         self,
@@ -73,6 +95,8 @@ class ResultAggregator:
                 return self.best_score(results, config)
             elif strategy == "concat":
                 return self.concat(results, config)
+            elif strategy in self._custom_aggregators:
+                return self._custom_aggregators[strategy](results)
             else:
                 raise AggregationError(
                     strategy=strategy,
