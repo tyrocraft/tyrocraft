@@ -551,6 +551,50 @@ class NodeExecutor:
         iteration_results: List[Dict[str, Any]] = []
         iteration = 0
         try:
+            # Handle for_each separately to properly inject current item
+            if condition_type == "for_each":
+                iterate_over = loop_config.get("iterate_over", "")
+                items = self._resolve_condition_path(
+                    iterate_over, self._build_condition_context()
+                )
+                if not items:
+                    items = []
+
+                # Iterate over each item
+                for iteration, item in enumerate(items):
+                    if iteration >= max_iterations:
+                        break
+
+                    # Inject current item into data router
+                    self._data_router.store_output(f"{node_id}_current_item", item)
+
+                    try:
+                        # Execute loop body with current item available
+                        results = self._group_executor(loop_body, "sequential")
+
+                        # Store iteration output
+                        iteration_output = {r.node_id: r.output for r in results}
+                        iteration_results.append(iteration_output)
+                    finally:
+                        # Clean up current item
+                        self._data_router.clear_node_output(f"{node_id}_current_item")
+
+                # Adjust iteration count for metadata (enumerate is 0-based)
+                actual_iterations = len(iteration_results)
+
+                return NodeExecutionResult(
+                    node_id=node_id,
+                    node_type="loop",
+                    output={"iterations": actual_iterations, "results": iteration_results},
+                    success=True,
+                    metadata={
+                        "condition_type": condition_type,
+                        "max_iterations": max_iterations,
+                        "actual_iterations": actual_iterations,
+                    },
+                )
+
+            # Handle other loop types (count, until_condition, until_success)
             while iteration < max_iterations:
                 iteration += 1
                 # Check condition before executing (for count type, just iterate)
@@ -567,14 +611,6 @@ class NodeExecutor:
                 if condition_type == "until_success":
                     all_success = all(r.success for r in results)
                     if all_success:
-                        break
-                # Check for_each
-                if condition_type == "for_each":
-                    iterate_over = loop_config.get("iterate_over", "")
-                    items = self._resolve_condition_path(
-                        iterate_over, self._build_condition_context()
-                    )
-                    if items and iteration >= len(items):
                         break
                 # Count-based iteration
                 if condition_type == "count":
