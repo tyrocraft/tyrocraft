@@ -78,6 +78,7 @@ class NodeExecutor:
         result_aggregator: Optional[ResultAggregator] = None,
         workflow_id: Optional[str] = None,
         global_config: Optional[Dict[str, Any]] = None,
+        inherited_constraints: Optional[Dict[str, Any]] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -88,6 +89,7 @@ class NodeExecutor:
             result_aggregator: Optional ResultAggregator instance
             workflow_id: Optional workflow ID for error messages
             global_config: Optional global configuration from workflow definition
+            inherited_constraints: Optional inherited constraints from workflow definition
         """
         self._schema_resolver = schema_resolver
         self._llm_client = llm_client
@@ -95,6 +97,7 @@ class NodeExecutor:
         self._result_aggregator = result_aggregator or ResultAggregator(workflow_id)
         self._workflow_id = workflow_id
         self._global_config = global_config or {}
+        self._inherited_constraints = inherited_constraints or {}
         # Callbacks for group node execution
         self._group_executor: Optional[Callable] = None
         self._node_executor_callback: Optional[Callable] = None
@@ -141,6 +144,10 @@ class NodeExecutor:
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
         start_time = time.time()
+
+        # Check inherited constraints before execution
+        node_timeout = self._get_node_timeout_from_constraints()
+
         try:
             if node_type == "task":
                 result = self._execute_task_node(node)
@@ -159,8 +166,29 @@ class NodeExecutor:
                     original_error=ValueError(f"Unknown node type: {node_type}"),
                     workflow_id=self._workflow_id,
                 )
+
             elapsed_ms = (time.time() - start_time) * 1000
+
+            # Check if node execution exceeded constraint timeout
+            if node_timeout and elapsed_ms > (node_timeout * 1000):
+                raise NodeExecutionError(
+                    node_id=node_id,
+                    node_type=node_type,
+                    original_error=TimeoutError(
+                        f"Node execution time {elapsed_ms:.2f}ms exceeded "
+                        f"constraint limit of {node_timeout}s"
+                    ),
+                    workflow_id=self._workflow_id,
+                )
+
             result.execution_time_ms = elapsed_ms
+
+            # Add constraint information to metadata
+            if self._inherited_constraints:
+                result.metadata["inherited_constraints_applied"] = True
+                if node_timeout:
+                    result.metadata["max_execution_time_seconds"] = node_timeout
+
             return result
         except NodeExecutionError:
             raise
@@ -172,6 +200,34 @@ class NodeExecutor:
                 original_error=e,
                 workflow_id=self._workflow_id,
             )
+
+    def _get_node_timeout_from_constraints(self) -> Optional[float]:
+        """Extract node timeout from inherited constraints.
+
+        Looks for max_node_execution_time_seconds in other_constraints array.
+
+        Returns:
+            Timeout in seconds, or None if not specified
+        """
+        if not self._inherited_constraints:
+            return None
+
+        # Check for max_node_execution_time_seconds in other_constraints
+        other_constraints = self._inherited_constraints.get("other_constraints", [])
+        for constraint in other_constraints:
+            if isinstance(constraint, str):
+                # Look for patterns like "max_node_execution_time_seconds: 30"
+                if "max_node_execution_time_seconds" in constraint.lower():
+                    # Try to extract the number
+                    parts = constraint.split(":")
+                    if len(parts) >= 2:
+                        try:
+                            timeout = float(parts[1].strip())
+                            return timeout
+                        except (ValueError, IndexError):
+                            pass
+
+        return None
 
     def _execute_task_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a task node using AgentComponent.

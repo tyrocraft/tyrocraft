@@ -1032,3 +1032,317 @@ class TestGlobalConfiguration:
         result = engine.execute(workflow, workflow_input)
 
         assert result.success
+
+
+class TestInheritedConstraints:
+    """Test suite for inherited constraints support."""
+
+    @pytest.fixture
+    def temp_dirs(self):
+        """Create temporary directories with full configuration."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            prompt_dir = Path(tmpdir) / "prompts"
+            schema_dir.mkdir()
+            prompt_dir.mkdir()
+
+            # Create workflow schema
+            workflow_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["workflow_id", "workflow_name", "version", "nodes"],
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "workflow_name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "execution_strategy": {"type": "string"},
+                    "workflow_input": {"type": "object"},
+                    "workflow_output": {"type": "object"},
+                    "nodes": {"type": "array"},
+                    "inherited_constraints": {"type": "object"},
+                },
+            }
+
+            with open(schema_dir / "workflow_definition_schema.json", "w") as f:
+                json.dump(workflow_schema, f)
+
+            # Create task schemas
+            input_schema = {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            }
+
+            output_schema = {
+                "type": "object",
+                "properties": {"result": {"type": "string"}},
+            }
+
+            with open(schema_dir / "task_input.json", "w") as f:
+                json.dump(input_schema, f)
+
+            with open(schema_dir / "task_output.json", "w") as f:
+                json.dump(output_schema, f)
+
+            # Create prompt
+            task_dir = prompt_dir / "task"
+            task_dir.mkdir()
+
+            with open(task_dir / "system.md", "w") as f:
+                f.write("Process the input.")
+
+            yield str(schema_dir), str(prompt_dir)
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        """Create mock LLM client."""
+        client = Mock()
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps({"result": "processed"})
+        response.usage = Mock()
+        response.usage.total_tokens = 100
+        client.chat.completions.create.return_value = response
+        return client
+
+    def test_inherited_constraints_tracking(self, temp_dirs, mock_llm_client):
+        """Test that inherited_constraints are tracked in WorkflowEngine."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_constraints",
+            "workflow_name": "Test Constraints",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "inherited_constraints": {
+                "domain": "technical",
+                "tone": "formal",
+                "audience": "developers",
+                "token_budget": "moderate",
+                "error_tolerance": "low",
+                "other_constraints": [
+                    "max_node_execution_time_seconds: 30",
+                    "maintain consistency across outputs",
+                ],
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+
+        # Initialize execution
+        engine._validate_workflow(workflow)
+        engine._initialize_execution(workflow, workflow_input)
+
+        # Verify constraints were stored
+        assert engine._inherited_constraints == workflow["inherited_constraints"]
+        assert engine._inherited_constraints["domain"] == "technical"
+        assert engine._inherited_constraints["tone"] == "formal"
+
+    def test_inherited_constraints_passed_to_node_executor(self, temp_dirs, mock_llm_client):
+        """Test that inherited_constraints are passed to NodeExecutor."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_constraints",
+            "workflow_name": "Test Constraints",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "inherited_constraints": {
+                "domain": "legal",
+                "tone": "formal",
+                "audience": "lawyers",
+                "token_budget": "generous",
+                "error_tolerance": "low",
+                "other_constraints": [],
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+
+        # Initialize execution
+        engine._validate_workflow(workflow)
+        engine._initialize_execution(workflow, workflow_input)
+
+        # Verify NodeExecutor has constraints
+        assert engine._node_executor._inherited_constraints == workflow["inherited_constraints"]
+
+    def test_node_execution_with_constraints_metadata(self, temp_dirs, mock_llm_client):
+        """Test that node execution includes constraint metadata."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_constraints",
+            "workflow_name": "Test Constraints",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "inherited_constraints": {
+                "domain": "financial",
+                "tone": "professional",
+                "audience": "executives",
+                "token_budget": "tight",
+                "error_tolerance": "medium",
+                "other_constraints": [
+                    "max_node_execution_time_seconds: 5",
+                ],
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify constraint metadata is in node result
+        task1_result = result.node_results.get("task1")
+        assert task1_result is not None
+        assert task1_result.metadata.get("inherited_constraints_applied") is True
+        assert task1_result.metadata.get("max_execution_time_seconds") == 5.0
+
+    def test_no_constraints_workflow_still_works(self, temp_dirs, mock_llm_client):
+        """Test that workflows without inherited_constraints still work."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_no_constraints",
+            "workflow_name": "Test No Constraints",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify no constraint metadata when constraints not present
+        task1_result = result.node_results.get("task1")
+        assert task1_result is not None
+        assert "inherited_constraints_applied" not in task1_result.metadata
+
+    def test_constraints_cleanup(self, temp_dirs, mock_llm_client):
+        """Test that constraints are cleaned up after execution."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_cleanup",
+            "workflow_name": "Test Cleanup",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "inherited_constraints": {
+                "domain": "technical",
+                "tone": "casual",
+                "audience": "students",
+                "token_budget": "moderate",
+                "error_tolerance": "high",
+                "other_constraints": [],
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Verify constraints were cleaned up after execution
+        assert engine._inherited_constraints == {}

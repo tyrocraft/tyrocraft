@@ -120,6 +120,7 @@ class WorkflowEngine:
         self._data_router: Optional[DataRouter] = None
         self._node_executor: Optional[NodeExecutor] = None
         self._global_config: Dict[str, Any] = {}
+        self._inherited_constraints: Dict[str, Any] = {}
 
     def validate(self, workflow_definition: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate a workflow definition.
@@ -264,6 +265,9 @@ class WorkflowEngine:
         # Extract and store global configuration
         self._global_config = workflow_definition.get("global_config", {})
 
+        # Extract and store inherited constraints
+        self._inherited_constraints = workflow_definition.get("inherited_constraints", {})
+
         # Apply max_parallel_nodes if specified in global_config
         if "max_parallel_nodes" in self._global_config:
             self._max_parallel = self._global_config["max_parallel_nodes"]
@@ -282,6 +286,7 @@ class WorkflowEngine:
             result_aggregator=self._result_aggregator,
             workflow_id=workflow_id,
             global_config=self._global_config,
+            inherited_constraints=self._inherited_constraints,
         )
         # Set up callbacks for group/conditional execution
         self._node_executor.set_group_executor(self._execute_group)
@@ -294,6 +299,7 @@ class WorkflowEngine:
         self._data_router = None
         self._node_executor = None
         self._global_config = {}
+        self._inherited_constraints = {}
 
     def _execute_with_strategy(
         self, strategy: str, timeout: float, start_time: float
