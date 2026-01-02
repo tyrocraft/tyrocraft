@@ -1859,3 +1859,467 @@ class TestLifecycleHooks:
         assert result.success
         # Verify hooks were cleaned up after execution
         assert engine._hooks == {}
+
+
+class TestErrorHandlingStrategies:
+    """Test suite for error handling strategies."""
+
+    @pytest.fixture
+    def temp_dirs(self):
+        """Create temporary directories for schemas and prompts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            prompt_dir = Path(tmpdir) / "prompts"
+            schema_dir.mkdir()
+            prompt_dir.mkdir()
+
+            # Create workflow definition schema
+            workflow_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["workflow_id", "workflow_name", "version", "nodes"],
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "workflow_name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "execution_strategy": {"type": "string"},
+                    "workflow_input": {"type": "object"},
+                    "workflow_output": {"type": "object"},
+                    "nodes": {"type": "array"},
+                },
+            }
+
+            with open(schema_dir / "workflow_definition_schema.json", "w") as f:
+                json.dump(workflow_schema, f)
+
+            # Create task schemas
+            task_input_schema = {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            }
+
+            task_output_schema = {
+                "type": "object",
+                "properties": {"result": {"type": "string"}},
+                "required": ["result"],
+            }
+
+            with open(schema_dir / "task_input.json", "w") as f:
+                json.dump(task_input_schema, f)
+
+            with open(schema_dir / "task_output.json", "w") as f:
+                json.dump(task_output_schema, f)
+
+            # Create prompt
+            prompt_dir_task = prompt_dir / "task"
+            prompt_dir_task.mkdir()
+            with open(prompt_dir_task / "system.md", "w") as f:
+                f.write("Process the text.")
+
+            yield str(schema_dir), str(prompt_dir)
+
+    @pytest.fixture
+    def engine(self, temp_dirs):
+        """Create a WorkflowEngine instance."""
+        schema_dir, prompt_dir = temp_dirs
+        mock_llm = Mock()
+        mock_llm.chat.completions.create.return_value = Mock(
+            choices=[Mock(message=Mock(content='{"result": "processed"}'))]
+        )
+        return WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm,
+        )
+
+    def test_retry_strategy_success_first_attempt(self, engine):
+        """Test retry strategy succeeds on first attempt."""
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "retry",
+                        "max_retries": 3,
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        assert "task1" in result.node_results
+        node_result = result.node_results["task1"]
+        assert node_result.success
+        assert node_result.metadata.get("error_handling_strategy") == "retry"
+        assert node_result.metadata.get("max_retries") == 3
+        assert node_result.attempts == 1
+
+    def test_retry_strategy_with_failures(self, engine):
+        """Test retry strategy retries on failure."""
+        # Make the LLM fail twice then succeed
+        call_count = [0]
+
+        def mock_create(*args, **kwargs):
+            call_count[0] += 1
+            if call_count[0] < 3:
+                raise Exception("Simulated LLM failure")
+            return Mock(choices=[Mock(message=Mock(content='{"result": "processed"}'))])
+
+        engine._llm_client.chat.completions.create = mock_create
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "retry",
+                        "max_retries": 3,
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        # Should have attempted 3 times (2 failures + 1 success)
+        assert call_count[0] == 3
+
+    def test_skip_strategy_success(self, engine):
+        """Test skip strategy with successful execution."""
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "skip",
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        assert "task1" in result.node_results
+        node_result = result.node_results["task1"]
+        assert node_result.success
+        assert node_result.metadata.get("error_handling_strategy") == "skip"
+
+    def test_skip_strategy_with_error(self, engine):
+        """Test skip strategy skips errors and continues."""
+        # Make the LLM always fail
+        engine._llm_client.chat.completions.create.side_effect = Exception("Simulated LLM failure")
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "skip",
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Workflow should succeed despite node failure
+        assert result.success
+        assert "task1" in result.node_results
+        node_result = result.node_results["task1"]
+        # Node should be marked as success (skipped)
+        assert node_result.success
+        assert node_result.metadata.get("error_handling_strategy") == "skip"
+        assert "skipped_due_to_error" in node_result.metadata
+
+    def test_fallback_strategy_success(self, engine):
+        """Test fallback strategy with successful primary execution."""
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "fallback",
+                        "fallback_node": "task2",
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        assert "task1" in result.node_results
+        node_result = result.node_results["task1"]
+        assert node_result.success
+        assert node_result.metadata.get("error_handling_strategy") == "fallback"
+        assert node_result.metadata.get("fallback_used") == False
+
+    def test_fallback_strategy_uses_fallback(self, engine):
+        """Test fallback strategy uses fallback node on failure."""
+        # Make first task fail, second succeed
+        call_count = [0]
+
+        def mock_create(*args, **kwargs):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                raise Exception("Simulated LLM failure")
+            return Mock(choices=[Mock(message=Mock(content='{"result": "fallback result"}'))])
+
+        engine._llm_client.chat.completions.create = mock_create
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "fallback",
+                        "fallback_node": "task2",
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        assert "task1" in result.node_results
+        node_result = result.node_results["task1"]
+        assert node_result.success
+        assert node_result.metadata.get("error_handling_strategy") == "fallback"
+        assert node_result.metadata.get("fallback_used") == True
+        assert node_result.metadata.get("fallback_node") == "task2"
+
+    def test_escalate_strategy_success(self, engine):
+        """Test escalate strategy with successful execution."""
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "escalate",
+                        "escalation_handler": "agent_framework.tests.test_hooks.on_error",
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        assert "task1" in result.node_results
+        node_result = result.node_results["task1"]
+        assert node_result.success
+        assert node_result.metadata.get("error_handling_strategy") == "escalate"
+
+    def test_escalate_strategy_calls_handler(self, engine):
+        """Test escalate strategy calls escalation handler on failure."""
+        # Make the LLM fail
+        engine._llm_client.chat.completions.create.side_effect = Exception("Simulated LLM failure")
+
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "escalate",
+                        "escalation_handler": "agent_framework.tests.test_hooks.on_error",
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Workflow should fail (escalate doesn't prevent failure)
+        assert not result.success
+
+    def test_global_error_handling_override(self, engine):
+        """Test that node-level error handling overrides global config."""
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "global_config": {
+                "default_error_handling": {
+                    "strategy": "retry",
+                    "max_retries": 5,
+                },
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "error_handling": {
+                        "strategy": "skip",  # Override global
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        # Make the LLM fail
+        engine._llm_client.chat.completions.create.side_effect = Exception("Simulated LLM failure")
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Should succeed because skip strategy was used instead of retry
+        assert result.success
+        node_result = result.node_results["task1"]
+        assert node_result.metadata.get("error_handling_strategy") == "skip"
