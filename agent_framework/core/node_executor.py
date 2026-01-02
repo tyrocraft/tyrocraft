@@ -8,6 +8,8 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
+from jsonpath_ng import parse as jsonpath_parse
+from jsonpath_ng.exceptions import JsonPathParserError
 
 from .agent_component import AgentComponent
 from .schema_resolver import SchemaResolver
@@ -1103,10 +1105,12 @@ class NodeExecutor:
     def _evaluate_condition(self, condition: str, node_id: str) -> bool:
         """Evaluate a condition expression.
 
-        Supports simple expressions like:
-        - "node_id.output.field == value"
-        - "workflow_input.field > 10"
-        - "node_id.output.success"
+        Supports both JSONPath and simple expressions:
+        - JSONPath: "$.input.document_type == 'contract'"
+        - JSONPath: "$.workflow_input.items[0].price > 100"
+        - Simple: "node_id.output.field == value"
+        - Simple: "workflow_input.field > 10"
+        - Simple: "node_id.output.success"
 
         Args:
             condition: Condition expression
@@ -1121,6 +1125,51 @@ class NodeExecutor:
         try:
             # Build evaluation context
             context = self._build_condition_context()
+
+            # Try JSONPath first if condition starts with $
+            if condition.strip().startswith("$"):
+                # Parse JSONPath condition
+                # Pattern: JSONPath operator value
+                # Note: >= and <= must come before > and < in the regex alternation
+                match = re.match(r"^(\$\S+)\s*(>=|<=|==|!=|>|<)\s*(.+)$", condition.strip())
+                if match:
+                    path_expr, operator, value_str = match.groups()
+                    try:
+                        # Parse and evaluate JSONPath expression
+                        jsonpath_expr = jsonpath_parse(path_expr)
+                        matches = jsonpath_expr.find(context)
+                        if matches:
+                            left_value = matches[0].value
+                            right_value = self._parse_condition_value(value_str, context)
+                            return self._compare_values(left_value, operator, right_value)
+                        else:
+                            # No matches found - treat as None/False
+                            return False
+                    except JsonPathParserError as e:
+                        raise ConditionEvaluationError(
+                            condition=condition,
+                            node_id=node_id,
+                            reason=f"Invalid JSONPath expression: {e}",
+                            workflow_id=self._workflow_id,
+                        )
+                else:
+                    # Pattern: just a JSONPath (truthy check)
+                    try:
+                        jsonpath_expr = jsonpath_parse(condition.strip())
+                        matches = jsonpath_expr.find(context)
+                        if matches:
+                            return bool(matches[0].value)
+                        else:
+                            return False
+                    except JsonPathParserError as e:
+                        raise ConditionEvaluationError(
+                            condition=condition,
+                            node_id=node_id,
+                            reason=f"Invalid JSONPath expression: {e}",
+                            workflow_id=self._workflow_id,
+                        )
+
+            # Fall back to simple path resolution for backward compatibility
             # Simple pattern matching for common conditions
             # Pattern: path operator value
             match = re.match(r"^\s*(\S+)\s*(==|!=|>|>=|<|<=)\s*(.+?)\s*$", condition)

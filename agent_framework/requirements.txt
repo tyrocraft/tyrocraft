@@ -17,3 +17,6 @@ openai>=1.0.0,<2.0.0
 
 # NoSQL database for persistence
 tinydb>=4.8.0,<5.0.0
+
+# JSONPath for advanced condition evaluation
+jsonpath-ng>=1.5.3,<2.0.0

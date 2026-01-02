@@ -546,7 +546,7 @@ Nodes within the loop body can now access the current item by referencing `{loop
 
 This implementation enables true for_each iteration over arrays, with each loop body execution having access to the current item.
 
-### 2.8 Conditional Node - JSONPath Support ⚠️
+### 2.8 Conditional Node - JSONPath Support ✅
 
 **Documentation**: Lines 176-191 of workflow_definition_schema.md
 
@@ -555,45 +555,75 @@ Examples show JSONPath-like syntax:
 "condition": "$.input.document_type == 'contract'"
 ```
 
-**Current State**:
-Implementation uses simple regex matching (node_executor.py:316-356), not full JSONPath
+**Status**: ✅ **IMPLEMENTED**
 
-**Impact**: Limited condition expressiveness
+**Implementation Details**:
 
-**Implementation Guide**:
+The JSONPath condition evaluation feature has been fully implemented with the following changes:
 
-1. Add JSONPath library dependency:
-```bash
-pip install jsonpath-ng
+1. **Dependencies** (`requirements.txt`):
+   - Added `jsonpath-ng>=1.5.3,<2.0.0` library for JSONPath parsing and evaluation
+
+2. **NodeExecutor** (`node_executor.py`):
+   - Added imports for `jsonpath_ng.parse` and `jsonpath_ng.exceptions.JsonPathParserError` (lines 11-12)
+   - Updated `_evaluate_condition()` method to support JSONPath expressions (lines 1105-1191):
+     - Detects JSONPath expressions by checking if condition starts with "$"
+     - Parses JSONPath expressions with operators: `>=`, `<=`, `==`, `!=`, `>`, `<`
+     - Evaluates JSONPath against context built from workflow_input and node outputs
+     - Returns False if JSONPath doesn't match any values
+     - Supports truthy checks for JSONPath without operators
+     - Handles invalid JSONPath syntax with proper error messages
+     - Falls back to simple path resolution for backward compatibility
+   - Fixed operator precedence in regex to match `>=` and `<=` before `>` and `<`
+
+3. **Test Coverage** (`test_jsonpath_conditions.py`):
+   - Added comprehensive test suite with 25 test cases
+   - Tests for JSONPath with all comparison operators (==, !=, >, >=, <, <=)
+   - Tests for array indexing (e.g., `$.workflow_input.items[0].price > 100`)
+   - Tests for nested field access (e.g., `$.workflow_input.metadata.status == 'active'`)
+   - Tests for node output access (e.g., `$.task1.output.result == 'success'`)
+   - Tests for truthy checks (e.g., `$.workflow_input.metadata.status`)
+   - Tests for invalid JSONPath syntax error handling
+   - Tests for backward compatibility with simple path resolution
+   - Tests for various value types: strings, numbers, booleans, null
+
+**Features Supported**:
+- ✅ Full JSONPath syntax for condition evaluation
+- ✅ All comparison operators: ==, !=, >, >=, <, <=
+- ✅ Array indexing and nested field access
+- ✅ Access to workflow_input via `$.workflow_input.path`
+- ✅ Access to node outputs via `$.node_id.output.path`
+- ✅ Truthy checks without operators
+- ✅ Proper error handling for invalid JSONPath expressions
+- ✅ Backward compatibility with simple dot notation paths
+- ✅ Support for all value types: strings, numbers, booleans, null
+
+**Usage Examples**:
+```json
+{
+  "node_id": "check_document",
+  "node_type": "conditional",
+  "conditional_config": {
+    "condition": "$.workflow_input.document_type == 'contract'",
+    "if_true": "process_contract",
+    "if_false": "process_other"
+  }
+}
 ```
 
-2. Update condition evaluation:
-```python
-from jsonpath_ng import parse as jsonpath_parse
-
-def _evaluate_condition(self, condition: str, node_id: str) -> bool:
-    if not condition:
-        return True
-
-    # Build evaluation context
-    context = self._build_condition_context()
-
-    # Try JSONPath first
-    if condition.startswith("$"):
-        # Parse JSONPath condition
-        match = re.match(r"^(\$\S+)\s*(==|!=|>|>=|<|<=)\s*(.+)$", condition)
-        if match:
-            path_expr, operator, value_str = match.groups()
-            jsonpath_expr = jsonpath_parse(path_expr)
-            matches = jsonpath_expr.find(context)
-            if matches:
-                left_value = matches[0].value
-                right_value = self._parse_condition_value(value_str, context)
-                return self._compare_values(left_value, operator, right_value)
-
-    # Fall back to simple path resolution
-    # ... existing logic ...
+```json
+{
+  "node_id": "check_price",
+  "node_type": "conditional",
+  "conditional_config": {
+    "condition": "$.workflow_input.items[0].price > 100",
+    "if_true": "premium_processing",
+    "if_false": "standard_processing"
+  }
+}
 ```
+
+**Impact**: Workflows can now use full JSONPath expressions for complex condition evaluation, enabling access to nested data structures, array elements, and flexible data querying. This provides the expressiveness documented in the schema while maintaining backward compatibility with existing simple path expressions.
 
 ### 2.9 Model Requirements Not Enforced ✅
 
@@ -889,10 +919,11 @@ Referenced examples that should exist:
    - ✅ `parallel_candidate` optimizes parallel execution order
    - ✅ Enables graceful degradation and performance optimization
 
-7. **JSONPath Support** (2.8)
-   - Improves conditional expressiveness
-   - Better alignment with documentation
-   - Effort: Low
+7. ~~**JSONPath Support** (2.8)~~ ✅ **COMPLETED**
+   - ✅ Implemented with full test coverage
+   - ✅ Full JSONPath syntax with all comparison operators
+   - ✅ Array indexing and nested field access
+   - ✅ Backward compatibility with simple path resolution
 
 ### Low Priority
 
@@ -945,9 +976,9 @@ Key gaps include:
 - Add validation configuration
 
 **Phase 3 - Advanced Features (2-3 weeks)**
-- Add JSONPath support
-- Implement inherited constraints
-- Model requirements enforcement
+- ~~Add JSONPath support~~ ✅ **COMPLETED**
+- ~~Implement inherited constraints~~ ✅ **COMPLETED**
+- ~~Model requirements enforcement~~ ✅ **COMPLETED**
 - Integration tests
 
 **Phase 4 - Documentation (1 week)**
