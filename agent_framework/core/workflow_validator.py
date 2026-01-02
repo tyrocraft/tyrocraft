@@ -599,11 +599,6 @@ class WorkflowValidator:
                     f"Aggregator '{node_id}' uses 'best_score' strategy but has no 'score_field'"
                 )
 
-            if strategy == "custom" and not aggregation_config.get("custom_aggregator"):
-                errors.append(
-                    f"Aggregator '{node_id}' uses 'custom' strategy but has no 'custom_aggregator'"
-                )
-
         is_valid = len(errors) == 0
 
         return is_valid, errors

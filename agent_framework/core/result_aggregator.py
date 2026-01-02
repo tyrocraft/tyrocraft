@@ -44,8 +44,6 @@ class ResultAggregator:
 
     - concat: Concatenate array fields from all results
 
-    - custom: Apply a custom aggregation function
-
 
 
     Example:
@@ -70,25 +68,6 @@ class ResultAggregator:
         """
 
         self._workflow_id = workflow_id
-
-        self._custom_aggregators: Dict[str, Callable] = {}
-
-    def register_custom_aggregator(
-        self, name: str, aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
-    ) -> None:
-        """Register a custom aggregation function.
-
-
-
-        Args:
-
-            name: Name identifier for the aggregator
-
-            aggregator: Function that takes list of results and returns aggregated result
-
-        """
-
-        self._custom_aggregators[name] = aggregator
 
     def aggregate(
         self,
@@ -155,10 +134,6 @@ class ResultAggregator:
             elif strategy == "concat":
 
                 return self.concat(results, config)
-
-            elif strategy == "custom":
-
-                return self.custom(results, config)
 
             else:
 
@@ -532,55 +507,6 @@ class ResultAggregator:
                 concatenated[key] = copy.deepcopy(value)
 
         return concatenated
-
-    def custom(
-        self, results: List[Dict[str, Any]], config: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """Apply a custom aggregation function.
-
-
-
-        Args:
-
-            results: List of result dictionaries
-
-            config: Aggregation configuration with custom_aggregator name
-
-
-
-        Returns:
-
-            Result from custom aggregation
-
-
-
-        Raises:
-
-            AggregationError: If custom_aggregator is not registered
-
-        """
-
-        aggregator_name = config.get("custom_aggregator")
-
-        if not aggregator_name:
-            raise AggregationError(
-                strategy="custom",
-                source_nodes=config.get("source_nodes", []),
-                reason="custom_aggregator not specified in configuration",
-                workflow_id=self._workflow_id,
-            )
-
-        if aggregator_name not in self._custom_aggregators:
-            raise AggregationError(
-                strategy="custom",
-                source_nodes=config.get("source_nodes", []),
-                reason=f"Custom aggregator '{aggregator_name}' not registered",
-                workflow_id=self._workflow_id,
-            )
-
-        aggregator = self._custom_aggregators[aggregator_name]
-
-        return aggregator(results)
 
     def _get_nested_value(self, data: Dict[str, Any], path: str) -> Any:
         """Get a nested value from a dictionary using dot notation.

@@ -308,54 +308,6 @@ class TestResultAggregatorConcat:
         assert result == {}
 
 
-class TestResultAggregatorCustom:
-    """Test suite for custom aggregation strategy."""
-
-    @pytest.fixture
-    def aggregator(self):
-        """Create ResultAggregator instance."""
-
-        return ResultAggregator(workflow_id="test")
-
-    def test_custom_aggregator(self, aggregator):
-        """Test using custom aggregator function."""
-
-        def sum_values(results):
-            total = sum(r.get("value", 0) for r in results)
-
-            return {"total": total, "count": len(results)}
-
-        aggregator.register_custom_aggregator("sum_values", sum_values)
-
-        results = [{"value": 10}, {"value": 20}, {"value": 30}]
-
-        config = {"custom_aggregator": "sum_values"}
-
-        aggregated = aggregator.aggregate(results, "custom", config)
-
-        assert aggregated["total"] == 60
-
-        assert aggregated["count"] == 3
-
-    def test_custom_aggregator_not_registered(self, aggregator):
-        """Test error when custom aggregator not registered."""
-
-        config = {"custom_aggregator": "nonexistent"}
-
-        with pytest.raises(AggregationError) as exc_info:
-            aggregator.aggregate([{}], "custom", config)
-
-        assert "nonexistent" in str(exc_info.value)
-
-    def test_custom_aggregator_no_name(self, aggregator):
-        """Test error when custom_aggregator not specified."""
-
-        with pytest.raises(AggregationError) as exc_info:
-            aggregator.aggregate([{}], "custom", {})
-
-        assert "custom_aggregator" in str(exc_info.value)
-
-
 class TestResultAggregatorMetadata:
     """Test suite for aggregation with metadata."""
 
