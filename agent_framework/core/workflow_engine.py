@@ -119,6 +119,7 @@ class WorkflowEngine:
         self._dependency_graph: Optional[DependencyGraph] = None
         self._data_router: Optional[DataRouter] = None
         self._node_executor: Optional[NodeExecutor] = None
+        self._global_config: Dict[str, Any] = {}
 
     def validate(self, workflow_definition: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate a workflow definition.
@@ -158,7 +159,17 @@ class WorkflowEngine:
         """
         start_time = time.time()
         workflow_id = workflow_definition.get("workflow_id", "unknown")
-        timeout = timeout_seconds or self._default_timeout_seconds
+
+        # Determine timeout: parameter > global_config > default
+        timeout = timeout_seconds
+        if timeout is None:
+            global_config = workflow_definition.get("global_config", {})
+            workflow_timeout_config = global_config.get("workflow_timeout", {})
+            if isinstance(workflow_timeout_config, dict):
+                timeout = workflow_timeout_config.get("timeout_seconds")
+            if timeout is None:
+                timeout = self._default_timeout_seconds
+
         try:
             # Step 1: Validate workflow definition
             self._validate_workflow(workflow_definition)
@@ -250,6 +261,13 @@ class WorkflowEngine:
             workflow_input: The workflow input data
         """
         workflow_id = workflow_definition.get("workflow_id", "unknown")
+        # Extract and store global configuration
+        self._global_config = workflow_definition.get("global_config", {})
+
+        # Apply max_parallel_nodes if specified in global_config
+        if "max_parallel_nodes" in self._global_config:
+            self._max_parallel = self._global_config["max_parallel_nodes"]
+
         # Store current workflow
         self._current_workflow = workflow_definition
         # Build dependency graph
@@ -263,6 +281,7 @@ class WorkflowEngine:
             data_router=self._data_router,
             result_aggregator=self._result_aggregator,
             workflow_id=workflow_id,
+            global_config=self._global_config,
         )
         # Set up callbacks for group/conditional execution
         self._node_executor.set_group_executor(self._execute_group)
@@ -274,6 +293,7 @@ class WorkflowEngine:
         self._dependency_graph = None
         self._data_router = None
         self._node_executor = None
+        self._global_config = {}
 
     def _execute_with_strategy(
         self, strategy: str, timeout: float, start_time: float

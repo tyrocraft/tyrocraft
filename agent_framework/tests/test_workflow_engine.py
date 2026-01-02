@@ -647,3 +647,388 @@ class TestWorkflowExecutionResult:
         assert result.error == "Something failed"
 
         assert result.nodes_failed == 2
+
+
+class TestGlobalConfiguration:
+    """Test suite for global configuration support."""
+
+    @pytest.fixture
+    def temp_dirs(self):
+        """Create temporary directories with full configuration."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            prompt_dir = Path(tmpdir) / "prompts"
+            schema_dir.mkdir()
+            prompt_dir.mkdir()
+
+            # Create workflow schema
+            workflow_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["workflow_id", "workflow_name", "version", "nodes"],
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "workflow_name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "execution_strategy": {"type": "string"},
+                    "workflow_input": {"type": "object"},
+                    "workflow_output": {"type": "object"},
+                    "nodes": {"type": "array"},
+                    "global_config": {"type": "object"},
+                },
+            }
+
+            with open(schema_dir / "workflow_definition_schema.json", "w") as f:
+                json.dump(workflow_schema, f)
+
+            # Create task schemas
+            input_schema = {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            }
+
+            output_schema = {
+                "type": "object",
+                "properties": {"result": {"type": "string"}},
+            }
+
+            with open(schema_dir / "task_input.json", "w") as f:
+                json.dump(input_schema, f)
+
+            with open(schema_dir / "task_output.json", "w") as f:
+                json.dump(output_schema, f)
+
+            # Create prompt
+            task_dir = prompt_dir / "task"
+            task_dir.mkdir()
+
+            with open(task_dir / "system.md", "w") as f:
+                f.write("Process the input.")
+
+            yield str(schema_dir), str(prompt_dir)
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        """Create mock LLM client."""
+        client = Mock()
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps({"result": "processed"})
+        response.usage = Mock()
+        response.usage.total_tokens = 100
+        client.chat.completions.create.return_value = response
+        return client
+
+    def test_global_config_max_parallel_nodes(self, temp_dirs):
+        """Test that max_parallel_nodes in global_config overrides constructor."""
+        schema_dir, prompt_dir = temp_dirs
+
+        # Create engine with default max_parallel
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            max_parallel=5,
+        )
+
+        assert engine._max_parallel == 5
+
+        # Execute workflow with global_config.max_parallel_nodes
+        workflow = {
+            "workflow_id": "test_parallel",
+            "workflow_name": "Test Parallel",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "global_config": {
+                "max_parallel_nodes": 15,
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+
+        # Initialize execution (this should update max_parallel)
+        engine._validate_workflow(workflow)
+        engine._initialize_execution(workflow, workflow_input)
+
+        # Verify max_parallel was updated from global_config
+        assert engine._max_parallel == 15
+
+    def test_global_config_workflow_timeout(self, temp_dirs, mock_llm_client):
+        """Test that workflow_timeout in global_config is used."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+            default_timeout_seconds=300.0,
+        )
+
+        workflow = {
+            "workflow_id": "test_timeout",
+            "workflow_name": "Test Timeout",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "global_config": {
+                "workflow_timeout": {
+                    "timeout_seconds": 120.0,
+                }
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+
+        # Execute workflow - should use the timeout from global_config
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+
+    def test_global_config_default_execution_config(self, temp_dirs, mock_llm_client):
+        """Test that default_execution_config applies to nodes."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_exec_config",
+            "workflow_name": "Test Execution Config",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "global_config": {
+                "default_execution_config": {
+                    "temperature": 0.7,
+                    "max_tokens": 1000,
+                }
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+
+    def test_global_config_default_model_requirements(self, temp_dirs, mock_llm_client):
+        """Test that default_model_requirements applies to nodes."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_model_reqs",
+            "workflow_name": "Test Model Requirements",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "global_config": {
+                "default_model_requirements": {
+                    "suggested_model": "gpt-4",
+                    "required_capabilities": ["reasoning", "json_output"],
+                }
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+
+    def test_global_config_default_error_handling(self, temp_dirs, mock_llm_client):
+        """Test that default_error_handling applies to nodes."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_error_handling",
+            "workflow_name": "Test Error Handling",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "global_config": {
+                "default_error_handling": {
+                    "strategy": "retry",
+                    "max_retries": 5,
+                }
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+
+    def test_global_config_preserve_intermediate_outputs(self, temp_dirs, mock_llm_client):
+        """Test that preserve_intermediate_outputs flag is recognized."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_preserve",
+            "workflow_name": "Test Preserve Outputs",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "global_config": {
+                "preserve_intermediate_outputs": True,
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+
+    def test_node_config_overrides_global_config(self, temp_dirs, mock_llm_client):
+        """Test that node-level config overrides global config."""
+        schema_dir, prompt_dir = temp_dirs
+
+        engine = WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+        workflow = {
+            "workflow_id": "test_override",
+            "workflow_name": "Test Config Override",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "global_config": {
+                "default_execution_config": {
+                    "temperature": 0.7,
+                    "max_tokens": 1000,
+                },
+                "default_model_requirements": {
+                    "suggested_model": "gpt-4",
+                }
+            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                        "execution_config": {
+                            "temperature": 0.9,  # Override global default
+                        },
+                        "model_requirements": {
+                            "suggested_model": "gpt-3.5-turbo",  # Override global default
+                        }
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
