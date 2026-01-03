@@ -975,6 +975,11 @@ class NodeExecutor:
                     if key not in node_error_handling:
                         node_error_handling[key] = value
 
+        # Auto-inject execution parameters from upstream model recommender
+        # This happens after global defaults but before explicit node config is finalized
+        # Explicit config takes precedence over injected parameters
+        self._data_router.inject_execution_parameters(node_id, agent_config)
+
         # Validate and select model based on requirements
         model_reqs = agent_config.get("model_requirements", {})
         if model_reqs and self._model_registry:
