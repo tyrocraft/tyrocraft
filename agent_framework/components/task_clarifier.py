@@ -4,25 +4,41 @@ This component clarifies vague user tasks in a conversational style,
 ensuring tasks are deeply specified to build agent-workflows.
 """
 import json
-from typing import Any, Optional
+import time
+from enum import Enum
+from typing import Any, Optional, Literal
 
 from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+
+
+def terminal(text: str, color: Optional[Literal["green", "yellow", "red"]] = None) -> None:
+    if color == "green":
+        print("\033[92m{}\033[00m".format(text))
+    elif color == "yellow":
+        print("\033[93m{}\033[00m".format(text))
+    elif color == "red":
+        print("\033[91m{}\033[00m".format(text))
+    else:
+        print(text)
+
 
 
 class TaskClarifier(PrebuiltAgentComponent):
     """Clarify vague Tasks for agent workflows.
 
     The TaskClarifier creates clarified tasks including:
-    - ...
+    - task_specification
+    - readiness_assessment
+    - clarification_history
 
-    Input Schema: task_clarifier_input_schema (ToDo: not needed? > very simple)
+    Input Schema: task_clarifier_input_schema
     Output Schema: task_clarifier_output_schema
 
     Example:
-        >>> designer = TaskClarifier(llm_client)
+        >>> clarifier = TaskClarifier(llm_client)
         ...
-        >>> result = designer.execute_conversation()
-        >>> metadata = designer.get_execution_metadata()
+        >>> result = clarifier.execute_conversation()
+        >>> metadata = clarifier.get_execution_metadata()
     """
 
     def __init__(
@@ -51,21 +67,43 @@ class TaskClarifier(PrebuiltAgentComponent):
     def execute_conversation(
             self,
             conversation_starter: str = "Help me to clarify my vague task.",
-            target_directory: Optional[str] = None
-    ) -> None:
-        result = self.execute(input_data={"user": conversation_starter})
-        while not result["readiness_assessment"]["is_complete"]:
-            print(f">>> completeness_score: {result["readiness_assessment"]["completeness_score"]}/100")
-            recent_clarification: str = result["task_specification"]["clarification_history"][-1]["question"]
-            print(f"assistant: {recent_clarification}")
-            recent_answer: str = str(input("user: "))
-            result = self.execute(input_data={"user": recent_answer})
+            accuracy_requirements: Literal["standard", "high", "critical"] = "high",
+            target_directory: Optional[str] = None,
+    ) -> dict[str, Any]:
 
-        # return clarified task
+        def construct_input_data(user_message: str, conversation_history: list[dict[str, str]] = []) -> dict[str, Any]:
+            return {
+                "user": user_message,
+                "session_context": {"preferences": {"accuracy_requirements": accuracy_requirements}},
+                "clarification_history": conversation_history
+            }
+
+        start_time = time.time()
+        result = self.execute(input_data=construct_input_data(user_message=conversation_starter))
+
+        while not result["readiness_assessment"]["is_complete"]:
+            terminal(text=f">>> completeness_score: {result["readiness_assessment"]["completeness_score"]}/100", color="yellow")
+            recent_clarification: str = result["task_specification"]["clarification_history"][-1]["question"]
+            terminal(text=f"assistant: {recent_clarification}", color="yellow")
+            recent_answer: str = str(input("user: "))
+            result = self.execute(
+                input_data=construct_input_data(
+                    user_message=recent_answer,
+                    conversation_history=result["task_specification"]["clarification_history"]
+                )
+            )
+        total = time.time() - start_time
+        # ToDo: update total_time (sec) in result
+
+        terminal(text="TASK CLARIFICATION COMPLETE!", color="green")
+
         if target_directory is None:
-            print("TASK CLARIFICATION COMPLETE!")
             print(result)
         else:
             task_name: str = str(result['task_specification']['task_name']).replace(" ", "_").lower()
-            with open(f"{target_directory}/{task_name}.json", "w") as file:
+            output_path: str = f"{target_directory}/{task_name}.json"
+            with open(output_path, "w") as file:
                 json.dump(result, file, indent=4)
+            terminal(text=f">>> clarified task exported to {output_path}", color="green")
+
+        return result
