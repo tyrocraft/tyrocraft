@@ -92,19 +92,36 @@ agent_framework/
 │   ├── test_base_component.py
 │   ├── test_nosql_engine.py
 │   └── test_model_registry.py
-├── requirements.txt
+├── pyproject.toml             # Package configuration and dependencies
 └── README.md
 ```
 
 ## Installation
 
-```bash
-# Install dependencies
-pip install -r requirements.txt
+### Prerequisites
 
-# For development (with testing)
-pip install -r requirements.txt
-pip install pytest pytest-cov
+Install [uv](https://docs.astral.sh/uv/), the fast Python package manager:
+
+```bash
+# macOS/Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# Windows
+powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+### Install Agent Framework
+
+```bash
+# Create virtual environment
+uv venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+
+# Install the package in development mode
+uv pip install -e .
+
+# For development (with testing and type checking)
+uv pip install -e ".[dev]"
 ```
 
 ## Quick Start
@@ -1930,17 +1947,20 @@ Please analyze this task and provide your response in JSON format.
 ### Running Tests
 
 ```bash
+# Ensure development dependencies are installed
+uv pip install -e ".[dev]"
+
 # Run all tests
-pytest
+uv run pytest
 
 # Run with coverage
-pytest --cov=agent_framework --cov-report=html
+uv run pytest --cov=agent_framework --cov-report=html
 
 # Run specific test file
-pytest agent_framework/tests/test_schema_manager.py
+uv run pytest agent_framework/tests/test_schema_manager.py
 
 # Run with verbose output
-pytest -v
+uv run pytest -v
 ```
 
 ### Writing Tests for Components
