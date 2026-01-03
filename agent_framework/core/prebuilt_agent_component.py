@@ -12,6 +12,7 @@ from .prompt_loader import PromptLoader
 
 
 AvailablePrebuiltComponents = Literal[
+    "task_clarifier",
     "task_decomposer",
     "data_contract_designer",
     "model_recommender",

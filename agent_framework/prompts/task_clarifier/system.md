@@ -69,6 +69,7 @@ Output ONLY valid JSON matching the schema (no markdown, no extra text):
 ```json
 {
   "task_specification": {
+    "task_name": "Descriptive name of the task",
     "task_summary": "One sentence description",
     "task_description": "Detailed description ready for task decomposer",
     "end_to_end_flow": {
