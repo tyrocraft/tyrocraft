@@ -45,16 +45,37 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 
 ## Installation
 
+### Prerequisites
+
+Install [uv](https://docs.astral.sh/uv/), the fast Python package manager:
+
+```bash
+# macOS/Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# Windows
+powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+# Or with pip
+pip install uv
+```
+
+### Install Agent Framework
+
 ```bash
 # Clone the repository
 git clone <repository-url>
 cd agent-framework
 
-# Install dependencies
-pip install -r requirements.txt
+# Create virtual environment and install dependencies
+uv venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 
-# Or install as a package
-pip install -e .
+# Install the package in development mode
+uv pip install -e .
+
+# Or install with development dependencies
+uv pip install -e ".[dev]"
 ```
 
 ### Dependencies
@@ -111,7 +132,7 @@ The framework integrates with LLM serving engines through OpenAI-compatible APIs
 
 ```bash
 # Install vLLM
-pip install vllm
+uv pip install vllm
 
 # Serve Llama 3.1 70B with tensor parallelism
 python -m vllm.entrypoints.openai.api_server \
@@ -136,7 +157,7 @@ python -m vllm.entrypoints.openai.api_server \
 
 ```bash
 # Install SGlang
-pip install sglang[all]
+uv pip install "sglang[all]"
 
 # Serve with SGlang runtime
 python -m sglang.launch_server \
