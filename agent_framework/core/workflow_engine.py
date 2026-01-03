@@ -139,6 +139,44 @@ class WorkflowEngine:
         """
         return self._validator.validate(workflow_definition)
 
+    def build(
+        self,
+        task_clarifier_output: Dict[str, Any],
+        timeout_seconds: Optional[float] = None,
+    ) -> WorkflowExecutionResult:
+        """Build a new workflow from task clarifier output.
+
+        This method uses the workflow builder meta-workflow to transform
+        task_clarifier output into a complete, executable workflow definition.
+
+        Args:
+            task_clarifier_output: Output from task clarifier containing
+                task specification and metadata
+            timeout_seconds: Optional timeout override for the build process
+
+        Returns:
+            WorkflowExecutionResult with the new workflow definition in the output.
+            The workflow definition can be accessed via result.output['validated_workflow']['workflow_definition']
+
+        Example:
+            >>> from agent_framework.core import WorkflowEngine
+            >>> engine = WorkflowEngine()
+            >>> result = engine.build(task_clarifier_output)
+            >>> new_workflow = result.output['validated_workflow']['workflow_definition']
+
+        Raises:
+            WorkflowValidationError: If the task_clarifier_output is invalid
+            WorkflowError: If the workflow build process fails
+        """
+        from . import get_workflow_builder_definition
+
+        workflow_builder_definition = get_workflow_builder_definition()
+        return self.execute(
+            workflow_definition=workflow_builder_definition,
+            workflow_input=task_clarifier_output,
+            timeout_seconds=timeout_seconds,
+        )
+
     def execute(
         self,
         workflow_definition: Dict[str, Any],
