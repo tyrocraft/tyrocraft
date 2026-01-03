@@ -5,6 +5,7 @@ from pre-built files. It follows a convention-based approach for loading
 configurations from the file system.
 """
 from typing import Any, Dict, Optional, Literal, get_args
+from openai import OpenAI
 
 from .agent_component import AgentComponent
 from .schema_loader import SchemaLoader
@@ -45,6 +46,7 @@ class PrebuiltAgentComponent(AgentComponent):
     Attributes:
         component_name: Name of the component (used for loading files)
         (inherits all attributes from LLMComponent)
+        llm_client: LLM client (must support OpenAI-compatible interface)
 
     Example:
         >>> # Create component that loads from files
@@ -66,7 +68,7 @@ class PrebuiltAgentComponent(AgentComponent):
     def __init__(
         self,
         component_name: AvailablePrebuiltComponents,
-        llm_client: Any,
+        llm_client: OpenAI,
         schema_loader: SchemaLoader = SchemaLoader(),
         prompt_loader: PromptLoader = PromptLoader(),
         llm_parameters: Optional[Dict[str, Any]] = None,

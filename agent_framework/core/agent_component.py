@@ -9,6 +9,7 @@ import json
 import time
 from typing import Any, Dict, List, Optional
 from dataclasses import dataclass, field
+from openai import OpenAI
 
 from .schema_validator import SchemaValidator
 from .schema_guidance import SchemaGuidance
@@ -84,9 +85,9 @@ class AgentComponent:
         input_schema: Dict[str, Any],
         output_schema: Dict[str, Any],
         system_prompt: str,
-        llm_client: Any,
+        llm_client: OpenAI,
         llm_parameters: Optional[Dict[str, Any]] = None,
-        max_retries: int = 3,
+        max_retries: int = 4,
         custom_correction_prompt: Optional[str] = None
     ):
         """Initialize the LLMComponent.
@@ -97,19 +98,25 @@ class AgentComponent:
             system_prompt: System prompt string
             llm_client: LLM client (must support OpenAI-compatible interface)
             llm_parameters: Optional LLM parameters (temperature, max_tokens, etc.)
-            max_retries: Maximum retry attempts (default: 3)
+            max_retries: Maximum retry attempts (default: 4)
             custom_correction_prompt: Optional custom correction prompt
 
         Raises:
             AssertionError: If parameters are not valid and class is not instanciable
             ValueError: If schemas are invalid or required parameters are missing
         """
+        if not isinstance(llm_client, OpenAI):
+            raise AssertionError(f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance.")
         if not isinstance(input_schema, dict):
             raise AssertionError(f"Invalid input_schema: {type(input_schema)}. Must be dict-type.")
         if not isinstance(output_schema, dict):
             raise AssertionError(f"Invalid output_schema: {type(output_schema)}. Must be dict-type.")
         if not isinstance(system_prompt, str):
             raise AssertionError(f"Invalid system_prompt: {type(system_prompt)}. Must be str-type.")
+        if not isinstance(max_retries, int):
+            raise AssertionError(f"Invalid max_retries: {type(max_retries)}. Must be int-type.")
+        if llm_parameters is not None and not isinstance(llm_parameters, dict):
+            raise AssertionError(f"Invalid llm_parameters: {type(llm_parameters)}. Must be dict-type.")
         if custom_correction_prompt is not None and not isinstance(custom_correction_prompt, str):
             raise AssertionError(f"Invalid custom_correction_prompt: {type(custom_correction_prompt)}. Must be str-type.")
 
