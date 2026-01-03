@@ -154,8 +154,12 @@ class DataRouter:
         default = mapping.get("default")
         transform = mapping.get("transform")
 
-        # Resolve the value from source
-        value = self._get_value_from_source(source)
+        # Check if source is a template string
+        if isinstance(source, str) and source.startswith("${") and source.endswith("}"):
+            value = self._resolve_template_string(source)
+        else:
+            # Resolve the value from source
+            value = self._get_value_from_source(source)
 
         # Handle missing value
         if value is None:
@@ -176,6 +180,26 @@ class DataRouter:
             value = self._apply_transform(value, transform)
 
         return value
+
+    def _resolve_template_string(self, template: str) -> Any:
+        """Resolve a template string like ${node_id.output.field}.
+
+        Args:
+            template: Template string in the format ${path}
+
+        Returns:
+            The resolved value from the template path
+
+        Example:
+            >>> # Resolves ${recommend_model.output.recommendation.selected_model.model_id}
+            >>> value = self._resolve_template_string("${recommend_model.output.recommendation.selected_model.model_id}")
+        """
+        # Extract path from ${...}
+        if not (template.startswith("${") and template.endswith("}")):
+            return None
+
+        path = template[2:-1]  # Remove ${ and }
+        return self._get_value_from_source(path)
 
     def _get_value_from_source(self, source: str) -> Any:
         """Get a value from the specified source path.
@@ -392,3 +416,99 @@ class DataRouter:
         """
         self._workflow_input = copy.deepcopy(snapshot.get("workflow_input", {}))
         self._node_outputs = copy.deepcopy(snapshot.get("node_outputs", {}))
+
+    def _is_model_recommender_output(self, output: Dict[str, Any]) -> bool:
+        """Check if output matches model recommender schema.
+
+        Args:
+            output: Node output to check
+
+        Returns:
+            True if output appears to be from a model recommender node
+
+        Example:
+            Model recommender output has this structure:
+            {
+                "subtask_id": "...",
+                "recommendation": {
+                    "selected_model": {"model_id": "...", ...},
+                    "execution_parameters": {"temperature": ..., ...},
+                    "selection_reasoning": {...}
+                },
+                "metadata": {...}
+            }
+        """
+        if not isinstance(output, dict):
+            return False
+
+        # Check for required top-level keys
+        if "recommendation" not in output:
+            return False
+
+        recommendation = output.get("recommendation", {})
+        if not isinstance(recommendation, dict):
+            return False
+
+        # Check for required recommendation keys
+        has_selected_model = "selected_model" in recommendation
+        has_execution_params = "execution_parameters" in recommendation
+
+        return has_selected_model and has_execution_params
+
+    def inject_execution_parameters(
+        self, node_id: str, agent_config: Dict[str, Any]
+    ) -> None:
+        """Auto-inject execution parameters from upstream model recommender.
+
+        This method searches for upstream nodes that output model recommendations
+        and automatically injects their recommendations into the agent_config.
+
+        Args:
+            node_id: The node ID (for logging/debugging)
+            agent_config: Agent component configuration to inject parameters into
+
+        Note:
+            - Only injects if no explicit configuration exists (explicit config takes precedence)
+            - Searches all upstream node outputs for model recommender output
+            - Uses the first matching model recommender found
+
+        Example:
+            >>> router.store_output("recommend_model", {
+            ...     "recommendation": {
+            ...         "selected_model": {"model_id": "gpt-4-turbo", ...},
+            ...         "execution_parameters": {"temperature": 0.7, "max_tokens": 2000}
+            ...     }
+            ... })
+            >>> agent_config = {}
+            >>> router.inject_execution_parameters("execute_task", agent_config)
+            >>> # agent_config now has model_requirements and execution_config populated
+        """
+        # Find upstream recommender node
+        for upstream_id, output in self._node_outputs.items():
+            if self._is_model_recommender_output(output):
+                recommendation = output.get("recommendation", {})
+
+                # Inject selected_model (only if not already set)
+                if "selected_model" in recommendation:
+                    model_reqs = agent_config.setdefault("model_requirements", {})
+                    # Only inject if no explicit selected_model exists
+                    if "selected_model" not in model_reqs:
+                        selected_model = recommendation["selected_model"]
+                        if isinstance(selected_model, dict):
+                            # Extract model_id from the model object
+                            model_reqs["selected_model"] = selected_model.get("model_id")
+                        else:
+                            # If it's already a string, use it directly
+                            model_reqs["selected_model"] = selected_model
+
+                # Inject execution_parameters (only if not already set)
+                if "execution_parameters" in recommendation:
+                    # Only inject if no explicit execution_config exists
+                    if "execution_config" not in agent_config:
+                        exec_params = recommendation["execution_parameters"]
+                        if isinstance(exec_params, dict):
+                            agent_config["execution_config"] = copy.deepcopy(exec_params)
+
+                # Stop after finding the first model recommender
+                # (in the future, we could support multiple recommenders with priority rules)
+                break

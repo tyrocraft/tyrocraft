@@ -1291,3 +1291,270 @@ class TestBuildLLMParameters:
         assert result["temperature"] == 0.5
         assert result["max_tokens"] == 3000
         assert result["top_p"] == 0.95
+
+
+class TestModelRecommenderAutoInjection:
+    """Test suite for automatic parameter injection from model recommender."""
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        """Create mock LLM client."""
+        mock = Mock()
+        mock.chat_completion = Mock(return_value={"result": "success"})
+        return mock
+
+    @pytest.fixture
+    def recommender_output(self):
+        """Create sample model recommender output."""
+        return {
+            "subtask_id": "task_123",
+            "recommendation": {
+                "selected_model": {
+                    "model_id": "gpt-4-turbo",
+                    "model_name": "GPT-4 Turbo",
+                    "provider": "OpenAI",
+                },
+                "execution_parameters": {
+                    "temperature": 0.7,
+                    "max_tokens": 2000,
+                    "top_p": 0.9,
+                    "frequency_penalty": 0.1,
+                },
+                "selection_reasoning": {
+                    "primary_factors": ["reasoning", "speed"],
+                    "model_strengths": "Great reasoning",
+                    "parameter_rationale": "Balanced approach",
+                },
+            },
+            "metadata": {"models_evaluated": 5, "confidence": "high"},
+        }
+
+    def test_auto_injection_from_recommender_to_task_node(
+        self, mock_llm_client, recommender_output
+    ):
+        """Test that model recommender output is automatically injected into task node."""
+        # Setup
+        data_router = DataRouter(workflow_input={})
+        mock_resolver = Mock(spec=SchemaResolver)
+
+        # Store recommender output
+        data_router.store_output("recommend_model", recommender_output)
+
+        # Mock schema resolution
+        mock_resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test prompt",
+            "max_retries": 3,
+        }
+
+        node_executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_llm_client,
+            data_router=data_router,
+        )
+
+        # Create task node without explicit execution config
+        task_node = {
+            "node_id": "execute_task",
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {"source_type": "inline", "inline": "Test"},
+            },
+            "input_mapping": {},
+        }
+
+        # Execute
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+            mock_agent_instance = Mock()
+            mock_agent_instance.process.return_value = {"result": "success"}
+            mock_agent.return_value = mock_agent_instance
+
+            result = node_executor.execute_node(task_node)
+
+            # Verify AgentComponent was called with injected parameters
+            call_kwargs = mock_agent.call_args[1]
+            llm_params = call_kwargs["llm_parameters"]
+
+            # Check that model was injected
+            assert llm_params["model"] == "gpt-4-turbo"
+
+            # Check that execution parameters were injected
+            assert llm_params["temperature"] == 0.7
+            assert llm_params["max_tokens"] == 2000
+            assert llm_params["top_p"] == 0.9
+            assert llm_params["frequency_penalty"] == 0.1
+
+    def test_auto_injection_respects_explicit_config(
+        self, mock_llm_client, recommender_output
+    ):
+        """Test that explicit config takes precedence over auto-injection."""
+        # Setup
+        data_router = DataRouter(workflow_input={})
+        mock_resolver = Mock(spec=SchemaResolver)
+
+        # Store recommender output
+        data_router.store_output("recommend_model", recommender_output)
+
+        # Mock schema resolution
+        mock_resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test prompt",
+            "max_retries": 3,
+        }
+
+        node_executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_llm_client,
+            data_router=data_router,
+        )
+
+        # Create task node with explicit execution config (should override injection)
+        task_node = {
+            "node_id": "execute_task",
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {"source_type": "inline", "inline": "Test"},
+                "execution_config": {
+                    "temperature": 0.3,  # Explicit value, should not be overridden
+                    "max_tokens": 1000,
+                },
+                "model_requirements": {
+                    "selected_model": "claude-3-opus",  # Explicit model
+                },
+            },
+            "input_mapping": {},
+        }
+
+        # Execute
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+            mock_agent_instance = Mock()
+            mock_agent_instance.process.return_value = {"result": "success"}
+            mock_agent.return_value = mock_agent_instance
+
+            result = node_executor.execute_node(task_node)
+
+            # Verify AgentComponent was called with explicit parameters (not injected)
+            call_kwargs = mock_agent.call_args[1]
+            llm_params = call_kwargs["llm_parameters"]
+
+            # Check that explicit values were used
+            assert llm_params["model"] == "claude-3-opus"
+            assert llm_params["temperature"] == 0.3
+            assert llm_params["max_tokens"] == 1000
+
+    def test_auto_injection_partial_override(
+        self, mock_llm_client, recommender_output
+    ):
+        """Test that partial explicit config works with auto-injection."""
+        # Setup
+        data_router = DataRouter(workflow_input={})
+        mock_resolver = Mock(spec=SchemaResolver)
+
+        # Store recommender output
+        data_router.store_output("recommend_model", recommender_output)
+
+        # Mock schema resolution
+        mock_resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test prompt",
+            "max_retries": 3,
+        }
+
+        node_executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_llm_client,
+            data_router=data_router,
+        )
+
+        # Create task node with only explicit model (execution config should be injected)
+        task_node = {
+            "node_id": "execute_task",
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {"source_type": "inline", "inline": "Test"},
+                "model_requirements": {
+                    "selected_model": "claude-3-opus",  # Explicit model
+                },
+                # No execution_config, should be injected
+            },
+            "input_mapping": {},
+        }
+
+        # Execute
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+            mock_agent_instance = Mock()
+            mock_agent_instance.process.return_value = {"result": "success"}
+            mock_agent.return_value = mock_agent_instance
+
+            result = node_executor.execute_node(task_node)
+
+            # Verify AgentComponent was called with mixed params
+            call_kwargs = mock_agent.call_args[1]
+            llm_params = call_kwargs["llm_parameters"]
+
+            # Check that explicit model was used
+            assert llm_params["model"] == "claude-3-opus"
+
+            # Check that execution parameters were injected from recommender
+            assert llm_params["temperature"] == 0.7
+            assert llm_params["max_tokens"] == 2000
+            assert llm_params["top_p"] == 0.9
+
+    def test_no_auto_injection_when_no_recommender(self, mock_llm_client):
+        """Test that auto-injection doesn't happen when no recommender output exists."""
+        # Setup
+        data_router = DataRouter(workflow_input={})
+        mock_resolver = Mock(spec=SchemaResolver)
+
+        # Store non-recommender output
+        data_router.store_output("regular_node", {"result": "data"})
+
+        # Mock schema resolution
+        mock_resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test prompt",
+            "max_retries": 3,
+        }
+
+        node_executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_llm_client,
+            data_router=data_router,
+        )
+
+        # Create task node without explicit config
+        task_node = {
+            "node_id": "execute_task",
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {"source_type": "inline", "inline": "Test"},
+            },
+            "input_mapping": {},
+        }
+
+        # Execute
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+            mock_agent_instance = Mock()
+            mock_agent_instance.process.return_value = {"result": "success"}
+            mock_agent.return_value = mock_agent_instance
+
+            result = node_executor.execute_node(task_node)
+
+            # Verify AgentComponent was called with empty llm_parameters
+            call_kwargs = mock_agent.call_args[1]
+            llm_params = call_kwargs["llm_parameters"]
+
+            # Should be empty since no injection occurred
+            assert llm_params == {}

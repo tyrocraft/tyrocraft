@@ -370,3 +370,287 @@ class TestDataRouterContextManagement:
         assert preview["optional_missing"]["status"] == "optional_missing"
 
         assert preview["with_default"]["status"] == "default"
+
+
+class TestDataRouterTemplateStrings:
+    """Test suite for template string resolution."""
+
+    @pytest.fixture
+    def router_with_model_recommender(self):
+        """Create router with model recommender output."""
+        workflow_input = {"task": "analyze data"}
+        router = DataRouter(workflow_input)
+
+        # Add model recommender output
+        router.store_output(
+            "recommend_model",
+            {
+                "subtask_id": "task_123",
+                "recommendation": {
+                    "selected_model": {
+                        "model_id": "gpt-4-turbo",
+                        "model_name": "GPT-4 Turbo",
+                        "provider": "OpenAI",
+                    },
+                    "execution_parameters": {
+                        "temperature": 0.7,
+                        "max_tokens": 2000,
+                        "top_p": 0.9,
+                    },
+                    "selection_reasoning": {
+                        "primary_factors": ["reasoning_capability", "context_length"],
+                        "model_strengths": "Best for complex reasoning",
+                        "parameter_rationale": "Balanced creativity",
+                    },
+                },
+                "metadata": {"models_evaluated": 3, "confidence": "high"},
+            },
+        )
+
+        return router
+
+    def test_template_string_simple_field(self, router_with_model_recommender):
+        """Test template string resolution for simple field."""
+        input_mapping = {
+            "model": {
+                "from": "${recommend_model.output.recommendation.selected_model.model_id}"
+            }
+        }
+
+        result = router_with_model_recommender.route_input(input_mapping, "test_node")
+        assert result["model"] == "gpt-4-turbo"
+
+    def test_template_string_nested_field(self, router_with_model_recommender):
+        """Test template string resolution for nested field."""
+        input_mapping = {
+            "temperature": {
+                "from": "${recommend_model.output.recommendation.execution_parameters.temperature}"
+            }
+        }
+
+        result = router_with_model_recommender.route_input(input_mapping, "test_node")
+        assert result["temperature"] == 0.7
+
+    def test_template_string_multiple_fields(self, router_with_model_recommender):
+        """Test multiple template strings in same mapping."""
+        input_mapping = {
+            "model": {
+                "from": "${recommend_model.output.recommendation.selected_model.model_id}"
+            },
+            "temperature": {
+                "from": "${recommend_model.output.recommendation.execution_parameters.temperature}"
+            },
+            "max_tokens": {
+                "from": "${recommend_model.output.recommendation.execution_parameters.max_tokens}"
+            },
+        }
+
+        result = router_with_model_recommender.route_input(input_mapping, "test_node")
+        assert result["model"] == "gpt-4-turbo"
+        assert result["temperature"] == 0.7
+        assert result["max_tokens"] == 2000
+
+    def test_template_string_with_default(self, router_with_model_recommender):
+        """Test template string with default value."""
+        input_mapping = {
+            "existing": {
+                "from": "${recommend_model.output.recommendation.selected_model.model_id}"
+            },
+            "missing": {"from": "${nonexistent.output.field}", "default": "fallback"},
+        }
+
+        result = router_with_model_recommender.route_input(input_mapping, "test_node")
+        assert result["existing"] == "gpt-4-turbo"
+        assert result["missing"] == "fallback"
+
+    def test_template_string_optional(self, router_with_model_recommender):
+        """Test template string with optional field."""
+        input_mapping = {
+            "required": {
+                "from": "${recommend_model.output.recommendation.selected_model.model_id}"
+            },
+            "optional": {"from": "${nonexistent.output.field}", "optional": True},
+        }
+
+        result = router_with_model_recommender.route_input(input_mapping, "test_node")
+        assert result["required"] == "gpt-4-turbo"
+        assert "optional" not in result or result["optional"] is None
+
+    def test_template_string_from_workflow_input(self):
+        """Test template string resolution from workflow input."""
+        router = DataRouter({"config": {"setting": "value123"}})
+
+        input_mapping = {"setting": {"from": "${workflow_input.config.setting}"}}
+
+        result = router.route_input(input_mapping, "test_node")
+        assert result["setting"] == "value123"
+
+
+class TestDataRouterAutoInjection:
+    """Test suite for automatic parameter injection from model recommender."""
+
+    @pytest.fixture
+    def sample_recommender_output(self):
+        """Create sample model recommender output."""
+        return {
+            "subtask_id": "task_123",
+            "recommendation": {
+                "selected_model": {
+                    "model_id": "gpt-4-turbo",
+                    "model_name": "GPT-4 Turbo",
+                    "provider": "OpenAI",
+                },
+                "execution_parameters": {
+                    "temperature": 0.7,
+                    "max_tokens": 2000,
+                    "top_p": 0.9,
+                    "frequency_penalty": 0.1,
+                },
+                "selection_reasoning": {
+                    "primary_factors": ["reasoning", "speed"],
+                    "model_strengths": "Great reasoning",
+                    "parameter_rationale": "Balanced approach",
+                },
+            },
+            "metadata": {"models_evaluated": 5, "confidence": "high"},
+        }
+
+    def test_is_model_recommender_output_valid(self, sample_recommender_output):
+        """Test detection of valid model recommender output."""
+        router = DataRouter({})
+        assert router._is_model_recommender_output(sample_recommender_output) is True
+
+    def test_is_model_recommender_output_missing_recommendation(self):
+        """Test detection fails when recommendation is missing."""
+        router = DataRouter({})
+        output = {"subtask_id": "task_123", "metadata": {}}
+        assert router._is_model_recommender_output(output) is False
+
+    def test_is_model_recommender_output_missing_selected_model(self):
+        """Test detection fails when selected_model is missing."""
+        router = DataRouter({})
+        output = {
+            "recommendation": {"execution_parameters": {"temperature": 0.7}},
+        }
+        assert router._is_model_recommender_output(output) is False
+
+    def test_is_model_recommender_output_missing_execution_params(self):
+        """Test detection fails when execution_parameters is missing."""
+        router = DataRouter({})
+        output = {
+            "recommendation": {
+                "selected_model": {"model_id": "gpt-4"},
+            },
+        }
+        assert router._is_model_recommender_output(output) is False
+
+    def test_is_model_recommender_output_not_dict(self):
+        """Test detection fails for non-dict output."""
+        router = DataRouter({})
+        assert router._is_model_recommender_output("not a dict") is False
+        assert router._is_model_recommender_output([]) is False
+        assert router._is_model_recommender_output(None) is False
+
+    def test_inject_execution_parameters_empty_config(self, sample_recommender_output):
+        """Test injecting parameters into empty agent config."""
+        router = DataRouter({})
+        router.store_output("recommend_model", sample_recommender_output)
+
+        agent_config = {}
+        router.inject_execution_parameters("execute_task", agent_config)
+
+        # Check that model was injected
+        assert "model_requirements" in agent_config
+        assert agent_config["model_requirements"]["selected_model"] == "gpt-4-turbo"
+
+        # Check that execution config was injected
+        assert "execution_config" in agent_config
+        assert agent_config["execution_config"]["temperature"] == 0.7
+        assert agent_config["execution_config"]["max_tokens"] == 2000
+        assert agent_config["execution_config"]["top_p"] == 0.9
+        assert agent_config["execution_config"]["frequency_penalty"] == 0.1
+
+    def test_inject_execution_parameters_respects_explicit_model(
+        self, sample_recommender_output
+    ):
+        """Test that explicit model config takes precedence over injection."""
+        router = DataRouter({})
+        router.store_output("recommend_model", sample_recommender_output)
+
+        agent_config = {
+            "model_requirements": {"selected_model": "claude-3-opus"},
+        }
+        router.inject_execution_parameters("execute_task", agent_config)
+
+        # Explicit model should remain unchanged
+        assert agent_config["model_requirements"]["selected_model"] == "claude-3-opus"
+
+        # But execution config should still be injected
+        assert "execution_config" in agent_config
+        assert agent_config["execution_config"]["temperature"] == 0.7
+
+    def test_inject_execution_parameters_respects_explicit_execution_config(
+        self, sample_recommender_output
+    ):
+        """Test that explicit execution config takes precedence over injection."""
+        router = DataRouter({})
+        router.store_output("recommend_model", sample_recommender_output)
+
+        agent_config = {
+            "execution_config": {"temperature": 0.3, "max_tokens": 1000},
+        }
+        router.inject_execution_parameters("execute_task", agent_config)
+
+        # Explicit execution config should remain unchanged
+        assert agent_config["execution_config"]["temperature"] == 0.3
+        assert agent_config["execution_config"]["max_tokens"] == 1000
+
+        # But model should still be injected
+        assert "model_requirements" in agent_config
+        assert agent_config["model_requirements"]["selected_model"] == "gpt-4-turbo"
+
+    def test_inject_execution_parameters_no_recommender_output(self):
+        """Test injection does nothing when no recommender output exists."""
+        router = DataRouter({})
+        router.store_output("regular_node", {"result": "data"})
+
+        agent_config = {}
+        router.inject_execution_parameters("execute_task", agent_config)
+
+        # Config should remain empty
+        assert agent_config == {}
+
+    def test_inject_execution_parameters_multiple_outputs(
+        self, sample_recommender_output
+    ):
+        """Test injection uses first recommender when multiple outputs exist."""
+        router = DataRouter({})
+
+        # Store multiple outputs, only one is recommender
+        router.store_output("step_1", {"result": "data"})
+        router.store_output("recommend_model", sample_recommender_output)
+        router.store_output("step_2", {"other": "data"})
+
+        agent_config = {}
+        router.inject_execution_parameters("execute_task", agent_config)
+
+        # Should find and use the recommender output
+        assert agent_config["model_requirements"]["selected_model"] == "gpt-4-turbo"
+        assert agent_config["execution_config"]["temperature"] == 0.7
+
+    def test_inject_execution_parameters_selected_model_as_string(self):
+        """Test injection handles selected_model as string instead of object."""
+        router = DataRouter({})
+        recommender_output = {
+            "recommendation": {
+                "selected_model": "gpt-4-turbo",  # String instead of object
+                "execution_parameters": {"temperature": 0.7, "max_tokens": 2000},
+            }
+        }
+        router.store_output("recommend_model", recommender_output)
+
+        agent_config = {}
+        router.inject_execution_parameters("execute_task", agent_config)
+
+        # Should handle string model_id correctly
+        assert agent_config["model_requirements"]["selected_model"] == "gpt-4-turbo"

@@ -1,0 +1,129 @@
+{
+  "$schema": "../../schemas/workflow_definition_schema.json",
+  "workflow_id": "model_recommender_template_example",
+  "workflow_name": "Model Recommender with Template Strings Example",
+  "description": "Example workflow demonstrating model recommender integration using template string syntax (${...}) for explicit parameter mapping",
+  "global_config": {
+    "default_execution_config": {
+      "temperature": 0.5,
+      "max_tokens": 1000
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "recommend_model",
+      "node_type": "task",
+      "description": "Recommend optimal model and execution parameters for the analysis task",
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "properties": {
+              "task_description": {
+                "type": "string",
+                "description": "Description of the task to analyze"
+              },
+              "complexity": {
+                "type": "string",
+                "enum": ["low", "medium", "high"],
+                "description": "Estimated task complexity"
+              }
+            },
+            "required": ["task_description", "complexity"]
+          }
+        },
+        "output_schema": {
+          "source_type": "file",
+          "file": "model_recommender_output_schema.json"
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a model selection expert. Analyze the task and recommend the optimal model and execution parameters. Consider task complexity, required capabilities, and cost-effectiveness."
+        }
+      },
+      "input_mapping": {
+        "task_description": {
+          "from": "workflow_input.task_description"
+        },
+        "complexity": {
+          "from": "workflow_input.complexity"
+        }
+      }
+    },
+    {
+      "node_id": "execute_analysis",
+      "node_type": "task",
+      "description": "Execute the analysis task using model and parameters recommended by the model recommender",
+      "dependencies": ["recommend_model"],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "string",
+                "description": "Data to analyze"
+              }
+            },
+            "required": ["data"]
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "properties": {
+              "insights": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Key insights from analysis"
+              },
+              "summary": {
+                "type": "string",
+                "description": "Summary of findings"
+              }
+            },
+            "required": ["insights", "summary"]
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Analyze the provided data and extract key insights. Provide a clear summary of your findings."
+        },
+        "model_requirements": {
+          "selected_model": "${recommend_model.output.recommendation.selected_model.model_id}"
+        },
+        "execution_config": {
+          "temperature": "${recommend_model.output.recommendation.execution_parameters.temperature}",
+          "max_tokens": "${recommend_model.output.recommendation.execution_parameters.max_tokens}",
+          "top_p": "${recommend_model.output.recommendation.execution_parameters.top_p}"
+        }
+      },
+      "input_mapping": {
+        "data": {
+          "from": "workflow_input.data"
+        }
+      }
+    }
+  ],
+  "workflow_output": {
+    "output_nodes": [
+      {
+        "node_id": "execute_analysis",
+        "output_mapping": {
+          "is_workflow_output": true,
+          "workflow_output_field": "analysis_result"
+        }
+      },
+      {
+        "node_id": "recommend_model",
+        "output_mapping": {
+          "is_workflow_output": true,
+          "workflow_output_field": "model_recommendation"
+        }
+      }
+    ]
+  }
+}
