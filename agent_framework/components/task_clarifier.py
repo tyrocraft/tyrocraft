@@ -85,7 +85,9 @@ class TaskClarifier(PrebuiltAgentComponent):
             terminal(text=f">>> completeness_score: {result["readiness_assessment"]["completeness_score"]}/100", color="yellow")
             recent_clarification: str = result["task_specification"]["clarification_history"][-1]["question"]
             terminal(text=f"assistant: {recent_clarification}", color="yellow")
-            recent_answer: str = str(input("user: "))
+
+            if recent_answer := str(input("user: ")) is None:
+                terminal(text="ValueError: Non-empty user input required.", color="red")
             result = self.execute(
                 input_data=construct_input_data(
                     user_message=recent_answer,
