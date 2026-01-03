@@ -1,14 +1,23 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "TaskDecomposerInput",
-  "description": "Input schema for task decomposition component",
+  "description": "Input schema for task decomposition component. Accepts either a direct task description string or the full output from TaskClarifier component.",
   "type": "object",
   "required": ["task_description"],
   "properties": {
     "task_description": {
-      "type": "string",
-      "minLength": 10,
-      "description": "The task or request to analyze for potential decomposition"
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 10,
+          "description": "Direct task description string for decomposition analysis"
+        },
+        {
+          "$ref": "task_clarifier_output_schema.json",
+          "description": "Full TaskClarifier output containing clarified task specification, readiness assessment, and conversation history. The task_specification.task_description field will be used for decomposition."
+        }
+      ],
+      "description": "Task to analyze for decomposition. Can be a simple string or full TaskClarifier output for enhanced context."
     },
     "user_context": {
       "type": "string",
