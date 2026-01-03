@@ -2426,13 +2426,9 @@ class TestOrchestrationHints:
             "workflow_name": "Test Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {
-                "source_type": "inline",
-                "schema": {"type": "object", "properties": {"text": {"type": "string"}}},
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
             },
-            "workflow_output": {
-                "source_type": "inline",
-                "schema": {"type": "object"},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2490,13 +2486,9 @@ class TestOrchestrationHints:
             "workflow_name": "Test Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {
-                "source_type": "inline",
-                "schema": {"type": "object", "properties": {"text": {"type": "string"}}},
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
             },
-            "workflow_output": {
-                "source_type": "inline",
-                "schema": {"type": "object"},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2567,13 +2559,9 @@ class TestOrchestrationHints:
             "workflow_name": "Test Workflow",
             "version": "1.0",
             "execution_strategy": "parallel",
-            "workflow_input": {
-                "source_type": "inline",
-                "schema": {"type": "object", "properties": {"text": {"type": "string"}}},
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
             },
-            "workflow_output": {
-                "source_type": "inline",
-                "schema": {"type": "object"},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2636,13 +2624,9 @@ class TestOrchestrationHints:
             "workflow_name": "Test Workflow",
             "version": "1.0",
             "execution_strategy": "dag",
-            "workflow_input": {
-                "source_type": "inline",
-                "schema": {"type": "object", "properties": {"text": {"type": "string"}}},
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
             },
-            "workflow_output": {
-                "source_type": "inline",
-                "schema": {"type": "object"},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2685,3 +2669,831 @@ class TestOrchestrationHints:
         # Execution should complete successfully
         assert result.success
         assert len(result.node_results) == 2
+
+
+class TestExecutionStrategies:
+    """Test suite for different execution strategies and edge cases."""
+
+    @pytest.fixture
+    def temp_dirs(self):
+        """Create temporary directories with full configuration."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            prompt_dir = Path(tmpdir) / "prompts"
+            schema_dir.mkdir()
+            prompt_dir.mkdir()
+
+            # Create workflow schema
+            workflow_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["workflow_id", "workflow_name", "version", "nodes"],
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "workflow_name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "execution_strategy": {"type": "string"},
+                    "workflow_input": {"type": "object"},
+                    "workflow_output": {"type": "object"},
+                    "nodes": {"type": "array"},
+                },
+            }
+            with open(schema_dir / "workflow_definition_schema.json", "w") as f:
+                json.dump(workflow_schema, f)
+
+            # Create task schemas
+            input_schema = {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            }
+            output_schema = {
+                "type": "object",
+                "properties": {"result": {"type": "string"}},
+            }
+            with open(schema_dir / "task_input.json", "w") as f:
+                json.dump(input_schema, f)
+            with open(schema_dir / "task_output.json", "w") as f:
+                json.dump(output_schema, f)
+
+            # Create prompt
+            task_dir = prompt_dir / "task"
+            task_dir.mkdir()
+            with open(task_dir / "system.md", "w") as f:
+                f.write("Process the input.")
+
+            yield str(schema_dir), str(prompt_dir)
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        """Create mock LLM client."""
+        client = Mock()
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps({"result": "processed"})
+        response.usage = Mock()
+        response.usage.total_tokens = 100
+        client.chat.completions.create.return_value = response
+        return client
+
+    @pytest.fixture
+    def engine(self, temp_dirs, mock_llm_client):
+        """Create engine with temp directories and mock LLM."""
+        schema_dir, prompt_dir = temp_dirs
+        return WorkflowEngine(
+            schema_directory=schema_dir,
+            prompt_directory=prompt_dir,
+            llm_client=mock_llm_client,
+        )
+
+    def test_parallel_execution_strategy(self, engine):
+        """Test parallel execution strategy with independent nodes."""
+        workflow = {
+            "workflow_id": "parallel_workflow",
+            "workflow_name": "Parallel Workflow",
+            "version": "1.0",
+            "execution_strategy": "parallel",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {
+                    "result1": "task1.result",
+                    "result2": "task2.result",
+                    "result3": "task3.result",
+                },
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task3",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # All three tasks should execute in parallel
+        assert result.success
+        assert result.nodes_executed == 3
+        assert result.nodes_failed == 0
+        assert len(result.node_results) == 3
+
+    def test_parallel_execution_with_dependencies(self, engine):
+        """Test parallel execution respects dependencies."""
+        workflow = {
+            "workflow_id": "parallel_dep_workflow",
+            "workflow_name": "Parallel with Dependencies",
+            "version": "1.0",
+            "execution_strategy": "parallel",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": ["task1"],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task3",
+                    "node_type": "task",
+                    "dependencies": ["task1"],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # task1 executes first, then task2 and task3 execute in parallel
+        assert result.success
+        assert result.nodes_executed == 3
+        assert len(result.node_results) == 3
+
+    def test_dag_execution_strategy(self, engine):
+        """Test DAG execution strategy."""
+        workflow = {
+            "workflow_id": "dag_workflow",
+            "workflow_name": "DAG Workflow",
+            "version": "1.0",
+            "execution_strategy": "dag",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": ["task1"],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        assert result.nodes_executed == 2
+        assert len(result.node_results) == 2
+
+    def test_single_task_execution_strategy(self, engine):
+        """Test single_task execution strategy."""
+        workflow = {
+            "workflow_id": "single_task_workflow",
+            "workflow_name": "Single Task Workflow",
+            "version": "1.0",
+            "execution_strategy": "single_task",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {"result": "task1.result"},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        assert result.nodes_executed == 1
+        assert len(result.node_results) == 1
+
+    def test_single_task_with_empty_nodes(self, engine):
+        """Test single_task execution with no nodes."""
+        workflow = {
+            "workflow_id": "empty_workflow",
+            "workflow_name": "Empty Workflow",
+            "version": "1.0",
+            "execution_strategy": "single_task",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        assert result.success
+        assert result.nodes_executed == 0
+        assert len(result.node_results) == 0
+
+    def test_unknown_execution_strategy_defaults_to_dag(self, engine):
+        """Test that unknown execution strategy defaults to DAG."""
+        workflow = {
+            "workflow_id": "unknown_strategy_workflow",
+            "workflow_name": "Unknown Strategy",
+            "version": "1.0",
+            "execution_strategy": "unknown_strategy",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Should execute successfully using DAG as default
+        assert result.success
+        assert result.nodes_executed == 1
+
+    def test_timeout_in_sequential_execution(self, engine):
+        """Test timeout handling in sequential execution."""
+        workflow = {
+            "workflow_id": "timeout_workflow",
+            "workflow_name": "Timeout Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        # Set very short timeout
+        result = engine.execute(workflow, workflow_input, timeout_seconds=0.001)
+
+        # Should timeout
+        assert not result.success
+        assert "timed out" in result.error.lower() or "timeout" in result.error.lower()
+
+    def test_timeout_in_parallel_execution(self, engine):
+        """Test timeout handling in parallel execution."""
+        workflow = {
+            "workflow_id": "parallel_timeout_workflow",
+            "workflow_name": "Parallel Timeout Workflow",
+            "version": "1.0",
+            "execution_strategy": "parallel",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        # Set very short timeout
+        result = engine.execute(workflow, workflow_input, timeout_seconds=0.001)
+
+        # Should timeout
+        assert not result.success
+        assert "timed out" in result.error.lower() or "timeout" in result.error.lower()
+
+    def test_parallel_execution_with_node_failure(self, engine, mock_llm_client):
+        """Test parallel execution handles node failures gracefully."""
+        # Make the mock fail for specific nodes
+        def side_effect(*args, **kwargs):
+            # Simulate failure
+            raise Exception("Node execution failed")
+
+        mock_llm_client.chat.completions.create.side_effect = side_effect
+
+        workflow = {
+            "workflow_id": "parallel_failure_workflow",
+            "workflow_name": "Parallel Failure Workflow",
+            "version": "1.0",
+            "execution_strategy": "parallel",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Both nodes should fail but execution completes
+        assert len(result.node_results) == 2
+        assert result.nodes_failed == 2
+
+    def test_orchestration_hints_optimization_in_parallel(self, engine):
+        """Test orchestration hints optimize parallel execution order."""
+        workflow = {
+            "workflow_id": "parallel_optimization_workflow",
+            "workflow_name": "Parallel Optimization",
+            "version": "1.0",
+            "execution_strategy": "parallel",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "orchestration_hints": {
+                        "parallel_candidate": False,
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "orchestration_hints": {
+                        "parallel_candidate": True,
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Should execute successfully, with parallel candidates prioritized
+        assert result.success
+        assert result.nodes_executed == 2
+
+    def test_group_node_sequential_execution(self, engine):
+        """Test group node with sequential execution."""
+        workflow = {
+            "workflow_id": "group_sequential_workflow",
+            "workflow_name": "Group Sequential Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "group1",
+                    "node_type": "group",
+                    "dependencies": [],
+                    "group_config": {
+                        "execution_strategy": "sequential",
+                        "nodes": [
+                            {
+                                "node_id": "task1",
+                                "node_type": "task",
+                                "agent_component": {
+                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                                },
+                                "input_mapping": {},
+                            },
+                            {
+                                "node_id": "task2",
+                                "node_type": "task",
+                                "agent_component": {
+                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                                },
+                                "input_mapping": {},
+                            },
+                        ],
+                    },
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Group should execute both tasks sequentially
+        assert result.success
+        assert len(result.node_results) == 1
+        group_result = result.node_results["group1"]
+        assert group_result.success
+        assert len(group_result.metadata.get("group_results", [])) == 2
+
+    def test_group_node_parallel_execution(self, engine):
+        """Test group node with parallel execution."""
+        workflow = {
+            "workflow_id": "group_parallel_workflow",
+            "workflow_name": "Group Parallel Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "group1",
+                    "node_type": "group",
+                    "dependencies": [],
+                    "group_config": {
+                        "execution_strategy": "parallel",
+                        "nodes": [
+                            {
+                                "node_id": "task1",
+                                "node_type": "task",
+                                "agent_component": {
+                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                                },
+                                "input_mapping": {},
+                            },
+                            {
+                                "node_id": "task2",
+                                "node_type": "task",
+                                "agent_component": {
+                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                                },
+                                "input_mapping": {},
+                            },
+                        ],
+                    },
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Group should execute both tasks in parallel
+        assert result.success
+        assert len(result.node_results) == 1
+        group_result = result.node_results["group1"]
+        assert group_result.success
+        assert len(group_result.metadata.get("group_results", [])) == 2
+
+    def test_group_node_with_unknown_strategy_defaults_to_sequential(self, engine):
+        """Test group node with unknown strategy defaults to sequential."""
+        workflow = {
+            "workflow_id": "group_unknown_strategy_workflow",
+            "workflow_name": "Group Unknown Strategy Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "group1",
+                    "node_type": "group",
+                    "dependencies": [],
+                    "group_config": {
+                        "execution_strategy": "unknown_strategy",
+                        "nodes": [
+                            {
+                                "node_id": "task1",
+                                "node_type": "task",
+                                "agent_component": {
+                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                                },
+                                "input_mapping": {},
+                            },
+                        ],
+                    },
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Should default to sequential and execute successfully
+        assert result.success
+        assert len(result.node_results) == 1
+
+    def test_input_validation_error_path(self, engine):
+        """Test workflow input validation error handling."""
+        workflow = {
+            "workflow_id": "validation_error_workflow",
+            "workflow_name": "Validation Error Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {
+                "source_type": "inline",
+                "schema": {
+                    "type": "object",
+                    "required": ["required_field"],
+                    "properties": {
+                        "required_field": {"type": "string"},
+                    },
+                },
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        # Missing required field
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Should fail validation
+        assert not result.success
+        assert "validation" in result.error.lower() or "required" in result.error.lower()
+
+    def test_sequential_with_can_fail_gracefully_stops(self, engine, mock_llm_client):
+        """Test sequential execution stops when can_fail_gracefully is False."""
+        # Make the first task fail
+        mock_llm_client.chat.completions.create.side_effect = Exception("Task failed")
+
+        workflow = {
+            "workflow_id": "sequential_stop_workflow",
+            "workflow_name": "Sequential Stop Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "orchestration_hints": {
+                        "can_fail_gracefully": False,
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # First task should fail and stop execution
+        assert len(result.node_results) == 1
+        assert result.nodes_failed == 1
+        assert not result.node_results["task1"].success
+        # task2 should not be executed
+        assert "task2" not in result.node_results
+
+    def test_sequential_with_can_fail_gracefully_continues(self, engine, mock_llm_client):
+        """Test sequential execution continues when can_fail_gracefully is True."""
+        # Make the first task fail but allow continuation
+        call_count = [0]
+
+        def side_effect(*args, **kwargs):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                raise Exception("Task failed")
+            # Second call succeeds
+            response = Mock()
+            response.choices = [Mock()]
+            response.choices[0].message.content = json.dumps({"result": "processed"})
+            response.usage = Mock()
+            response.usage.total_tokens = 100
+            return response
+
+        mock_llm_client.chat.completions.create.side_effect = side_effect
+
+        workflow = {
+            "workflow_id": "sequential_continue_workflow",
+            "workflow_name": "Sequential Continue Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "orchestration_hints": {
+                        "can_fail_gracefully": True,
+                    },
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                },
+            ],
+        }
+
+        workflow_input = {"text": "test"}
+        result = engine.execute(workflow, workflow_input)
+
+        # Both tasks should be attempted
+        assert len(result.node_results) == 2
+        assert not result.node_results["task1"].success
+        assert result.node_results["task2"].success
+        # Verify can_fail_gracefully metadata was added
+        assert result.node_results["task1"].metadata.get("can_fail_gracefully") == True
+
+    def test_get_workflow_schema(self, engine):
+        """Test getting workflow schema."""
+        schema = engine.get_workflow_schema()
+        assert schema is not None
+        assert isinstance(schema, dict)
