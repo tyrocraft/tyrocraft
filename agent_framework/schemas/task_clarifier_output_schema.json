@@ -1,0 +1,329 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TaskClarifierOutput",
+  "description": "Output schema for task clarification component. Provides a fully specified task ready for decomposition, with conversation history and readiness assessment.",
+  "type": "object",
+  "required": [
+    "task_specification",
+    "readiness_assessment",
+    "metadata"
+  ],
+  "properties": {
+    "task_specification": {
+      "type": "object",
+      "description": "Clarified task specification ready for decomposition",
+      "required": [
+        "task_name",
+        "task_description",
+        "clarification_history"
+      ],
+      "properties": {
+        "task_name": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100,
+          "description": "Concise, descriptive name for the task"
+        },
+        "task_description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 5000,
+          "description": "Complete task description ready for task_decomposer. Should be self-contained and unambiguous."
+        },
+        "end_to_end_flow": {
+          "type": "object",
+          "description": "Detailed end-to-end workflow specification",
+          "required": ["input", "processing", "output"],
+          "properties": {
+            "input": {
+              "type": "object",
+              "description": "Input specification",
+              "required": ["source", "format", "description"],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "description": "Where the input data comes from"
+                },
+                "format": {
+                  "type": "string",
+                  "description": "Format of the input data (e.g., CSV, JSON, text, image)"
+                },
+                "description": {
+                  "type": "string",
+                  "description": "What the input contains"
+                },
+                "example": {
+                  "type": ["string", "null"],
+                  "description": "Optional example of input data"
+                }
+              },
+              "additionalProperties": false
+            },
+            "processing": {
+              "type": "object",
+              "description": "Processing specification",
+              "required": ["operations"],
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "description": "List of operations to perform"
+                },
+                "complexity_estimate": {
+                  "$ref": "common/enums.json#/$defs/task_complexity",
+                  "description": "Estimated overall complexity"
+                },
+                "key_transformations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Key data transformations or intermediate steps"
+                }
+              },
+              "additionalProperties": false
+            },
+            "output": {
+              "type": "object",
+              "description": "Output specification",
+              "required": ["destination", "format", "description"],
+              "properties": {
+                "destination": {
+                  "type": "string",
+                  "description": "Where the output goes (e.g., file, display, API)"
+                },
+                "format": {
+                  "type": "string",
+                  "description": "Format of the output (e.g., report, JSON, presentation)"
+                },
+                "description": {
+                  "type": "string",
+                  "description": "What the output contains"
+                },
+                "success_criteria": {
+                  "type": "string",
+                  "description": "How to measure success of the task"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "context": {
+          "type": "object",
+          "description": "Contextual information about the task",
+          "properties": {
+            "domain": {
+              "type": ["string", "null"],
+              "description": "Domain or industry context"
+            },
+            "audience": {
+              "type": ["string", "null"],
+              "description": "Target audience for the output"
+            },
+            "tone": {
+              "type": ["string", "null"],
+              "description": "Desired tone or style (e.g., formal, casual, technical)"
+            },
+            "constraints": {
+              "type": "object",
+              "description": "Task constraints",
+              "properties": {
+                "time_sensitivity": {
+                  "type": ["string", "null"],
+                  "description": "Time constraints or deadlines"
+                },
+                "accuracy_requirements": {
+                  "type": ["string", "null"],
+                  "enum": [null, "standard", "high", "critical"],
+                  "description": "Required accuracy level"
+                },
+                "token_budget": {
+                  "type": ["string", "null"],
+                  "enum": [null, "tight", "moderate", "generous"],
+                  "description": "Token usage constraint"
+                },
+                "other": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Other constraints"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "clarification_history": {
+          "type": "array",
+          "description": "History of questions and answers during clarification",
+          "items": {
+            "type": "object",
+            "required": ["question", "answer"],
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "Question asked by the clarifier"
+              },
+              "answer": {
+                "type": "string",
+                "description": "User's response"
+              },
+              "reasoning": {
+                "type": "string",
+                "description": "Why this question was asked"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "readiness_assessment": {
+      "type": "object",
+      "description": "Assessment of task specification completeness",
+      "required": [
+        "is_complete",
+        "completeness_score",
+        "confidence"
+      ],
+      "properties": {
+        "is_complete": {
+          "type": "boolean",
+          "description": "Whether the task specification is complete enough to proceed"
+        },
+        "completeness_score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Completeness score (0-100). Score >= 75 recommended to proceed."
+        },
+        "missing_elements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Elements that are missing or unclear"
+        },
+        "confidence": {
+          "$ref": "common/enums.json#/$defs/confidence_level",
+          "description": "Confidence in the task specification"
+        }
+      },
+      "additionalProperties": false
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Metadata about the clarification process",
+      "required": [
+        "conversation_turns",
+        "clarification_timestamp",
+        "clarifier_version"
+      ],
+      "properties": {
+        "conversation_turns": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of conversation turns"
+        },
+        "clarification_timestamp": {
+          "$ref": "common/metadata.json#/$defs/timestamp",
+          "description": "When the clarification was completed"
+        },
+        "clarifier_version": {
+          "$ref": "common/metadata.json#/$defs/semantic_version",
+          "description": "Version of the clarifier component"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "task_specification": {
+        "task_name": "Q4 Customer Feedback Analysis",
+        "task_description": "Analyze Q4 customer survey feedback from CSV file with free-text comments to identify the top 5 customer pain points, then create an executive presentation highlighting these issues with supporting data and recommendations.",
+        "end_to_end_flow": {
+          "input": {
+            "source": "CSV file",
+            "format": "CSV with free-text comment column",
+            "description": "Q4 customer survey responses with text feedback",
+            "example": null
+          },
+          "processing": {
+            "operations": [
+              "Extract and categorize pain points from text comments",
+              "Rank pain points by frequency and severity",
+              "Identify top 5 issues",
+              "Generate supporting data and insights"
+            ],
+            "complexity_estimate": "moderate",
+            "key_transformations": [
+              "Text analysis to extract themes",
+              "Quantitative ranking",
+              "Synthesis into executive format"
+            ]
+          },
+          "output": {
+            "destination": "Executive presentation",
+            "format": "Presentation slides",
+            "description": "Executive presentation highlighting top 5 customer pain points with data",
+            "success_criteria": "Clear identification of top 5 pain points with supporting evidence and actionable recommendations"
+          }
+        },
+        "context": {
+          "domain": "Customer feedback analysis",
+          "audience": "Executive team",
+          "tone": "formal",
+          "constraints": {
+            "time_sensitivity": "Q4 data only",
+            "accuracy_requirements": "high",
+            "token_budget": "moderate",
+            "other": ["Limit to top 5 issues"]
+          }
+        },
+        "clarification_history": [
+          {
+            "question": "What would you like to do with the customer feedback?",
+            "answer": "Find the main pain points and create a report",
+            "reasoning": "Needed to understand the primary goal"
+          },
+          {
+            "question": "What format is your customer feedback in?",
+            "answer": "It's from survey responses in a CSV file with free-text comments",
+            "reasoning": "Needed to understand input format"
+          },
+          {
+            "question": "What should the final report look like?",
+            "answer": "A presentation for the executive team",
+            "reasoning": "Needed to understand output format and audience"
+          },
+          {
+            "question": "Are there any specific constraints?",
+            "answer": "Focus on Q4, highlight top 5 issues",
+            "reasoning": "Needed to understand scope and constraints"
+          }
+        ]
+      },
+      "readiness_assessment": {
+        "is_complete": true,
+        "completeness_score": 90,
+        "missing_elements": [],
+        "confidence": "high"
+      },
+      "metadata": {
+        "conversation_turns": 5,
+        "clarification_timestamp": "2024-12-31T10:30:00Z",
+        "clarifier_version": "1.0"
+      }
+    }
+  ]
+}

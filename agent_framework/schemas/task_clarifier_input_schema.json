@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TaskClarifierInput",
+  "description": "Input schema for task clarification component. Designed for conversational interaction to transform vague requests into well-specified tasks.",
+  "type": "object",
+  "required": ["user"],
+  "properties": {
+    "user": {
+      "type": "string",
+      "minLength": 1,
+      "description": "User message or initial task request in natural language"
+    },
+    "session_context": {
+      "type": "object",
+      "description": "Optional context about the conversation session",
+      "properties": {
+        "domain": {
+          "type": "string",
+          "description": "Domain or industry context (e.g., 'healthcare', 'finance', 'e-commerce')"
+        },
+        "user_expertise": {
+          "$ref": "common/enums.json#/$defs/expertise_level",
+          "description": "User's expertise level in the domain"
+        },
+        "preferences": {
+          "type": "object",
+          "description": "User preferences for task execution",
+          "properties": {
+            "token_budget": {
+              "type": "string",
+              "enum": ["tight", "moderate", "generous"],
+              "description": "Token usage preference"
+            },
+            "accuracy_requirements": {
+              "type": "string",
+              "enum": ["standard", "high", "critical"],
+              "description": "Required accuracy level"
+            }
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}
