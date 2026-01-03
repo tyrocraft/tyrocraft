@@ -1,9 +1,10 @@
-"""Test hooks for lifecycle hook testing.
+"""Test hooks module for workflow lifecycle hooks testing.
 
 This module provides hook functions for testing workflow lifecycle hooks.
+It tracks all hook calls for verification in tests.
 """
 
-# Track all hook calls for testing
+# Global list to track hook calls
 hook_calls = []
 
 
@@ -13,36 +14,64 @@ def reset_hook_calls():
     hook_calls = []
 
 
-def on_start(context):
-    """Hook called when workflow starts."""
-    hook_calls.append(("on_start", context.copy()))
+def on_start(context: dict):
+    """Hook called at workflow start.
+
+    Args:
+        context: Dict containing workflow_id, workflow_input, timestamp
+    """
+    global hook_calls
+    hook_calls.append(("on_start", context))
 
 
-def on_complete(context):
-    """Hook called when workflow completes successfully."""
-    hook_calls.append(("on_complete", context.copy()))
+def on_complete(context: dict):
+    """Hook called at workflow completion.
+
+    Args:
+        context: Dict containing workflow_id, result, execution_time_ms, nodes_executed,
+                 nodes_failed, timestamp
+    """
+    global hook_calls
+    hook_calls.append(("on_complete", context))
 
 
-def on_error(context):
-    """Hook called when workflow encounters an error."""
-    hook_calls.append(("on_error", context.copy()))
+def on_error(context: dict):
+    """Hook called when workflow encounters an error.
+
+    Args:
+        context: Dict containing workflow_id, error, error_type, execution_time_ms, timestamp
+    """
+    global hook_calls
+    hook_calls.append(("on_error", context))
 
 
-def on_node_start(context):
-    """Hook called when a node starts."""
-    hook_calls.append(("on_node_start", context.copy()))
+def on_node_start(context: dict):
+    """Hook called before node execution.
+
+    Args:
+        context: Dict containing node_id, node_type, workflow_id, timestamp
+    """
+    global hook_calls
+    hook_calls.append(("on_node_start", context))
 
 
-def on_node_complete(context):
-    """Hook called when a node completes successfully."""
-    hook_calls.append(("on_node_complete", context.copy()))
+def on_node_complete(context: dict):
+    """Hook called after successful node execution.
+
+    Args:
+        context: Dict containing node_id, node_type, workflow_id, output,
+                 execution_time_ms, success, timestamp
+    """
+    global hook_calls
+    hook_calls.append(("on_node_complete", context))
 
 
-def on_node_error(context):
-    """Hook called when a node encounters an error."""
-    hook_calls.append(("on_node_error", context.copy()))
+def on_node_error(context: dict):
+    """Hook called when node execution fails.
 
-
-def failing_hook(context):
-    """Hook that always fails."""
-    raise ValueError("Hook intentionally failed for testing")
+    Args:
+        context: Dict containing node_id, node_type, workflow_id, error,
+                 error_type, execution_time_ms, timestamp
+    """
+    global hook_calls
+    hook_calls.append(("on_node_error", context))
