@@ -906,6 +906,38 @@ class NodeExecutor:
             )
             return None
 
+    def _build_llm_parameters(
+        self, agent_config: Dict[str, Any], resolved_config: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Build LLM parameters from agent configuration.
+
+        Extracts execution parameters (temperature, max_tokens, etc.) and
+        model_id from the agent configuration to pass to AgentComponent.
+
+        Args:
+            agent_config: Raw agent component configuration from node
+            resolved_config: Resolved configuration after schema resolution
+
+        Returns:
+            Dictionary of LLM parameters including model and execution params
+        """
+        llm_parameters = {}
+
+        # Extract execution_config (temperature, max_tokens, etc.)
+        execution_config = agent_config.get("execution_config", {})
+        if execution_config:
+            # Copy all execution parameters
+            llm_parameters.update(execution_config)
+
+        # Extract model_id from model_requirements.selected_model if available
+        model_reqs = agent_config.get("model_requirements", {})
+        selected_model = model_reqs.get("selected_model")
+        if selected_model:
+            # The selected_model field is set by _select_best_model()
+            llm_parameters["model"] = selected_model
+
+        return llm_parameters
+
     def _execute_task_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a task node using AgentComponent.
 
@@ -976,6 +1008,10 @@ class NodeExecutor:
         # Get input data from router
         input_mapping = node.get("input_mapping", {})
         input_data = self._data_router.route_input(input_mapping, node_id)
+
+        # Build LLM parameters from execution_config and model selection
+        llm_parameters = self._build_llm_parameters(agent_config, resolved_config)
+
         # Create AgentComponent
         max_retries = resolved_config.get("max_retries", 3)
         component = AgentComponent(
@@ -983,6 +1019,7 @@ class NodeExecutor:
             output_schema=resolved_config["output_schema"],
             system_prompt=resolved_config["system_prompt"],
             llm_client=self._llm_client,
+            llm_parameters=llm_parameters,
             max_retries=max_retries,
             custom_correction_prompt=resolved_config.get("correction_prompt"),
         )

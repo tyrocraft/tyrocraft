@@ -996,3 +996,298 @@ class TestGlobalConfiguration:
 
             # Should use skip (node-level) not retry (global)
             assert result.success is True  # Skip marks as success
+
+
+class TestLLMParametersPassing:
+    """Test suite for LLM parameters passing to AgentComponent."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create NodeExecutor instance for LLM parameter tests."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_resolver.resolve_agent_component_config.return_value = {
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "system_prompt": "Test prompt"
+        }
+
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={"data": "test"})
+
+        return NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test"
+        )
+
+    def test_execution_config_passed_to_agent_component(self, node_executor):
+        """Test that execution_config parameters are passed to AgentComponent."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
+                    "execution_config": {
+                        "temperature": 0.7,
+                        "max_tokens": 2000
+                    }
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            # Verify AgentComponent was created with llm_parameters
+            assert mock_agent.called
+            call_kwargs = mock_agent.call_args[1]
+            assert "llm_parameters" in call_kwargs
+            llm_params = call_kwargs["llm_parameters"]
+            assert llm_params["temperature"] == 0.7
+            assert llm_params["max_tokens"] == 2000
+
+    def test_model_id_from_selected_model(self, node_executor):
+        """Test that model_id is extracted from model_requirements.selected_model."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
+                    "model_requirements": {
+                        "selected_model": "gpt-4-turbo"
+                    },
+                    "execution_config": {
+                        "temperature": 0.5
+                    }
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            # Verify model_id is in llm_parameters
+            call_kwargs = mock_agent.call_args[1]
+            llm_params = call_kwargs["llm_parameters"]
+            assert llm_params["model"] == "gpt-4-turbo"
+            assert llm_params["temperature"] == 0.5
+
+    def test_llm_parameters_with_all_execution_params(self, node_executor):
+        """Test that all execution parameters are correctly passed."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
+                    "model_requirements": {
+                        "selected_model": "claude-3-opus"
+                    },
+                    "execution_config": {
+                        "temperature": 0.8,
+                        "max_tokens": 4000,
+                        "top_p": 0.9,
+                        "frequency_penalty": 0.1,
+                        "presence_penalty": 0.2,
+                        "stop_sequences": ["END"]
+                    }
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            # Verify all parameters are passed
+            call_kwargs = mock_agent.call_args[1]
+            llm_params = call_kwargs["llm_parameters"]
+            assert llm_params["model"] == "claude-3-opus"
+            assert llm_params["temperature"] == 0.8
+            assert llm_params["max_tokens"] == 4000
+            assert llm_params["top_p"] == 0.9
+            assert llm_params["frequency_penalty"] == 0.1
+            assert llm_params["presence_penalty"] == 0.2
+            assert llm_params["stop_sequences"] == ["END"]
+
+    def test_backward_compatibility_no_execution_config(self, node_executor):
+        """Test backward compatibility when no execution_config is provided."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            # Should still work with empty llm_parameters
+            assert result.success is True
+            call_kwargs = mock_agent.call_args[1]
+            assert "llm_parameters" in call_kwargs
+            # llm_parameters should be empty dict
+            assert call_kwargs["llm_parameters"] == {}
+
+    def test_execution_config_only_no_model(self, node_executor):
+        """Test that execution_config works without selected_model."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
+                    "execution_config": {
+                        "temperature": 0.3,
+                        "max_tokens": 1000
+                    }
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            # Should pass execution params without model
+            call_kwargs = mock_agent.call_args[1]
+            llm_params = call_kwargs["llm_parameters"]
+            assert llm_params["temperature"] == 0.3
+            assert llm_params["max_tokens"] == 1000
+            assert "model" not in llm_params
+
+    def test_model_only_no_execution_config(self, node_executor):
+        """Test that selected_model works without execution_config."""
+        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
+                    "model_requirements": {
+                        "selected_model": "gpt-3.5-turbo"
+                    }
+                },
+                "input_mapping": {}
+            }
+
+            result = node_executor.execute_node(node)
+
+            # Should pass model without execution params
+            call_kwargs = mock_agent.call_args[1]
+            llm_params = call_kwargs["llm_parameters"]
+            assert llm_params["model"] == "gpt-3.5-turbo"
+            assert "temperature" not in llm_params
+            assert "max_tokens" not in llm_params
+
+
+class TestBuildLLMParameters:
+    """Test suite for the _build_llm_parameters helper method."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create NodeExecutor instance."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={})
+
+        return NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router
+        )
+
+    def test_build_llm_parameters_empty_config(self, node_executor):
+        """Test _build_llm_parameters with empty config."""
+        agent_config = {}
+        resolved_config = {}
+
+        result = node_executor._build_llm_parameters(agent_config, resolved_config)
+
+        assert result == {}
+
+    def test_build_llm_parameters_execution_config_only(self, node_executor):
+        """Test _build_llm_parameters with only execution_config."""
+        agent_config = {
+            "execution_config": {
+                "temperature": 0.7,
+                "max_tokens": 2000
+            }
+        }
+        resolved_config = {}
+
+        result = node_executor._build_llm_parameters(agent_config, resolved_config)
+
+        assert result["temperature"] == 0.7
+        assert result["max_tokens"] == 2000
+        assert "model" not in result
+
+    def test_build_llm_parameters_selected_model_only(self, node_executor):
+        """Test _build_llm_parameters with only selected_model."""
+        agent_config = {
+            "model_requirements": {
+                "selected_model": "gpt-4"
+            }
+        }
+        resolved_config = {}
+
+        result = node_executor._build_llm_parameters(agent_config, resolved_config)
+
+        assert result["model"] == "gpt-4"
+        assert "temperature" not in result
+
+    def test_build_llm_parameters_both_config_and_model(self, node_executor):
+        """Test _build_llm_parameters with both execution_config and selected_model."""
+        agent_config = {
+            "execution_config": {
+                "temperature": 0.5,
+                "max_tokens": 3000,
+                "top_p": 0.95
+            },
+            "model_requirements": {
+                "selected_model": "claude-3-sonnet"
+            }
+        }
+        resolved_config = {}
+
+        result = node_executor._build_llm_parameters(agent_config, resolved_config)
+
+        assert result["model"] == "claude-3-sonnet"
+        assert result["temperature"] == 0.5
+        assert result["max_tokens"] == 3000
+        assert result["top_p"] == 0.95
