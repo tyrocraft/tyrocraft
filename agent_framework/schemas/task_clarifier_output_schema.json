@@ -225,7 +225,8 @@
       "required": [
         "conversation_turns",
         "clarification_timestamp",
-        "clarifier_version"
+        "clarifier_version",
+        "total_clarification_time"
       ],
       "properties": {
         "conversation_turns": {
@@ -240,6 +241,23 @@
         "clarifier_version": {
           "$ref": "common/metadata.json#/$defs/semantic_version",
           "description": "Version of the clarifier component"
+        },
+        "total_clarification_time": {
+          "type": "object",
+          "description": "Total time taken for the entire clarification process",
+          "required": ["value", "unit"],
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Numeric time value"
+            },
+            "unit": {
+              "$ref": "common/enums.json#/$defs/time_unit",
+              "description": "Time measurement unit"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -322,7 +340,11 @@
       "metadata": {
         "conversation_turns": 5,
         "clarification_timestamp": "2024-12-31T10:30:00Z",
-        "clarifier_version": "1.0"
+        "clarifier_version": "1.0",
+        "total_clarification_time": {
+          "value": 127.5,
+          "unit": "seconds"
+        }
       }
     }
   ]

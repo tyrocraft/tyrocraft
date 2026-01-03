@@ -39,6 +39,30 @@
           }
         }
       }
+    },
+    "clarification_history": {
+      "type": "array",
+      "description": "History of previous questions and answers from earlier conversation turns. Empty on first call, populated with full conversation history on subsequent calls to maintain context.",
+      "items": {
+        "type": "object",
+        "required": ["question", "answer"],
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "Question asked by the clarifier in a previous turn"
+          },
+          "answer": {
+            "type": "string",
+            "description": "User's response to the question"
+          },
+          "reasoning": {
+            "type": "string",
+            "description": "Why this question was asked (optional, from previous output)"
+          }
+        },
+        "additionalProperties": false
+      },
+      "default": []
     }
   },
   "additionalProperties": false
