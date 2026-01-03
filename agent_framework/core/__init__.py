@@ -13,8 +13,54 @@ This package provides the foundational components for building LLM-based agents:
 - TinyDBEngine: TinyDB implementation of NoSQL engine
 - ModelRegistry: Registry for storing and querying model metadata
 - WorkflowEngine: Workflow orchestration engine for agent workflows
+- WORKFLOW_BUILDER_DEFINITION: Meta-workflow for building agent workflows from task_clarifier output
 
 """
+
+import json
+from pathlib import Path
+
+
+def _load_workflow_builder_definition() -> dict:
+    """Load the workflow builder definition from JSON file.
+
+    Returns:
+        dict: The workflow builder workflow definition ready for use with WorkflowEngine.
+    """
+    definition_path = Path(__file__).parent / "workflow_builder_definition.json"
+    with open(definition_path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+# Lazy-loaded workflow builder definition
+_workflow_builder_definition_cache: dict | None = None
+
+
+def get_workflow_builder_definition() -> dict:
+    """Get the workflow builder workflow definition.
+
+    This function returns the meta-workflow definition that transforms task_clarifier
+    output into complete, executable agent workflows. The definition is cached after
+    first load for efficiency.
+
+    Returns:
+        dict: The workflow builder workflow definition.
+
+    Example:
+        >>> from agent_framework.core import get_workflow_builder_definition, WorkflowEngine
+        >>> definition = get_workflow_builder_definition()
+        >>> engine = WorkflowEngine(definition)
+        >>> result = engine.execute(task_clarifier_output)
+    """
+    global _workflow_builder_definition_cache
+    if _workflow_builder_definition_cache is None:
+        _workflow_builder_definition_cache = _load_workflow_builder_definition()
+    return _workflow_builder_definition_cache
+
+
+# Eagerly load the definition for direct import
+# This allows: from agent_framework.core import WORKFLOW_BUILDER_DEFINITION
+WORKFLOW_BUILDER_DEFINITION = _load_workflow_builder_definition()
 
 
 
@@ -172,5 +218,11 @@ __all__ = [
 
     'ConditionEvaluationError',
 
-    'LoopExecutionError'
+    'LoopExecutionError',
+
+    # Workflow builder definition
+
+    'WORKFLOW_BUILDER_DEFINITION',
+
+    'get_workflow_builder_definition'
 ]
