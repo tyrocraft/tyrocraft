@@ -1356,6 +1356,25 @@ class TestLifecycleHooks:
         with tempfile.TemporaryDirectory() as schema_dir, tempfile.TemporaryDirectory() as prompt_dir:
             # Create required schema files
             schema_path = Path(schema_dir)
+
+            # Create workflow definition schema
+            workflow_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["workflow_id", "workflow_name", "version", "nodes"],
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "workflow_name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "execution_strategy": {"type": "string"},
+                    "workflow_input": {"type": "object"},
+                    "workflow_output": {"type": "object"},
+                    "nodes": {"type": "array"},
+                    "hooks": {"type": "object"},
+                },
+            }
+            (schema_path / "workflow_definition_schema.json").write_text(json.dumps(workflow_schema))
+
             (schema_path / "task_input.json").write_text(json.dumps({"type": "object"}))
             (schema_path / "task_output.json").write_text(json.dumps({"type": "object"}))
 
@@ -1371,7 +1390,12 @@ class TestLifecycleHooks:
         """Create a WorkflowEngine instance."""
         schema_dir, prompt_dir = temp_dirs
         mock_llm = Mock()
-        mock_llm.generate.return_value = {"result": "success"}
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps({"result": "success"})
+        response.usage = Mock()
+        response.usage.total_tokens = 100
+        mock_llm.chat.completions.create.return_value = response
 
         return WorkflowEngine(
             schema_directory=schema_dir,
@@ -1608,7 +1632,7 @@ class TestLifecycleHooks:
         test_hooks.reset_hook_calls()
 
         # Mock LLM to raise an error
-        engine._llm_client.generate.side_effect = RuntimeError("LLM failed")
+        engine._llm_client.chat.completions.create.side_effect = RuntimeError("LLM failed")
 
         workflow = {
             "workflow_id": "test_workflow",
@@ -1896,13 +1920,11 @@ class TestErrorHandlingStrategies:
             task_input_schema = {
                 "type": "object",
                 "properties": {"text": {"type": "string"}},
-                "required": ["text"],
             }
 
             task_output_schema = {
                 "type": "object",
                 "properties": {"result": {"type": "string"}},
-                "required": ["result"],
             }
 
             with open(schema_dir / "task_input.json", "w") as f:
@@ -1924,9 +1946,12 @@ class TestErrorHandlingStrategies:
         """Create a WorkflowEngine instance."""
         schema_dir, prompt_dir = temp_dirs
         mock_llm = Mock()
-        mock_llm.chat.completions.create.return_value = Mock(
-            choices=[Mock(message=Mock(content='{"result": "processed"}'))]
-        )
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = '{"result": "processed"}'
+        response.usage = Mock()
+        response.usage.total_tokens = 100
+        mock_llm.chat.completions.create.return_value = response
         return WorkflowEngine(
             schema_directory=schema_dir,
             prompt_directory=prompt_dir,
