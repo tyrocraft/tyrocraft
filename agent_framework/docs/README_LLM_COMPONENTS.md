@@ -401,3 +401,70 @@ component = PrebuiltAgentComponent(
 Rename your files:
 - `my_component_input_schema.json` → `my_component_input.json`
 - `my_component_output_schema.json` → `my_component_output.json`
+
+## Available Prebuilt Components
+
+The framework includes the following prebuilt components:
+
+| Component | Purpose |
+|-----------|---------|
+| `TaskClarifier` | Clarifies vague user requests into well-specified task definitions |
+| `TaskDecomposer` | Decomposes complex tasks into subtasks with dependency analysis |
+| `DataContractDesigner` | Designs input/output schemas and data flow contracts |
+| `MethodRecommender` | Recommends optimal prompt engineering method |
+| `RicePromptBuilder` | Builds prompts using RICE framework |
+| `CreatePromptBuilder` | Builds prompts using CREATE framework |
+| `ChainOfThoughtPromptBuilder` | Builds chain-of-thought reasoning prompts |
+| `FewShotPromptBuilder` | Builds few-shot learning prompts |
+| `RtfPromptBuilder` | Builds prompts using RTF framework |
+| `ZeroShotPromptBuilder` | Builds zero-shot direct prompts |
+| `ReactPromptBuilder` | Builds ReAct (Reasoning + Acting) prompts |
+| `ModelRecommender` | Recommends optimal LLM model and parameters |
+| `ModelMetadataCurator` | Curates model metadata from model cards |
+| `WorkflowAssembler` | Assembles complete workflow definitions from pipeline outputs |
+
+### Workflow Builder Pipeline
+
+The components can be orchestrated in a workflow builder pipeline:
+
+```
+workflow_input → TaskClarifier → TaskDecomposer → DataContractDesigner →
+[Loop over subtasks: MethodRecommender → PromptBuilder (switch) → ModelRecommender] →
+WorkflowAssembler → workflow_definition
+```
+
+### Using WorkflowAssembler
+
+The `WorkflowAssembler` is the final component in the workflow builder pipeline:
+
+```python
+from agent_framework.components import WorkflowAssembler
+
+assembler = WorkflowAssembler(llm_client=client)
+
+result = assembler.execute({
+    "workflow_context": {
+        "workflow_id": "my_workflow",
+        "task_decomposer_output": {...},
+        "data_contract_designer_output": {...}
+    },
+    "subtask_packages": [
+        {
+            "subtask_id": "subtask_1",
+            "method_recommendation": {...},
+            "prompt_builder_output": {...},
+            "model_recommendation": {...}
+        }
+    ],
+    "assembly_options": {
+        "workflow_name": "My Generated Workflow",
+        "version": "1.0.0"
+    }
+})
+
+# Access the complete workflow definition
+workflow_definition = result["workflow_definition"]
+assembly_report = result["assembly_report"]
+print(f"Nodes created: {assembly_report['nodes_created']}")
+print(f"Confidence: {result['metadata']['confidence']}")
+```

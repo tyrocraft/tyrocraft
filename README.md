@@ -518,13 +518,37 @@ Workflows are defined as JSON documents with the following structure:
 
 ### Using the Workflow Builder
 
-The framework includes a meta-workflow that builds workflows from clarified task specifications:
+The framework includes a workflow builder pipeline that automatically generates complete workflow definitions from task descriptions:
+
+```
+Workflow Builder Pipeline:
+┌─────────────────────────────────────────────────────────────────────┐
+│ workflow_input → TaskClarifier → TaskDecomposer →                   │
+│ DataContractDesigner → [Loop over subtasks:                         │
+│     MethodRecommender → PromptBuilder (switch) → ModelRecommender]  │
+│ → WorkflowAssembler → workflow_definition                           │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+**Pipeline Components:**
+
+| Component | Purpose |
+|-----------|---------|
+| `TaskClarifier` | Clarifies vague user requests into well-specified tasks |
+| `TaskDecomposer` | Breaks complex tasks into subtasks with dependencies |
+| `DataContractDesigner` | Designs input/output schemas for data flow |
+| `MethodRecommender` | Selects optimal prompt method for each subtask |
+| `PromptBuilder` (switch) | Builds prompts based on recommended method (RICE, CoT, etc.) |
+| `ModelRecommender` | Selects optimal LLM model for each subtask |
+| `WorkflowAssembler` | Assembles all outputs into executable workflow definition |
+
+**Example usage:**
 
 ```python
 import json
 from openai import OpenAI
 from agent_framework.core import WorkflowEngine
-from agent_framework.components import TaskClarifier
+from agent_framework.components import TaskClarifier, WorkflowAssembler
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 
@@ -555,10 +579,14 @@ builder_input = {
 
 result = engine.execute(builder_workflow, builder_input)
 
-# The generated workflow is ready for execution
-generated_workflow = result.output["generated_workflow"]
+# The WorkflowAssembler produces the final workflow
+workflow_output = result.output
+generated_workflow = workflow_output["workflow_definition"]
+assembly_report = workflow_output["assembly_report"]
+
 print(f"Generated workflow: {generated_workflow['workflow_name']}")
 print(f"Nodes: {len(generated_workflow['nodes'])}")
+print(f"Assembly confidence: {workflow_output['metadata']['confidence']}")
 
 # Save for later use
 with open("./workflows/document_pipeline.json", "w") as f:

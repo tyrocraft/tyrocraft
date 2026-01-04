@@ -22,13 +22,18 @@ The Agent Framework follows a strict unidirectional data flow:
 │                                            │  data_contract_designer         │  │
 │                                            │          │                      │  │
 │                                            │          ▼                      │  │
-│                                            │  method_recommender             │  │
+│                                            │ ┌──── Loop over subtasks ────┐ │  │
+│                                            │ │  method_recommender        │ │  │
+│                                            │ │          │                 │ │  │
+│                                            │ │          ▼                 │ │  │
+│                                            │ │  prompt_builder (switch)   │ │  │
+│                                            │ │          │                 │ │  │
+│                                            │ │          ▼                 │ │  │
+│                                            │ │  model_recommender         │ │  │
+│                                            │ └────────────────────────────┘ │  │
 │                                            │          │                      │  │
 │                                            │          ▼                      │  │
-│                                            │  prompt_builder                 │  │
-│                                            │          │                      │  │
-│                                            │          ▼                      │  │
-│                                            │  model_recommender              │  │
+│                                            │  workflow_assembler             │  │
 │                                            └──────────────┬──────────────────┘  │
 │                                                           │                     │
 │                                                           ▼                     │
@@ -127,6 +132,7 @@ Component schemas follow the pipeline dependency flow:
 | `method_recommender` | All common schemas | `task_decomposer`, `data_contract_designer` output |
 | `prompt_builder` | All common schemas | All upstream outputs |
 | `model_recommender` | All common schemas | All upstream outputs |
+| `workflow_assembler` | All common schemas | All upstream outputs (assembles all) |
 | `workflow_definition` | All common schemas | All component outputs |
 
 ### 2.4 Forbidden References
@@ -138,17 +144,23 @@ The following reference patterns are **STRICTLY PROHIBITED**:
 ✗ task_decomposer → method_recommender
 ✗ task_decomposer → prompt_builder
 ✗ task_decomposer → model_recommender
+✗ task_decomposer → workflow_assembler
 ✗ task_decomposer → workflow_definition
 ✗ data_contract_designer → method_recommender
 ✗ data_contract_designer → prompt_builder
 ✗ data_contract_designer → model_recommender
+✗ data_contract_designer → workflow_assembler
 ✗ data_contract_designer → workflow_definition
 ✗ method_recommender → prompt_builder
 ✗ method_recommender → model_recommender
+✗ method_recommender → workflow_assembler
 ✗ method_recommender → workflow_definition
 ✗ prompt_builder → model_recommender
+✗ prompt_builder → workflow_assembler
 ✗ prompt_builder → workflow_definition
+✗ model_recommender → workflow_assembler
 ✗ model_recommender → workflow_definition
+✗ workflow_assembler → workflow_definition
 ✗ Any component → component upstream (reverse flow)
 ```
 
@@ -157,6 +169,7 @@ The following reference patterns are **STRICTLY PROHIBITED**:
 ```
 ✓ Any component → common/* schemas
 ✓ workflow_definition → all component outputs
+✓ workflow_assembler → all upstream component outputs
 ✓ model_recommender → prompt_builder output
 ✓ prompt_builder → method_recommender output
 ✓ prompt_builder → data_contract_designer output
@@ -264,27 +277,35 @@ Each component in the pipeline has a strict input/output contract:
 │                      ▼                                                      │
 │  data_contract_designer                                                     │
 │  ├─ INPUT:  execution_plan (from decomposer), task_context                 │
-│  └─ OUTPUT: workflow_id, data_contracts[input/output per subtask]          │
+│  └─ OUTPUT: workflow_id, enriched_subtasks, data_contracts, validation     │
+│                      │                                                      │
+│           ┌─────────┴─────────────────────────────────────────┐             │
+│           │  Loop over each subtask:                          │             │
+│           │                                                   │             │
+│           │  method_recommender                               │             │
+│           │  ├─ INPUT:  subtask_specification, preferences    │             │
+│           │  └─ OUTPUT: analysis, recommendation, guidance    │             │
+│           │                      │                            │             │
+│           │                      ▼                            │             │
+│           │  prompt_builder (switch on recommended method)    │             │
+│           │  ├─ INPUT:  subtask, data_contract, method_rec    │             │
+│           │  └─ OUTPUT: prompt, orchestration                 │             │
+│           │                      │                            │             │
+│           │                      ▼                            │             │
+│           │  model_recommender                                │             │
+│           │  ├─ INPUT:  orchestration_requirements, models    │             │
+│           │  └─ OUTPUT: recommendation (model, params)        │             │
+│           │                                                   │             │
+│           └───────────────────────┬───────────────────────────┘             │
 │                      │                                                      │
 │                      ▼                                                      │
-│  method_recommender                                                         │
-│  ├─ INPUT:  subtask_specification, preferences (optional)                  │
-│  └─ OUTPUT: analysis, recommendation, implementation_guidance              │
+│  workflow_assembler                                                         │
+│  ├─ INPUT:  workflow_context, subtask_packages[], assembly_options         │
+│  └─ OUTPUT: workflow_definition, assembly_report, metadata                 │
 │                      │                                                      │
 │                      ▼                                                      │
-│  prompt_builder                                                             │
-│  ├─ INPUT:  subtask_package, data_contract, method_recommendation          │
-│  └─ OUTPUT: prompt (system_message, user_template), orchestration          │
-│                      │                                                      │
-│                      ▼                                                      │
-│  model_recommender                                                          │
-│  ├─ INPUT:  orchestration_requirements, available_models                   │
-│  └─ OUTPUT: recommendation (model, params, reasoning)                      │
-│                      │                                                      │
-│                      ▼                                                      │
-│  workflow_definition                                                        │
-│  ├─ INPUT:  All upstream outputs                                           │
-│  └─ OUTPUT: Complete workflow specification with nodes, mappings, config   │
+│  workflow_definition (final output)                                         │
+│  Complete workflow specification with nodes, mappings, config               │
 │                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -297,10 +318,11 @@ Downstream components consume upstream outputs:
 |---------------------|---------------|
 | `task_decomposer` | `task_clarifier.clarified_task` (optional) |
 | `data_contract_designer` | `task_decomposer.execution_plan` |
-| `method_recommender` | `task_decomposer.execution_plan.subtasks[].subtask` |
+| `method_recommender` | `data_contract_designer.enriched_subtasks[]` (per subtask) |
 | `prompt_builder` | `data_contract_designer.data_contracts`, `method_recommender.recommendation` |
 | `model_recommender` | `prompt_builder.orchestration.model_requirements` |
-| `workflow_definition` | All upstream outputs assembled |
+| `workflow_assembler` | `task_decomposer`, `data_contract_designer`, all `subtask_packages[]` |
+| `workflow_definition` | `workflow_assembler.workflow_definition` (final output) |
 
 ---
 
@@ -693,6 +715,12 @@ npm run schema:check-duplicates
 │           │output                     │                                       │
 │           ▼                           │                                       │
 │  ┌─────────────────────────┐          │                                       │
+│  │ workflow_assembler      │──refs────┼──▶ common/*, ALL upstream outputs     │
+│  │ input/output            │          │                                       │
+│  └────────┬────────────────┘          │                                       │
+│           │output                     │                                       │
+│           ▼                           │                                       │
+│  ┌─────────────────────────┐          │                                       │
 │  │ workflow_definition     │──refs────┼──▶ common/*, ALL component outputs    │
 │  │ (Level 4)               │          │                                       │
 │  └─────────────────────────┘          │                                       │
@@ -718,7 +746,8 @@ npm run schema:check-duplicates
 ║  RULE 5: Each component adds information, doesn't duplicate                   ║
 ║                                                                               ║
 ║  PIPELINE ORDER:                                                              ║
-║    clarifier → decomposer → contract → method → prompt → model → workflow     ║
+║    clarifier → decomposer → contract → [loop: method → prompt → model] →      ║
+║    assembler → workflow                                                       ║
 ║                                                                               ║
 ║  COMMON SCHEMA HIERARCHY:                                                     ║
 ║    L0: enums, fields, metadata (foundations)                                  ║
@@ -738,6 +767,7 @@ npm run schema:check-duplicates
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.4.0 | 2026-01-04 | Added workflow_assembler component; updated pipeline to show loop over subtasks with switch node for prompt builders; updated all dependency diagrams |
 | 1.3.0 | 2025-12-31 | Verified migrations 10.1 and 10.2 complete; updated guide to reflect implementation status; moved completed migrations to appendix |
 | 1.2.0 | 2025-12-31 | Completed migration: refactored task_decomposer to focus on decomposition only; workflow context moved to data_contract_designer via `enriched_subtasks` |
 | 1.1.0 | 2025-12-31 | Completed migration: resolved bidirectional schema references via `decomposition_context.json` |

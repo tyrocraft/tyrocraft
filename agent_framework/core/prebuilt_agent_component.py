@@ -25,7 +25,8 @@ AvailablePrebuiltComponents = Literal[
     "rice_prompt_builder",
     "rtf_prompt_builder",
     "zero_shot_prompt_builder",
-    "model_metadata_curator"
+    "model_metadata_curator",
+    "workflow_assembler"
 ]
 
 class PrebuiltAgentComponent(AgentComponent):

@@ -1,0 +1,494 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Workflow Assembler Output Schema",
+  "description": "Output schema for the Workflow Assembler component. Produces a complete, executable workflow definition conforming to workflow_definition_schema.json",
+  "type": "object",
+  "required": [
+    "workflow_definition",
+    "assembly_report",
+    "metadata"
+  ],
+  "properties": {
+    "workflow_definition": {
+      "type": "object",
+      "description": "Complete workflow definition ready for execution by WorkflowEngine",
+      "required": [
+        "workflow_id",
+        "workflow_name",
+        "version",
+        "execution_strategy",
+        "workflow_input",
+        "workflow_output",
+        "nodes"
+      ],
+      "properties": {
+        "$schema": {
+          "type": "string",
+          "const": "http://json-schema.org/draft-07/schema#"
+        },
+        "workflow_id": {
+          "$ref": "common/fields.json#/$defs/identifier",
+          "description": "Unique identifier for the workflow"
+        },
+        "workflow_name": {
+          "type": "string",
+          "description": "Human-readable name for the workflow",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "description": {
+          "$ref": "common/fields.json#/$defs/description",
+          "description": "Detailed description of what the workflow accomplishes"
+        },
+        "version": {
+          "$ref": "common/metadata.json#/$defs/semantic_version_strict",
+          "description": "Semantic version of the workflow"
+        },
+        "execution_strategy": {
+          "$ref": "common/enums.json#/$defs/execution_strategy",
+          "description": "Primary execution strategy for the workflow"
+        },
+        "workflow_input": {
+          "type": "object",
+          "description": "Schema and specification for workflow input data",
+          "required": ["schema"],
+          "properties": {
+            "schema": {
+              "$ref": "common/workflow.json#/$defs/schema_source",
+              "description": "JSON Schema defining valid workflow input"
+            },
+            "description": {
+              "type": "string",
+              "description": "Human-readable description of expected input"
+            },
+            "examples": {
+              "type": "array",
+              "description": "Example input values for documentation"
+            },
+            "validation": {
+              "type": "object",
+              "description": "Validation configuration",
+              "properties": {
+                "strict": {"type": "boolean", "default": true},
+                "coerce_types": {"type": "boolean", "default": false}
+              }
+            }
+          }
+        },
+        "workflow_output": {
+          "type": "object",
+          "description": "Schema and specification for workflow output data",
+          "required": ["schema"],
+          "properties": {
+            "schema": {
+              "$ref": "common/workflow.json#/$defs/schema_source",
+              "description": "JSON Schema defining workflow output structure"
+            },
+            "description": {
+              "type": "string",
+              "description": "Human-readable description of output"
+            },
+            "source_nodes": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "Node IDs that contribute to the final output"
+            },
+            "aggregation": {
+              "$ref": "common/workflow.json#/$defs/aggregation_config",
+              "description": "How to aggregate outputs from multiple source nodes"
+            }
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "description": "Array of workflow nodes defining tasks and control flow",
+          "minItems": 1,
+          "items": {
+            "$ref": "common/workflow.json#/$defs/workflow_node"
+          }
+        },
+        "global_config": {
+          "$ref": "common/workflow.json#/$defs/global_workflow_config",
+          "description": "Global configuration defaults for the workflow"
+        },
+        "inherited_constraints": {
+          "$ref": "common/workflow.json#/$defs/inherited_constraints",
+          "description": "Constraints applied to all nodes"
+        },
+        "validation": {
+          "type": "object",
+          "description": "Workflow-level validation configuration",
+          "properties": {
+            "validate_data_flow": {"type": "boolean", "default": true},
+            "validate_dependencies": {"type": "boolean", "default": true},
+            "validate_schemas": {"type": "boolean", "default": true}
+          }
+        },
+        "hooks": {
+          "type": "object",
+          "description": "Lifecycle hooks for workflow events",
+          "properties": {
+            "on_start": {"type": "string"},
+            "on_node_start": {"type": "string"},
+            "on_node_complete": {"type": "string"},
+            "on_node_error": {"type": "string"},
+            "on_complete": {"type": "string"},
+            "on_error": {"type": "string"}
+          }
+        },
+        "metadata": {
+          "$ref": "common/metadata.json#/$defs/workflow_metadata",
+          "description": "Workflow metadata for tracking and auditing"
+        },
+        "tags": {
+          "$ref": "common/metadata.json#/$defs/tags",
+          "description": "Categorization tags for the workflow"
+        }
+      },
+      "additionalProperties": false
+    },
+    "assembly_report": {
+      "type": "object",
+      "description": "Report on the assembly process including decisions made and potential issues",
+      "required": [
+        "nodes_created",
+        "data_flow_validated",
+        "assembly_decisions"
+      ],
+      "properties": {
+        "nodes_created": {
+          "type": "integer",
+          "description": "Total number of nodes created in the workflow",
+          "minimum": 1
+        },
+        "task_nodes": {
+          "type": "integer",
+          "description": "Number of task-type nodes",
+          "minimum": 0
+        },
+        "control_nodes": {
+          "type": "integer",
+          "description": "Number of control flow nodes (group, conditional, loop, aggregator, switch)",
+          "minimum": 0
+        },
+        "data_flow_validated": {
+          "type": "boolean",
+          "description": "Whether all data flow connections were validated"
+        },
+        "dependency_graph_valid": {
+          "type": "boolean",
+          "description": "Whether the dependency graph is acyclic"
+        },
+        "assembly_decisions": {
+          "type": "array",
+          "description": "Key decisions made during assembly with reasoning",
+          "items": {
+            "type": "object",
+            "required": ["decision", "reasoning"],
+            "properties": {
+              "decision": {
+                "type": "string",
+                "description": "The decision that was made"
+              },
+              "reasoning": {
+                "type": "string",
+                "description": "Why this decision was made"
+              },
+              "alternatives_considered": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Other options that were considered"
+              },
+              "affected_nodes": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Node IDs affected by this decision"
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "optimizations_applied": {
+          "type": "array",
+          "description": "Optimizations applied during assembly",
+          "items": {
+            "type": "object",
+            "properties": {
+              "optimization": {"type": "string"},
+              "impact": {"type": "string"},
+              "nodes_affected": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "Non-critical issues or recommendations",
+          "items": {
+            "type": "object",
+            "required": ["warning", "severity"],
+            "properties": {
+              "warning": {"type": "string"},
+              "severity": {
+                "type": "string",
+                "enum": ["info", "low", "medium", "high"]
+              },
+              "affected_nodes": {
+                "type": "array",
+                "items": {"type": "string"}
+              },
+              "recommendation": {"type": "string"}
+            }
+          }
+        },
+        "estimated_complexity": {
+          "type": "object",
+          "description": "Estimated complexity metrics for the assembled workflow",
+          "properties": {
+            "total_nodes": {"type": "integer"},
+            "max_depth": {"type": "integer", "description": "Maximum depth in the dependency graph"},
+            "parallelization_potential": {
+              "type": "string",
+              "enum": ["none", "low", "medium", "high"],
+              "description": "Potential for parallel execution"
+            },
+            "estimated_token_budget": {
+              "type": "integer",
+              "description": "Estimated total token usage across all nodes"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Metadata about the assembly process",
+      "required": [
+        "assembled_at",
+        "source_components_count",
+        "confidence"
+      ],
+      "properties": {
+        "assembled_at": {
+          "$ref": "common/metadata.json#/$defs/timestamp",
+          "description": "Timestamp when assembly completed"
+        },
+        "source_components_count": {
+          "type": "integer",
+          "description": "Number of upstream components whose outputs were assembled",
+          "minimum": 1
+        },
+        "subtasks_processed": {
+          "type": "integer",
+          "description": "Number of subtask packages processed",
+          "minimum": 1
+        },
+        "confidence": {
+          "$ref": "common/enums.json#/$defs/confidence_score",
+          "description": "Confidence in the assembled workflow's correctness"
+        },
+        "requires_human_review": {
+          "type": "boolean",
+          "description": "Whether human review is recommended before execution"
+        },
+        "review_reasons": {
+          "type": "array",
+          "description": "Reasons why human review might be needed",
+          "items": {"type": "string"}
+        },
+        "assembly_version": {
+          "type": "string",
+          "description": "Version of the workflow assembler used",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "workflow_definition": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "workflow_id": "customer_feedback_analysis",
+        "workflow_name": "Customer Feedback Analysis Pipeline",
+        "description": "Analyzes customer feedback for sentiment and generates executive summaries",
+        "version": "1.0.0",
+        "execution_strategy": "sequential",
+        "workflow_input": {
+          "schema": {
+            "source_type": "inline",
+            "inline": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["feedback_items"],
+              "properties": {
+                "feedback_items": {
+                  "type": "array",
+                  "items": {"type": "string"},
+                  "minItems": 1
+                }
+              }
+            }
+          },
+          "description": "Array of customer feedback texts to analyze"
+        },
+        "workflow_output": {
+          "schema": {
+            "source_type": "inline",
+            "inline": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "required": ["summary", "sentiment"],
+              "properties": {
+                "summary": {"type": "string"},
+                "sentiment": {"type": "string", "enum": ["positive", "neutral", "negative", "mixed"]}
+              }
+            }
+          },
+          "source_nodes": ["generate_summary"]
+        },
+        "nodes": [
+          {
+            "node_id": "analyze_sentiment",
+            "node_type": "task",
+            "name": "Analyze Sentiment",
+            "description": "Analyze customer feedback for overall sentiment",
+            "dependencies": [],
+            "input_mapping": {
+              "feedback": {"from": "workflow_input.feedback_items"}
+            },
+            "output_mapping": {
+              "consumed_by": ["generate_summary"],
+              "is_workflow_output": false
+            },
+            "agent_component": {
+              "input_schema": {
+                "source_type": "inline",
+                "inline": {"type": "object", "required": ["feedback"]}
+              },
+              "output_schema": {
+                "source_type": "inline",
+                "inline": {"type": "object", "required": ["sentiment", "confidence"]}
+              },
+              "system_prompt": {
+                "source_type": "inline",
+                "inline": "You are a sentiment analysis expert..."
+              },
+              "model_requirements": {
+                "required_capabilities": ["reasoning", "json_output"],
+                "reasoning_depth": "intermediate"
+              },
+              "execution_config": {
+                "temperature": 0.3,
+                "max_tokens": 2000
+              }
+            },
+            "orchestration_hints": {
+              "can_fail_gracefully": false,
+              "critical_for_success": true,
+              "parallel_candidate": false
+            }
+          },
+          {
+            "node_id": "generate_summary",
+            "node_type": "task",
+            "name": "Generate Summary",
+            "description": "Generate executive summary from analysis",
+            "dependencies": ["analyze_sentiment"],
+            "input_mapping": {
+              "sentiment_data": {"from": "analyze_sentiment.output"}
+            },
+            "output_mapping": {
+              "consumed_by": [],
+              "is_workflow_output": true,
+              "workflow_output_field": "result"
+            },
+            "agent_component": {
+              "input_schema": {
+                "source_type": "inline",
+                "inline": {"type": "object", "required": ["sentiment_data"]}
+              },
+              "output_schema": {
+                "source_type": "inline",
+                "inline": {"type": "object", "required": ["summary", "sentiment"]}
+              },
+              "system_prompt": {
+                "source_type": "inline",
+                "inline": "You are an expert summarizer..."
+              },
+              "model_requirements": {
+                "required_capabilities": ["reasoning", "json_output", "creative_writing"],
+                "reasoning_depth": "intermediate"
+              },
+              "execution_config": {
+                "temperature": 0.5,
+                "max_tokens": 3000
+              }
+            },
+            "orchestration_hints": {
+              "can_fail_gracefully": false,
+              "critical_for_success": true,
+              "parallel_candidate": false
+            }
+          }
+        ],
+        "global_config": {
+          "default_error_handling": {
+            "strategy": "retry",
+            "max_retries": 3
+          },
+          "preserve_intermediate_outputs": true
+        },
+        "validation": {
+          "validate_data_flow": true,
+          "validate_dependencies": true,
+          "validate_schemas": true
+        },
+        "metadata": {
+          "workflow_id": "customer_feedback_analysis",
+          "workflow_name": "Customer Feedback Analysis Pipeline",
+          "version": "1.0.0",
+          "tags": ["feedback", "analysis", "nlp"]
+        },
+        "tags": ["feedback", "analysis", "nlp"]
+      },
+      "assembly_report": {
+        "nodes_created": 2,
+        "task_nodes": 2,
+        "control_nodes": 0,
+        "data_flow_validated": true,
+        "dependency_graph_valid": true,
+        "assembly_decisions": [
+          {
+            "decision": "Used sequential execution strategy",
+            "reasoning": "All subtasks have linear dependencies with no parallel opportunities",
+            "alternatives_considered": ["parallel", "dag"],
+            "affected_nodes": ["analyze_sentiment", "generate_summary"]
+          },
+          {
+            "decision": "Inline prompts from prompt builder outputs",
+            "reasoning": "Prompts are task-specific and benefit from inline definition",
+            "affected_nodes": ["analyze_sentiment", "generate_summary"]
+          }
+        ],
+        "optimizations_applied": [],
+        "warnings": [],
+        "estimated_complexity": {
+          "total_nodes": 2,
+          "max_depth": 2,
+          "parallelization_potential": "none",
+          "estimated_token_budget": 5000
+        }
+      },
+      "metadata": {
+        "assembled_at": "2024-12-31T12:00:00Z",
+        "source_components_count": 4,
+        "subtasks_processed": 2,
+        "confidence": 0.92,
+        "requires_human_review": false,
+        "assembly_version": "1.0.0"
+      }
+    }
+  ]
+}
