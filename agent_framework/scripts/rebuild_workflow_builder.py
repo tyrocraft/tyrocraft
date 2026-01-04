@@ -292,8 +292,8 @@ def build_parallel_method_recommendations_node() -> dict:
             "is_workflow_output": False
         },
         "agent_component": {
-            "input_schema": get_schema_reference("prompt_method_recommender_input_schema.json"),
-            "output_schema": get_schema_reference("prompt_method_recommender_output_schema.json"),
+            "input_schema": get_schema_reference("method_recommender_input_schema.json"),
+            "output_schema": get_schema_reference("method_recommender_output_schema.json"),
             "system_prompt": get_prompt_reference("method_recommender"),
             "model_requirements": {
                 "required_capabilities": ["reasoning", "json_output"],
@@ -1103,8 +1103,8 @@ def verify_source_files() -> tuple[bool, list[str]]:
         "task_decomposer_output_schema.json",
         "data_contract_designer_input_schema.json",
         "data_contract_designer_output_schema.json",
-        "prompt_method_recommender_input_schema.json",
-        "prompt_method_recommender_output_schema.json",
+        "method_recommender_input_schema.json",
+        "method_recommender_output_schema.json",
         "model_recommender_input_schema.json",
         "model_recommender_output_schema.json",
         "workflow_definition_schema.json"

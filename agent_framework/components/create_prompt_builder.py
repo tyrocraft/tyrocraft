@@ -3,7 +3,8 @@
 Best for: Complex generation, analysis, comprehensive outputs.
 """
 
-from typing import Any
+from openai import OpenAI
+
 from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
 
 
@@ -26,7 +27,7 @@ class CreatePromptBuilder(PrebuiltAgentComponent):
 
     def __init__(
         self,
-        llm_client: Any,
+        llm_client: OpenAI,
         schema_loader: SchemaLoader = SchemaLoader(),
         prompt_loader: PromptLoader = PromptLoader(),
         max_retries: int = 3

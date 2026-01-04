@@ -5,7 +5,7 @@ ensuring tasks are deeply specified to build agent-workflows.
 """
 import json
 import time
-from enum import Enum
+from openai import OpenAI
 from typing import Any, Optional, Literal
 
 from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
@@ -61,7 +61,7 @@ class TaskClarifier(PrebuiltAgentComponent):
 
     def __init__(
         self,
-        llm_client: Any,
+        llm_client: OpenAI,
         schema_loader: SchemaLoader = SchemaLoader(),
         prompt_loader: PromptLoader = PromptLoader(),
         max_retries: int = 3
