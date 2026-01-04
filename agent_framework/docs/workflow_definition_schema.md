@@ -158,9 +158,11 @@ Iterates over items or repeats until a condition is met.
   "node_id": "process_items",
   "node_type": "loop",
   "name": "Process Each Item",
+  "dependencies": ["extract_items"],
   "loop_config": {
     "condition_type": "for_each",
-    "iterate_over": "workflow_input.items",
+    "iterate_over": "extract_items.output.items",
+    "loop_body": ["process_item", "classify_item"],
     "max_iterations": 50,
     "accumulate_results": true
   }
@@ -172,6 +174,61 @@ Iterates over items or repeats until a condition is met.
 - `until_success`: Repeat until success condition met
 - `until_condition`: Repeat until JSONPath condition is true
 - `for_each`: Iterate over each item in an array
+
+**Loop Context and Data Flow:**
+
+When using `for_each` loops, nodes within the `loop_body` can access special loop context:
+
+1. **Current Item Reference**: `{loop_node_id}_current_item`
+   - Available to all nodes in the loop body
+   - Provides access to the current iteration's item
+   - Example: `"from": "process_items_current_item.output.data"`
+
+2. **Sibling Node References**: Nodes in the same `loop_body`
+   - Can reference each other without explicit dependencies
+   - Data flows within the iteration context
+   - Example: Node `classify_item` can reference `process_item.output.result`
+
+**Example Loop with Context:**
+```json
+{
+  "nodes": [
+    {
+      "node_id": "extract_subtask",
+      "node_type": "task",
+      "dependencies": [],
+      "input_mapping": {
+        "subtask": {"from": "subtask_processing_current_item.output.data"}
+      }
+    },
+    {
+      "node_id": "process_subtask",
+      "node_type": "task",
+      "dependencies": [],
+      "input_mapping": {
+        "extracted": {"from": "extract_subtask.output.result"},
+        "original": {"from": "subtask_processing_current_item.output.data"}
+      }
+    },
+    {
+      "node_id": "subtask_processing",
+      "node_type": "loop",
+      "dependencies": [],
+      "loop_config": {
+        "condition_type": "for_each",
+        "iterate_over": "workflow_input.subtasks",
+        "loop_body": ["extract_subtask", "process_subtask"],
+        "max_iterations": 20
+      }
+    }
+  ]
+}
+```
+
+In this example:
+- Both `extract_subtask` and `process_subtask` can reference `subtask_processing_current_item`
+- `process_subtask` can reference `extract_subtask` as a sibling in the same loop
+- These references are validated correctly even though nodes aren't in explicit dependencies
 
 ### Conditional Node
 
@@ -456,8 +513,23 @@ The schema supports built-in validation:
 
 **Validation Checks:**
 - **Data Flow**: All input sources exist and are valid
+  - Validates standard node references in `input_mapping`
+  - Validates `workflow_input` references
+  - **Loop Context Validation**: Automatically validates loop-specific references:
+    - `{loop_node_id}_current_item` references for nodes in `loop_body`
+    - Sibling node references within the same `loop_body`
+    - Ensures loop context references are only used by nodes inside the loop
 - **Dependencies**: No circular dependencies
 - **Schemas**: Output schemas match downstream input requirements
+
+**Loop Context Validation:**
+
+The validator understands loop execution context and allows:
+1. Nodes in `loop_body` to reference `{loop_node_id}_current_item` without it being a real node
+2. Nodes in `loop_body` to reference sibling nodes without explicit dependencies
+3. Prevents nodes outside loops from referencing loop-specific virtual nodes
+
+This enables workflows with `for_each` loops to work correctly without false validation errors.
 
 **Note**: Custom validators are not supported. The workflow engine provides comprehensive built-in validation, and additional validation or conditional execution logic can be implemented using conditional nodes, orchestration hints, and error handling strategies.
 

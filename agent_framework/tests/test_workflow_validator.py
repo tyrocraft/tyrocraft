@@ -1041,3 +1041,326 @@ class TestWorkflowValidatorSwitchNodes:
 
         is_valid, errors = validator.validate(workflow)
         assert is_valid, f"Validation failed with errors: {errors}"
+
+
+class TestWorkflowValidatorLoopContext:
+    """Test suite for loop context validation."""
+
+    @pytest.fixture
+    def validator(self, temp_schema_dir):
+        """Create validator with temp schemas."""
+        loader = SchemaLoader(temp_schema_dir)
+        return WorkflowValidator(schema_loader=loader)
+
+    @pytest.fixture
+    def temp_schema_dir(self):
+        """Create temporary schema directory."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            schema_dir.mkdir()
+
+            workflow_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["workflow_id", "workflow_name", "version", "nodes"],
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "workflow_name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "nodes": {"type": "array"},
+                },
+            }
+
+            with open(schema_dir / "workflow_definition_schema.json", "w") as f:
+                json.dump(workflow_schema, f)
+
+            yield str(schema_dir)
+
+    def test_validate_loop_current_item_reference(self, validator):
+        """Test validation passes when node references {loop_id}_current_item."""
+        workflow = {
+            "workflow_id": "test_loop",
+            "workflow_name": "Test Loop Workflow",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "process_item",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "input_mapping": {
+                        "item": {"from": "subtask_processing_current_item.output.data"}
+                    },
+                },
+                {
+                    "node_id": "subtask_processing",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "workflow_input.items",
+                        "loop_body": ["process_item"],
+                        "max_iterations": 10,
+                    },
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_data_flow(workflow)
+        assert is_valid, f"Validation should pass but got errors: {errors}"
+        assert errors == []
+
+    def test_validate_loop_sibling_reference(self, validator):
+        """Test validation passes when node references sibling in same loop."""
+        workflow = {
+            "workflow_id": "test_loop",
+            "workflow_name": "Test Loop Workflow",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "extract_data",
+                    "node_type": "task",
+                    "dependencies": [],
+                },
+                {
+                    "node_id": "transform_data",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "input_mapping": {
+                        "data": {"from": "extract_data.output.result"}
+                    },
+                },
+                {
+                    "node_id": "data_processing",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "workflow_input.items",
+                        "loop_body": ["extract_data", "transform_data"],
+                        "max_iterations": 10,
+                    },
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_data_flow(workflow)
+        assert is_valid, f"Validation should pass but got errors: {errors}"
+        assert errors == []
+
+    def test_validate_loop_current_item_and_sibling_reference(self, validator):
+        """Test validation passes with both current_item and sibling references."""
+        workflow = {
+            "workflow_id": "test_loop",
+            "workflow_name": "Test Loop Workflow",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "extract_subtask",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "input_mapping": {
+                        "subtask": {"from": "subtask_processing_current_item.output.data"}
+                    },
+                },
+                {
+                    "node_id": "process_subtask",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "input_mapping": {
+                        "extracted": {"from": "extract_subtask.output.result"},
+                        "original": {"from": "subtask_processing_current_item.output.data"},
+                    },
+                },
+                {
+                    "node_id": "subtask_processing",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "workflow_input.subtasks",
+                        "loop_body": ["extract_subtask", "process_subtask"],
+                        "max_iterations": 20,
+                    },
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_data_flow(workflow)
+        assert is_valid, f"Validation should pass but got errors: {errors}"
+        assert errors == []
+
+    def test_validate_node_outside_loop_cannot_reference_current_item(self, validator):
+        """Test validation fails when node outside loop references current_item."""
+        workflow = {
+            "workflow_id": "test_loop",
+            "workflow_name": "Test Loop Workflow",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "process_item",
+                    "node_type": "task",
+                    "dependencies": [],
+                },
+                {
+                    "node_id": "subtask_processing",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "workflow_input.items",
+                        "loop_body": ["process_item"],
+                        "max_iterations": 10,
+                    },
+                },
+                {
+                    "node_id": "outside_node",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "input_mapping": {
+                        "item": {"from": "subtask_processing_current_item.output.data"}
+                    },
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_data_flow(workflow)
+        assert not is_valid
+        assert any("subtask_processing_current_item" in e for e in errors)
+
+    def test_validate_node_outside_loop_cannot_reference_loop_body_sibling(self, validator):
+        """Test validation fails when node outside loop references loop body node without dependency."""
+        workflow = {
+            "workflow_id": "test_loop",
+            "workflow_name": "Test Loop Workflow",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "process_item",
+                    "node_type": "task",
+                    "dependencies": [],
+                },
+                {
+                    "node_id": "subtask_processing",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "workflow_input.items",
+                        "loop_body": ["process_item"],
+                        "max_iterations": 10,
+                    },
+                },
+                {
+                    "node_id": "outside_node",
+                    "node_type": "task",
+                    "dependencies": [],  # Not listing process_item as dependency
+                    "input_mapping": {
+                        "data": {"from": "process_item.output.result"}
+                    },
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_data_flow(workflow)
+        assert not is_valid
+        assert any("not listed as a dependency" in e for e in errors)
+
+    def test_validate_nested_loops(self, validator):
+        """Test validation with nested loops (currently not supported, but shouldn't crash)."""
+        workflow = {
+            "workflow_id": "test_nested_loop",
+            "workflow_name": "Test Nested Loop Workflow",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "inner_task",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "input_mapping": {
+                        "item": {"from": "inner_loop_current_item.output.data"}
+                    },
+                },
+                {
+                    "node_id": "inner_loop",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "outer_loop_current_item.output.items",
+                        "loop_body": ["inner_task"],
+                        "max_iterations": 5,
+                    },
+                },
+                {
+                    "node_id": "outer_loop",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "workflow_input.batches",
+                        "loop_body": ["inner_loop"],
+                        "max_iterations": 10,
+                    },
+                },
+            ],
+        }
+
+        # This should validate without crashing
+        # Inner_task references inner_loop_current_item (valid)
+        is_valid, errors = validator.validate_data_flow(workflow)
+        assert is_valid, f"Validation should pass but got errors: {errors}"
+
+    def test_validate_full_workflow_with_loop(self, validator):
+        """Test full workflow validation with loop nodes."""
+        workflow = {
+            "workflow_id": "document_processing_workflow",
+            "workflow_name": "Document Processing Workflow",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "extract_sections",
+                    "node_type": "task",
+                    "dependencies": [],
+                },
+                {
+                    "node_id": "process_section",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "input_mapping": {
+                        "section": {"from": "section_processing_current_item.output.section_text"}
+                    },
+                },
+                {
+                    "node_id": "classify_section",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "input_mapping": {
+                        "processed": {"from": "process_section.output.result"},
+                        "original": {"from": "section_processing_current_item.output.section_text"},
+                    },
+                },
+                {
+                    "node_id": "section_processing",
+                    "node_type": "loop",
+                    "dependencies": ["extract_sections"],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "extract_sections.output.sections",
+                        "loop_body": ["process_section", "classify_section"],
+                        "max_iterations": 50,
+                    },
+                },
+                {
+                    "node_id": "combine_results",
+                    "node_type": "aggregator",
+                    "dependencies": ["section_processing"],
+                    "aggregation_config": {
+                        "strategy": "merge",
+                        "source_nodes": ["section_processing"],
+                    },
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate(workflow)
+        assert is_valid, f"Validation failed with errors: {errors}"

@@ -463,7 +463,7 @@ Workflows are defined as JSON documents with the following structure:
 }
 ```
 
-**Loop Node** - Iterates over collections:
+**Loop Node** - Iterates over collections with loop context support:
 
 ```json
 {
@@ -472,11 +472,16 @@ Workflows are defined as JSON documents with the following structure:
   "loop_config": {
     "condition_type": "for_each",
     "iterate_over": "input.items",
+    "loop_body": ["extract_item", "classify_item"],
     "max_iterations": 100,
     "accumulate_results": true
   }
 }
 ```
+
+Nodes in `loop_body` can reference:
+- `{loop_node_id}_current_item` - The current iteration's item
+- Sibling nodes in the same loop - Without explicit dependencies
 
 **Conditional Node** - Branches based on conditions:
 

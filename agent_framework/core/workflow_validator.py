@@ -273,6 +273,7 @@ class WorkflowValidator:
         - Input mapping sources reference valid paths
         - workflow_input references exist in workflow input schema
         - Node output references point to nodes that are dependencies
+        - Loop context references are valid (for nodes in loop group_nodes)
 
         Args:
             workflow_definition: The workflow definition to validate
@@ -298,6 +299,14 @@ class WorkflowValidator:
                     # Node output reference
                     parts = source.split(".")
                     source_node_id = parts[0]
+
+                    # Check if this is a valid loop context reference
+                    if self._is_valid_loop_context_reference(
+                        node_id, source_node_id, nodes
+                    ):
+                        # Valid loop context reference
+                        continue
+
                     if source_node_id not in node_ids:
                         errors.append(
                             f"Node '{node_id}' input mapping '{field_name}' references "
@@ -443,6 +452,70 @@ class WorkflowValidator:
                 )
         is_valid = len(errors) == 0
         return is_valid, errors
+
+    def _get_loop_nodes(self, nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Get all loop nodes from the workflow.
+
+        Args:
+            nodes: List of node definitions
+        Returns:
+            List of loop node definitions
+        """
+        return [node for node in nodes if node.get("node_type") == "loop"]
+
+    def _get_node_loop_parent(
+        self, node_id: str, nodes: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """Get the loop node that contains the given node in its group_nodes.
+
+        Args:
+            node_id: ID of the node to check
+            nodes: List of all node definitions
+        Returns:
+            Loop node definition if found, None otherwise
+        """
+        loop_nodes = self._get_loop_nodes(nodes)
+        for loop_node in loop_nodes:
+            loop_config = loop_node.get("loop_config", {})
+            loop_body = loop_config.get("loop_body", [])
+            if node_id in loop_body:
+                return loop_node
+        return None
+
+    def _is_valid_loop_context_reference(
+        self, node_id: str, source_node_id: str, nodes: List[Dict[str, Any]]
+    ) -> bool:
+        """Check if a 'from' path is a valid loop context reference.
+
+        Valid loop context references include:
+        1. References to {loop_id}_current_item from nodes inside that loop
+        2. References to sibling nodes within the same loop's loop_body
+
+        Args:
+            node_id: ID of the node making the reference
+            source_node_id: ID of the node being referenced
+            nodes: List of all node definitions
+        Returns:
+            True if this is a valid loop context reference, False otherwise
+        """
+        # Check if this node is inside any loop's loop_body
+        loop_parent = self._get_node_loop_parent(node_id, nodes)
+        if not loop_parent:
+            return False
+
+        loop_id = loop_parent.get("node_id", "")
+        loop_config = loop_parent.get("loop_config", {})
+        loop_body = loop_config.get("loop_body", [])
+
+        # Allow references to {loop_id}_current_item
+        if source_node_id == f"{loop_id}_current_item":
+            return True
+
+        # Allow references to sibling nodes in the same loop body
+        if source_node_id in loop_body:
+            return True
+
+        return False
 
     def _get_all_node_ids(self, nodes: List[Dict[str, Any]]) -> Set[str]:
         """Extract all node IDs from nodes list.
