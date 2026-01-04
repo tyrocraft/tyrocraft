@@ -225,7 +225,7 @@
     },
     "node_type": {
       "type": "string",
-      "enum": ["task", "group", "aggregator", "conditional", "loop"],
+      "enum": ["task", "group", "aggregator", "conditional", "loop", "switch"],
       "description": "Type of node in a workflow graph"
     },
     "prompt_source_type": {

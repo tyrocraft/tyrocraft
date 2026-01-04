@@ -719,6 +719,8 @@ class NodeExecutor:
                 result = self._execute_loop_node(node)
             elif node_type == "aggregator":
                 result = self._execute_aggregator_node(node)
+            elif node_type == "switch":
+                result = self._execute_switch_node(node)
             else:
                 raise NodeExecutionError(
                     node_id=node_id,
@@ -1459,3 +1461,136 @@ class NodeExecutor:
             success=True,
             metadata={"strategy": strategy, "source_count": len(results)},
         )
+
+    def _execute_switch_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """Execute a switch/case node for multi-way routing.
+
+        Evaluates a switch field and routes execution to the matching case node.
+        Falls back to default case if no match is found.
+
+        Args:
+            node: Switch node definition with switch_config containing:
+                - switch_field: JSONPath to field containing switch value
+                - cases: Mapping of case values to node IDs
+                - default: Optional default node ID
+        Returns:
+            NodeExecutionResult from the selected case branch
+        """
+        node_id = node.get("node_id", "unknown")
+        switch_config = node.get("switch_config", {})
+        switch_field = switch_config.get("switch_field", "")
+        cases = switch_config.get("cases", {})
+        default_case = switch_config.get("default")
+
+        # Evaluate the switch field to get the value
+        switch_value = self._evaluate_switch_field(switch_field, node_id)
+
+        # Convert switch value to string for case matching
+        switch_value_str = str(switch_value) if switch_value is not None else None
+
+        # Find matching case
+        target_node_id = None
+        matched_case = None
+
+        if switch_value_str is not None and switch_value_str in cases:
+            target_node_id = cases[switch_value_str]
+            matched_case = switch_value_str
+        elif default_case:
+            target_node_id = default_case
+            matched_case = "default"
+
+        if not target_node_id:
+            # No matching case and no default
+            return NodeExecutionResult(
+                node_id=node_id,
+                node_type="switch",
+                output={
+                    "switch_value": switch_value,
+                    "matched_case": None,
+                    "branch_executed": None,
+                },
+                success=True,
+                metadata={
+                    "switch_field": switch_field,
+                    "available_cases": list(cases.keys()),
+                    "has_default": default_case is not None,
+                },
+            )
+
+        # Execute the target branch
+        if not self._node_executor_callback:
+            raise NodeExecutionError(
+                node_id=node_id,
+                node_type="switch",
+                original_error=ValueError("Node executor callback not configured"),
+                workflow_id=self._workflow_id,
+            )
+
+        branch_result = self._node_executor_callback({"node_id": target_node_id})
+
+        return NodeExecutionResult(
+            node_id=node_id,
+            node_type="switch",
+            output={
+                "switch_value": switch_value,
+                "matched_case": matched_case,
+                "branch_executed": target_node_id,
+                "branch_output": branch_result.output,
+            },
+            success=branch_result.success,
+            error=branch_result.error,
+            metadata={
+                "switch_field": switch_field,
+                "available_cases": list(cases.keys()),
+                "has_default": default_case is not None,
+            },
+        )
+
+    def _evaluate_switch_field(self, switch_field: str, node_id: str) -> Any:
+        """Evaluate the switch field to get the switch value.
+
+        Supports both JSONPath expressions (starting with $) and simple
+        dot-notation paths.
+
+        Args:
+            switch_field: JSONPath or simple path to the switch value
+            node_id: Node ID for error messages
+        Returns:
+            The value at the specified path
+        Raises:
+            ConditionEvaluationError: If the field cannot be evaluated
+        """
+        if not switch_field:
+            return None
+
+        try:
+            context = self._build_condition_context()
+
+            # Try JSONPath first if it starts with $
+            if switch_field.strip().startswith("$"):
+                try:
+                    jsonpath_expr = jsonpath_parse(switch_field.strip())
+                    matches = jsonpath_expr.find(context)
+                    if matches:
+                        return matches[0].value
+                    return None
+                except JsonPathParserError as e:
+                    raise ConditionEvaluationError(
+                        condition=switch_field,
+                        node_id=node_id,
+                        reason=f"Invalid JSONPath expression: {e}",
+                        workflow_id=self._workflow_id,
+                    )
+
+            # Fall back to simple path resolution
+            return self._resolve_condition_path(switch_field, context)
+
+        except ConditionEvaluationError:
+            raise
+        except Exception as e:
+            raise ConditionEvaluationError(
+                condition=switch_field,
+                node_id=node_id,
+                reason=str(e),
+                workflow_id=self._workflow_id,
+            )
