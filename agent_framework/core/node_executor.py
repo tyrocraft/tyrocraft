@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
+from openai import OpenAI
 
 from .agent_component import AgentComponent
 from .schema_resolver import SchemaResolver
@@ -80,7 +81,7 @@ class NodeExecutor:
     def __init__(
         self,
         schema_resolver: SchemaResolver,
-        llm_client: Any,
+        llm_client: OpenAI,
         data_router: DataRouter,
         result_aggregator: Optional[ResultAggregator] = None,
         workflow_id: Optional[str] = None,

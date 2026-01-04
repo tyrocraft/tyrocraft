@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set
+from openai import OpenAI
 
 from .schema_loader import SchemaLoader
 from .schema_validator import SchemaValidator
@@ -81,21 +82,19 @@ class WorkflowEngine:
 
     Example:
         >>> engine = WorkflowEngine(
+        ...     llm_client=llm_client,
         ...     schema_loader=schema_loader,
-        ...     prompt_loader=prompt_loader,
-        ...     llm_client=llm_client
+        ...     prompt_loader=prompt_loader
         ... )
         >>> result = engine.execute(workflow_definition, workflow_input)
     """
     def __init__(
         self,
+        llm_client: OpenAI,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
-        llm_client: Any = None,
-        schema_directory: str = "./schemas/",
-        prompt_directory: str = "./prompts/",
         max_parallel: int = 10,
-        default_timeout_seconds: float = 300.0,
+        default_timeout_seconds: int = 300,
         model_registry_path: Optional[str] = None,
     ):
         """Initialize the WorkflowEngine.
@@ -104,15 +103,26 @@ class WorkflowEngine:
             schema_loader: Optional SchemaLoader instance
             prompt_loader: Optional PromptLoader instance
             llm_client: LLM client for task node execution
-            schema_directory: Path to schema directory
-            prompt_directory: Path to prompt directory
             max_parallel: Maximum parallel node executions
             default_timeout_seconds: Default workflow timeout
             model_registry_path: Optional path to model registry database
         """
-        self._schema_loader = schema_loader or SchemaLoader(schema_directory)
-        self._prompt_loader = prompt_loader or PromptLoader(prompt_directory)
+        if not isinstance(llm_client, OpenAI):
+            raise AssertionError(f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance.")
+        if schema_loader is not None and not isinstance(schema_loader, SchemaLoader):
+            raise AssertionError(f"Invalid schema_loader: {type(schema_loader)}. Must be SchemaLoader-instance.")
+        if prompt_loader is not None and not isinstance(prompt_loader, PromptLoader):
+            raise AssertionError(f"Invalid prompt_loader: {type(prompt_loader)}. Must be PromptLoader-instance.")
+        if not isinstance(max_parallel, int) or (isinstance(max_parallel, int) and max_parallel <= 0):
+            raise AssertionError(f"Invalid max_parallel: {type(max_parallel)}. Must be positive int-type.")
+        if not isinstance(default_timeout_seconds, int) or (isinstance(default_timeout_seconds, int) and default_timeout_seconds <= 0):
+            raise AssertionError(f"Invalid default_timeout_seconds: {type(default_timeout_seconds)}. Must be positive int-type.")
+        if model_registry_path is not None and (not isinstance(model_registry_path, str) or (isinstance(model_registry_path, str) and len(model_registry_path.strip()) == 0)):
+            raise AssertionError(f"Invalid model_registry_path: {type(model_registry_path)}. Must be non-empty str-type.")
+
         self._llm_client = llm_client
+        self._schema_loader = schema_loader or SchemaLoader()
+        self._prompt_loader = prompt_loader or PromptLoader()
         self._max_parallel = max_parallel
         self._default_timeout_seconds = default_timeout_seconds
         self._model_registry_path = model_registry_path

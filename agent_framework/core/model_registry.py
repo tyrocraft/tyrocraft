@@ -71,6 +71,13 @@ class ModelRegistry:
         collection_name: str = COLLECTION_NAME,
         auto_create_dir: bool = True
     ):
+        if not isinstance(db_path, str) or (isinstance(db_path, str) and len(db_path.strip()) == 0):
+            raise AssertionError(f"Invalid db_path: {type(db_path)}. Must be non-empty str-type.")
+        if not isinstance(collection_name, str) or (isinstance(collection_name, str) and len(collection_name.strip()) == 0):
+            raise AssertionError(f"Invalid collection_name: {type(collection_name)}. Must be non-empty str-type.")
+        if not isinstance(auto_create_dir, bool):
+            raise AssertionError(f"Invalid auto_create_dir: {type(auto_create_dir)}. Must be bool-type.")
+
         """Initialize the model registry."""
         self.db_path = db_path
         self.collection_name = collection_name
