@@ -18,11 +18,8 @@
       "const": "http://json-schema.org/draft-07/schema#"
     },
     "workflow_id": {
-      "type": "string",
+      "$ref": "common/fields.json#/$defs/identifier",
       "description": "Unique identifier for this workflow definition",
-      "pattern": "^[a-z][a-z0-9_]*$",
-      "minLength": 3,
-      "maxLength": 100,
       "examples": [
         "customer_feedback_analysis",
         "code_review_pipeline",

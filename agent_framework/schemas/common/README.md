@@ -38,7 +38,7 @@ The common schemas follow a **composition-based architecture** where complex sch
 #### `fields.json`
 **Purpose**: Single source of truth for atomic field definitions
 **Contents**:
-- `identifier`: Subtask/task ID pattern `(task|subtask)_[0-9]+`
+- `identifier`: Unique and descriptive identifier pattern `^[a-z][a-z0-9_]*$` for workflow_id, node_id, task_id, and subtask_id
 - `description`: Standard description field (10-2000 chars)
 - `short_description`: Compact description (10-1000 chars)
 - `operation_type`: Reference to operation type enum
@@ -159,17 +159,17 @@ Each field, pattern, or structure is defined **exactly once** in the most atomic
 ❌ **Before**: Same ID pattern defined in multiple files
 ```json
 // In subtask.json
-"id_field": { "pattern": "^(task|subtask)_[0-9]+$" }
-"subtask_id_field": { "pattern": "^(task|subtask)_[0-9]+$" }
+"id_field": { "pattern": "^[a-z][a-z0-9_]*$" }
+"subtask_id_field": { "pattern": "^[a-z][a-z0-9_]*$" }
 
 // In data_contract_designer_output.json
-"subtask_id": { "pattern": "^(task|subtask)_[0-9]+$" }
+"subtask_id": { "pattern": "^[a-z][a-z0-9_]*$" }
 ```
 
 ✅ **After**: Single definition, multiple references
 ```json
 // In fields.json (once)
-"identifier": { "pattern": "^(task|subtask)_[0-9]+$" }
+"identifier": { "pattern": "^[a-z][a-z0-9_]*$" }
 
 // Referenced everywhere
 { "$ref": "common/fields.json#/$defs/identifier" }

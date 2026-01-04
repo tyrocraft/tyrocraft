@@ -5,8 +5,10 @@
   "$defs": {
     "identifier": {
       "type": "string",
-      "pattern": "^(task|subtask)_[0-9]+$",
-      "description": "Unique identifier following pattern: task_N or subtask_N"
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "minLength": 2,
+      "maxLength": 100,
+      "description": "Unique and descriptive identifier for workflow_id, node_id, task_id, or subtask_id. Must start with a lowercase letter, followed by lowercase letters, digits, or underscores. Examples: 'extract_topics', 'task_1', 'sentiment_analysis', 'subtask_2'"
     },
     "description": {
       "type": "string",
