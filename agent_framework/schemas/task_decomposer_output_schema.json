@@ -87,14 +87,12 @@
             "required": ["from", "to"],
             "properties": {
               "from": {
-                "type": "string",
-                "description": "Source subtask ID (dependency)",
-                "pattern": "^(task|subtask)_[0-9]+$"
+                "$ref": "common/fields.json#/$defs/identifier",
+                "description": "Source subtask ID (dependency)"
               },
               "to": {
-                "type": "string",
-                "description": "Target subtask ID (depends on 'from')",
-                "pattern": "^(task|subtask)_[0-9]+$"
+                "$ref": "common/fields.json#/$defs/identifier",
+                "description": "Target subtask ID (depends on 'from')"
               }
             },
             "additionalProperties": false
@@ -106,8 +104,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "string",
-              "pattern": "^(task|subtask)_[0-9]+$"
+              "$ref": "common/fields.json#/$defs/identifier"
             },
             "minItems": 1
           }

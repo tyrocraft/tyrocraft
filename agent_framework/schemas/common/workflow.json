@@ -257,11 +257,8 @@
       "required": ["node_id", "node_type"],
       "properties": {
         "node_id": {
-          "type": "string",
-          "description": "Unique identifier for this node within the workflow",
-          "pattern": "^[a-z][a-z0-9_]*$",
-          "minLength": 2,
-          "maxLength": 50
+          "$ref": "fields.json#/$defs/identifier",
+          "description": "Unique identifier for this node within the workflow"
         },
         "node_type": {
           "$ref": "enums.json#/$defs/node_type"
