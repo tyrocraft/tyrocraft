@@ -16,6 +16,7 @@ from .few_shot_prompt_builder import FewShotPromptBuilder
 from .rtf_prompt_builder import RtfPromptBuilder
 from .zero_shot_prompt_builder import ZeroShotPromptBuilder
 from .react_prompt_builder import ReactPromptBuilder
+from .workflow_assembler import WorkflowAssembler
 
 __all__ = [
     'TaskDecomposer',
@@ -30,4 +31,5 @@ __all__ = [
     'RtfPromptBuilder',
     'ZeroShotPromptBuilder',
     'ReactPromptBuilder',
+    'WorkflowAssembler',
 ]

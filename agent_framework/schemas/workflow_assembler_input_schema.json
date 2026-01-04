@@ -1,0 +1,362 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Workflow Assembler Input Schema",
+  "description": "Input schema for the Workflow Assembler component. Receives outputs from all upstream components in the workflow builder pipeline to assemble a complete workflow definition.",
+  "type": "object",
+  "required": [
+    "workflow_context",
+    "subtask_packages"
+  ],
+  "properties": {
+    "workflow_context": {
+      "type": "object",
+      "description": "Context from task decomposition and data contract design phases",
+      "required": [
+        "workflow_id",
+        "task_decomposer_output",
+        "data_contract_designer_output"
+      ],
+      "properties": {
+        "workflow_id": {
+          "$ref": "common/fields.json#/$defs/identifier",
+          "description": "Unique identifier for the workflow being assembled"
+        },
+        "task_clarifier_output": {
+          "type": "object",
+          "description": "Optional output from task clarifier with clarified task specification",
+          "properties": {
+            "task_specification": {
+              "type": "object",
+              "description": "The clarified task specification"
+            },
+            "readiness_assessment": {
+              "type": "object",
+              "description": "Assessment of task readiness"
+            }
+          }
+        },
+        "task_decomposer_output": {
+          "type": "object",
+          "description": "Output from task decomposer containing execution plan",
+          "required": ["decomposition_analysis", "execution_plan"],
+          "properties": {
+            "decomposition_analysis": {
+              "type": "object",
+              "description": "Analysis of task decomposition",
+              "properties": {
+                "requires_decomposition": {"type": "boolean"},
+                "complexity_score": {"type": "number"},
+                "decomposition_reasoning": {"type": "array", "items": {"type": "string"}}
+              }
+            },
+            "execution_plan": {
+              "type": "object",
+              "description": "The execution plan with subtasks",
+              "properties": {
+                "type": {"$ref": "common/enums.json#/$defs/execution_strategy"},
+                "subtasks": {"type": "array"},
+                "parallel_groups": {"type": "array"}
+              }
+            },
+            "dependency_graph": {
+              "type": "object",
+              "description": "Dependency relationships between subtasks"
+            }
+          }
+        },
+        "data_contract_designer_output": {
+          "type": "object",
+          "description": "Output from data contract designer with enriched subtasks and contracts",
+          "required": ["workflow_id", "enriched_subtasks", "data_contracts"],
+          "properties": {
+            "workflow_id": {"type": "string"},
+            "enriched_subtasks": {
+              "type": "array",
+              "description": "Subtasks enriched with workflow context and data contracts",
+              "items": {
+                "type": "object",
+                "required": ["id", "description", "operation_type"],
+                "properties": {
+                  "id": {"type": "string"},
+                  "description": {"type": "string"},
+                  "operation_type": {"type": "string"},
+                  "estimated_complexity": {"type": "string"},
+                  "position_in_workflow": {"type": "object"},
+                  "data_flow": {"type": "object"},
+                  "orchestration_hints": {"type": "object"},
+                  "inherited_constraints": {"type": "object"},
+                  "input_contract": {"type": "object"},
+                  "output_contract": {"type": "object"}
+                }
+              }
+            },
+            "data_contracts": {
+              "type": "array",
+              "description": "Data contracts for each subtask"
+            },
+            "validation_report": {
+              "type": "object",
+              "description": "Validation report from contract designer"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "subtask_packages": {
+      "type": "array",
+      "description": "Array of complete subtask packages, each containing method recommendation, prompt, and model recommendation",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "description": "Complete package for a single subtask with all LLM execution details",
+        "required": [
+          "subtask_id",
+          "method_recommendation",
+          "prompt_builder_output",
+          "model_recommendation"
+        ],
+        "properties": {
+          "subtask_id": {
+            "$ref": "common/fields.json#/$defs/identifier",
+            "description": "ID of the subtask this package belongs to"
+          },
+          "method_recommendation": {
+            "type": "object",
+            "description": "Output from method recommender for this subtask",
+            "required": ["analysis", "recommendation"],
+            "properties": {
+              "analysis": {
+                "type": "object",
+                "description": "Analysis of the subtask for method selection",
+                "properties": {
+                  "task_category": {"type": "string"},
+                  "complexity_factors": {"type": "array"},
+                  "output_requirements": {"type": "object"},
+                  "context_requirements": {"type": "object"}
+                }
+              },
+              "recommendation": {
+                "type": "object",
+                "description": "The method recommendation",
+                "required": ["selected_method", "confidence"],
+                "properties": {
+                  "selected_method": {"$ref": "common/enums.json#/$defs/prompt_method"},
+                  "confidence": {"$ref": "common/enums.json#/$defs/confidence_score"},
+                  "reasoning": {"type": "string"},
+                  "alternative_methods": {"type": "array"}
+                }
+              },
+              "implementation_guidance": {
+                "type": "object",
+                "description": "Guidance for implementing the selected method"
+              }
+            }
+          },
+          "prompt_builder_output": {
+            "type": "object",
+            "description": "Output from the appropriate prompt builder (selected via switch node based on method)",
+            "required": ["prompt", "orchestration"],
+            "properties": {
+              "prompt": {
+                "type": "object",
+                "description": "The constructed prompt with system message",
+                "required": ["system_message"],
+                "properties": {
+                  "system_message": {
+                    "description": "The system message content (structure varies by prompt method)"
+                  },
+                  "user_message_template": {
+                    "description": "Template for user message (if applicable)"
+                  }
+                }
+              },
+              "orchestration": {
+                "type": "object",
+                "description": "Orchestration configuration from prompt builder",
+                "properties": {
+                  "model_requirements": {
+                    "type": "object",
+                    "description": "Model capability requirements"
+                  },
+                  "execution_parameters": {
+                    "type": "object",
+                    "description": "Recommended execution parameters"
+                  }
+                }
+              }
+            }
+          },
+          "model_recommendation": {
+            "type": "object",
+            "description": "Output from model recommender for this subtask",
+            "required": ["recommendation"],
+            "properties": {
+              "subtask_id": {"type": "string"},
+              "recommendation": {
+                "type": "object",
+                "description": "Model and parameter recommendation",
+                "required": ["selected_model", "execution_parameters"],
+                "properties": {
+                  "selected_model": {
+                    "type": "object",
+                    "required": ["model_id", "model_name", "provider"],
+                    "properties": {
+                      "model_id": {"type": "string"},
+                      "model_name": {"type": "string"},
+                      "provider": {"type": "string"}
+                    }
+                  },
+                  "execution_parameters": {
+                    "type": "object",
+                    "required": ["temperature", "max_tokens"],
+                    "properties": {
+                      "temperature": {"type": "number"},
+                      "max_tokens": {"type": "integer"},
+                      "top_p": {"type": "number"},
+                      "additional_params": {"type": "object"}
+                    }
+                  },
+                  "selection_reasoning": {
+                    "type": "object",
+                    "description": "Reasoning behind model selection"
+                  }
+                }
+              },
+              "metadata": {
+                "type": "object",
+                "description": "Metadata about the recommendation"
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "assembly_options": {
+      "type": "object",
+      "description": "Optional configuration for workflow assembly",
+      "properties": {
+        "workflow_name": {
+          "type": "string",
+          "description": "Human-readable name for the workflow (if not derived from task)",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "version": {
+          "$ref": "common/metadata.json#/$defs/semantic_version_strict",
+          "description": "Version for the assembled workflow",
+          "default": "1.0.0"
+        },
+        "include_validation": {
+          "type": "boolean",
+          "description": "Whether to include validation configuration in workflow",
+          "default": true
+        },
+        "preserve_intermediate_outputs": {
+          "type": "boolean",
+          "description": "Whether to preserve intermediate outputs during execution",
+          "default": true
+        },
+        "default_error_handling": {
+          "$ref": "common/enums.json#/$defs/error_handling_strategy",
+          "description": "Default error handling strategy for nodes"
+        },
+        "max_retries": {
+          "type": "integer",
+          "description": "Default maximum retries for nodes",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 3
+        },
+        "tags": {
+          "type": "array",
+          "description": "Tags to apply to the workflow",
+          "items": {"type": "string"},
+          "maxItems": 20
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "workflow_context": {
+        "workflow_id": "customer_feedback_analysis",
+        "task_decomposer_output": {
+          "decomposition_analysis": {
+            "requires_decomposition": true,
+            "complexity_score": 6,
+            "decomposition_reasoning": ["Multiple distinct operations", "Different output consumers"]
+          },
+          "execution_plan": {
+            "type": "sequential",
+            "subtasks": [
+              {"id": "subtask_1", "description": "Analyze sentiment"},
+              {"id": "subtask_2", "description": "Generate summary"}
+            ]
+          }
+        },
+        "data_contract_designer_output": {
+          "workflow_id": "customer_feedback_analysis",
+          "enriched_subtasks": [
+            {
+              "id": "subtask_1",
+              "description": "Analyze customer feedback sentiment",
+              "operation_type": "analysis",
+              "estimated_complexity": "medium",
+              "position_in_workflow": {"step_number": 1, "total_steps": 2, "is_final_step": false},
+              "input_contract": {"sources": {}, "schema": {}},
+              "output_contract": {"schema": {}, "consumed_by": ["subtask_2"], "is_final_output": false}
+            }
+          ],
+          "data_contracts": [],
+          "validation_report": {
+            "all_inputs_satisfied": true,
+            "all_outputs_consumed": true,
+            "type_compatibility_issues": [],
+            "circular_dependencies": [],
+            "warnings": []
+          }
+        }
+      },
+      "subtask_packages": [
+        {
+          "subtask_id": "subtask_1",
+          "method_recommendation": {
+            "analysis": {"task_category": "analysis"},
+            "recommendation": {
+              "selected_method": "Chain-of-Thought",
+              "confidence": 0.85,
+              "reasoning": "Analysis task benefits from step-by-step reasoning"
+            }
+          },
+          "prompt_builder_output": {
+            "prompt": {
+              "system_message": {
+                "problem_statement": "Analyze customer feedback for sentiment",
+                "reasoning_framework": {"approach": "Systematic analysis"}
+              }
+            },
+            "orchestration": {
+              "model_requirements": {"required_capabilities": ["reasoning", "json_output"]},
+              "execution_parameters": {"temperature": {"minimum": 0.2, "maximum": 0.4}}
+            }
+          },
+          "model_recommendation": {
+            "recommendation": {
+              "selected_model": {"model_id": "llama-3.1-70b", "model_name": "Llama 3.1 70B", "provider": "Meta"},
+              "execution_parameters": {"temperature": 0.3, "max_tokens": 2000}
+            }
+          }
+        }
+      ],
+      "assembly_options": {
+        "workflow_name": "Customer Feedback Analysis Pipeline",
+        "version": "1.0.0",
+        "tags": ["feedback", "analysis", "nlp"]
+      }
+    }
+  ]
+}

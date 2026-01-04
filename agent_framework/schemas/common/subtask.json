@@ -196,9 +196,8 @@
       "required": ["task_id", "task_name", "task_description", "inputs", "outputs"],
       "properties": {
         "task_id": {
-          "type": "string",
-          "description": "Unique identifier for the subtask within the workflow",
-          "pattern": "^[a-z0-9_]+$"
+          "$ref": "fields.json#/$defs/identifier",
+          "description": "Unique identifier for the subtask within the workflow"
         },
         "task_name": {
           "type": "string",

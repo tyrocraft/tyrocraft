@@ -11,7 +11,7 @@ The Workflow Definition Schema provides a comprehensive specification for defini
 ## Key Features
 
 - **Multiple Execution Strategies**: Sequential, parallel, DAG, and single-task modes
-- **Rich Node Types**: Task, group, aggregator, conditional, and loop nodes
+- **Rich Node Types**: Task, group, aggregator, conditional, loop, and switch nodes
 - **Dependency Resolution**: Explicit execution dependencies between nodes
 - **Data Flow Management**: Input/output mappings with transformation support
 - **Result Aggregation**: Multiple strategies for combining parallel outputs
@@ -190,6 +190,47 @@ Branches execution based on a condition.
 }
 ```
 
+### Switch Node
+
+Routes execution to one of multiple branches based on a string value. This is ideal for multi-way routing scenarios like selecting prompt builders based on method recommendations.
+
+```json
+{
+  "node_id": "method_router",
+  "node_type": "switch",
+  "name": "Prompt Method Router",
+  "dependencies": ["method_recommender"],
+  "switch_config": {
+    "switch_field": "method_recommender.output.recommended_method",
+    "cases": {
+      "RICE": "rice_prompt_builder",
+      "CREATE": "create_prompt_builder",
+      "Chain-of-Thought": "cot_prompt_builder",
+      "Few-Shot": "few_shot_prompt_builder",
+      "RTF": "rtf_prompt_builder",
+      "Zero-Shot": "zero_shot_prompt_builder",
+      "ReAct": "react_prompt_builder"
+    },
+    "default": "zero_shot_prompt_builder"
+  }
+}
+```
+
+**Switch Configuration:**
+- `switch_field`: JSONPath or dot-notation path to the field containing the switch value
+- `cases`: Object mapping case values (strings) to node IDs to execute
+- `default`: Optional node ID to execute when no case matches
+
+**Switch Field Patterns:**
+- Simple path: `workflow_input.method`
+- Node output: `node_id.output.field`
+- JSONPath: `$.workflow_input.recommended_method`
+
+**Example Use Cases:**
+- Route to different prompt builders based on method recommendation
+- Direct workflow to different processors based on document type
+- Select analysis strategy based on complexity level
+
 ## Data Flow
 
 ### Input Mapping
@@ -356,6 +397,7 @@ The workflow schema extensively references existing common definitions:
 | `aggregation_config` | `common/workflow.json#/$defs/aggregation_config` | Result aggregation |
 | `loop_config` | `common/workflow.json#/$defs/loop_config` | Loop configuration |
 | `conditional_config` | `common/workflow.json#/$defs/conditional_config` | Branching logic |
+| `switch_config` | `common/workflow.json#/$defs/switch_config` | Multi-way routing |
 | `execution_strategy` | `common/enums.json#/$defs/execution_strategy` | Strategy enum |
 | `node_type` | `common/enums.json#/$defs/node_type` | Node type enum |
 | `model_requirements` | `common/orchestration.json#/$defs/model_requirements` | Model config |

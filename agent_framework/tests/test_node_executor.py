@@ -1558,3 +1558,321 @@ class TestModelRecommenderAutoInjection:
 
             # Should be empty since no injection occurred
             assert llm_params == {}
+
+
+class TestSwitchNodeExecution:
+    """Test suite for switch/case node execution."""
+
+    @pytest.fixture
+    def node_executor(self):
+        """Create a NodeExecutor instance for switch tests."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={
+            "method": "RICE",
+            "category": "analysis",
+            "level": 3
+        })
+
+        executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+
+        # Set up node executor callback
+        mock_callback = Mock()
+        mock_callback.return_value = NodeExecutionResult(
+            node_id="branch_node",
+            node_type="task",
+            output={"result": "branch executed"}
+        )
+        executor.set_node_executor_callback(mock_callback)
+
+        return executor
+
+    def test_switch_node_matching_case(self, node_executor):
+        """Test switch node matches a specific case."""
+        node = {
+            "node_id": "switch1",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.method",
+                "cases": {
+                    "RICE": "rice_builder",
+                    "CREATE": "create_builder",
+                    "CoT": "cot_builder",
+                    "Few-Shot": "few_shot_builder"
+                },
+                "default": "default_builder"
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.node_id == "switch1"
+        assert result.node_type == "switch"
+        assert result.output["switch_value"] == "RICE"
+        assert result.output["matched_case"] == "RICE"
+        assert result.output["branch_executed"] == "rice_builder"
+        # Verify the callback was called with the correct branch
+        node_executor._node_executor_callback.assert_called_once()
+
+    def test_switch_node_default_case(self, node_executor):
+        """Test switch node falls through to default case."""
+        # Update workflow input with unmatched value
+        node_executor._data_router._workflow_input["method"] = "Unknown"
+
+        node = {
+            "node_id": "switch2",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.method",
+                "cases": {
+                    "RICE": "rice_builder",
+                    "CREATE": "create_builder"
+                },
+                "default": "default_builder"
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.output["switch_value"] == "Unknown"
+        assert result.output["matched_case"] == "default"
+        assert result.output["branch_executed"] == "default_builder"
+
+    def test_switch_node_no_match_no_default(self, node_executor):
+        """Test switch node with no match and no default returns gracefully."""
+        node_executor._data_router._workflow_input["method"] = "Unknown"
+
+        node = {
+            "node_id": "switch3",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.method",
+                "cases": {
+                    "RICE": "rice_builder",
+                    "CREATE": "create_builder"
+                }
+                # No default
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.output["switch_value"] == "Unknown"
+        assert result.output["matched_case"] is None
+        assert result.output["branch_executed"] is None
+        # Callback should not be called
+        node_executor._node_executor_callback.assert_not_called()
+
+    def test_switch_node_jsonpath_expression(self, node_executor):
+        """Test switch node with JSONPath expression."""
+        node = {
+            "node_id": "switch4",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "$.workflow_input.category",
+                "cases": {
+                    "analysis": "analysis_handler",
+                    "generation": "generation_handler",
+                    "transformation": "transform_handler"
+                }
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.output["switch_value"] == "analysis"
+        assert result.output["matched_case"] == "analysis"
+        assert result.output["branch_executed"] == "analysis_handler"
+
+    def test_switch_node_numeric_value(self, node_executor):
+        """Test switch node with numeric value (converted to string)."""
+        node = {
+            "node_id": "switch5",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.level",
+                "cases": {
+                    "1": "level_1_handler",
+                    "2": "level_2_handler",
+                    "3": "level_3_handler"
+                }
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.output["switch_value"] == 3
+        assert result.output["matched_case"] == "3"
+        assert result.output["branch_executed"] == "level_3_handler"
+
+    def test_switch_node_from_upstream_output(self, node_executor):
+        """Test switch node using value from upstream node output."""
+        # Store upstream node output
+        node_executor._data_router.store_output(
+            "recommender",
+            {"recommended_method": "ReAct", "confidence": 0.95}
+        )
+
+        node = {
+            "node_id": "switch6",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "recommender.output.recommended_method",
+                "cases": {
+                    "RICE": "rice_builder",
+                    "ReAct": "react_builder",
+                    "Few-Shot": "few_shot_builder"
+                },
+                "default": "default_builder"
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.output["switch_value"] == "ReAct"
+        assert result.output["matched_case"] == "ReAct"
+        assert result.output["branch_executed"] == "react_builder"
+
+    def test_switch_node_missing_field(self, node_executor):
+        """Test switch node with non-existent field falls to default."""
+        node = {
+            "node_id": "switch7",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.nonexistent",
+                "cases": {
+                    "value1": "handler1"
+                },
+                "default": "default_handler"
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.output["switch_value"] is None
+        assert result.output["matched_case"] == "default"
+        assert result.output["branch_executed"] == "default_handler"
+
+    def test_switch_node_no_callback_raises_error(self):
+        """Test switch node raises error when callback is not configured."""
+        mock_resolver = Mock(spec=SchemaResolver)
+        mock_client = Mock()
+        data_router = DataRouter(workflow_input={"method": "RICE"})
+
+        executor = NodeExecutor(
+            schema_resolver=mock_resolver,
+            llm_client=mock_client,
+            data_router=data_router,
+            workflow_id="test_workflow"
+        )
+        # Don't set the callback
+
+        node = {
+            "node_id": "switch8",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.method",
+                "cases": {"RICE": "rice_builder"}
+            }
+        }
+
+        with pytest.raises(NodeExecutionError) as exc_info:
+            executor.execute_node(node)
+
+        assert "callback not configured" in str(exc_info.value)
+
+    def test_switch_node_branch_failure_propagates(self, node_executor):
+        """Test that branch execution failure propagates correctly."""
+        node_executor._node_executor_callback.return_value = NodeExecutionResult(
+            node_id="rice_builder",
+            node_type="task",
+            success=False,
+            error="Branch execution failed"
+        )
+
+        node = {
+            "node_id": "switch9",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.method",
+                "cases": {"RICE": "rice_builder"}
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is False
+        assert result.error == "Branch execution failed"
+
+    def test_switch_node_metadata(self, node_executor):
+        """Test switch node includes correct metadata."""
+        node = {
+            "node_id": "switch10",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.method",
+                "cases": {
+                    "RICE": "rice_builder",
+                    "CREATE": "create_builder"
+                },
+                "default": "default_builder"
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert "switch_field" in result.metadata
+        assert result.metadata["switch_field"] == "workflow_input.method"
+        assert "available_cases" in result.metadata
+        assert set(result.metadata["available_cases"]) == {"RICE", "CREATE"}
+        assert "has_default" in result.metadata
+        assert result.metadata["has_default"] is True
+
+    def test_switch_node_prompt_method_routing(self, node_executor):
+        """Test realistic prompt method routing scenario."""
+        # Store method recommender output
+        node_executor._data_router.store_output(
+            "method_recommender",
+            {
+                "recommended_method": "Chain-of-Thought",
+                "confidence": 0.92,
+                "reasoning": "Complex reasoning task detected"
+            }
+        )
+
+        node = {
+            "node_id": "prompt_router",
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "method_recommender.output.recommended_method",
+                "cases": {
+                    "RICE": "rice_prompt_builder",
+                    "CREATE": "create_prompt_builder",
+                    "Chain-of-Thought": "cot_prompt_builder",
+                    "Few-Shot": "few_shot_prompt_builder",
+                    "RTF": "rtf_prompt_builder",
+                    "Zero-Shot": "zero_shot_prompt_builder",
+                    "ReAct": "react_prompt_builder"
+                },
+                "default": "zero_shot_prompt_builder"
+            }
+        }
+
+        result = node_executor.execute_node(node)
+
+        assert result.success is True
+        assert result.output["switch_value"] == "Chain-of-Thought"
+        assert result.output["matched_case"] == "Chain-of-Thought"
+        assert result.output["branch_executed"] == "cot_prompt_builder"

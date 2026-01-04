@@ -5,10 +5,9 @@
   "$defs": {
     "execution_dependencies": {
       "type": "array",
-      "description": "IDs of subtasks this depends on (empty for first subtask or parallel starts)",
+      "description": "IDs of tasks, subtasks, or nodes this depends on (empty for first task or parallel starts)",
       "items": {
-        "type": "string",
-        "pattern": "^(task|subtask)_[0-9]+$"
+        "$ref": "fields.json#/$defs/identifier"
       },
       "default": []
     },

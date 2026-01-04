@@ -216,6 +216,30 @@
       },
       "additionalProperties": false
     },
+    "switch_config": {
+      "type": "object",
+      "description": "Configuration for multi-way switch/case routing nodes",
+      "required": ["switch_field", "cases"],
+      "properties": {
+        "switch_field": {
+          "type": "string",
+          "description": "JSONPath to field containing switch value"
+        },
+        "cases": {
+          "type": "object",
+          "description": "Mapping of case values to node IDs to execute",
+          "additionalProperties": {
+            "type": "string",
+            "description": "Node ID to execute for this case value"
+          }
+        },
+        "default": {
+          "type": "string",
+          "description": "Node ID for default case when no match is found"
+        }
+      },
+      "additionalProperties": false
+    },
     "aggregation_config": {
       "type": "object",
       "description": "Configuration for aggregating results from multiple nodes",
@@ -257,11 +281,8 @@
       "required": ["node_id", "node_type"],
       "properties": {
         "node_id": {
-          "type": "string",
-          "description": "Unique identifier for this node within the workflow",
-          "pattern": "^[a-z][a-z0-9_]*$",
-          "minLength": 2,
-          "maxLength": 50
+          "$ref": "fields.json#/$defs/identifier",
+          "description": "Unique identifier for this node within the workflow"
         },
         "node_type": {
           "$ref": "enums.json#/$defs/node_type"
@@ -315,6 +336,10 @@
         "conditional_config": {
           "$ref": "#/$defs/conditional_config",
           "description": "Conditional branching when node_type is 'conditional'"
+        },
+        "switch_config": {
+          "$ref": "#/$defs/switch_config",
+          "description": "Multi-way switch/case routing when node_type is 'switch'"
         },
         "aggregation_config": {
           "$ref": "#/$defs/aggregation_config",

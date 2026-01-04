@@ -6,11 +6,8 @@
   "required": ["workflow_id", "enriched_subtasks", "data_contracts", "validation_report"],
   "properties": {
     "workflow_id": {
-      "type": "string",
+      "$ref": "common/fields.json#/$defs/identifier",
       "description": "Unique identifier for the workflow, derived from the task description",
-      "pattern": "^[a-z0-9_]+$",
-      "minLength": 3,
-      "maxLength": 100,
       "examples": [
         "customer_feedback_analysis",
         "code_review_pipeline",
@@ -86,7 +83,7 @@
                     "from": {
                       "type": "string",
                       "description": "Source of the data: 'workflow_input', '{subtask_id}.output', or '{subtask_id}.output.{field_path}'",
-                      "pattern": "^(workflow_input(\\.\\w+)*|(subtask|task)_[0-9]+\\.output(\\.\\w+)*)$",
+                      "pattern": "^(workflow_input(\\.\\w+)*|[a-z][a-z0-9_]*\\.output(\\.\\w+)*)$",
                       "examples": [
                         "workflow_input",
                         "workflow_input.code_content",

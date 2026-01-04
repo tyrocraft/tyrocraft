@@ -107,6 +107,10 @@ class WorkflowValidator:
         agg_valid, agg_errors = self.validate_aggregation_sources(workflow_definition)
         if not agg_valid:
             all_errors.extend(agg_errors)
+        # Step 6: Switch node validation
+        switch_valid, switch_errors = self.validate_switch_nodes(workflow_definition)
+        if not switch_valid:
+            all_errors.extend(switch_errors)
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
 
@@ -179,6 +183,21 @@ class WorkflowValidator:
                 if if_false and if_false not in node_ids:
                     errors.append(
                         f"Conditional node '{node_id}' if_false references non-existent node '{if_false}'"
+                    )
+            # Check switch case branches
+            if node.get("node_type") == "switch":
+                switch_config = node.get("switch_config", {})
+                cases = switch_config.get("cases", {})
+                default_case = switch_config.get("default")
+                for case_value, case_node_id in cases.items():
+                    if case_node_id not in node_ids:
+                        errors.append(
+                            f"Switch node '{node_id}' case '{case_value}' references "
+                            f"non-existent node '{case_node_id}'"
+                        )
+                if default_case and default_case not in node_ids:
+                    errors.append(
+                        f"Switch node '{node_id}' default references non-existent node '{default_case}'"
                     )
         is_valid = len(errors) == 0
         return is_valid, errors
@@ -371,6 +390,57 @@ class WorkflowValidator:
                     errors.append(
                         f"Task node '{node_id}' agent_component is missing '{field}'"
                     )
+        is_valid = len(errors) == 0
+        return is_valid, errors
+
+    def validate_switch_nodes(
+        self, workflow_definition: Dict[str, Any]
+    ) -> Tuple[bool, List[str]]:
+        """Validate that switch nodes have required switch_config configuration.
+
+        Checks:
+        - All switch nodes have switch_config
+        - switch_config has required switch_field
+        - switch_config has at least one case or a default
+        - All case values are valid strings
+
+        Args:
+            workflow_definition: The workflow definition to validate
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        errors: List[str] = []
+        nodes = workflow_definition.get("nodes", [])
+        for node in nodes:
+            if node.get("node_type") != "switch":
+                continue
+            node_id = node.get("node_id", "unknown")
+            switch_config = node.get("switch_config")
+            if not switch_config:
+                errors.append(
+                    f"Switch node '{node_id}' is missing switch_config configuration"
+                )
+                continue
+            # Check required switch_field
+            switch_field = switch_config.get("switch_field")
+            if not switch_field:
+                errors.append(
+                    f"Switch node '{node_id}' switch_config is missing 'switch_field'"
+                )
+            # Check that cases is a dict
+            cases = switch_config.get("cases")
+            if cases is None:
+                errors.append(
+                    f"Switch node '{node_id}' switch_config is missing 'cases'"
+                )
+            elif not isinstance(cases, dict):
+                errors.append(
+                    f"Switch node '{node_id}' switch_config 'cases' must be an object"
+                )
+            elif len(cases) == 0 and not switch_config.get("default"):
+                errors.append(
+                    f"Switch node '{node_id}' must have at least one case or a default"
+                )
         is_valid = len(errors) == 0
         return is_valid, errors
 
