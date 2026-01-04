@@ -714,3 +714,330 @@ class TestWorkflowValidatorAggregation:
         assert not is_valid
 
         assert any("score_field" in e for e in errors)
+
+
+class TestWorkflowValidatorSwitchNodes:
+    """Test suite for switch node validation."""
+
+    @pytest.fixture
+    def validator(self, temp_schema_dir):
+        """Create validator with temp schemas."""
+        loader = SchemaLoader(temp_schema_dir)
+        return WorkflowValidator(schema_loader=loader)
+
+    @pytest.fixture
+    def temp_schema_dir(self):
+        """Create temporary schema directory."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            schema_dir = Path(tmpdir) / "schemas"
+            schema_dir.mkdir()
+
+            workflow_schema = {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["workflow_id", "workflow_name", "version", "nodes"],
+                "properties": {
+                    "workflow_id": {"type": "string"},
+                    "workflow_name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "nodes": {"type": "array"},
+                },
+            }
+
+            with open(schema_dir / "workflow_definition_schema.json", "w") as f:
+                json.dump(workflow_schema, f)
+
+            yield str(schema_dir)
+
+    def test_validate_valid_switch_node(self, validator):
+        """Test validation passes for valid switch node."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {"node_id": "rice_builder", "node_type": "task"},
+                {"node_id": "create_builder", "node_type": "task"},
+                {"node_id": "default_builder", "node_type": "task"},
+                {
+                    "node_id": "method_router",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "switch_field": "workflow_input.method",
+                        "cases": {
+                            "RICE": "rice_builder",
+                            "CREATE": "create_builder"
+                        },
+                        "default": "default_builder"
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_switch_nodes(workflow)
+        assert is_valid
+        assert errors == []
+
+    def test_validate_switch_node_missing_config(self, validator):
+        """Test validation fails for switch node without switch_config."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "switch1",
+                    "node_type": "switch",
+                    # Missing switch_config
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_switch_nodes(workflow)
+        assert not is_valid
+        assert any("missing switch_config" in e for e in errors)
+
+    def test_validate_switch_node_missing_switch_field(self, validator):
+        """Test validation fails for switch node without switch_field."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "switch1",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "cases": {"value": "handler"}
+                        # Missing switch_field
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_switch_nodes(workflow)
+        assert not is_valid
+        assert any("switch_field" in e for e in errors)
+
+    def test_validate_switch_node_missing_cases(self, validator):
+        """Test validation fails for switch node without cases."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "switch1",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "switch_field": "workflow_input.method"
+                        # Missing cases
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_switch_nodes(workflow)
+        assert not is_valid
+        assert any("cases" in e for e in errors)
+
+    def test_validate_switch_node_empty_cases_no_default(self, validator):
+        """Test validation fails for switch node with empty cases and no default."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "switch1",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "switch_field": "workflow_input.method",
+                        "cases": {}  # Empty cases
+                        # No default
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_switch_nodes(workflow)
+        assert not is_valid
+        assert any("at least one case or a default" in e for e in errors)
+
+    def test_validate_switch_node_empty_cases_with_default(self, validator):
+        """Test validation passes for switch node with empty cases but with default."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {"node_id": "default_handler", "node_type": "task"},
+                {
+                    "node_id": "switch1",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "switch_field": "workflow_input.method",
+                        "cases": {},  # Empty cases but has default
+                        "default": "default_handler"
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_switch_nodes(workflow)
+        assert is_valid
+        assert errors == []
+
+    def test_validate_switch_node_invalid_case_reference(self, validator):
+        """Test validation fails for switch node with invalid case node reference."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {"node_id": "rice_builder", "node_type": "task"},
+                {
+                    "node_id": "switch1",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "switch_field": "workflow_input.method",
+                        "cases": {
+                            "RICE": "rice_builder",
+                            "CREATE": "nonexistent_node"  # Invalid reference
+                        }
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_node_references(workflow)
+        assert not is_valid
+        assert any("nonexistent_node" in e for e in errors)
+
+    def test_validate_switch_node_invalid_default_reference(self, validator):
+        """Test validation fails for switch node with invalid default node reference."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {"node_id": "rice_builder", "node_type": "task"},
+                {
+                    "node_id": "switch1",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "switch_field": "workflow_input.method",
+                        "cases": {"RICE": "rice_builder"},
+                        "default": "nonexistent_default"  # Invalid reference
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_node_references(workflow)
+        assert not is_valid
+        assert any("nonexistent_default" in e for e in errors)
+
+    def test_validate_switch_node_all_cases_valid(self, validator):
+        """Test validation passes when all case references are valid."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {"node_id": "rice_builder", "node_type": "task"},
+                {"node_id": "create_builder", "node_type": "task"},
+                {"node_id": "cot_builder", "node_type": "task"},
+                {"node_id": "few_shot_builder", "node_type": "task"},
+                {"node_id": "default_builder", "node_type": "task"},
+                {
+                    "node_id": "method_router",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "switch_field": "$.workflow_input.recommended_method",
+                        "cases": {
+                            "RICE": "rice_builder",
+                            "CREATE": "create_builder",
+                            "Chain-of-Thought": "cot_builder",
+                            "Few-Shot": "few_shot_builder"
+                        },
+                        "default": "default_builder"
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_node_references(workflow)
+        assert is_valid
+        assert errors == []
+
+        is_valid, errors = validator.validate_switch_nodes(workflow)
+        assert is_valid
+        assert errors == []
+
+    def test_validate_switch_node_multiple_invalid_cases(self, validator):
+        """Test validation reports all invalid case references."""
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "switch1",
+                    "node_type": "switch",
+                    "switch_config": {
+                        "switch_field": "workflow_input.method",
+                        "cases": {
+                            "RICE": "nonexistent1",
+                            "CREATE": "nonexistent2",
+                            "CoT": "nonexistent3"
+                        },
+                        "default": "nonexistent_default"
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate_node_references(workflow)
+        assert not is_valid
+        # Should report all invalid references
+        assert any("nonexistent1" in e for e in errors)
+        assert any("nonexistent2" in e for e in errors)
+        assert any("nonexistent3" in e for e in errors)
+        assert any("nonexistent_default" in e for e in errors)
+
+    def test_validate_full_workflow_with_switch(self, validator):
+        """Test full workflow validation including switch nodes."""
+        workflow = {
+            "workflow_id": "prompt_routing_workflow",
+            "workflow_name": "Prompt Method Routing Workflow",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "method_recommender",
+                    "node_type": "task",
+                    "dependencies": []
+                },
+                {"node_id": "rice_builder", "node_type": "task", "dependencies": ["method_router"]},
+                {"node_id": "create_builder", "node_type": "task", "dependencies": ["method_router"]},
+                {"node_id": "cot_builder", "node_type": "task", "dependencies": ["method_router"]},
+                {"node_id": "default_builder", "node_type": "task", "dependencies": ["method_router"]},
+                {
+                    "node_id": "method_router",
+                    "node_type": "switch",
+                    "dependencies": ["method_recommender"],
+                    "switch_config": {
+                        "switch_field": "method_recommender.output.recommended_method",
+                        "cases": {
+                            "RICE": "rice_builder",
+                            "CREATE": "create_builder",
+                            "Chain-of-Thought": "cot_builder"
+                        },
+                        "default": "default_builder"
+                    }
+                },
+            ],
+        }
+
+        is_valid, errors = validator.validate(workflow)
+        assert is_valid, f"Validation failed with errors: {errors}"
