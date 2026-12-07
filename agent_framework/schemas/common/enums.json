@@ -165,8 +165,8 @@
     },
     "error_handling_strategy": {
       "type": "string",
-      "enum": ["retry", "fallback", "escalate", "fail"],
-      "description": "Error handling strategy"
+      "enum": ["retry", "skip", "fallback", "escalate", "fail"],
+      "description": "What to do when a node still fails after its retries: retry (fail the node), skip (continue with an empty output), fallback (run fallback_node instead), escalate (call escalation_handler, then fail the node); fail fails the node on the first error, without retries"
     },
     "environment": {
       "type": "string",

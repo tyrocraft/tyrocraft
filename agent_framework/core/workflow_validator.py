@@ -125,6 +125,14 @@ class WorkflowValidator:
         schema = self._get_workflow_schema()
         return SchemaValidator.validate(workflow_definition, schema)
 
+    @staticmethod
+    def _fallback_node(error_handling: Any) -> Optional[str]:
+        if isinstance(error_handling, dict) and isinstance(
+            error_handling.get("fallback_node"), str
+        ):
+            return cast(str, error_handling["fallback_node"])
+        return None
+
     def validate_node_references(
         self, workflow_definition: Dict[str, Any]
     ) -> Tuple[bool, List[str]]:
@@ -135,6 +143,7 @@ class WorkflowValidator:
         - All consumed_by references point to existing nodes
         - All group_nodes references point to existing nodes
         - All conditional branch references point to existing nodes
+        - Every error_handling.fallback_node points to another existing node
 
         Args:
             workflow_definition: The workflow definition to validate
@@ -197,6 +206,22 @@ class WorkflowValidator:
                     errors.append(
                         f"Switch node '{node_id}' default references non-existent node '{default_case}'"
                     )
+            # Check the fallback node of the node's error handling
+            fallback = self._fallback_node(node.get("error_handling"))
+            if fallback == node_id:
+                errors.append(f"Node '{node_id}' uses itself as fallback_node")
+            elif fallback and fallback not in node_ids:
+                errors.append(
+                    f"Node '{node_id}' fallback_node references non-existent node '{fallback}'"
+                )
+        default_fallback = self._fallback_node(
+            workflow_definition.get("global_config", {}).get("default_error_handling")
+        )
+        if default_fallback and default_fallback not in node_ids:
+            errors.append(
+                f"default_error_handling fallback_node references non-existent node "
+                f"'{default_fallback}'"
+            )
         is_valid = len(errors) == 0
         return is_valid, errors
 

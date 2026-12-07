@@ -31,7 +31,7 @@ from agent_framework.core.workflow_assembly import (
 CLARIFIER_OUTPUT = SchemaLoader().load_schema("task_clarifier_output_schema")["examples"][0]
 
 # Values tried for string patterns, in order
-_PATTERN_CANDIDATES = ["1.0.0", "subtask_1", "2024-01-01T00:00:00Z", "x"]
+_PATTERN_CANDIDATES = ["1.0.0", "subtask_1", "2024-01-01T00:00:00Z", "handlers.escalate", "x"]
 
 
 def full_instance(schema: Any) -> Any:
@@ -215,6 +215,11 @@ def builder_responder(methods: List[str]) -> Callable[[str, Any], Any]:
             ]
         elif node_id == "method_recommender":
             generated["recommendation"]["primary_method"] = next(method_calls)
+        elif node_id.endswith("_prompt_builder"):
+            generated["orchestration"]["quality_requirements"]["error_handling"] = {
+                "strategy": "retry",
+                "max_retries": 2,
+            }
         elif node_id == "model_recommender":
             generated["recommendation"]["selected_model"]["model_id"] = "gpt-4o"
             generated["recommendation"]["execution_parameters"].update(
