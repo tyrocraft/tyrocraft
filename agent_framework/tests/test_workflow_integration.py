@@ -761,3 +761,110 @@ class TestWorkflowValidation:
         is_valid, errors = engine.validate(workflow)
         assert is_valid is False
         assert errors
+
+
+class TestIntermediateOutputs:
+    """Test global_config.preserve_intermediate_outputs."""
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        """Create mock LLM client."""
+        client = Mock(spec=OpenAI)
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = '{"result": "done"}'
+        response.usage = Mock(total_tokens=10)
+        client.chat.completions.create.return_value = response
+        return client
+
+    @pytest.fixture
+    def engine(self, mock_llm_client):
+        """Create workflow engine."""
+        return WorkflowEngine(llm_client=mock_llm_client)
+
+    @staticmethod
+    def _task(node_id, dependencies, input_mapping, is_output=False):
+        node = {
+            "node_id": node_id,
+            "node_type": "task",
+            "dependencies": dependencies,
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"result": {"type": "string"}}},
+                },
+                "system_prompt": {
+                    "source_type": "inline",
+                    "inline": f"Run {node_id} (integration test prompt, padded to meet minimum length)",
+                },
+                "model_requirements": {
+                    "required_capabilities": ["instruction_following"],
+                    "reasoning_depth": "basic",
+                },
+            },
+            "input_mapping": input_mapping,
+        }
+        if is_output:
+            node["output_mapping"] = {"is_workflow_output": True}
+        return node
+
+    def _workflow(self, global_config=None):
+        workflow = {
+            "workflow_id": "intermediate_outputs_test",
+            "workflow_name": "Intermediate Outputs Test",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"items": {"type": "array"}}},
+                }
+            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": [
+                self._task("prepare", [], {"items": {"from": "workflow_input.items"}}),
+                {
+                    "node_id": "per_item",
+                    "node_type": "loop",
+                    "dependencies": ["prepare"],
+                    "loop_config": {
+                        "condition_type": "for_each",
+                        "iterate_over": "workflow_input.items",
+                        "max_iterations": 10,
+                        "loop_body": ["handle_item"],
+                    },
+                },
+                self._task("handle_item", [], {"item": {"from": "per_item_current_item.output"}}),
+                self._task(
+                    "finalize",
+                    ["prepare", "per_item"],
+                    {"prepared": {"from": "prepare.output.result"}},
+                    is_output=True,
+                ),
+            ],
+        }
+        if global_config is not None:
+            workflow["global_config"] = global_config
+        return workflow
+
+    def test_intermediate_outputs_preserved_by_default(self, engine):
+        """Without global_config every node output is returned, loop children included."""
+        result = engine.execute(self._workflow(), {"items": [1, 2]})
+
+        assert result.success is True, result.error
+        intermediate = result.metadata["intermediate_outputs"]
+        assert set(intermediate) == {"prepare", "per_item", "handle_item", "finalize"}
+        assert intermediate["prepare"] == {"result": "done"}
+        assert result.node_results["prepare"].output == {"result": "done"}
+
+    def test_intermediate_outputs_dropped_when_disabled(self, engine):
+        """With the flag off only workflow-output nodes keep their output."""
+        workflow = self._workflow({"preserve_intermediate_outputs": False})
+        result = engine.execute(workflow, {"items": [1, 2]})
+
+        assert result.success is True, result.error
+        assert "intermediate_outputs" not in result.metadata
+        assert result.node_results["prepare"].output == {}
+        assert result.node_results["finalize"].output == {"result": "done"}
+        assert result.output == {"result": "done"}

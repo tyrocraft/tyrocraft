@@ -313,6 +313,7 @@ class WorkflowEngine:
                 "execution_strategy": strategy,
                 "total_nodes": len(node_results),
             }
+            self._apply_intermediate_output_policy(node_results, combined_metadata)
 
             # The workflow fails if any node failed that may not fail gracefully
             critical_failures = [
@@ -885,6 +886,41 @@ class WorkflowEngine:
                 if result.success:
                     self._router.store_output(node_id, result.output)
         return results
+
+    def _apply_intermediate_output_policy(
+        self,
+        node_results: Dict[str, NodeExecutionResult],
+        metadata: Dict[str, Any],
+    ) -> None:
+        """Apply global_config.preserve_intermediate_outputs (default: true).
+
+        - true: every stored node output, including nodes run inside groups,
+          loops and branches, is returned in metadata["intermediate_outputs"]
+          (keyed by node_id).
+        - false: intermediate outputs are dropped; only nodes that feed the
+          workflow output (output_mapping.is_workflow_output) keep their
+          output in node_results.
+
+        Outputs cannot be freed while the workflow runs, because conditions,
+        template strings and parameter injection may read any earlier output.
+
+        Args:
+            node_results: Top-level node results (modified in place)
+            metadata: Execution metadata (modified in place)
+        """
+        if self._global_config.get("preserve_intermediate_outputs", True):
+            metadata["intermediate_outputs"] = {
+                node_id: output
+                for node_id, output in self._router.node_outputs.items()
+                # Skip virtual entries such as a for_each loop's current item
+                if node_id in self._graph
+            }
+            return
+
+        output_node_ids = set(self._graph.get_workflow_output_nodes())
+        for node_id, result in node_results.items():
+            if node_id not in output_node_ids:
+                result.output = {}
 
     def _optimize_parallel_execution(self, ready_nodes: List[str]) -> List[str]:
         """Optimize the order of ready nodes based on orchestration hints.
