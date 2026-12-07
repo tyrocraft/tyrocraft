@@ -4,10 +4,10 @@ This module provides resolution of schema and prompt sources for workflow nodes.
 """
 
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
-from .schema_loader import SchemaLoader
 from .prompt_loader import PromptLoader
+from .schema_loader import SchemaLoader
 from .workflow_exceptions import WorkflowSchemaResolutionError
 
 
@@ -34,12 +34,13 @@ class SchemaResolver:
         >>> schema = resolver.resolve_schema(schema_source, node_id)
         >>> prompt = resolver.resolve_prompt(prompt_source, node_id)
     """
+
     def __init__(
         self,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
-        schema_directory: str = "./schemas/",
-        prompt_directory: str = "./prompts/",
+        schema_directory: Optional[str] = None,
+        prompt_directory: Optional[str] = None,
     ):
         """Initialize the SchemaResolver.
 
@@ -49,12 +50,29 @@ class SchemaResolver:
             prompt_loader: Optional PromptLoader instance. If not provided,
                 a new instance will be created.
             schema_directory: Path to schema directory (used if schema_loader
-                is not provided).
+                is not provided; defaults to the bundled schemas).
             prompt_directory: Path to prompt directory (used if prompt_loader
-                is not provided).
+                is not provided; defaults to the bundled prompts).
         """
         self._schema_loader = schema_loader or SchemaLoader(schema_directory)
         self._prompt_loader = prompt_loader or PromptLoader(prompt_directory)
+
+    def get_workflow_node_property_schema(self, *path: str) -> Dict[str, Any]:
+        """Get the resolved workflow-definition schema of a (nested) node property.
+
+        Args:
+            *path: Property names below a node, e.g. ("agent_component", "execution_config")
+        Returns:
+            The resolved JSON schema of that property
+        Raises:
+            FileNotFoundError: If the workflow definition schema is not available
+            KeyError: If the property does not exist in the schema
+        """
+        schema = self._schema_loader.get_resolved_schema("workflow_definition_schema")
+        current: Dict[str, Any] = schema["properties"]["nodes"]["items"]
+        for name in path:
+            current = current["properties"][name]
+        return current
 
     def resolve_schema(
         self, schema_source: Dict[str, Any], node_id: Optional[str] = None
@@ -105,7 +123,7 @@ class SchemaResolver:
                 source_path=source_path,
                 node_id=node_id,
                 original_error=e,
-            )
+            ) from e
 
     def _resolve_inline_schema(self, schema_source: Dict[str, Any]) -> Dict[str, Any]:
         """Resolve an inline schema source.
@@ -138,9 +156,7 @@ class SchemaResolver:
         # Use get_resolved_schema to also resolve any $ref in the schema
         return self._schema_loader.get_resolved_schema(schema_name)
 
-    def _resolve_reference_schema(
-        self, schema_source: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def _resolve_reference_schema(self, schema_source: Dict[str, Any]) -> Dict[str, Any]:
         """Resolve a reference-based schema source.
 
         Args:
@@ -181,16 +197,12 @@ class SchemaResolver:
             if isinstance(current, dict) and part in current:
                 current = current[part]
             else:
-                raise ValueError(
-                    f"Cannot navigate pointer '{pointer}': '{part}' not found"
-                )
+                raise ValueError(f"Cannot navigate pointer '{pointer}': '{part}' not found")
         if not isinstance(current, dict):
             raise ValueError(f"Pointer '{pointer}' does not resolve to a schema object")
         return current
 
-    def resolve_prompt(
-        self, prompt_source: Dict[str, Any], node_id: Optional[str] = None
-    ) -> str:
+    def resolve_prompt(self, prompt_source: Dict[str, Any], node_id: Optional[str] = None) -> str:
         """Resolve a prompt source to a prompt string.
 
         Supports three source types:
@@ -236,7 +248,7 @@ class SchemaResolver:
                 source_path=source_path,
                 node_id=node_id,
                 original_error=e,
-            )
+            ) from e
 
     def _resolve_inline_prompt(self, prompt_source: Dict[str, Any]) -> str:
         """Resolve an inline prompt source.
@@ -281,13 +293,14 @@ class SchemaResolver:
         """Resolve a component-based prompt source.
 
         Args:
-            prompt_source: Prompt source with component_name
+            prompt_source: Prompt source with ``component`` (the schema field;
+                ``component_name`` is accepted as a legacy alias)
         Returns:
             Prompt string from component
         """
-        component_name = prompt_source.get("component_name")
+        component_name = prompt_source.get("component") or prompt_source.get("component_name")
         if not component_name:
-            raise ValueError("Component prompt source missing 'component_name' field")
+            raise ValueError("Component prompt source missing 'component' field")
         prompt_type = prompt_source.get("prompt_type", "system")
         return self._prompt_loader.load_prompt(component_name, prompt_type)
 
@@ -303,9 +316,9 @@ class SchemaResolver:
         if source_type == "inline":
             return "<inline>"
         elif source_type == "file":
-            return schema_source.get("file_path", "<unknown>")
+            return cast("str", schema_source.get("file_path", "<unknown>"))
         elif source_type == "reference":
-            return schema_source.get("reference", "<unknown>")
+            return cast("str", schema_source.get("reference", "<unknown>"))
         return "<unknown>"
 
     def _get_prompt_source_path(self, prompt_source: Dict[str, Any]) -> str:
@@ -320,9 +333,12 @@ class SchemaResolver:
         if source_type == "inline":
             return "<inline>"
         elif source_type == "file":
-            return prompt_source.get("file_path", "<unknown>")
+            return cast("str", prompt_source.get("file_path", "<unknown>"))
         elif source_type == "component":
-            return prompt_source.get("component_name", "<unknown>")
+            return cast(
+                "str",
+                prompt_source.get("component") or prompt_source.get("component_name", "<unknown>"),
+            )
         return "<unknown>"
 
     def resolve_agent_component_config(
@@ -368,9 +384,7 @@ class SchemaResolver:
                 resolved[key] = agent_component_config[key]
         return resolved
 
-    def resolve_workflow_schemas(
-        self, workflow_definition: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def resolve_workflow_schemas(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Resolve workflow input/output schemas.
 
         Args:

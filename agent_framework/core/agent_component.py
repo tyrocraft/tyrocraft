@@ -7,14 +7,15 @@ is designed for dynamic configuration without file-based schema/prompt loading.
 
 import json
 import time
-from typing import Any, Dict, List, Optional
 from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, cast
+
 from openai import OpenAI
 
-from .schema_validator import SchemaValidator
-from .schema_guidance import SchemaGuidance
+from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .schema_comparator import SchemaComparator
-from .core_exceptions import InputValidationError, OutputValidationError, LLMError
+from .schema_guidance import SchemaGuidance
+from .schema_validator import SchemaValidator
 
 
 @dataclass
@@ -88,7 +89,7 @@ class AgentComponent:
         llm_client: OpenAI,
         llm_parameters: Optional[Dict[str, Any]] = None,
         max_retries: int = 4,
-        custom_correction_prompt: Optional[str] = None
+        custom_correction_prompt: Optional[str] = None,
     ):
         """Initialize the LLMComponent.
 
@@ -106,19 +107,27 @@ class AgentComponent:
             ValueError: If schemas are invalid or required parameters are missing
         """
         if not isinstance(llm_client, OpenAI):
-            raise AssertionError(f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance.")
+            raise AssertionError(
+                f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance."
+            )
         if not isinstance(input_schema, dict):
             raise AssertionError(f"Invalid input_schema: {type(input_schema)}. Must be dict-type.")
         if not isinstance(output_schema, dict):
-            raise AssertionError(f"Invalid output_schema: {type(output_schema)}. Must be dict-type.")
+            raise AssertionError(
+                f"Invalid output_schema: {type(output_schema)}. Must be dict-type."
+            )
         if not isinstance(system_prompt, str):
             raise AssertionError(f"Invalid system_prompt: {type(system_prompt)}. Must be str-type.")
         if not isinstance(max_retries, int):
             raise AssertionError(f"Invalid max_retries: {type(max_retries)}. Must be int-type.")
         if llm_parameters is not None and not isinstance(llm_parameters, dict):
-            raise AssertionError(f"Invalid llm_parameters: {type(llm_parameters)}. Must be dict-type.")
+            raise AssertionError(
+                f"Invalid llm_parameters: {type(llm_parameters)}. Must be dict-type."
+            )
         if custom_correction_prompt is not None and not isinstance(custom_correction_prompt, str):
-            raise AssertionError(f"Invalid custom_correction_prompt: {type(custom_correction_prompt)}. Must be str-type.")
+            raise AssertionError(
+                f"Invalid custom_correction_prompt: {type(custom_correction_prompt)}. Must be str-type."
+            )
 
         self.input_schema = input_schema
         self.output_schema = output_schema
@@ -161,7 +170,7 @@ class AgentComponent:
         try:
             Draft7Validator.check_schema(self.input_schema)
         except SchemaError as e:
-            raise ValueError(f"Invalid input schema: {e}")
+            raise ValueError(f"Invalid input schema: {e}") from e
 
     def _validate_output_schema(self) -> None:
         """Validate that output schema is a valid JSON schema.
@@ -175,7 +184,7 @@ class AgentComponent:
         try:
             Draft7Validator.check_schema(self.output_schema)
         except SchemaError as e:
-            raise ValueError(f"Invalid output schema: {e}")
+            raise ValueError(f"Invalid output schema: {e}") from e
 
     def validate_input_data(self, input_data: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate input data against input schema.
@@ -189,9 +198,7 @@ class AgentComponent:
         return self._validator.validate(input_data, self.input_schema)
 
     def _build_instruction_prompt(
-        self,
-        input_data: Dict[str, Any],
-        guidance_level: str = "simple"
+        self, input_data: Dict[str, Any], guidance_level: str = "simple"
     ) -> str:
         """Build instruction prompt from system prompt and schema guidance.
 
@@ -265,7 +272,7 @@ Please provide your response in valid JSON format matching the output schema."""
             request_params = {
                 "model": self.llm_parameters.get("model", "gpt-4"),
                 "messages": messages,
-                **{k: v for k, v in self.llm_parameters.items() if k != "model"}
+                **{k: v for k, v in self.llm_parameters.items() if k != "model"},
             }
 
             # Add strict response format if requested
@@ -275,8 +282,8 @@ Please provide your response in valid JSON format matching the output schema."""
                     "json_schema": {
                         "name": "response",
                         "strict": True,
-                        "schema": self.output_schema
-                    }
+                        "schema": self.output_schema,
+                    },
                 }
 
             # Call LLM
@@ -286,13 +293,15 @@ Please provide your response in valid JSON format matching the output schema."""
             response_text = response.choices[0].message.content
 
             # Update token count if available
-            if hasattr(response, 'usage') and hasattr(response.usage, 'total_tokens'):
-                self._last_execution_metadata.total_tokens += response.usage.total_tokens
+            usage = getattr(response, "usage", None)
+            total_tokens = getattr(usage, "total_tokens", None)
+            if isinstance(total_tokens, int):
+                self._last_execution_metadata.total_tokens += total_tokens
 
-            return response_text
+            return cast("str", response_text)
 
         except Exception as e:
-            raise LLMError(f"LLM call failed: {e}", original_error=e)
+            raise LLMError(f"LLM call failed: {e}", original_error=e) from e
 
     @staticmethod
     def _parse_llm_response(response: str) -> Dict[str, Any]:
@@ -326,25 +335,20 @@ Please provide your response in valid JSON format matching the output schema."""
             data = json.loads(response)
         except json.JSONDecodeError:
             # Try to find JSON object in response
-            start = response.find('{')
-            end = response.rfind('}')
+            start = response.find("{")
+            end = response.rfind("}")
             if start >= 0 and end >= 0:
-                json_str = response[start:end + 1]
+                json_str = response[start : end + 1]
                 data = json.loads(json_str)
             else:
                 raise
 
         if not isinstance(data, dict):
-            raise ValueError(
-                f"Expected JSON object (dict), got {type(data).__name__}"
-            )
+            raise ValueError(f"Expected JSON object (dict), got {type(data).__name__}")
 
         return data
 
-    def _validate_output_data(
-        self,
-        output_data: Dict[str, Any]
-    ) -> tuple[bool, List[str]]:
+    def _validate_output_data(self, output_data: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate output data with multi-step validation.
 
         Validation steps:
@@ -368,33 +372,51 @@ Please provide your response in valid JSON format matching the output schema."""
         # Step 2: Check all required fields are present
         required_fields = self._validator.extract_required_fields(self.output_schema)
         missing_fields = []
-        for field_path in required_fields:
-            # Check if field exists in output data
-            if not self._field_exists_in_data(output_data, field_path):
+        for field_path in sorted(required_fields):
+            if self._required_field_missing(output_data, field_path.split(".")):
                 missing_fields.append(field_path)
 
         if missing_fields:
-            all_errors.append(
-                f"Missing required fields: {', '.join(missing_fields)}"
-            )
+            all_errors.append(f"Missing required fields: {', '.join(missing_fields)}")
 
         # Step 3: Check derived fields (fields in output but not in input)
-        derived_fields = self._comparator.find_derived_fields(
-            self.input_schema,
-            self.output_schema
-        )
+        derived_fields = self._comparator.find_derived_fields(self.input_schema, self.output_schema)
 
         # Validate that derived fields have values (not just None/empty)
         for field_path in derived_fields:
             if self._field_exists_in_data(output_data, field_path):
                 field_value = self._get_field_value(output_data, field_path)
                 if field_value is None or field_value == "":
-                    all_errors.append(
-                        f"Derived field '{field_path}' has empty value"
-                    )
+                    all_errors.append(f"Derived field '{field_path}' has empty value")
 
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
+
+    @classmethod
+    def _required_field_missing(cls, data: Any, parts: List[str]) -> bool:
+        """Check whether a required field (as returned by extract_required_fields) is missing.
+
+        A nested field is only missing when its parent is present: an absent
+        optional parent is not an error, and a required parent is reported via
+        its own path. The ``items`` segment stands for every element of an
+        array. Type mismatches are left to JSON Schema validation.
+
+        Args:
+            data: Data (sub)tree to check
+            parts: Remaining path segments
+        Returns:
+            True if the field is missing where it is required
+        """
+        if not parts:
+            return False
+        part, rest = parts[0], parts[1:]
+        if part == "items" and isinstance(data, list):
+            return any(cls._required_field_missing(item, rest) for item in data)
+        if not isinstance(data, dict):
+            return False
+        if part not in data:
+            return not rest
+        return cls._required_field_missing(data[part], rest)
 
     @staticmethod
     def _field_exists_in_data(data: Dict[str, Any], field_path: str) -> bool:
@@ -407,7 +429,7 @@ Please provide your response in valid JSON format matching the output schema."""
         Returns:
             True if field exists, False otherwise
         """
-        parts = field_path.split('.')
+        parts = field_path.split(".")
         current = data
 
         for part in parts:
@@ -428,7 +450,7 @@ Please provide your response in valid JSON format matching the output schema."""
         Returns:
             Field value, or None if not found
         """
-        parts = field_path.split('.')
+        parts = field_path.split(".")
         current = data
 
         for part in parts:
@@ -439,10 +461,7 @@ Please provide your response in valid JSON format matching the output schema."""
         return current
 
     def _build_correction_prompt(
-        self,
-        invalid_output: str,
-        validation_errors: List[str],
-        attempt: int
+        self, invalid_output: str, validation_errors: List[str], attempt: int
     ) -> str:
         """Build correction prompt for retry.
 
@@ -552,11 +571,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
                 response_text = self._call_llm(instruction, use_strict_schema=True)
             else:
                 # 4th+ attempt: Correction with custom prompt
-                instruction = self._build_correction_prompt(
-                    response_text,
-                    errors,
-                    attempt
-                )
+                instruction = self._build_correction_prompt(response_text or "", errors, attempt)
                 response_text = self._call_llm(instruction, use_strict_schema=True)
 
             # Parse response
@@ -574,10 +589,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
             if is_valid:
                 # Success!
                 self._last_execution_metadata.output_valid = True
-                self._last_execution_metadata.confidence = max(
-                    0.0,
-                    1.0 - (attempt - 1) * 0.2
-                )
+                self._last_execution_metadata.confidence = max(0.0, 1.0 - (attempt - 1) * 0.2)
                 break
             else:
                 # Validation failed, record errors
@@ -591,15 +603,13 @@ Please provide a corrected response in valid JSON format that addresses all vali
                 errors=errors if errors else ["Failed to generate valid output"],
                 output_data=output_data,
                 attempts=self._last_execution_metadata.attempts,
-                all_errors=all_validation_errors
+                all_errors=all_validation_errors,
             )
 
         # Update metadata
         confidence = self._last_execution_metadata.confidence
         self._last_execution_metadata.requires_human_review = confidence < 0.7
-        self._last_execution_metadata.execution_time_ms = int(
-            (time.time() - start_time) * 1000
-        )
+        self._last_execution_metadata.execution_time_ms = int((time.time() - start_time) * 1000)
 
         return output_data
 

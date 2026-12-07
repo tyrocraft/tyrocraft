@@ -4,7 +4,8 @@ This module provides dependency graph construction and traversal for workflow no
 """
 
 from collections import deque
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, cast
+
 from .workflow_exceptions import DependencyCycleError, NodeNotFoundError
 
 
@@ -43,9 +44,7 @@ class DependencyGraph:
         """
         self._workflow_definition = workflow_definition
         self._workflow_id = workflow_definition.get("workflow_id", "unknown")
-        self._execution_strategy = workflow_definition.get(
-            "execution_strategy", "sequential"
-        )
+        self._execution_strategy = workflow_definition.get("execution_strategy", "sequential")
 
         # Build graph structures
         self.nodes: Dict[str, Dict[str, Any]] = {}
@@ -128,9 +127,7 @@ class DependencyGraph:
             # Find nodes involved in cycle
             remaining = [n for n in self.nodes if n not in result]
 
-            raise DependencyCycleError(
-                cycle_nodes=remaining, workflow_id=self._workflow_id
-            )
+            raise DependencyCycleError(cycle_nodes=remaining, workflow_id=self._workflow_id)
 
         return result
 
@@ -227,9 +224,7 @@ class DependencyGraph:
         Returns:
             List of node IDs with no dependencies
         """
-        return [
-            node_id for node_id in self.nodes if not self.dependencies.get(node_id, [])
-        ]
+        return [node_id for node_id in self.nodes if not self.dependencies.get(node_id, [])]
 
     def get_leaf_nodes(self) -> List[str]:
         """Get nodes with no dependents (exit points).
@@ -237,9 +232,7 @@ class DependencyGraph:
         Returns:
             List of node IDs with no dependents
         """
-        return [
-            node_id for node_id in self.nodes if not self.dependents.get(node_id, [])
-        ]
+        return [node_id for node_id in self.nodes if not self.dependents.get(node_id, [])]
 
     def get_workflow_output_nodes(self) -> List[str]:
         """Get nodes that contribute to workflow output.
@@ -271,7 +264,7 @@ class DependencyGraph:
             NodeNotFoundError: If node doesn't exist
         """
         node = self.get_node(node_id)
-        return node.get("node_type", "task")
+        return cast("str", node.get("node_type", "task"))
 
     def get_all_node_ids(self) -> Set[str]:
         """Get all node IDs in the graph.
@@ -289,9 +282,7 @@ class DependencyGraph:
         Returns:
             New DependencyGraph containing only the specified nodes
         """
-        filtered_nodes = [
-            self.nodes[node_id] for node_id in node_ids if node_id in self.nodes
-        ]
+        filtered_nodes = [self.nodes[node_id] for node_id in node_ids if node_id in self.nodes]
 
         # Create a new workflow definition with filtered nodes
         subworkflow = {
@@ -311,7 +302,7 @@ class DependencyGraph:
         Returns:
             Execution strategy (sequential, parallel, dag, single_task)
         """
-        return self._execution_strategy
+        return cast("str", self._execution_strategy)
 
     def is_parallelizable(self, node_ids: List[str]) -> bool:
         """Check if a set of nodes can execute in parallel.
@@ -391,7 +382,7 @@ class DependencyGraph:
         """
         return node_id in self.nodes
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[str]:
         """Iterate over node IDs in execution order.
 
         Returns:

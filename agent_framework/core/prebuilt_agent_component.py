@@ -4,13 +4,14 @@ This module provides a wrapper for LLMComponent that loads schemas and prompts
 from pre-built files. It follows a convention-based approach for loading
 configurations from the file system.
 """
-from typing import Any, Dict, Optional, Literal, get_args
+
+from typing import Any, Dict, Literal, Optional, get_args
+
 from openai import OpenAI
 
 from .agent_component import AgentComponent
-from .schema_loader import SchemaLoader
 from .prompt_loader import PromptLoader
-
+from .schema_loader import SchemaLoader
 
 AvailablePrebuiltComponents = Literal[
     "task_clarifier",
@@ -26,8 +27,9 @@ AvailablePrebuiltComponents = Literal[
     "rtf_prompt_builder",
     "zero_shot_prompt_builder",
     "model_metadata_curator",
-    "workflow_assembler"
+    "workflow_assembler",
 ]
+
 
 class PrebuiltAgentComponent(AgentComponent):
     """LLM Component that loads configuration from pre-built files.
@@ -70,10 +72,10 @@ class PrebuiltAgentComponent(AgentComponent):
         self,
         component_name: AvailablePrebuiltComponents,
         llm_client: OpenAI,
-        schema_loader: SchemaLoader = SchemaLoader(),
-        prompt_loader: PromptLoader = PromptLoader(),
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
         llm_parameters: Optional[Dict[str, Any]] = None,
-        max_retries: int = 3
+        max_retries: int = 3,
     ):
         """Initialize the PrebuiltLLMComponent.
 
@@ -103,21 +105,46 @@ class PrebuiltAgentComponent(AgentComponent):
         """
         available_components = get_args(AvailablePrebuiltComponents)
         if component_name not in available_components:
-            raise AssertionError(f"Invalid component_name: {component_name}. Must be one of: {available_components}")
+            raise AssertionError(
+                f"Invalid component_name: {component_name}. Must be one of: {available_components}"
+            )
         self.component_name = component_name
 
+        if schema_loader is None:
+            schema_loader = SchemaLoader()
+        if prompt_loader is None:
+            prompt_loader = PromptLoader()
         if not isinstance(schema_loader, SchemaLoader):
-            raise AssertionError(f"Invalid schema_loader: {type(schema_loader)}. Must be instance of SchemaLoader.")
+            raise AssertionError(
+                f"Invalid schema_loader: {type(schema_loader)}. Must be instance of SchemaLoader."
+            )
         if not isinstance(prompt_loader, PromptLoader):
-            raise AssertionError(f"Invalid prompt_loader: {type(prompt_loader)}. Must be instance of PromptLoader.")
+            raise AssertionError(
+                f"Invalid prompt_loader: {type(prompt_loader)}. Must be instance of PromptLoader."
+            )
 
         # Initialize parent class
         super().__init__(
-            input_schema=schema_loader.get_resolved_schema(schema_name=f"{self.component_name}_input_schema"),
-            output_schema=schema_loader.get_resolved_schema(schema_name=f"{self.component_name}_output_schema"),
+            input_schema=schema_loader.get_resolved_schema(
+                schema_name=f"{self.component_name}_input_schema"
+            ),
+            output_schema=schema_loader.get_resolved_schema(
+                schema_name=f"{self.component_name}_output_schema"
+            ),
             system_prompt=prompt_loader.load_prompt(self.component_name, prompt_type="system"),
             llm_client=llm_client,
             llm_parameters=llm_parameters,
             max_retries=max_retries,
-            custom_correction_prompt=prompt_loader.load_prompt(self.component_name, prompt_type="correction")
+            custom_correction_prompt=self._load_optional_prompt(prompt_loader, "correction"),
         )
+
+    def _load_optional_prompt(self, prompt_loader: PromptLoader, prompt_type: str) -> Optional[str]:
+        """Load a prompt that may legitimately be absent (e.g. the correction prompt).
+
+        Returns:
+            The prompt text, or None if no prompt file of that type exists.
+        """
+        try:
+            return prompt_loader.load_prompt(self.component_name, prompt_type=prompt_type)
+        except FileNotFoundError:
+            return None

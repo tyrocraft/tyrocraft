@@ -243,11 +243,7 @@ Input: {input_format:JSON}
 Output: {output_format:JSON}
 Model: {model}"""
 
-        variables = {
-            "component": "task_decomposer",
-            "task": "analyze",
-            "model": "gpt-4"
-        }
+        variables = {"component": "task_decomposer", "task": "analyze", "model": "gpt-4"}
 
         result = loader.render_prompt(template, variables)
 
@@ -350,11 +346,13 @@ Model: {model}"""
         assert len(loader._prompt_cache) == 0
 
         # Preload multiple prompts
-        loader.preload_prompts([
-            ("task_decomposer", "system"),
-            ("task_decomposer", "user_template"),
-            ("task_clarifier", "system")
-        ])
+        loader.preload_prompts(
+            [
+                ("task_decomposer", "system"),
+                ("task_decomposer", "user_template"),
+                ("task_clarifier", "system"),
+            ]
+        )
 
         # All prompts should now be in cache
         assert len(loader._prompt_cache) == 3
@@ -367,10 +365,12 @@ Model: {model}"""
         loader = PromptLoader(temp_prompt_dir)
 
         with pytest.raises(FileNotFoundError):
-            loader.preload_prompts([
-                ("task_decomposer", "system"),
-                ("nonexistent", "system")  # This will fail
-            ])
+            loader.preload_prompts(
+                [
+                    ("task_decomposer", "system"),
+                    ("nonexistent", "system"),  # This will fail
+                ]
+            )
 
     def test_clear_cache(self, temp_prompt_dir):
         """Test clearing the prompt cache."""
@@ -460,9 +460,7 @@ Model: {model}"""
         template = loader.load_prompt("task_decomposer", "user_template")
 
         # Render with variables
-        rendered = loader.render_prompt(template, {
-            "task_description": "Analyze Q4 sales data"
-        })
+        rendered = loader.render_prompt(template, {"task_description": "Analyze Q4 sales data"})
 
         assert "Task: Analyze Q4 sales data" in rendered
         assert "Context: None provided" in rendered  # Default value used

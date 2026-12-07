@@ -1,18 +1,14 @@
 """Tests for WorkflowValidator class."""
 
 import json
-
 import tempfile
-
 from pathlib import Path
 
 import pytest
 
-from agent_framework.core.workflow_validator import WorkflowValidator
-
 from agent_framework.core.schema_loader import SchemaLoader
-
 from agent_framework.core.workflow_exceptions import WorkflowValidationError
+from agent_framework.core.workflow_validator import WorkflowValidator
 
 
 class TestWorkflowValidatorSetup:
@@ -764,12 +760,9 @@ class TestWorkflowValidatorSwitchNodes:
                     "node_type": "switch",
                     "switch_config": {
                         "switch_field": "workflow_input.method",
-                        "cases": {
-                            "RICE": "rice_builder",
-                            "CREATE": "create_builder"
-                        },
-                        "default": "default_builder"
-                    }
+                        "cases": {"RICE": "rice_builder", "CREATE": "create_builder"},
+                        "default": "default_builder",
+                    },
                 },
             ],
         }
@@ -810,7 +803,7 @@ class TestWorkflowValidatorSwitchNodes:
                     "switch_config": {
                         "cases": {"value": "handler"}
                         # Missing switch_field
-                    }
+                    },
                 },
             ],
         }
@@ -832,7 +825,7 @@ class TestWorkflowValidatorSwitchNodes:
                     "switch_config": {
                         "switch_field": "workflow_input.method"
                         # Missing cases
-                    }
+                    },
                 },
             ],
         }
@@ -853,9 +846,9 @@ class TestWorkflowValidatorSwitchNodes:
                     "node_type": "switch",
                     "switch_config": {
                         "switch_field": "workflow_input.method",
-                        "cases": {}  # Empty cases
+                        "cases": {},  # Empty cases
                         # No default
-                    }
+                    },
                 },
             ],
         }
@@ -878,8 +871,8 @@ class TestWorkflowValidatorSwitchNodes:
                     "switch_config": {
                         "switch_field": "workflow_input.method",
                         "cases": {},  # Empty cases but has default
-                        "default": "default_handler"
-                    }
+                        "default": "default_handler",
+                    },
                 },
             ],
         }
@@ -903,9 +896,9 @@ class TestWorkflowValidatorSwitchNodes:
                         "switch_field": "workflow_input.method",
                         "cases": {
                             "RICE": "rice_builder",
-                            "CREATE": "nonexistent_node"  # Invalid reference
-                        }
-                    }
+                            "CREATE": "nonexistent_node",  # Invalid reference
+                        },
+                    },
                 },
             ],
         }
@@ -928,8 +921,8 @@ class TestWorkflowValidatorSwitchNodes:
                     "switch_config": {
                         "switch_field": "workflow_input.method",
                         "cases": {"RICE": "rice_builder"},
-                        "default": "nonexistent_default"  # Invalid reference
-                    }
+                        "default": "nonexistent_default",  # Invalid reference
+                    },
                 },
             ],
         }
@@ -959,10 +952,10 @@ class TestWorkflowValidatorSwitchNodes:
                             "RICE": "rice_builder",
                             "CREATE": "create_builder",
                             "Chain-of-Thought": "cot_builder",
-                            "Few-Shot": "few_shot_builder"
+                            "Few-Shot": "few_shot_builder",
                         },
-                        "default": "default_builder"
-                    }
+                        "default": "default_builder",
+                    },
                 },
             ],
         }
@@ -990,10 +983,10 @@ class TestWorkflowValidatorSwitchNodes:
                         "cases": {
                             "RICE": "nonexistent1",
                             "CREATE": "nonexistent2",
-                            "CoT": "nonexistent3"
+                            "CoT": "nonexistent3",
                         },
-                        "default": "nonexistent_default"
-                    }
+                        "default": "nonexistent_default",
+                    },
                 },
             ],
         }
@@ -1013,15 +1006,19 @@ class TestWorkflowValidatorSwitchNodes:
             "workflow_name": "Prompt Method Routing Workflow",
             "version": "1.0.0",
             "nodes": [
-                {
-                    "node_id": "method_recommender",
-                    "node_type": "task",
-                    "dependencies": []
-                },
+                {"node_id": "method_recommender", "node_type": "task", "dependencies": []},
                 {"node_id": "rice_builder", "node_type": "task", "dependencies": ["method_router"]},
-                {"node_id": "create_builder", "node_type": "task", "dependencies": ["method_router"]},
+                {
+                    "node_id": "create_builder",
+                    "node_type": "task",
+                    "dependencies": ["method_router"],
+                },
                 {"node_id": "cot_builder", "node_type": "task", "dependencies": ["method_router"]},
-                {"node_id": "default_builder", "node_type": "task", "dependencies": ["method_router"]},
+                {
+                    "node_id": "default_builder",
+                    "node_type": "task",
+                    "dependencies": ["method_router"],
+                },
                 {
                     "node_id": "method_router",
                     "node_type": "switch",
@@ -1031,10 +1028,10 @@ class TestWorkflowValidatorSwitchNodes:
                         "cases": {
                             "RICE": "rice_builder",
                             "CREATE": "create_builder",
-                            "Chain-of-Thought": "cot_builder"
+                            "Chain-of-Thought": "cot_builder",
                         },
-                        "default": "default_builder"
-                    }
+                        "default": "default_builder",
+                    },
                 },
             ],
         }
@@ -1125,9 +1122,7 @@ class TestWorkflowValidatorLoopContext:
                     "node_id": "transform_data",
                     "node_type": "task",
                     "dependencies": [],
-                    "input_mapping": {
-                        "data": {"from": "extract_data.output.result"}
-                    },
+                    "input_mapping": {"data": {"from": "extract_data.output.result"}},
                 },
                 {
                     "node_id": "data_processing",
@@ -1254,9 +1249,7 @@ class TestWorkflowValidatorLoopContext:
                     "node_id": "outside_node",
                     "node_type": "task",
                     "dependencies": [],  # Not listing process_item as dependency
-                    "input_mapping": {
-                        "data": {"from": "process_item.output.result"}
-                    },
+                    "input_mapping": {"data": {"from": "process_item.output.result"}},
                 },
             ],
         }
@@ -1276,9 +1269,7 @@ class TestWorkflowValidatorLoopContext:
                     "node_id": "inner_task",
                     "node_type": "task",
                     "dependencies": [],
-                    "input_mapping": {
-                        "item": {"from": "inner_loop_current_item.output.data"}
-                    },
+                    "input_mapping": {"item": {"from": "inner_loop_current_item.output.data"}},
                 },
                 {
                     "node_id": "inner_loop",

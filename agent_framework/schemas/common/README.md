@@ -136,6 +136,15 @@ The common schemas follow a **composition-based architecture** where complex sch
 }
 ```
 
+> **How `allOf` composition is resolved.** In plain JSON Schema every `allOf`
+> part is checked on its own, so parts that each set `"additionalProperties": false`
+> reject each other's fields and nothing validates. `SchemaLoader.get_resolved_schema()`
+> therefore merges `allOf` parts that are plain object schemas into a single object:
+> properties and `required` are combined, the result is closed if any part was closed,
+> and a property declared in several parts must satisfy every declaration. Parts with
+> other keywords (`if`/`then`, `oneOf`, ...) stay in `allOf`. Always validate against
+> the resolved schema, not the raw file.
+
 #### `orchestration.json`
 **Purpose**: Runtime orchestration configuration
 **Contents**: Model requirements, execution config, quality requirements

@@ -1,9 +1,12 @@
 """Tests for JSONPath condition evaluation in workflow conditional nodes."""
 
+from unittest.mock import Mock
+
 import pytest
-from unittest.mock import Mock, MagicMock
-from agent_framework.core.node_executor import NodeExecutor
+from openai import OpenAI
+
 from agent_framework.core.data_router import DataRouter
+from agent_framework.core.node_executor import NodeExecutor
 from agent_framework.core.schema_resolver import SchemaResolver
 from agent_framework.core.workflow_exceptions import ConditionEvaluationError
 
@@ -15,7 +18,7 @@ class TestJSONPathConditions:
     def node_executor(self):
         """Create a NodeExecutor instance for testing."""
         schema_resolver = Mock(spec=SchemaResolver)
-        llm_client = Mock()
+        llm_client = Mock(spec=OpenAI)
 
         # Set up some test data for the data router
         workflow_input = {
@@ -23,33 +26,25 @@ class TestJSONPathConditions:
             "items": [
                 {"name": "item1", "price": 100},
                 {"name": "item2", "price": 200},
-                {"name": "item3", "price": 50}
+                {"name": "item3", "price": 50},
             ],
-            "metadata": {
-                "status": "active",
-                "priority": "high"
-            }
+            "metadata": {"status": "active", "priority": "high"},
         }
 
         data_router = DataRouter(workflow_input=workflow_input, workflow_id="test_workflow")
 
         # Add some node outputs
-        data_router.store_output("task1", {
-            "result": "success",
-            "confidence": 0.95,
-            "items_processed": 3
-        })
+        data_router.store_output(
+            "task1", {"result": "success", "confidence": 0.95, "items_processed": 3}
+        )
 
-        data_router.store_output("task2", {
-            "result": "pending",
-            "confidence": 0.75
-        })
+        data_router.store_output("task2", {"result": "pending", "confidence": 0.75})
 
         executor = NodeExecutor(
             schema_resolver=schema_resolver,
             llm_client=llm_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         return executor
@@ -151,6 +146,20 @@ class TestJSONPathConditions:
         result = node_executor._evaluate_condition(condition, "test_node")
         assert result is True
 
+    @pytest.mark.parametrize(
+        ("condition", "expected"),
+        [
+            ("task1.output.items_processed >= 3", True),
+            ("task1.output.items_processed >= 4", False),
+            ("task1.output.items_processed <= 3", True),
+            ("task1.output.items_processed <= 2", False),
+            ("task1.output.items_processed>=3", True),
+        ],
+    )
+    def test_simple_path_two_char_operators(self, node_executor, condition, expected):
+        """>= and <= must not be parsed as > / < followed by '= value'."""
+        assert node_executor._evaluate_condition(condition, "test_node") is expected
+
     def test_backward_compatibility_truthy_check(self, node_executor):
         """Test that simple truthy check still works."""
         condition = "workflow_input.metadata.status"
@@ -221,18 +230,13 @@ class TestJSONPathConditionsIntegration:
                     "type": "object",
                     "properties": {
                         "document_type": {"type": "string"},
-                        "amount": {"type": "number"}
-                    }
-                }
+                        "amount": {"type": "number"},
+                    },
+                },
             },
             "workflow_output": {
                 "source": "inline",
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "result": {"type": "string"}
-                    }
-                }
+                "schema": {"type": "object", "properties": {"result": {"type": "string"}}},
             },
             "nodes": [
                 {
@@ -241,10 +245,10 @@ class TestJSONPathConditionsIntegration:
                     "conditional_config": {
                         "condition": "$.workflow_input.document_type == 'contract'",
                         "if_true": "process_contract",
-                        "if_false": "process_other"
-                    }
+                        "if_false": "process_other",
+                    },
                 }
-            ]
+            ],
         }
 
     def test_workflow_definition_structure(self, workflow_with_jsonpath_condition):

@@ -23,10 +23,9 @@ Example:
     >>> top_models = registry.query_models(requirements, top_n=5)
 """
 
-from typing import Any, Dict, List, Optional
-from pathlib import Path
 import logging
 from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional, cast
 
 from agent_framework.core.nosql_engine import TinyDBEngine
 
@@ -58,25 +57,26 @@ class ModelRegistry:
     CAPABILITY_THRESHOLD_OPTIONAL = 0.5  # Optional capabilities bonus if met
 
     # Reasoning depth to score mapping
-    REASONING_DEPTH_SCORES = {
-        "basic": 0.4,
-        "intermediate": 0.6,
-        "advanced": 0.75,
-        "expert": 0.9
-    }
+    REASONING_DEPTH_SCORES = {"basic": 0.4, "intermediate": 0.6, "advanced": 0.75, "expert": 0.9}
 
     def __init__(
         self,
         db_path: str = "./data/model_registry.db",
         collection_name: str = COLLECTION_NAME,
-        auto_create_dir: bool = True
+        auto_create_dir: bool = True,
     ):
         if not isinstance(db_path, str) or (isinstance(db_path, str) and len(db_path.strip()) == 0):
             raise AssertionError(f"Invalid db_path: {type(db_path)}. Must be non-empty str-type.")
-        if not isinstance(collection_name, str) or (isinstance(collection_name, str) and len(collection_name.strip()) == 0):
-            raise AssertionError(f"Invalid collection_name: {type(collection_name)}. Must be non-empty str-type.")
+        if not isinstance(collection_name, str) or (
+            isinstance(collection_name, str) and len(collection_name.strip()) == 0
+        ):
+            raise AssertionError(
+                f"Invalid collection_name: {type(collection_name)}. Must be non-empty str-type."
+            )
         if not isinstance(auto_create_dir, bool):
-            raise AssertionError(f"Invalid auto_create_dir: {type(auto_create_dir)}. Must be bool-type.")
+            raise AssertionError(
+                f"Invalid auto_create_dir: {type(auto_create_dir)}. Must be bool-type."
+            )
 
         """Initialize the model registry."""
         self.db_path = db_path
@@ -99,8 +99,12 @@ class ModelRegistry:
         """
         # Validate required fields
         required_fields = [
-            "model_id", "basic_info", "capability_scores",
-            "domain_tags", "performance_characteristics", "constraints"
+            "model_id",
+            "basic_info",
+            "capability_scores",
+            "domain_tags",
+            "performance_characteristics",
+            "constraints",
         ]
 
         for field in required_fields:
@@ -112,7 +116,7 @@ class ModelRegistry:
         if existing:
             logger.warning(f"Model {model_metadata['model_id']} already exists. Updating.")
             self.update_model(model_metadata["model_id"], model_metadata)
-            return model_metadata["model_id"]
+            return cast("str", model_metadata["model_id"])
 
         # Insert the model
         doc_id = self.engine.insert(self.collection_name, model_metadata)
@@ -158,11 +162,7 @@ class ModelRegistry:
         Returns:
             True if the model was updated, False if not found
         """
-        return self.engine.update_one(
-            self.collection_name,
-            {"model_id": model_id},
-            update_data
-        )
+        return self.engine.update_one(self.collection_name, {"model_id": model_id}, update_data)
 
     def delete_model(self, model_id: str) -> bool:
         """
@@ -195,10 +195,7 @@ class ModelRegistry:
         return self.engine.count(self.collection_name)
 
     def query_models(
-        self,
-        requirements: Dict[str, Any],
-        top_n: int = 5,
-        min_score: float = 0.5
+        self, requirements: Dict[str, Any], top_n: int = 5, min_score: float = 0.5
     ) -> List[Dict[str, Any]]:
         """
         Query models based on requirements and return top matches.
@@ -247,14 +244,11 @@ class ModelRegistry:
             return []
 
         # Score and rank models
-        scored_models = []
+        scored_models: List[Dict[str, Any]] = []
         for model in all_models:
             score = self._calculate_match_score(model, requirements)
             if score >= min_score:
-                scored_models.append({
-                    "model": model,
-                    "score": score
-                })
+                scored_models.append({"model": model, "score": score})
 
         # Sort by score (descending)
         scored_models.sort(key=lambda x: x["score"], reverse=True)
@@ -271,17 +265,12 @@ class ModelRegistry:
             result.append(formatted)
 
         logger.info(
-            f"Query returned {len(result)} models out of {len(all_models)} "
-            f"(min_score: {min_score})"
+            f"Query returned {len(result)} models out of {len(all_models)} (min_score: {min_score})"
         )
 
         return result
 
-    def _calculate_match_score(
-        self,
-        model: Dict[str, Any],
-        requirements: Dict[str, Any]
-    ) -> float:
+    def _calculate_match_score(self, model: Dict[str, Any], requirements: Dict[str, Any]) -> float:
         """
         Calculate matching score between a model and requirements.
 
@@ -306,7 +295,7 @@ class ModelRegistry:
         optional_caps = requirements.get("optional_capabilities", [])
         reasoning_depth = requirements.get("reasoning_depth", "basic")
         min_context = requirements.get("min_context_window", 0)
-        structured_output = requirements.get("structured_output", "none")
+        # Note: requirements["structured_output"] is not part of the score yet.
         domain_tags = requirements.get("domain_tags", [])
 
         # Get model data
@@ -386,7 +375,7 @@ class ModelRegistry:
         # Ensure score is in [0, 1]
         score = max(0.0, min(1.0, score))
 
-        return score
+        return cast("float", score)
 
     def _format_for_recommender(self, model: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -421,7 +410,8 @@ class ModelRegistry:
 
         # Get capabilities with score above threshold
         capabilities = [
-            cap for cap, score in capability_scores.items()
+            cap
+            for cap, score in capability_scores.items()
             if score >= self.CAPABILITY_THRESHOLD_REQUIRED
         ]
 
@@ -429,7 +419,7 @@ class ModelRegistry:
         json_output_score = capability_scores.get("json_output", 0.0)
         structured_output_support = {
             "json_schema": json_output_score >= 0.8,
-            "json_mode": json_output_score >= 0.6
+            "json_mode": json_output_score >= 0.6,
         }
 
         # Get temperature range
@@ -437,7 +427,7 @@ class ModelRegistry:
         temperature_range = {
             "recommended_min": temp_config.get("deterministic", 0.0),
             "recommended_max": temp_config.get("creative", 1.0),
-            "default": temp_config.get("balanced", 0.7)
+            "default": temp_config.get("balanced", 0.7),
         }
 
         # Build result
@@ -453,13 +443,15 @@ class ModelRegistry:
             "performance_characteristics": {
                 "inference_speed": performance.get("inference_speed", "medium"),
                 "reasoning_quality": performance.get("reasoning_quality", "good"),
-                "schema_adherence": performance.get("schema_adherence", "good")
+                "schema_adherence": performance.get("schema_adherence", "good"),
             },
             "metadata": {
-                "release_date": model.get("metadata", {}).get("curator_timestamp", datetime.utcnow().isoformat()),
+                "release_date": model.get("metadata", {}).get(
+                    "curator_timestamp", datetime.utcnow().isoformat()
+                ),
                 "parameter_count": basic_info.get("parameter_count", "unknown"),
-                "specializations": model.get("domain_tags", [])
-            }
+                "specializations": model.get("domain_tags", []),
+            },
         }
 
         # Add deployment config if available in model metadata
@@ -477,15 +469,15 @@ class ModelRegistry:
         """
         return self.engine.drop_collection(self.collection_name)
 
-    def close(self):
+    def close(self) -> None:
         """Close the database connection."""
         self.engine.close()
 
-    def __enter__(self):
+    def __enter__(self) -> "ModelRegistry":
         """Context manager support."""
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
         """Context manager cleanup."""
         self.close()
         return False

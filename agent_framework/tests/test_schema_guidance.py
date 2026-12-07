@@ -19,26 +19,26 @@ class TestSchemaGuidance:
                 "priority": {
                     "type": "string",
                     "enum": ["low", "medium", "high", "critical"],
-                    "description": "Priority level for execution"
+                    "description": "Priority level for execution",
                 },
                 "estimated_complexity": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 10,
-                    "description": "Estimated complexity level"
+                    "description": "Estimated complexity level",
                 },
                 "execution_description": {
                     "type": "string",
                     "minLength": 2,
                     "maxLength": 1000,
-                    "description": "Detailed description of the execution"
+                    "description": "Detailed description of the execution",
                 },
                 "subtask_id": {
                     "type": "string",
                     "pattern": "^ST[0-9]{3}$",
-                    "description": "Unique identifier following pattern: ST###"
-                }
-            }
+                    "description": "Unique identifier following pattern: ST###",
+                },
+            },
         }
 
     @pytest.fixture
@@ -55,13 +55,13 @@ class TestSchemaGuidance:
                         "priority": {
                             "type": "string",
                             "enum": ["low", "medium", "high", "critical"],
-                            "description": "Detailed description of what should be accomplished"
+                            "description": "Detailed description of what should be accomplished",
                         },
                         "execution_description": {
                             "type": "string",
                             "minLength": 2,
                             "maxLength": 1000,
-                            "description": "Detailed description of the execution"
+                            "description": "Detailed description of the execution",
                         },
                         "metadata": {
                             "type": "object",
@@ -70,9 +70,9 @@ class TestSchemaGuidance:
                                 "subtask_id": {
                                     "type": "string",
                                     "pattern": "^ST[0-9]{3}$",
-                                    "description": "Unique identifier following pattern: task_N or subtask_N"
+                                    "description": "Unique identifier following pattern: task_N or subtask_N",
                                 }
-                            }
+                            },
                         },
                         "additional_properties": {
                             "type": "object",
@@ -81,13 +81,13 @@ class TestSchemaGuidance:
                                     "type": "integer",
                                     "minimum": 1,
                                     "maximum": 10,
-                                    "description": "Estimated complexity level"
+                                    "description": "Estimated complexity level",
                                 }
-                            }
-                        }
-                    }
+                            },
+                        },
+                    },
                 }
-            }
+            },
         }
 
     @pytest.fixture
@@ -96,69 +96,31 @@ class TestSchemaGuidance:
         return {
             "type": "object",
             "properties": {
-                "enum_field": {
-                    "type": "string",
-                    "enum": ["option1", "option2", "option3"]
-                },
-                "min_only": {
-                    "type": "number",
-                    "minimum": 5
-                },
-                "max_only": {
-                    "type": "number",
-                    "maximum": 100
-                },
-                "range_field": {
-                    "type": "number",
-                    "minimum": 10,
-                    "maximum": 50
-                },
-                "min_length_only": {
-                    "type": "string",
-                    "minLength": 3
-                },
-                "max_length_only": {
-                    "type": "string",
-                    "maxLength": 20
-                },
-                "length_range": {
-                    "type": "string",
-                    "minLength": 5,
-                    "maxLength": 15
-                },
-                "pattern_field": {
-                    "type": "string",
-                    "pattern": "^[A-Z]{2}[0-9]{4}$"
-                },
-                "format_field": {
-                    "type": "string",
-                    "format": "email"
-                },
+                "enum_field": {"type": "string", "enum": ["option1", "option2", "option3"]},
+                "min_only": {"type": "number", "minimum": 5},
+                "max_only": {"type": "number", "maximum": 100},
+                "range_field": {"type": "number", "minimum": 10, "maximum": 50},
+                "min_length_only": {"type": "string", "minLength": 3},
+                "max_length_only": {"type": "string", "maxLength": 20},
+                "length_range": {"type": "string", "minLength": 5, "maxLength": 15},
+                "pattern_field": {"type": "string", "pattern": "^[A-Z]{2}[0-9]{4}$"},
+                "format_field": {"type": "string", "format": "email"},
                 "array_field": {
                     "type": "array",
                     "minItems": 2,
                     "maxItems": 5,
                     "uniqueItems": True,
-                    "items": {"type": "string"}
+                    "items": {"type": "string"},
                 },
-                "exclusive_min": {
-                    "type": "number",
-                    "exclusiveMinimum": 0
-                },
-                "exclusive_max": {
-                    "type": "number",
-                    "exclusiveMaximum": 100
-                }
-            }
+                "exclusive_min": {"type": "number", "exclusiveMinimum": 0},
+                "exclusive_max": {"type": "number", "exclusiveMaximum": 100},
+            },
         }
 
     @pytest.fixture
     def empty_schema(self):
         """Create an empty schema with no properties."""
-        return {
-            "type": "object",
-            "properties": {}
-        }
+        return {"type": "object", "properties": {}}
 
     @pytest.fixture
     def no_constraints_schema(self):
@@ -168,8 +130,8 @@ class TestSchemaGuidance:
             "properties": {
                 "name": {"type": "string"},
                 "age": {"type": "number"},
-                "active": {"type": "boolean"}
-            }
+                "active": {"type": "boolean"},
+            },
         }
 
     def test_initialization(self, simple_schema):
@@ -268,9 +230,9 @@ class TestSchemaGuidance:
         assert "Optional elements:" in result
 
         # priority and subtask_id are required
-        lines = result.split('\n')
-        mandatory_section = '\n'.join(lines[lines.index("Mandatory elements:"):])
-        optional_section = '\n'.join(lines[lines.index("Optional elements:"):])
+        lines = result.split("\n")
+        mandatory_section = "\n".join(lines[lines.index("Mandatory elements:") :])
+        optional_section = "\n".join(lines[lines.index("Optional elements:") :])
 
         assert "priority (type: string)" in mandatory_section
         assert "subtask_id (type: string)" in mandatory_section
@@ -342,9 +304,9 @@ class TestSchemaGuidance:
         assert "Mandatory elements:" in result
         assert "Optional elements:" in result
 
-        lines = result.split('\n')
-        mandatory_section = '\n'.join(lines[lines.index("Mandatory elements:"):])
-        optional_section = '\n'.join(lines[lines.index("Optional elements:"):])
+        lines = result.split("\n")
+        mandatory_section = "\n".join(lines[lines.index("Mandatory elements:") :])
+        optional_section = "\n".join(lines[lines.index("Optional elements:") :])
 
         # Check mandatory fields
         assert "subtask.priority" in mandatory_section
@@ -360,10 +322,16 @@ class TestSchemaGuidance:
         result = guidance.generate_full_guide()
 
         # Check a mandatory field has all information
-        assert "subtask.priority (type: string): must be one of ['low', 'medium', 'high', 'critical'] // Detailed description of what should be accomplished" in result
+        assert (
+            "subtask.priority (type: string): must be one of ['low', 'medium', 'high', 'critical'] // Detailed description of what should be accomplished"
+            in result
+        )
 
         # Check an optional field has all information
-        assert "subtask.additional_properties.estimated_complexity (type: integer): must be between 1 and 10 // Estimated complexity level" in result
+        assert (
+            "subtask.additional_properties.estimated_complexity (type: integer): must be between 1 and 10 // Estimated complexity level"
+            in result
+        )
 
     def test_full_guide_empty_schema(self, empty_schema):
         """Test full guide with empty schema."""
@@ -377,11 +345,7 @@ class TestSchemaGuidance:
         guidance = SchemaGuidance({"type": "object"})
 
         # Test multiple constraints combined
-        constraints = {
-            "minimum": 1,
-            "maximum": 10,
-            "pattern": "^[A-Z]+$"
-        }
+        constraints = {"minimum": 1, "maximum": 10, "pattern": "^[A-Z]+$"}
         result = guidance._format_constraints(constraints)
 
         assert "must be between 1 and 10" in result
@@ -393,10 +357,7 @@ class TestSchemaGuidance:
         guidance = SchemaGuidance({"type": "object"})
 
         # Test exclusive minimum and maximum
-        constraints = {
-            "exclusiveMinimum": 0,
-            "exclusiveMaximum": 100
-        }
+        constraints = {"exclusiveMinimum": 0, "exclusiveMaximum": 100}
         result = guidance._format_constraints(constraints)
 
         assert "must be between 0 and 100" in result
@@ -472,8 +433,8 @@ class TestSchemaGuidance:
         guidance = SchemaGuidance(simple_schema)
         result = guidance.generate_simple_guide()
 
-        lines = [line for line in result.split('\n') if line.startswith('- ')]
-        field_names = [line.split(':')[0].replace('- ', '') for line in lines]
+        lines = [line for line in result.split("\n") if line.startswith("- ")]
+        field_names = [line.split(":")[0].replace("- ", "") for line in lines]
 
         # Check that field names are in sorted order
         assert field_names == sorted(field_names)
@@ -487,38 +448,38 @@ class TestSchemaGuidance:
                 "subtask_id": {
                     "type": "string",
                     "pattern": "^ST[0-9]{3}$",
-                    "description": "Unique subtask identifier"
+                    "description": "Unique subtask identifier",
                 },
                 "description": {
                     "type": "string",
                     "minLength": 10,
                     "maxLength": 500,
-                    "description": "Detailed task description"
+                    "description": "Detailed task description",
                 },
                 "priority": {
                     "type": "string",
                     "enum": ["low", "medium", "high", "critical"],
-                    "description": "Task priority level"
+                    "description": "Task priority level",
                 },
                 "estimated_hours": {
                     "type": "number",
                     "minimum": 0.5,
                     "maximum": 40,
-                    "description": "Estimated hours to complete"
+                    "description": "Estimated hours to complete",
                 },
                 "tags": {
                     "type": "array",
                     "items": {"type": "string"},
                     "minItems": 1,
                     "maxItems": 5,
-                    "description": "Categorization tags"
+                    "description": "Categorization tags",
                 },
                 "assignee_email": {
                     "type": "string",
                     "format": "email",
-                    "description": "Email of assigned person"
-                }
-            }
+                    "description": "Email of assigned person",
+                },
+            },
         }
 
         guidance = SchemaGuidance(schema)

@@ -1,10 +1,18 @@
 """Tests for LLMComponent class."""
 
 import json
-import pytest
-from unittest.mock import Mock, MagicMock
+from unittest.mock import Mock
 
-from agent_framework.core import AgentComponent, InputValidationError, OutputValidationError, LLMError
+import pytest
+from openai import OpenAI
+
+from agent_framework.core import (
+    AgentComponent,
+    InputValidationError,
+    LLMError,
+    OutputValidationError,
+)
+from agent_framework.core.agent_component import ExecutionMetadata
 
 
 class TestLLMComponent:
@@ -18,14 +26,9 @@ class TestLLMComponent:
             "type": "object",
             "required": ["task"],
             "properties": {
-                "task": {
-                    "type": "string",
-                    "minLength": 1
-                },
-                "context": {
-                    "type": "string"
-                }
-            }
+                "task": {"type": "string", "minLength": 1},
+                "context": {"type": "string"},
+            },
         }
 
     @pytest.fixture
@@ -36,34 +39,24 @@ class TestLLMComponent:
             "type": "object",
             "required": ["result", "confidence"],
             "properties": {
-                "result": {
-                    "type": "string",
-                    "minLength": 1
-                },
-                "confidence": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 1
-                },
+                "result": {"type": "string", "minLength": 1},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                 "metadata": {
                     "type": "object",
-                    "properties": {
-                        "processing_time": {"type": "number"}
-                    }
-                }
-            }
+                    "properties": {"processing_time": {"type": "number"}},
+                },
+            },
         }
 
     @pytest.fixture
     def mock_llm_client(self):
         """Create a mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
-        response.choices[0].message.content = json.dumps({
-            "result": "Analysis complete",
-            "confidence": 0.95
-        })
+        response.choices[0].message.content = json.dumps(
+            {"result": "Analysis complete", "confidence": 0.95}
+        )
         response.usage.total_tokens = 100
         client.chat.completions.create.return_value = response
         return client
@@ -76,62 +69,67 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="You are a helpful assistant.",
             llm_client=mock_llm_client,
-            llm_parameters={"temperature": 0.7, "max_tokens": 1000}
+            llm_parameters={"temperature": 0.7, "max_tokens": 1000},
         )
 
-    def test_init_valid_parameters(self, simple_input_schema, simple_output_schema, mock_llm_client):
+    def test_init_valid_parameters(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
         """Test initialization with valid parameters."""
         component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test prompt",
-            llm_client=mock_llm_client
+            llm_client=mock_llm_client,
         )
         assert component.input_schema == simple_input_schema
         assert component.output_schema == simple_output_schema
         assert component.system_prompt == "Test prompt"
         assert component.llm_client == mock_llm_client
-        assert component.max_retries == 3
+        assert component.max_retries == 4
 
-    def test_init_custom_max_retries(self, simple_input_schema, simple_output_schema, mock_llm_client):
+    def test_init_custom_max_retries(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
         """Test initialization with custom max_retries."""
         component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test prompt",
             llm_client=mock_llm_client,
-            max_retries=5
+            max_retries=5,
         )
         assert component.max_retries == 5
 
     def test_init_missing_schemas(self, mock_llm_client):
         """Test initialization fails without schemas."""
-        with pytest.raises(ValueError, match="Both input_schema and output_schema must be provided"):
+        with pytest.raises(
+            ValueError, match="Both input_schema and output_schema must be provided"
+        ):
             AgentComponent(
-                input_schema={},
-                output_schema={},
-                system_prompt="Test",
-                llm_client=mock_llm_client
+                input_schema={}, output_schema={}, system_prompt="Test", llm_client=mock_llm_client
             )
 
-    def test_init_missing_system_prompt(self, simple_input_schema, simple_output_schema, mock_llm_client):
+    def test_init_missing_system_prompt(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
         """Test initialization fails without system prompt."""
         with pytest.raises(ValueError, match="system_prompt must be provided"):
             AgentComponent(
                 input_schema=simple_input_schema,
                 output_schema=simple_output_schema,
                 system_prompt="",
-                llm_client=mock_llm_client
+                llm_client=mock_llm_client,
             )
 
     def test_init_missing_llm_client(self, simple_input_schema, simple_output_schema):
         """Test initialization fails without LLM client."""
-        with pytest.raises(ValueError, match="llm_client must be provided"):
+        with pytest.raises(AssertionError, match="Invalid llm_client"):
             AgentComponent(
                 input_schema=simple_input_schema,
                 output_schema=simple_output_schema,
                 system_prompt="Test",
-                llm_client=None
+                llm_client=None,
             )
 
     def test_init_invalid_input_schema(self, simple_output_schema, mock_llm_client):
@@ -141,7 +139,7 @@ class TestLLMComponent:
                 input_schema={"type": "invalid"},  # Invalid schema
                 output_schema=simple_output_schema,
                 system_prompt="Test",
-                llm_client=mock_llm_client
+                llm_client=mock_llm_client,
             )
 
     def test_init_invalid_output_schema(self, simple_input_schema, mock_llm_client):
@@ -151,7 +149,7 @@ class TestLLMComponent:
                 input_schema=simple_input_schema,
                 output_schema={"type": "invalid"},  # Invalid schema
                 system_prompt="Test",
-                llm_client=mock_llm_client
+                llm_client=mock_llm_client,
             )
 
     def test_validate_input_data_valid(self, component):
@@ -217,7 +215,7 @@ class TestLLMComponent:
 
     def test_parse_llm_response_invalid_json(self, component):
         """Test parsing invalid JSON response."""
-        response = 'This is not JSON'
+        response = "This is not JSON"
         with pytest.raises(json.JSONDecodeError):
             component._parse_llm_response(response)
 
@@ -262,6 +260,58 @@ class TestLLMComponent:
         is_valid, errors = component._validate_output_data(output_data)
         assert is_valid is False
 
+    @pytest.fixture
+    def nested_component(self, simple_input_schema, mock_llm_client):
+        """Component whose output has required fields in array items and an optional object."""
+        return AgentComponent(
+            input_schema=simple_input_schema,
+            output_schema={
+                "type": "object",
+                "required": ["findings"],
+                "properties": {
+                    "findings": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "label"],
+                            "properties": {"id": {"type": "string"}, "label": {"type": "string"}},
+                        },
+                    },
+                    "summary": {
+                        "type": "object",
+                        "required": ["text"],
+                        "properties": {"text": {"type": "string"}},
+                    },
+                },
+            },
+            system_prompt="You are a helpful assistant.",
+            llm_client=mock_llm_client,
+        )
+
+    @pytest.mark.parametrize(
+        "output_data",
+        [
+            {"findings": []},
+            {"findings": [{"id": "1", "label": "a"}, {"id": "2", "label": "b"}]},
+            {"findings": [{"id": "1", "label": "a"}], "summary": {"text": "ok"}},
+        ],
+    )
+    def test_validate_output_nested_required_valid(self, nested_component, output_data):
+        """Required fields of array items and of absent optional objects are not 'missing'."""
+        assert nested_component._validate_output_data(output_data) == (True, [])
+
+    @pytest.mark.parametrize(
+        ("output_data", "missing"),
+        [
+            ({"findings": [{"id": "1", "label": "a"}, {"id": "2"}]}, "findings.items.label"),
+            ({"findings": [], "summary": {}}, "summary.text"),
+        ],
+    )
+    def test_validate_output_nested_required_missing(self, nested_component, output_data, missing):
+        is_valid, errors = nested_component._validate_output_data(output_data)
+        assert is_valid is False
+        assert any(missing in err for err in errors)
+
     def test_execute_success_first_attempt(self, component, mock_llm_client):
         """Test successful execution on first attempt."""
         input_data = {"task": "Analyze data"}
@@ -272,11 +322,11 @@ class TestLLMComponent:
 
         # Check metadata
         metadata = component.get_execution_metadata()
-        assert metadata["attempts"] == 1
-        assert metadata["confidence"] == 1.0
-        assert metadata["input_valid"] is True
-        assert metadata["output_valid"] is True
-        assert metadata["requires_human_review"] is False
+        assert metadata.attempts == 1
+        assert metadata.confidence == 1.0
+        assert metadata.input_valid is True
+        assert metadata.output_valid is True
+        assert metadata.requires_human_review is False
 
     def test_execute_invalid_input(self, component):
         """Test execution with invalid input."""
@@ -285,14 +335,14 @@ class TestLLMComponent:
         with pytest.raises(InputValidationError) as exc_info:
             component.execute(input_data)
 
-        
-
-    def test_execute_retry_on_validation_failure(self, simple_input_schema, simple_output_schema, mock_llm_client):
+    def test_execute_retry_on_validation_failure(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
         """Test execution retries on validation failure."""
         # Configure mock to fail first, then succeed
         responses = [
             Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
-            Mock(choices=[Mock()], usage=Mock(total_tokens=100))
+            Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
         ]
         responses[0].choices[0].message.content = '{"result": "test"}'  # Missing confidence
         responses[1].choices[0].message.content = '{"result": "test", "confidence": 0.8}'
@@ -303,7 +353,7 @@ class TestLLMComponent:
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test",
-            llm_client=mock_llm_client
+            llm_client=mock_llm_client,
         )
 
         input_data = {"task": "test"}
@@ -311,10 +361,12 @@ class TestLLMComponent:
 
         assert result["confidence"] == 0.8
         metadata = component.get_execution_metadata()
-        assert metadata["attempts"] == 2
-        assert metadata["confidence"] == 0.8  # Second attempt: 1.0 - (2-1) * 0.2
+        assert metadata.attempts == 2
+        assert metadata.confidence == 0.8  # Second attempt: 1.0 - (2-1) * 0.2
 
-    def test_execute_max_retries_exceeded(self, simple_input_schema, simple_output_schema, mock_llm_client):
+    def test_execute_max_retries_exceeded(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
         """Test execution fails after max retries."""
         # Configure mock to always return invalid output
         response = Mock()
@@ -328,7 +380,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test",
             llm_client=mock_llm_client,
-            max_retries=2
+            max_retries=2,
         )
 
         input_data = {"task": "test"}
@@ -337,7 +389,6 @@ class TestLLMComponent:
             component.execute(input_data)
 
         pass  # Expected
-        
 
     def test_execute_llm_error(self, component, mock_llm_client):
         """Test execution handles LLM errors."""
@@ -348,15 +399,15 @@ class TestLLMComponent:
         with pytest.raises(LLMError) as exc_info:
             component.execute(input_data)
 
-        
-
-    def test_execute_with_custom_correction_prompt(self, simple_input_schema, simple_output_schema, mock_llm_client):
+    def test_execute_with_custom_correction_prompt(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
         """Test execution uses custom correction prompt."""
         responses = [
             Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
             Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
             Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
-            Mock(choices=[Mock()], usage=Mock(total_tokens=100))
+            Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
         ]
         # All attempts return invalid output
         for i in range(4):
@@ -370,7 +421,7 @@ class TestLLMComponent:
             system_prompt="Test",
             llm_client=mock_llm_client,
             max_retries=4,
-            custom_correction_prompt="Please fix the validation errors carefully."
+            custom_correction_prompt="Please fix the validation errors carefully.",
         )
 
         input_data = {"task": "test"}
@@ -390,14 +441,14 @@ class TestLLMComponent:
         component.execute(input_data)
 
         metadata = component.get_execution_metadata()
-        assert "attempts" in metadata
-        assert "confidence" in metadata
-        assert "validation_errors" in metadata
-        assert "input_valid" in metadata
-        assert "output_valid" in metadata
-        assert "requires_human_review" in metadata
-        assert "total_tokens" in metadata
-        assert "execution_time_ms" in metadata
+        assert hasattr(metadata, "attempts")
+        assert hasattr(metadata, "confidence")
+        assert hasattr(metadata, "validation_errors")
+        assert hasattr(metadata, "input_valid")
+        assert hasattr(metadata, "output_valid")
+        assert hasattr(metadata, "requires_human_review")
+        assert hasattr(metadata, "total_tokens")
+        assert hasattr(metadata, "execution_time_ms")
 
     def test_build_correction_prompt(self, component):
         """Test building correction prompt."""
@@ -411,14 +462,16 @@ class TestLLMComponent:
         assert "validation errors" in prompt.lower()
         assert "Missing required field: confidence" in prompt
 
-    def test_build_correction_prompt_with_custom_prompt(self, simple_input_schema, simple_output_schema, mock_llm_client):
+    def test_build_correction_prompt_with_custom_prompt(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
         """Test building correction prompt with custom correction prompt."""
         component = AgentComponent(
             input_schema=simple_input_schema,
             output_schema=simple_output_schema,
             system_prompt="Test",
             llm_client=mock_llm_client,
-            custom_correction_prompt="Custom correction instructions"
+            custom_correction_prompt="Custom correction instructions",
         )
 
         invalid_output = '{"result": "test"}'
@@ -432,7 +485,7 @@ class TestLLMComponent:
     def test_call_llm_with_strict_schema(self, component, mock_llm_client):
         """Test LLM call with strict schema enforcement."""
         # Initialize metadata first
-        component._last_execution_metadata = {"total_tokens": 0}
+        component._last_execution_metadata = ExecutionMetadata()
 
         instruction = "Test instruction"
         component._call_llm(instruction, use_strict_schema=True)
@@ -445,7 +498,7 @@ class TestLLMComponent:
     def test_call_llm_without_strict_schema(self, component, mock_llm_client):
         """Test LLM call without strict schema enforcement."""
         # Initialize metadata first
-        component._last_execution_metadata = {"total_tokens": 0}
+        component._last_execution_metadata = ExecutionMetadata()
 
         instruction = "Test instruction"
         component._call_llm(instruction, use_strict_schema=False)
@@ -454,12 +507,14 @@ class TestLLMComponent:
         call_args = mock_llm_client.chat.completions.create.call_args
         assert "response_format" not in call_args[1]
 
-    def test_progressive_guidance_escalation(self, simple_input_schema, simple_output_schema, mock_llm_client):
+    def test_progressive_guidance_escalation(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
         """Test that guidance escalates from simple -> enhanced -> full."""
         responses = [
             Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
             Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
-            Mock(choices=[Mock()], usage=Mock(total_tokens=100))
+            Mock(choices=[Mock()], usage=Mock(total_tokens=100)),
         ]
         # All attempts return invalid output
         for i in range(3):
@@ -472,7 +527,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test",
             llm_client=mock_llm_client,
-            max_retries=3
+            max_retries=3,
         )
 
         input_data = {"task": "test"}
@@ -488,28 +543,19 @@ class TestLLMComponent:
 
     def test_derived_fields_validation(self):
         """Test validation of derived fields."""
-        input_schema = {
-            "type": "object",
-            "properties": {
-                "input_field": {"type": "string"}
-            }
-        }
+        input_schema = {"type": "object", "properties": {"input_field": {"type": "string"}}}
         output_schema = {
             "type": "object",
             "required": ["input_field", "derived_field"],
-            "properties": {
-                "input_field": {"type": "string"},
-                "derived_field": {"type": "string"}
-            }
+            "properties": {"input_field": {"type": "string"}, "derived_field": {"type": "string"}},
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
-        response.choices[0].message.content = json.dumps({
-            "input_field": "test",
-            "derived_field": "computed"
-        })
+        response.choices[0].message.content = json.dumps(
+            {"input_field": "test", "derived_field": "computed"}
+        )
         response.usage.total_tokens = 100
         mock_client.chat.completions.create.return_value = response
 
@@ -517,7 +563,7 @@ class TestLLMComponent:
             input_schema=input_schema,
             output_schema=output_schema,
             system_prompt="Test",
-            llm_client=mock_client
+            llm_client=mock_client,
         )
 
         input_data = {"input_field": "test"}
@@ -527,28 +573,22 @@ class TestLLMComponent:
 
     def test_derived_fields_empty_value_validation(self):
         """Test validation catches empty derived field values."""
-        input_schema = {
-            "type": "object",
-            "properties": {
-                "input_field": {"type": "string"}
-            }
-        }
+        input_schema = {"type": "object", "properties": {"input_field": {"type": "string"}}}
         output_schema = {
             "type": "object",
             "required": ["input_field", "derived_field"],
-            "properties": {
-                "input_field": {"type": "string"},
-                "derived_field": {"type": "string"}
-            }
+            "properties": {"input_field": {"type": "string"}, "derived_field": {"type": "string"}},
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
-        response.choices[0].message.content = json.dumps({
-            "input_field": "test",
-            "derived_field": ""  # Empty derived field
-        })
+        response.choices[0].message.content = json.dumps(
+            {
+                "input_field": "test",
+                "derived_field": "",  # Empty derived field
+            }
+        )
         response.usage.total_tokens = 100
         mock_client.chat.completions.create.return_value = response
 
@@ -557,7 +597,7 @@ class TestLLMComponent:
             output_schema=output_schema,
             system_prompt="Test",
             llm_client=mock_client,
-            max_retries=1
+            max_retries=1,
         )
 
         input_data = {"input_field": "test"}
@@ -566,5 +606,7 @@ class TestLLMComponent:
             component.execute(input_data)
 
         # Verify error mentions empty derived field
-        assert any("derived_field" in str(err) and "empty" in str(err).lower()
-                   for err in exc_info.value.errors)
+        assert any(
+            "derived_field" in str(err) and "empty" in str(err).lower()
+            for err in exc_info.value.errors
+        )

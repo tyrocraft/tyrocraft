@@ -25,8 +25,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
-
+from typing import cast
 
 # Resolve paths relative to the agent_framework package
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -48,15 +47,15 @@ def load_json_schema(schema_name: str) -> dict:
     Returns:
         The loaded schema as a dictionary
     """
-    if not schema_name.endswith('.json'):
-        schema_name += '.json'
+    if not schema_name.endswith(".json"):
+        schema_name += ".json"
 
     schema_path = SCHEMAS_DIR / schema_name
     if not schema_path.exists():
         raise FileNotFoundError(f"Schema not found: {schema_path}")
 
-    with open(schema_path, 'r', encoding='utf-8') as f:
-        return json.load(f)
+    with open(schema_path, encoding="utf-8") as f:
+        return cast(dict, json.load(f))
 
 
 def load_prompt(component_name: str) -> str:
@@ -72,7 +71,7 @@ def load_prompt(component_name: str) -> str:
     if not prompt_path.exists():
         raise FileNotFoundError(f"Prompt not found: {prompt_path}")
 
-    with open(prompt_path, 'r', encoding='utf-8') as f:
+    with open(prompt_path, encoding="utf-8") as f:
         return f.read()
 
 
@@ -85,10 +84,7 @@ def get_schema_reference(schema_name: str) -> dict:
     Returns:
         Schema source reference dictionary
     """
-    return {
-        "source_type": "file",
-        "file_path": f"schemas/{schema_name}"
-    }
+    return {"source_type": "file", "file_path": schema_name}
 
 
 def get_prompt_reference(component_name: str) -> dict:
@@ -100,10 +96,7 @@ def get_prompt_reference(component_name: str) -> dict:
     Returns:
         Prompt source reference dictionary
     """
-    return {
-        "source_type": "file",
-        "file_path": f"prompts/{component_name}/system.md"
-    }
+    return {"source_type": "file", "file_path": f"{component_name}/system.md"}
 
 
 def create_inline_prompt(content: str) -> dict:
@@ -115,10 +108,7 @@ def create_inline_prompt(content: str) -> dict:
     Returns:
         Prompt source reference dictionary with inline content
     """
-    return {
-        "source_type": "inline",
-        "inline": content
-    }
+    return {"source_type": "inline", "inline": content}
 
 
 def create_inline_schema(schema: dict) -> dict:
@@ -130,10 +120,7 @@ def create_inline_schema(schema: dict) -> dict:
     Returns:
         Schema source reference dictionary with inline content
     """
-    return {
-        "source_type": "inline",
-        "inline": schema
-    }
+    return {"source_type": "inline", "inline": schema}
 
 
 def build_decompose_task_node() -> dict:
@@ -144,14 +131,14 @@ def build_decompose_task_node() -> dict:
         "name": "Task Decomposition",
         "description": "Analyze the clarified task specification to identify optimal subtask boundaries, dependencies, and execution strategy. Determines whether the task requires decomposition and how to structure the workflow.",
         "dependencies": [],
-        "input_mapping": {
-            "task_description": {
-                "from": "workflow_input"
-            }
-        },
+        "input_mapping": {"task_description": {"from": "workflow_input"}},
         "output_mapping": {
-            "consumed_by": ["design_contracts", "parallel_method_recommendations", "prepare_subtask_contexts"],
-            "is_workflow_output": False
+            "consumed_by": [
+                "design_contracts",
+                "parallel_method_recommendations",
+                "prepare_subtask_contexts",
+            ],
+            "is_workflow_output": False,
         },
         "agent_component": {
             "input_schema": get_schema_reference("task_decomposer_input_schema.json"),
@@ -163,23 +150,17 @@ def build_decompose_task_node() -> dict:
                 "reasoning_depth": "advanced",
                 "min_context_window": 32000,
                 "structured_output": "json_schema",
-                "domain_tags": ["reasoning", "instruction"]
+                "domain_tags": ["reasoning", "instruction"],
             },
-            "execution_config": {
-                "temperature": 0.3,
-                "max_tokens": 8000
-            },
-            "max_retries": 3
+            "execution_config": {"temperature": 0.3, "max_tokens": 8000},
+            "max_retries": 3,
         },
         "orchestration_hints": {
             "can_fail_gracefully": False,
             "critical_for_success": True,
-            "parallel_candidate": False
+            "parallel_candidate": False,
         },
-        "timeout": {
-            "value": 120,
-            "unit": "seconds"
-        }
+        "timeout": {"value": 120, "unit": "seconds"},
     }
 
 
@@ -192,16 +173,12 @@ def build_design_contracts_node() -> dict:
         "description": "Design formal data contracts with JSON Schema specifications for each subtask, defining input sources, output schemas, and data flow dependencies between subtasks.",
         "dependencies": ["decompose_task"],
         "input_mapping": {
-            "execution_plan": {
-                "from": "decompose_task.output.execution_plan"
-            },
-            "task_context": {
-                "from": "workflow_input.task_specification"
-            }
+            "execution_plan": {"from": "decompose_task.output.execution_plan"},
+            "task_context": {"from": "workflow_input.task_specification"},
         },
         "output_mapping": {
             "consumed_by": ["parallel_model_recommendations", "assemble_workflow"],
-            "is_workflow_output": False
+            "is_workflow_output": False,
         },
         "agent_component": {
             "input_schema": get_schema_reference("data_contract_designer_input_schema.json"),
@@ -212,23 +189,17 @@ def build_design_contracts_node() -> dict:
                 "reasoning_depth": "advanced",
                 "min_context_window": 64000,
                 "structured_output": "json_schema",
-                "domain_tags": ["reasoning", "code"]
+                "domain_tags": ["reasoning", "code"],
             },
-            "execution_config": {
-                "temperature": 0.2,
-                "max_tokens": 16000
-            },
-            "max_retries": 3
+            "execution_config": {"temperature": 0.2, "max_tokens": 16000},
+            "max_retries": 3,
         },
         "orchestration_hints": {
             "can_fail_gracefully": False,
             "critical_for_success": True,
-            "parallel_candidate": False
+            "parallel_candidate": False,
         },
-        "timeout": {
-            "value": 180,
-            "unit": "seconds"
-        }
+        "timeout": {"value": 180, "unit": "seconds"},
     }
 
 
@@ -240,27 +211,20 @@ def build_prepare_subtask_contexts_node() -> dict:
         "name": "Prepare Subtask Contexts",
         "description": "Prepare enriched context for each subtask by merging decomposition output with original task context. Uses non-LLM aggregation to structure data for parallel method recommendations.",
         "dependencies": ["decompose_task"],
-        "aggregation_config": {
-            "strategy": "merge",
-            "source_nodes": ["decompose_task"]
-        },
+        "aggregation_config": {"strategy": "merge", "source_nodes": ["decompose_task"]},
         "input_mapping": {
-            "decomposition": {
-                "from": "decompose_task.output"
-            },
-            "original_task": {
-                "from": "workflow_input.task_specification"
-            }
+            "decomposition": {"from": "decompose_task.output"},
+            "original_task": {"from": "workflow_input.task_specification"},
         },
         "output_mapping": {
             "consumed_by": ["parallel_method_recommendations"],
-            "is_workflow_output": False
+            "is_workflow_output": False,
         },
         "orchestration_hints": {
             "can_fail_gracefully": False,
             "critical_for_success": True,
-            "parallel_candidate": False
-        }
+            "parallel_candidate": False,
+        },
     }
 
 
@@ -271,25 +235,20 @@ def build_parallel_method_recommendations_node() -> dict:
         "node_type": "loop",
         "name": "Parallel Method Recommendations",
         "description": "Recommend optimal prompt engineering methods for each subtask in parallel, considering task characteristics, operation types, and complexity levels.",
-        "dependencies": ["prepare_subtask_contexts"],
+        "dependencies": ["prepare_subtask_contexts", "decompose_task"],
         "loop_config": {
             "condition_type": "for_each",
             "iterate_over": "decompose_task.output.execution_plan.subtasks",
             "max_iterations": 20,
-            "accumulate_results": True
+            "accumulate_results": True,
         },
         "input_mapping": {
-            "subtask_specification": {
-                "from": "decompose_task.output.execution_plan.subtasks"
-            },
-            "metadata": {
-                "from": "workflow_input.metadata",
-                "optional": True
-            }
+            "subtask_specification": {"from": "decompose_task.output.execution_plan.subtasks"},
+            "metadata": {"from": "workflow_input.metadata", "optional": True},
         },
         "output_mapping": {
             "consumed_by": ["aggregate_method_recommendations"],
-            "is_workflow_output": False
+            "is_workflow_output": False,
         },
         "agent_component": {
             "input_schema": get_schema_reference("method_recommender_input_schema.json"),
@@ -299,23 +258,17 @@ def build_parallel_method_recommendations_node() -> dict:
                 "required_capabilities": ["reasoning", "json_output"],
                 "reasoning_depth": "intermediate",
                 "structured_output": "json_schema",
-                "domain_tags": ["reasoning"]
+                "domain_tags": ["reasoning"],
             },
-            "execution_config": {
-                "temperature": 0.4,
-                "max_tokens": 4000
-            },
-            "max_retries": 2
+            "execution_config": {"temperature": 0.4, "max_tokens": 4000},
+            "max_retries": 2,
         },
         "orchestration_hints": {
             "can_fail_gracefully": True,
             "critical_for_success": True,
-            "parallel_candidate": True
+            "parallel_candidate": True,
         },
-        "timeout": {
-            "value": 60,
-            "unit": "seconds"
-        }
+        "timeout": {"value": 60, "unit": "seconds"},
     }
 
 
@@ -329,22 +282,20 @@ def build_aggregate_method_recommendations_node() -> dict:
         "dependencies": ["parallel_method_recommendations"],
         "aggregation_config": {
             "strategy": "concat",
-            "source_nodes": ["parallel_method_recommendations"]
+            "source_nodes": ["parallel_method_recommendations"],
         },
         "input_mapping": {
-            "method_recommendations": {
-                "from": "parallel_method_recommendations.output"
-            }
+            "method_recommendations": {"from": "parallel_method_recommendations.output"}
         },
         "output_mapping": {
             "consumed_by": ["parallel_prompt_building", "assemble_workflow"],
-            "is_workflow_output": False
+            "is_workflow_output": False,
         },
         "orchestration_hints": {
             "can_fail_gracefully": False,
             "critical_for_success": True,
-            "parallel_candidate": False
-        }
+            "parallel_candidate": False,
+        },
     }
 
 
@@ -360,24 +311,16 @@ def build_parallel_model_recommendations_node() -> dict:
             "condition_type": "for_each",
             "iterate_over": "design_contracts.output.enriched_subtasks",
             "max_iterations": 20,
-            "accumulate_results": True
+            "accumulate_results": True,
         },
         "input_mapping": {
-            "subtask_id": {
-                "from": "design_contracts.output.enriched_subtasks"
-            },
-            "orchestration_requirements": {
-                "from": "aggregate_method_recommendations.output"
-            },
-            "available_models": {
-                "from": "workflow_input",
-                "optional": True,
-                "default": []
-            }
+            "subtask_id": {"from": "design_contracts.output.enriched_subtasks"},
+            "orchestration_requirements": {"from": "aggregate_method_recommendations.output"},
+            "available_models": {"from": "workflow_input", "optional": True, "default": []},
         },
         "output_mapping": {
             "consumed_by": ["aggregate_model_recommendations"],
-            "is_workflow_output": False
+            "is_workflow_output": False,
         },
         "agent_component": {
             "input_schema": get_schema_reference("model_recommender_input_schema.json"),
@@ -386,23 +329,17 @@ def build_parallel_model_recommendations_node() -> dict:
             "model_requirements": {
                 "required_capabilities": ["reasoning", "json_output"],
                 "reasoning_depth": "intermediate",
-                "structured_output": "json_schema"
+                "structured_output": "json_schema",
             },
-            "execution_config": {
-                "temperature": 0.3,
-                "max_tokens": 4000
-            },
-            "max_retries": 2
+            "execution_config": {"temperature": 0.3, "max_tokens": 4000},
+            "max_retries": 2,
         },
         "orchestration_hints": {
             "can_fail_gracefully": True,
             "critical_for_success": True,
-            "parallel_candidate": True
+            "parallel_candidate": True,
         },
-        "timeout": {
-            "value": 60,
-            "unit": "seconds"
-        }
+        "timeout": {"value": 60, "unit": "seconds"},
     }
 
 
@@ -416,22 +353,17 @@ def build_aggregate_model_recommendations_node() -> dict:
         "dependencies": ["parallel_model_recommendations"],
         "aggregation_config": {
             "strategy": "concat",
-            "source_nodes": ["parallel_model_recommendations"]
+            "source_nodes": ["parallel_model_recommendations"],
         },
         "input_mapping": {
-            "model_recommendations": {
-                "from": "parallel_model_recommendations.output"
-            }
+            "model_recommendations": {"from": "parallel_model_recommendations.output"}
         },
-        "output_mapping": {
-            "consumed_by": ["assemble_workflow"],
-            "is_workflow_output": False
-        },
+        "output_mapping": {"consumed_by": ["assemble_workflow"], "is_workflow_output": False},
         "orchestration_hints": {
             "can_fail_gracefully": False,
             "critical_for_success": True,
-            "parallel_candidate": False
-        }
+            "parallel_candidate": False,
+        },
     }
 
 
@@ -478,17 +410,17 @@ def build_parallel_prompt_building_node() -> dict:
         "properties": {
             "method_recommendation": {
                 "type": "object",
-                "description": "Recommended prompt method with implementation guidance"
+                "description": "Recommended prompt method with implementation guidance",
             },
             "data_contract": {
                 "type": "object",
-                "description": "Data contract with input/output schemas"
+                "description": "Data contract with input/output schemas",
             },
             "task_context": {
                 "type": "object",
-                "description": "Original task context including domain, audience, and constraints"
-            }
-        }
+                "description": "Original task context including domain, audience, and constraints",
+            },
+        },
     }
 
     prompt_builder_output_schema = {
@@ -496,34 +428,31 @@ def build_parallel_prompt_building_node() -> dict:
         "type": "object",
         "required": ["subtask_id", "system_prompt", "prompt_metadata"],
         "properties": {
-            "subtask_id": {
-                "type": "string",
-                "description": "Identifier for the subtask"
-            },
+            "subtask_id": {"type": "string", "description": "Identifier for the subtask"},
             "system_prompt": {
                 "type": "string",
                 "description": "Complete system prompt built using the recommended method",
-                "minLength": 100
+                "minLength": 100,
             },
             "prompt_metadata": {
                 "type": "object",
                 "properties": {
                     "method_used": {
                         "type": "string",
-                        "description": "Prompt engineering method applied"
+                        "description": "Prompt engineering method applied",
                     },
                     "token_estimate": {
                         "type": "integer",
-                        "description": "Estimated token count for the prompt"
+                        "description": "Estimated token count for the prompt",
                     },
                     "components_included": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Method components included in prompt"
-                    }
-                }
-            }
-        }
+                        "description": "Method components included in prompt",
+                    },
+                },
+            },
+        },
     }
 
     return {
@@ -536,24 +465,14 @@ def build_parallel_prompt_building_node() -> dict:
             "condition_type": "for_each",
             "iterate_over": "aggregate_method_recommendations.output",
             "max_iterations": 20,
-            "accumulate_results": True
+            "accumulate_results": True,
         },
         "input_mapping": {
-            "method_recommendation": {
-                "from": "aggregate_method_recommendations.output"
-            },
-            "data_contract": {
-                "from": "design_contracts.output.data_contracts"
-            },
-            "task_context": {
-                "from": "workflow_input.task_specification.context",
-                "optional": True
-            }
+            "method_recommendation": {"from": "aggregate_method_recommendations.output"},
+            "data_contract": {"from": "design_contracts.output.data_contracts"},
+            "task_context": {"from": "workflow_input.task_specification.context", "optional": True},
         },
-        "output_mapping": {
-            "consumed_by": ["aggregate_prompts"],
-            "is_workflow_output": False
-        },
+        "output_mapping": {"consumed_by": ["aggregate_prompts"], "is_workflow_output": False},
         "agent_component": {
             "input_schema": create_inline_schema(prompt_builder_input_schema),
             "output_schema": create_inline_schema(prompt_builder_output_schema),
@@ -562,23 +481,17 @@ def build_parallel_prompt_building_node() -> dict:
                 "required_capabilities": ["reasoning", "json_output", "creative_writing"],
                 "reasoning_depth": "advanced",
                 "structured_output": "json_schema",
-                "domain_tags": ["instruction", "creative"]
+                "domain_tags": ["instruction", "creative"],
             },
-            "execution_config": {
-                "temperature": 0.5,
-                "max_tokens": 8000
-            },
-            "max_retries": 2
+            "execution_config": {"temperature": 0.5, "max_tokens": 8000},
+            "max_retries": 2,
         },
         "orchestration_hints": {
             "can_fail_gracefully": True,
             "critical_for_success": True,
-            "parallel_candidate": True
+            "parallel_candidate": True,
         },
-        "timeout": {
-            "value": 90,
-            "unit": "seconds"
-        }
+        "timeout": {"value": 90, "unit": "seconds"},
     }
 
 
@@ -590,24 +503,14 @@ def build_aggregate_prompts_node() -> dict:
         "name": "Aggregate Built Prompts",
         "description": "Combine all built prompts from parallel execution into a unified collection. Uses non-LLM concat strategy for efficient data aggregation.",
         "dependencies": ["parallel_prompt_building"],
-        "aggregation_config": {
-            "strategy": "concat",
-            "source_nodes": ["parallel_prompt_building"]
-        },
-        "input_mapping": {
-            "built_prompts": {
-                "from": "parallel_prompt_building.output"
-            }
-        },
-        "output_mapping": {
-            "consumed_by": ["assemble_workflow"],
-            "is_workflow_output": False
-        },
+        "aggregation_config": {"strategy": "concat", "source_nodes": ["parallel_prompt_building"]},
+        "input_mapping": {"built_prompts": {"from": "parallel_prompt_building.output"}},
+        "output_mapping": {"consumed_by": ["assemble_workflow"], "is_workflow_output": False},
         "orchestration_hints": {
             "can_fail_gracefully": False,
             "critical_for_success": True,
-            "parallel_candidate": False
-        }
+            "parallel_candidate": False,
+        },
     }
 
 
@@ -667,37 +570,44 @@ def build_assemble_workflow_node() -> dict:
     assembler_input_schema = {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
-        "required": ["decomposition", "data_contracts", "method_recommendations", "model_recommendations", "built_prompts", "original_task"],
+        "required": [
+            "decomposition",
+            "data_contracts",
+            "method_recommendations",
+            "model_recommendations",
+            "built_prompts",
+            "original_task",
+        ],
         "properties": {
             "decomposition": {
                 "type": "object",
-                "description": "Task decomposition with subtasks and dependencies"
+                "description": "Task decomposition with subtasks and dependencies",
             },
             "data_contracts": {
                 "type": "object",
-                "description": "Data contracts with schemas for each subtask"
+                "description": "Data contracts with schemas for each subtask",
             },
             "method_recommendations": {
                 "type": "array",
-                "description": "Prompt method recommendations for each subtask"
+                "description": "Prompt method recommendations for each subtask",
             },
             "model_recommendations": {
                 "type": "array",
-                "description": "Model selections for each subtask"
+                "description": "Model selections for each subtask",
             },
             "built_prompts": {
                 "type": "array",
-                "description": "Built system prompts for each subtask"
+                "description": "Built system prompts for each subtask",
             },
             "original_task": {
                 "type": "object",
-                "description": "Original clarified task specification"
+                "description": "Original clarified task specification",
             },
             "clarification_metadata": {
                 "type": "object",
-                "description": "Metadata from task clarification"
-            }
-        }
+                "description": "Metadata from task clarification",
+            },
+        },
     }
 
     return {
@@ -705,34 +615,23 @@ def build_assemble_workflow_node() -> dict:
         "node_type": "task",
         "name": "Workflow Assembly",
         "description": "Assemble all components into a complete workflow definition: decomposition structure, data contracts, method recommendations, model selections, and built prompts into a validated workflow specification.",
-        "dependencies": ["decompose_task", "design_contracts", "aggregate_method_recommendations", "aggregate_model_recommendations", "aggregate_prompts"],
+        "dependencies": [
+            "decompose_task",
+            "design_contracts",
+            "aggregate_method_recommendations",
+            "aggregate_model_recommendations",
+            "aggregate_prompts",
+        ],
         "input_mapping": {
-            "decomposition": {
-                "from": "decompose_task.output"
-            },
-            "data_contracts": {
-                "from": "design_contracts.output"
-            },
-            "method_recommendations": {
-                "from": "aggregate_method_recommendations.output"
-            },
-            "model_recommendations": {
-                "from": "aggregate_model_recommendations.output"
-            },
-            "built_prompts": {
-                "from": "aggregate_prompts.output"
-            },
-            "original_task": {
-                "from": "workflow_input.task_specification"
-            },
-            "clarification_metadata": {
-                "from": "workflow_input.metadata"
-            }
+            "decomposition": {"from": "decompose_task.output"},
+            "data_contracts": {"from": "design_contracts.output"},
+            "method_recommendations": {"from": "aggregate_method_recommendations.output"},
+            "model_recommendations": {"from": "aggregate_model_recommendations.output"},
+            "built_prompts": {"from": "aggregate_prompts.output"},
+            "original_task": {"from": "workflow_input.task_specification"},
+            "clarification_metadata": {"from": "workflow_input.metadata"},
         },
-        "output_mapping": {
-            "consumed_by": ["validate_workflow"],
-            "is_workflow_output": False
-        },
+        "output_mapping": {"consumed_by": ["validate_workflow"], "is_workflow_output": False},
         "agent_component": {
             "input_schema": create_inline_schema(assembler_input_schema),
             "output_schema": get_schema_reference("workflow_definition_schema.json"),
@@ -742,23 +641,17 @@ def build_assemble_workflow_node() -> dict:
                 "reasoning_depth": "advanced",
                 "min_context_window": 128000,
                 "structured_output": "json_schema",
-                "domain_tags": ["reasoning", "code", "instruction"]
+                "domain_tags": ["reasoning", "code", "instruction"],
             },
-            "execution_config": {
-                "temperature": 0.2,
-                "max_tokens": 32000
-            },
-            "max_retries": 3
+            "execution_config": {"temperature": 0.2, "max_tokens": 32000},
+            "max_retries": 3,
         },
         "orchestration_hints": {
             "can_fail_gracefully": False,
             "critical_for_success": True,
-            "parallel_candidate": False
+            "parallel_candidate": False,
         },
-        "timeout": {
-            "value": 300,
-            "unit": "seconds"
-        }
+        "timeout": {"value": 300, "unit": "seconds"},
     }
 
 
@@ -831,9 +724,9 @@ def build_validate_workflow_node() -> dict:
         "properties": {
             "workflow": {
                 "type": "object",
-                "description": "Assembled workflow definition to validate"
+                "description": "Assembled workflow definition to validate",
             }
-        }
+        },
     }
 
     validator_output_schema = {
@@ -843,7 +736,7 @@ def build_validate_workflow_node() -> dict:
         "properties": {
             "workflow_definition": {
                 "type": "object",
-                "description": "The validated (and potentially corrected) workflow definition"
+                "description": "The validated (and potentially corrected) workflow definition",
             },
             "validation_result": {
                 "type": "object",
@@ -851,7 +744,7 @@ def build_validate_workflow_node() -> dict:
                 "properties": {
                     "is_valid": {
                         "type": "boolean",
-                        "description": "Whether the workflow passes all validation checks"
+                        "description": "Whether the workflow passes all validation checks",
                     },
                     "errors": {
                         "type": "array",
@@ -861,10 +754,10 @@ def build_validate_workflow_node() -> dict:
                                 "type": {"type": "string"},
                                 "message": {"type": "string"},
                                 "location": {"type": "string"},
-                                "suggestion": {"type": "string"}
-                            }
+                                "suggestion": {"type": "string"},
+                            },
                         },
-                        "description": "Critical errors that must be fixed"
+                        "description": "Critical errors that must be fixed",
                     },
                     "warnings": {
                         "type": "array",
@@ -873,25 +766,25 @@ def build_validate_workflow_node() -> dict:
                             "properties": {
                                 "type": {"type": "string"},
                                 "message": {"type": "string"},
-                                "location": {"type": "string"}
-                            }
+                                "location": {"type": "string"},
+                            },
                         },
-                        "description": "Non-critical issues or improvement suggestions"
+                        "description": "Non-critical issues or improvement suggestions",
                     },
                     "quality_score": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 100,
-                        "description": "Overall quality score (100 = excellent)"
+                        "description": "Overall quality score (100 = excellent)",
                     },
                     "checks_performed": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "List of validation checks performed"
-                    }
-                }
-            }
-        }
+                        "description": "List of validation checks performed",
+                    },
+                },
+            },
+        },
     }
 
     return {
@@ -900,15 +793,11 @@ def build_validate_workflow_node() -> dict:
         "name": "Workflow Validation",
         "description": "Validate the assembled workflow definition for correctness, completeness, and best practices. Ensures the workflow is ready for execution.",
         "dependencies": ["assemble_workflow"],
-        "input_mapping": {
-            "workflow": {
-                "from": "assemble_workflow.output"
-            }
-        },
+        "input_mapping": {"workflow": {"from": "assemble_workflow.output"}},
         "output_mapping": {
             "consumed_by": [],
             "is_workflow_output": True,
-            "workflow_output_field": "validated_workflow"
+            "workflow_output_field": "validated_workflow",
         },
         "agent_component": {
             "input_schema": create_inline_schema(validator_input_schema),
@@ -919,23 +808,17 @@ def build_validate_workflow_node() -> dict:
                 "reasoning_depth": "advanced",
                 "min_context_window": 128000,
                 "structured_output": "json_schema",
-                "domain_tags": ["reasoning", "code"]
+                "domain_tags": ["reasoning", "code"],
             },
-            "execution_config": {
-                "temperature": 0.1,
-                "max_tokens": 40000
-            },
-            "max_retries": 2
+            "execution_config": {"temperature": 0.1, "max_tokens": 40000},
+            "max_retries": 2,
         },
         "orchestration_hints": {
             "can_fail_gracefully": False,
             "critical_for_success": True,
-            "parallel_candidate": False
+            "parallel_candidate": False,
         },
-        "timeout": {
-            "value": 180,
-            "unit": "seconds"
-        }
+        "timeout": {"value": 180, "unit": "seconds"},
     }
 
 
@@ -961,7 +844,7 @@ def build_workflow_builder_definition() -> dict:
         build_parallel_prompt_building_node(),
         build_aggregate_prompts_node(),
         build_assemble_workflow_node(),
-        build_validate_workflow_node()
+        build_validate_workflow_node(),
     ]
 
     definition = {
@@ -971,33 +854,24 @@ def build_workflow_builder_definition() -> dict:
         "description": "A comprehensive meta-workflow that transforms task_clarifier output into complete, executable agent workflows. Leverages parallel processing with non-LLM aggregation nodes for efficient workflow assembly, using file-based schemas and prompts for maintainability.",
         "version": "1.0.0",
         "execution_strategy": "dag",
-        "workflow_input": get_schema_reference("task_clarifier_output_schema.json"),
+        "workflow_input": {"schema": get_schema_reference("task_clarifier_output_schema.json")},
         "workflow_output": {
             "schema": get_schema_reference("workflow_definition_schema.json"),
             "source_nodes": ["validate_workflow"],
-            "description": "Complete, validated workflow definition ready for execution"
+            "description": "Complete, validated workflow definition ready for execution",
         },
         "nodes": nodes,
         "global_config": {
             "default_model_requirements": {
                 "required_capabilities": ["reasoning", "json_output"],
                 "reasoning_depth": "intermediate",
-                "structured_output": "json_schema"
+                "structured_output": "json_schema",
             },
-            "default_execution_config": {
-                "temperature": 0.3,
-                "max_tokens": 8000
-            },
-            "default_error_handling": {
-                "strategy": "retry",
-                "max_retries": 3
-            },
+            "default_execution_config": {"temperature": 0.3, "max_tokens": 8000},
+            "default_error_handling": {"strategy": "retry", "max_retries": 3},
             "max_parallel_nodes": 10,
-            "workflow_timeout": {
-                "value": 30,
-                "unit": "minutes"
-            },
-            "preserve_intermediate_outputs": True
+            "workflow_timeout": {"value": 30, "unit": "minutes"},
+            "preserve_intermediate_outputs": True,
         },
         "inherited_constraints": {
             "domain": "workflow-engineering",
@@ -1009,13 +883,13 @@ def build_workflow_builder_definition() -> dict:
                 "All generated workflows must be valid against workflow_definition_schema.json",
                 "Prefer deterministic outputs where possible",
                 "Include comprehensive error handling in generated workflows",
-                "Use file-based schema references when available for maintainability"
-            ]
+                "Use file-based schema references when available for maintainability",
+            ],
         },
         "validation": {
             "validate_data_flow": True,
             "validate_dependencies": True,
-            "validate_schemas": True
+            "validate_schemas": True,
         },
         "metadata": {
             "workflow_id": "workflow_builder",
@@ -1024,9 +898,9 @@ def build_workflow_builder_definition() -> dict:
             "environment": "production",
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "generated_by": "rebuild_workflow_builder.py",
-            "tags": ["meta-workflow", "workflow-generation", "orchestration", "production-ready"]
+            "tags": ["meta-workflow", "workflow-generation", "orchestration", "production-ready"],
         },
-        "tags": ["meta-workflow", "workflow-builder", "dag", "aggregation", "parallel"]
+        "tags": ["meta-workflow", "workflow-builder", "dag", "aggregation", "parallel"],
     }
 
     return definition
@@ -1107,7 +981,7 @@ def verify_source_files() -> tuple[bool, list[str]]:
         "method_recommender_output_schema.json",
         "model_recommender_input_schema.json",
         "model_recommender_output_schema.json",
-        "workflow_definition_schema.json"
+        "workflow_definition_schema.json",
     ]
 
     for schema in required_schemas:
@@ -1119,7 +993,7 @@ def verify_source_files() -> tuple[bool, list[str]]:
         "task_decomposer",
         "data_contract_designer",
         "method_recommender",
-        "model_recommender"
+        "model_recommender",
     ]
 
     for prompt in required_prompts:
@@ -1129,7 +1003,7 @@ def verify_source_files() -> tuple[bool, list[str]]:
     return len(missing) == 0, missing
 
 
-def main():
+def main() -> None:
     """Main entry point for the script."""
     parser = argparse.ArgumentParser(
         description="Rebuild the workflow builder workflow definition from source files."
@@ -1137,23 +1011,14 @@ def main():
     parser.add_argument(
         "--validate",
         action="store_true",
-        help="Validate the generated definition against the schema"
+        help="Validate the generated definition against the schema",
     )
     parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print the definition without writing to file"
+        "--dry-run", action="store_true", help="Print the definition without writing to file"
     )
+    parser.add_argument("--output", type=str, default=None, help="Specify custom output path")
     parser.add_argument(
-        "--output",
-        type=str,
-        default=None,
-        help="Specify custom output path"
-    )
-    parser.add_argument(
-        "--check-sources",
-        action="store_true",
-        help="Only check if all source files exist"
+        "--check-sources", action="store_true", help="Only check if all source files exist"
     )
 
     args = parser.parse_args()
@@ -1192,8 +1057,8 @@ def main():
         print("\n--- Generated Definition ---")
         print(json.dumps(definition, indent=2))
     else:
-        with open(output_path, 'w', encoding='utf-8') as f:
-            json.dump(definition, f, indent=2)
+        with open(output_path, "w", encoding="utf-8") as output_file:
+            json.dump(definition, output_file, indent=2)
         print(f"Workflow builder definition written to: {output_path}")
 
     # Print summary
@@ -1202,7 +1067,7 @@ def main():
     loop_count = sum(1 for n in definition["nodes"] if n["node_type"] == "loop")
     task_count = sum(1 for n in definition["nodes"] if n["node_type"] == "task")
 
-    print(f"\nSummary:")
+    print("\nSummary:")
     print(f"  Total nodes: {node_count}")
     print(f"  - Task nodes: {task_count}")
     print(f"  - Loop nodes: {loop_count}")

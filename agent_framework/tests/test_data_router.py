@@ -3,7 +3,6 @@
 import pytest
 
 from agent_framework.core.data_router import DataRouter
-
 from agent_framework.core.workflow_exceptions import DataRoutingError
 
 
@@ -65,9 +64,7 @@ class TestDataRouterInputRouting:
 
         # Add some node outputs
 
-        router.store_output(
-            "step_1", {"processed": [10, 20, 30], "metadata": {"count": 3}}
-        )
+        router.store_output("step_1", {"processed": [10, 20, 30], "metadata": {"count": 3}})
 
         router.store_output("step_2", {"analysis": "Good", "score": 0.85})
 
@@ -156,18 +153,14 @@ class TestDataRouterTransforms:
 
         router = DataRouter(workflow_input)
 
-        router.store_output(
-            "processor", {"results": [10, 20, 30, 40], "mapping": {"a": 1, "b": 2}}
-        )
+        router.store_output("processor", {"results": [10, 20, 30, 40], "mapping": {"a": 1, "b": 2}})
 
         return router
 
     def test_transform_length(self, router_with_data):
         """Test length transform."""
 
-        input_mapping = {
-            "count": {"from": "processor.output.results", "transform": "length"}
-        }
+        input_mapping = {"count": {"from": "processor.output.results", "transform": "length"}}
 
         result = router_with_data.route_input(input_mapping, "test")
 
@@ -176,9 +169,7 @@ class TestDataRouterTransforms:
     def test_transform_keys(self, router_with_data):
         """Test keys transform."""
 
-        input_mapping = {
-            "key_list": {"from": "processor.output.mapping", "transform": "keys"}
-        }
+        input_mapping = {"key_list": {"from": "processor.output.mapping", "transform": "keys"}}
 
         result = router_with_data.route_input(input_mapping, "test")
 
@@ -187,9 +178,7 @@ class TestDataRouterTransforms:
     def test_transform_values(self, router_with_data):
         """Test values transform."""
 
-        input_mapping = {
-            "value_list": {"from": "processor.output.mapping", "transform": "values"}
-        }
+        input_mapping = {"value_list": {"from": "processor.output.mapping", "transform": "values"}}
 
         result = router_with_data.route_input(input_mapping, "test")
 
@@ -212,9 +201,7 @@ class TestDataRouterTransforms:
     def test_transform_nested_field(self, router_with_data):
         """Test nested field access via transform."""
 
-        input_mapping = {
-            "first_name": {"from": "workflow_input.items", "transform": "0.name"}
-        }
+        input_mapping = {"first_name": {"from": "workflow_input.items", "transform": "0.name"}}
 
         result = router_with_data.route_input(input_mapping, "test")
 
@@ -412,9 +399,7 @@ class TestDataRouterTemplateStrings:
     def test_template_string_simple_field(self, router_with_model_recommender):
         """Test template string resolution for simple field."""
         input_mapping = {
-            "model": {
-                "from": "${recommend_model.output.recommendation.selected_model.model_id}"
-            }
+            "model": {"from": "${recommend_model.output.recommendation.selected_model.model_id}"}
         }
 
         result = router_with_model_recommender.route_input(input_mapping, "test_node")
@@ -434,9 +419,7 @@ class TestDataRouterTemplateStrings:
     def test_template_string_multiple_fields(self, router_with_model_recommender):
         """Test multiple template strings in same mapping."""
         input_mapping = {
-            "model": {
-                "from": "${recommend_model.output.recommendation.selected_model.model_id}"
-            },
+            "model": {"from": "${recommend_model.output.recommendation.selected_model.model_id}"},
             "temperature": {
                 "from": "${recommend_model.output.recommendation.execution_parameters.temperature}"
             },
@@ -570,9 +553,7 @@ class TestDataRouterAutoInjection:
         assert agent_config["execution_config"]["top_p"] == 0.9
         assert agent_config["execution_config"]["frequency_penalty"] == 0.1
 
-    def test_inject_execution_parameters_respects_explicit_model(
-        self, sample_recommender_output
-    ):
+    def test_inject_execution_parameters_respects_explicit_model(self, sample_recommender_output):
         """Test that explicit model config takes precedence over injection."""
         router = DataRouter({})
         router.store_output("recommend_model", sample_recommender_output)
@@ -620,9 +601,7 @@ class TestDataRouterAutoInjection:
         # Config should remain empty
         assert agent_config == {}
 
-    def test_inject_execution_parameters_multiple_outputs(
-        self, sample_recommender_output
-    ):
+    def test_inject_execution_parameters_multiple_outputs(self, sample_recommender_output):
         """Test injection uses first recommender when multiple outputs exist."""
         router = DataRouter({})
 

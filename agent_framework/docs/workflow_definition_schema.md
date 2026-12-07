@@ -64,7 +64,7 @@ Both `workflow_input` and `workflow_output` follow the same pattern with a `sche
 
 **Schema Source Types:**
 - `inline`: Embed JSON Schema directly
-- `file`: Reference external schema file (e.g., `"file_path": "schemas/my_schema.json"`)
+- `file`: Reference external schema file (path relative to the schema directory, e.g. `"file_path": "my_schema.json"`)
 - `reference`: Use JSON Schema `$ref` (e.g., `"reference": "common/subtask.json#/$defs/subtask_package"`)
 
 ## Node Types
@@ -343,11 +343,11 @@ Each task node contains an `agent_component` configuration:
   "agent_component": {
     "input_schema": {
       "source_type": "file",
-      "file_path": "schemas/my_component_input_schema.json"
+      "file_path": "my_component_input_schema.json"
     },
     "output_schema": {
       "source_type": "file",
-      "file_path": "schemas/my_component_output_schema.json"
+      "file_path": "my_component_output_schema.json"
     },
     "system_prompt": {
       "source_type": "component",

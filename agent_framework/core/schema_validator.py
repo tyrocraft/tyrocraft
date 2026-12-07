@@ -3,16 +3,15 @@
 This module provides schema validation and constraint extraction functionality.
 """
 
-import json
-from typing import Any, Dict, List, Tuple, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from jsonschema import Draft7Validator, ValidationError
+from jsonschema import Draft7Validator
 
 from .schema_utils import (
     build_field_path,
-    normalize_type,
     get_field_schema_by_path,
-    traverse_schema_properties
+    normalize_type,
+    traverse_schema_properties,
 )
 
 
@@ -36,10 +35,7 @@ class SchemaValidator:
     """
 
     @staticmethod
-    def validate(
-        data: Dict[str, Any],
-        schema: Dict[str, Any]
-    ) -> Tuple[bool, List[str]]:
+    def validate(data: Dict[str, Any], schema: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate data against a provided schema object.
 
         Args:
@@ -63,12 +59,12 @@ class SchemaValidator:
 
         for error in sorted(validator.iter_errors(data), key=str):
             # Create human-readable error message
-            path = '.'.join(str(p) for p in error.absolute_path) if error.absolute_path else 'root'
+            path = ".".join(str(p) for p in error.absolute_path) if error.absolute_path else "root"
             message = f"At '{path}': {error.message}"
 
             # Add schema path context if available
             if error.schema_path:
-                schema_path = '.'.join(str(p) for p in error.schema_path)
+                schema_path = ".".join(str(p) for p in error.schema_path)
                 message += f" (schema path: {schema_path})"
 
             errors.append(message)
@@ -110,42 +106,42 @@ class SchemaValidator:
             field_constraints = {}
 
             # Extract enum
-            if 'enum' in field_schema:
-                field_constraints['enum'] = field_schema['enum']
+            if "enum" in field_schema:
+                field_constraints["enum"] = field_schema["enum"]
 
             # Extract numeric constraints
-            if 'minimum' in field_schema:
-                field_constraints['minimum'] = field_schema['minimum']
-            if 'maximum' in field_schema:
-                field_constraints['maximum'] = field_schema['maximum']
-            if 'exclusiveMinimum' in field_schema:
-                field_constraints['exclusiveMinimum'] = field_schema['exclusiveMinimum']
-            if 'exclusiveMaximum' in field_schema:
-                field_constraints['exclusiveMaximum'] = field_schema['exclusiveMaximum']
+            if "minimum" in field_schema:
+                field_constraints["minimum"] = field_schema["minimum"]
+            if "maximum" in field_schema:
+                field_constraints["maximum"] = field_schema["maximum"]
+            if "exclusiveMinimum" in field_schema:
+                field_constraints["exclusiveMinimum"] = field_schema["exclusiveMinimum"]
+            if "exclusiveMaximum" in field_schema:
+                field_constraints["exclusiveMaximum"] = field_schema["exclusiveMaximum"]
 
             # Extract string constraints
-            if 'minLength' in field_schema:
-                field_constraints['minLength'] = field_schema['minLength']
-            if 'maxLength' in field_schema:
-                field_constraints['maxLength'] = field_schema['maxLength']
-            if 'pattern' in field_schema:
-                field_constraints['pattern'] = field_schema['pattern']
-            if 'format' in field_schema:
-                field_constraints['format'] = field_schema['format']
+            if "minLength" in field_schema:
+                field_constraints["minLength"] = field_schema["minLength"]
+            if "maxLength" in field_schema:
+                field_constraints["maxLength"] = field_schema["maxLength"]
+            if "pattern" in field_schema:
+                field_constraints["pattern"] = field_schema["pattern"]
+            if "format" in field_schema:
+                field_constraints["format"] = field_schema["format"]
 
             # Extract array constraints
-            if 'minItems' in field_schema:
-                field_constraints['minItems'] = field_schema['minItems']
-            if 'maxItems' in field_schema:
-                field_constraints['maxItems'] = field_schema['maxItems']
-            if 'uniqueItems' in field_schema:
-                field_constraints['uniqueItems'] = field_schema['uniqueItems']
+            if "minItems" in field_schema:
+                field_constraints["minItems"] = field_schema["minItems"]
+            if "maxItems" in field_schema:
+                field_constraints["maxItems"] = field_schema["maxItems"]
+            if "uniqueItems" in field_schema:
+                field_constraints["uniqueItems"] = field_schema["uniqueItems"]
 
             # Extract object constraints
-            if 'minProperties' in field_schema:
-                field_constraints['minProperties'] = field_schema['minProperties']
-            if 'maxProperties' in field_schema:
-                field_constraints['maxProperties'] = field_schema['maxProperties']
+            if "minProperties" in field_schema:
+                field_constraints["minProperties"] = field_schema["minProperties"]
+            if "maxProperties" in field_schema:
+                field_constraints["maxProperties"] = field_schema["maxProperties"]
 
             if field_constraints:
                 constraints[field_path] = field_constraints
@@ -156,10 +152,7 @@ class SchemaValidator:
         return constraints
 
     @staticmethod
-    def extract_required_fields(
-        schema: Dict[str, Any],
-        prefix: str = ""
-    ) -> Set[str]:
+    def extract_required_fields(schema: Dict[str, Any], prefix: str = "") -> Set[str]:
         """Extract all required fields from a JSON schema.
 
         Args:
@@ -177,31 +170,32 @@ class SchemaValidator:
         required_fields = set()
 
         # Get top-level required fields
-        if 'required' in schema:
-            for field in schema['required']:
+        if "required" in schema:
+            for field in schema["required"]:
                 field_path = build_field_path(prefix, field)
                 required_fields.add(field_path)
 
         # Recursively process nested properties
-        if 'properties' in schema:
-            for field_name, field_schema in schema['properties'].items():
+        if "properties" in schema:
+            for field_name, field_schema in schema["properties"].items():
                 field_path = build_field_path(prefix, field_name)
 
                 if isinstance(field_schema, dict):
                     # Check nested properties
-                    if 'properties' in field_schema or 'required' in field_schema:
+                    if "properties" in field_schema or "required" in field_schema:
                         nested_required = SchemaValidator.extract_required_fields(
-                            field_schema,
-                            prefix=field_path
+                            field_schema, prefix=field_path
                         )
                         required_fields.update(nested_required)
 
                     # Check array items
-                    if 'items' in field_schema and isinstance(field_schema['items'], dict):
-                        if 'properties' in field_schema['items'] or 'required' in field_schema['items']:
+                    if "items" in field_schema and isinstance(field_schema["items"], dict):
+                        if (
+                            "properties" in field_schema["items"]
+                            or "required" in field_schema["items"]
+                        ):
                             item_required = SchemaValidator.extract_required_fields(
-                                field_schema['items'],
-                                prefix=f"{field_path}.items"
+                                field_schema["items"], prefix=f"{field_path}.items"
                             )
                             required_fields.update(item_required)
 
@@ -231,17 +225,19 @@ class SchemaValidator:
 
         def collect_types(field_path: str, field_schema: Dict[str, Any]) -> None:
             """Callback to collect type for a field."""
-            if 'type' in field_schema:
-                data_types[field_path] = normalize_type(field_schema['type'])
+            if "type" in field_schema:
+                data_types[field_path] = normalize_type(field_schema["type"])
 
             # Handle array items with explicit types
-            if 'items' in field_schema and isinstance(field_schema['items'], dict):
-                if 'type' in field_schema['items'] and 'properties' not in field_schema['items']:
-                    data_types[f"{field_path}.items"] = normalize_type(field_schema['items']['type'])
+            if "items" in field_schema and isinstance(field_schema["items"], dict):
+                if "type" in field_schema["items"] and "properties" not in field_schema["items"]:
+                    data_types[f"{field_path}.items"] = normalize_type(
+                        field_schema["items"]["type"]
+                    )
 
         # Start extraction from root
-        if 'type' in schema:
-            data_types['_root'] = normalize_type(schema['type'])
+        if "type" in schema:
+            data_types["_root"] = normalize_type(schema["type"])
 
         # Traverse schema and collect types
         traverse_schema_properties(schema, collect_types)
@@ -249,10 +245,7 @@ class SchemaValidator:
         return data_types
 
     @staticmethod
-    def get_field_schema(
-        schema: Dict[str, Any],
-        field_path: str
-    ) -> Optional[Dict[str, Any]]:
+    def get_field_schema(schema: Dict[str, Any], field_path: str) -> Optional[Dict[str, Any]]:
         """Get the schema for a specific field by path.
 
         Args:
@@ -270,10 +263,7 @@ class SchemaValidator:
         return get_field_schema_by_path(schema, field_path)
 
     @staticmethod
-    def is_field_optional(
-        schema: Dict[str, Any],
-        field_path: str
-    ) -> bool:
+    def is_field_optional(schema: Dict[str, Any], field_path: str) -> bool:
         """Check if a field is optional (not required).
 
         Args:

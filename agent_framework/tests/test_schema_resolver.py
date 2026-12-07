@@ -1,19 +1,14 @@
 """Tests for SchemaResolver class."""
 
 import json
-
 import tempfile
-
 from pathlib import Path
 
 import pytest
 
-from agent_framework.core.schema_resolver import SchemaResolver
-
-from agent_framework.core.schema_loader import SchemaLoader
-
 from agent_framework.core.prompt_loader import PromptLoader
-
+from agent_framework.core.schema_loader import SchemaLoader
+from agent_framework.core.schema_resolver import SchemaResolver
 from agent_framework.core.workflow_exceptions import WorkflowSchemaResolutionError
 
 
@@ -46,9 +41,7 @@ class TestSchemaResolverSetup:
 
             common_dir.mkdir()
 
-            enums = {
-                "$defs": {"status": {"type": "string", "enum": ["active", "inactive"]}}
-            }
+            enums = {"$defs": {"status": {"type": "string", "enum": ["active", "inactive"]}}}
 
             with open(common_dir / "enums.json", "w") as f:
                 json.dump(enums, f)
@@ -84,9 +77,7 @@ class TestSchemaResolverSetup:
 
         schema_dir, prompt_dir = temp_dirs
 
-        resolver = SchemaResolver(
-            schema_directory=schema_dir, prompt_directory=prompt_dir
-        )
+        resolver = SchemaResolver(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
         assert resolver._schema_loader is not None
 
@@ -397,6 +388,15 @@ class TestSchemaResolverPromptComponent:
 
         assert "Decompose" in resolved
 
+    def test_resolve_component_prompt_schema_field(self, resolver):
+        """The workflow schema names the field 'component'; it must resolve too."""
+
+        prompt_source = {"source_type": "component", "component": "task_decomposer"}
+
+        resolved = resolver.resolve_prompt(prompt_source)
+
+        assert "Decompose" in resolved
+
     def test_resolve_component_prompt_correction(self, resolver):
         """Test resolving component correction prompt."""
 
@@ -570,9 +570,7 @@ class TestSchemaResolverWorkflowSchemas:
             "workflow_input": {
                 "schema": {"source_type": "file", "file_path": "workflow_input.json"}
             },
-            "workflow_output": {
-                "schema": {"source_type": "inline", "inline": {"type": "object"}}
-            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
         }
 
         resolved = resolver.resolve_workflow_schemas(workflow_definition)
@@ -612,9 +610,7 @@ class TestSchemaResolverUnknownType:
 
             prompt_dir.mkdir()
 
-            yield SchemaResolver(
-                schema_directory=str(schema_dir), prompt_directory=str(prompt_dir)
-            )
+            yield SchemaResolver(schema_directory=str(schema_dir), prompt_directory=str(prompt_dir))
 
     def test_unknown_schema_source_type(self, resolver):
         """Test error on unknown schema source type."""

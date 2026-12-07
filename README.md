@@ -20,6 +20,10 @@ A production-ready framework for building, validating, and executing LLM-powered
   - [Node Types](#node-types)
   - [Using the Workflow Builder](#using-the-workflow-builder)
 - [Workflow Execution](#workflow-execution)
+  - [Failure Semantics](#failure-semantics)
+  - [Intermediate Outputs](#intermediate-outputs)
+- [Architecture](#architecture)
+- [Development](#development)
 - [Recommendations](#recommendations)
   - [Storing Workflow Definitions with NoSQLEngine](#storing-workflow-definitions-with-nosqlengine)
   - [Orchestrating Workflows with Prefect](#orchestrating-workflows-with-prefect)
@@ -38,8 +42,9 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 ## Key Features
 
 - **4 Execution Strategies**: Sequential, parallel, DAG, and single-task workflows
-- **5 Node Types**: Task, group, aggregator, conditional, and loop nodes
-- **Intelligent Model Selection**: Capability-based model matching with fallback strategies
+- **6 Node Types**: Task, group, aggregator, conditional, switch, and loop nodes
+- **Intelligent Model Selection**: Capability-based model matching with fallback strategies, plus model recommender nodes whose choice is injected into (or templated into) downstream tasks
+- **Graceful Degradation**: Nodes marked `can_fail_gracefully` may fail without failing the workflow
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
 - **Multi-Engine Support**: vLLM, SGlang, LM Studio, TGI, and OpenAI-compatible APIs
 
@@ -90,7 +95,7 @@ uv pip install -e ".[dev]"
 ```python
 import json
 from openai import OpenAI
-from agent_framework.core import WorkflowEngine, SchemaLoader, PromptLoader
+from agent_framework.core import WorkflowEngine
 
 # Initialize LLM client (OpenAI-compatible endpoint)
 llm_client = OpenAI(
@@ -98,12 +103,11 @@ llm_client = OpenAI(
     api_key="not-needed"  # Local deployments typically don't need API keys
 )
 
-# Initialize the workflow engine
+# Initialize the workflow engine. Schemas and prompts are loaded from the
+# directories bundled with the package, whatever the working directory.
 engine = WorkflowEngine(
-    schema_directory="./agent_framework/schemas",
-    prompt_directory="./agent_framework/prompts",
     llm_client=llm_client,
-    model_registry_path="./data/model_registry.db"
+    model_registry_path="./data/model_registry.db"  # optional
 )
 
 # Load and execute a workflow
@@ -123,6 +127,22 @@ result = engine.execute(workflow_def, workflow_input)
 print(f"Workflow completed: {result.success}")
 print(f"Output: {json.dumps(result.output, indent=2)}")
 ```
+
+To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, schema_loader=SchemaLoader("./my_schemas"), prompt_loader=PromptLoader("./my_prompts"))`. File sources in a workflow (`"file_path": "my_schema.json"`) are relative to these directories.
+
+**Example workflows** in [`agent_framework/examples/workflows/`](./agent_framework/examples/workflows/):
+
+| Example | Shows |
+|---------|-------|
+| `single_task_summary.json` | Smallest workflow (`single_task` strategy) |
+| `simple_sequential_workflow.json` | Three-step `sequential` pipeline with inline schemas |
+| `parallel_analysis_workflow.json` | `dag` fan-out into four analyses plus an aggregator |
+| `support_ticket_triage.json` | Every node type: switch, conditional, group, loop, aggregator |
+| `model_recommender_with_auto_injection.json` | Recommended model and parameters injected into a task |
+| `model_recommender_with_template_strings.json` | The same, mapped explicitly with `${...}` templates |
+| `workflow_builder_template.json` | Reference layout of the builder meta-workflow (validates; see [limitations](#using-the-workflow-builder)) |
+
+All examples are validated in CI, and the runnable ones are executed against a mock LLM (`agent_framework/tests/test_example_workflows.py`).
 
 ## Serving LLMs with vLLM and SGlang
 
@@ -415,27 +435,33 @@ Workflows are defined as JSON documents with the following structure:
   },
 
   "workflow_output": {
-    "schema": { "source_type": "inline", "inline": {...} },
-    "source_nodes": ["final_node"]
+    "schema": { "source_type": "inline", "inline": {...} }
   },
 
   "nodes": [...],
 
   "global_config": {
     "default_model_requirements": {...},
-    "default_execution_config": {...}
+    "default_execution_config": {...},
+    "default_error_handling": {"strategy": "retry", "max_retries": 2},
+    "workflow_timeout": {"value": 10, "unit": "minutes"},
+    "preserve_intermediate_outputs": true
   }
 }
 ```
+
+The workflow output is built from the nodes whose `output_mapping.is_workflow_output` is `true`; if none is marked, the leaf nodes are used.
 
 ### Execution Strategies
 
 | Strategy | Description | Use Case |
 |----------|-------------|----------|
 | `sequential` | Nodes execute one at a time in dependency order | Simple pipelines, ordered processing |
-| `parallel` | Independent nodes execute concurrently | Fan-out processing, multi-perspective analysis |
+| `parallel` | Independent nodes execute concurrently (up to `max_parallel`) | Fan-out processing, multi-perspective analysis |
 | `dag` | Respects full dependency graph | Complex workflows with mixed dependencies |
 | `single_task` | Executes a single node | Testing, simple transformations |
+
+Nodes listed as children of a container (`group_nodes`, `loop_config.loop_body`, conditional branches, switch cases) are executed by that container only, never on their own, so only the selected branch of a conditional or switch runs.
 
 ### Node Types
 
@@ -451,17 +477,24 @@ Workflows are defined as JSON documents with the following structure:
     "data": { "from": "extract_data.output.extracted" }
   },
   "agent_component": {
-    "input_schema": { "source_type": "file", "file_path": "schemas/analysis_input.json" },
-    "output_schema": { "source_type": "file", "file_path": "schemas/analysis_output.json" },
+    "input_schema": { "source_type": "file", "file_path": "analysis_input.json" },
+    "output_schema": { "source_type": "file", "file_path": "analysis_output.json" },
     "system_prompt": { "source_type": "component", "component": "data_analyzer" },
     "model_requirements": {
       "required_capabilities": ["reasoning", "json_output"],
       "reasoning_depth": "advanced"
     },
     "execution_config": { "temperature": 0.3, "max_tokens": 4000 }
+  },
+  "orchestration_hints": {
+    "can_fail_gracefully": true,
+    "critical_for_success": false,
+    "parallel_candidate": true
   }
 }
 ```
+
+`execution_config` values and `model_requirements.selected_model` may be `${node_id.output.path}` templates, e.g. to use a model recommender's choice; see the [Model Recommender Integration Guide](./docs/model_recommender_integration_guide.md).
 
 **Loop Node** - Iterates over collections with loop context support:
 
@@ -471,7 +504,7 @@ Workflows are defined as JSON documents with the following structure:
   "node_type": "loop",
   "loop_config": {
     "condition_type": "for_each",
-    "iterate_over": "input.items",
+    "iterate_over": "workflow_input.items",
     "loop_body": ["extract_item", "classify_item"],
     "max_iterations": 100,
     "accumulate_results": true
@@ -479,25 +512,45 @@ Workflows are defined as JSON documents with the following structure:
 }
 ```
 
-Nodes in `loop_body` can reference:
-- `{loop_node_id}_current_item` - The current iteration's item
+Nodes in `loop_body` run sequentially in each iteration and can reference:
+- `{loop_node_id}_current_item` - The current iteration's item (e.g. `{"from": "process_items_current_item.output"}`)
 - Sibling nodes in the same loop - Without explicit dependencies
 
-**Conditional Node** - Branches based on conditions:
+Other condition types: `count` (with `count`), `until_success`, and `until_condition` (with `success_condition`).
+
+**Conditional Node** - Runs one of two branches:
 
 ```json
 {
-  "node_id": "route_by_type",
+  "node_id": "route_by_urgency",
   "node_type": "conditional",
-  "condition": {
-    "expression": "$.input.type == 'urgent'",
-    "true_branch": "urgent_handler",
-    "false_branch": "normal_handler"
+  "dependencies": ["classify"],
+  "conditional_config": {
+    "condition": "classify.output.urgency >= 8",
+    "if_true": "urgent_handler",
+    "if_false": "normal_handler"
   }
 }
 ```
 
-**Group Node** - Organizes related nodes:
+Conditions are either simple paths (`node_id.output.field`, `workflow_input.field`) or JSONPath (`$.workflow_input.items[0].price > 100`), optionally compared with `==`, `!=`, `>`, `>=`, `<`, `<=`.
+
+**Switch Node** - Runs the node for the matching case:
+
+```json
+{
+  "node_id": "route_by_category",
+  "node_type": "switch",
+  "dependencies": ["classify"],
+  "switch_config": {
+    "switch_field": "classify.output.category",
+    "cases": {"billing": "billing_handler", "technical": "technical_handler"},
+    "default": "general_handler"
+  }
+}
+```
+
+**Group Node** - Runs related nodes together:
 
 ```json
 {
@@ -507,6 +560,8 @@ Nodes in `loop_body` can reference:
   "group_execution": "parallel"
 }
 ```
+
+`group_execution` is `sequential` or `parallel`; the group's output maps each child node ID to its output.
 
 **Aggregator Node** - Combines results:
 
@@ -520,6 +575,8 @@ Nodes in `loop_body` can reference:
   }
 }
 ```
+
+Strategies: `merge` (deep merge; lists are concatenated, so give sources distinct keys), `concat`, `first_success`, `all_required`, `best_score` (with `score_field`), and `custom` (registered with `engine.register_custom_aggregator`).
 
 ### Using the Workflow Builder
 
@@ -553,7 +610,7 @@ Workflow Builder Pipeline:
 import json
 from openai import OpenAI
 from agent_framework.core import WorkflowEngine
-from agent_framework.components import TaskClarifier, WorkflowAssembler
+from agent_framework.components import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 
@@ -564,39 +621,19 @@ clarified_task = clarifier.execute_conversation(
     accuracy_requirements="high"
 )
 
-# Step 2: Use the workflow builder meta-workflow
-engine = WorkflowEngine(
-    schema_directory="./agent_framework/schemas",
-    prompt_directory="./agent_framework/prompts",
-    llm_client=llm_client
-)
+# Step 2: Run the workflow builder meta-workflow on the clarified task
+engine = WorkflowEngine(llm_client=llm_client)
+result = engine.build(clarified_task)
 
-with open("./agent_framework/examples/workflows/workflow_builder_template.json") as f:
-    builder_workflow = json.load(f)
-
-# Pass the clarified task to the builder
-builder_input = {
-    "task_description": json.dumps(clarified_task["task_specification"]),
-    "constraints": ["Must handle PDF and DOCX formats", "Output must be JSON"],
-    "target_environment": "production",
-    "preferred_models": ["llama-3.1-70b-instruct"]
-}
-
-result = engine.execute(builder_workflow, builder_input)
-
-# The WorkflowAssembler produces the final workflow
-workflow_output = result.output
-generated_workflow = workflow_output["workflow_definition"]
-assembly_report = workflow_output["assembly_report"]
-
-print(f"Generated workflow: {generated_workflow['workflow_name']}")
-print(f"Nodes: {len(generated_workflow['nodes'])}")
-print(f"Assembly confidence: {workflow_output['metadata']['confidence']}")
-
-# Save for later use
-with open("./workflows/document_pipeline.json", "w") as f:
-    json.dump(generated_workflow, f, indent=2)
+if result.success:
+    generated_workflow = result.output["validated_workflow"]["workflow_definition"]
+    with open("./workflows/document_pipeline.json", "w") as f:
+        json.dump(generated_workflow, f, indent=2)
 ```
+
+`engine.build()` runs the bundled builder definition (`agent_framework/core/workflow_builder_definition.json`, generated by `agent_framework/scripts/rebuild_workflow_builder.py`); see also [`examples/build_workflow.py`](./examples/build_workflow.py).
+
+> **Limitation:** the builder definition validates and all of its schema and prompt sources resolve, but its per-subtask loop nodes do not yet declare a `loop_body`, so the loops run no child nodes and `build()` does not produce a complete workflow end to end yet.
 
 ## Workflow Execution
 
@@ -610,12 +647,10 @@ from agent_framework.core import WorkflowEngine
 # Initialize
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 engine = WorkflowEngine(
-    schema_directory="./agent_framework/schemas",
-    prompt_directory="./agent_framework/prompts",
     llm_client=llm_client,
     model_registry_path="./data/model_registry.db",
     max_parallel=10,  # Max concurrent node executions
-    default_timeout_seconds=300.0
+    default_timeout_seconds=300
 )
 
 # Load workflow
@@ -646,14 +681,43 @@ print(f"Nodes failed: {result.nodes_failed}")
 
 # Access individual node results
 for node_id, node_result in result.node_results.items():
-    print(f"  {node_id}: {'OK' if node_result.success else 'FAILED'}")
-    if node_result.metadata.requires_human_review:
-        print(f"    -> Flagged for review (confidence: {node_result.metadata.confidence:.2f})")
+    print(f"  {node_id}: {'OK' if node_result.success else 'FAILED: ' + str(node_result.error)}")
+    if node_result.metadata.get("requires_human_review"):
+        print(f"    -> Flagged for review (confidence: {node_result.confidence:.2f})")
 
 # Get the final output
 if result.success:
     print(json.dumps(result.output, indent=2))
 ```
+
+`engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything.
+
+### Failure Semantics
+
+- A node failure is recorded in `result.node_results[node_id]` (with `error`), never raised out of `execute()`.
+- If a failed node has `orchestration_hints.can_fail_gracefully: true`, the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
+- Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
+- The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked after every node.
+
+### Intermediate Outputs
+
+With `global_config.preserve_intermediate_outputs` (default `true`), `result.metadata["intermediate_outputs"]` holds the output of every node that ran, including nodes inside groups, loops and branches. With `false`, only nodes that feed the workflow output keep their output in `node_results`, which keeps large results small. Outputs are always kept in memory while the workflow runs, because conditions, templates and parameter injection may read them.
+
+## Architecture
+
+See [Architecture](./docs/ARCHITECTURE.md) for component and sequence diagrams. In short: `WorkflowEngine` validates the definition (`WorkflowValidator`), builds a `DependencyGraph`, and schedules nodes per strategy; `NodeExecutor` runs each node, resolving data through the `DataRouter` and schemas/prompts through the `SchemaResolver`, and task nodes call the LLM through an `AgentComponent` that validates input and output and retries with correction prompts.
+
+## Development
+
+```bash
+uv pip install -e ".[dev]"
+
+pytest                                   # tests (with coverage)
+ruff check . && ruff format --check .    # lint and formatting
+mypy agent_framework                     # strict type checking (targets Python 3.9)
+```
+
+CI (`.github/workflows/ci.yml`) runs the lint job and the tests on Python 3.9–3.12 for every push and pull request. Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip them in `git blame`.
 
 ## Recommendations
 
@@ -922,6 +986,8 @@ Secure Python execution in disposable Docker sandboxes:
 
 For detailed technical documentation, see:
 
+- [Architecture](./docs/ARCHITECTURE.md) - Component and sequence diagrams
+- [Model Recommender Integration Guide](./docs/model_recommender_integration_guide.md) - Auto-injection, templates and parameter precedence
 - [Infrastructure Guide](./docs/INFRASTRUCTURE_GUIDE.md) - Architecture and deployment
 - [Schema Design Guide](./docs/SCHEMA_DESIGN_GUIDE.md) - JSON Schema best practices
 - [Prompt Design Guide](./docs/PROMPT_DESIGN_GUIDE.md) - Prompt engineering patterns

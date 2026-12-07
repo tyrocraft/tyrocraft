@@ -6,10 +6,13 @@ This module provides schema loading and reference resolution functionality.
 import json
 from pathlib import Path
 from threading import Lock
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Union, cast
 
-from jsonschema import RefResolver, Draft7Validator
-from jsonschema.exceptions import SchemaError, RefResolutionError
+from jsonschema import Draft7Validator, RefResolver
+from jsonschema.exceptions import RefResolutionError, SchemaError
+
+#: Directory holding the schemas shipped with the package.
+DEFAULT_SCHEMA_DIRECTORY = Path(__file__).resolve().parent.parent / "schemas"
 
 
 class SchemaLoader:
@@ -35,17 +38,20 @@ class SchemaLoader:
         >>> resolved = loader.get_resolved_schema("task_decomposer_output")
     """
 
-    def __init__(self, schema_directory: str = "./schemas/"):
+    def __init__(self, schema_directory: Optional[Union[str, Path]] = None):
         """Initialize the SchemaLoader.
 
         Args:
             schema_directory: Path to directory containing schema files.
-                Defaults to "./schemas/". The directory will be created
-                if it doesn't exist.
+                Defaults to the schemas bundled with the agent_framework
+                package. A custom directory will be created if it
+                doesn't exist.
 
         Raises:
             ValueError: If schema_directory path is invalid
         """
+        if schema_directory is None:
+            schema_directory = DEFAULT_SCHEMA_DIRECTORY
         self.schema_directory = Path(schema_directory)
         self._schema_cache: Dict[str, Dict[str, Any]] = {}
         self._resolved_cache: Dict[str, Dict[str, Any]] = {}
@@ -78,8 +84,8 @@ class SchemaLoader:
             return self._schema_cache[schema_name]
 
         # Normalize schema name (add .json if missing)
-        if not schema_name.endswith('.json'):
-            schema_file = schema_name + '.json'
+        if not schema_name.endswith(".json"):
+            schema_file = schema_name + ".json"
         else:
             schema_file = schema_name
             schema_name = schema_name[:-5]  # Remove .json for cache key
@@ -96,20 +102,17 @@ class SchemaLoader:
 
         # Load schema from file
         try:
-            with open(schema_path, 'r', encoding='utf-8') as f:
+            with open(schema_path, encoding="utf-8") as f:
                 schema = json.load(f)
         except json.JSONDecodeError as e:
             raise json.JSONDecodeError(
-                f"Invalid JSON in schema file {schema_path}: {e.msg}",
-                e.doc,
-                e.pos
-            )
+                f"Invalid JSON in schema file {schema_path}: {e.msg}", e.doc, e.pos
+            ) from e
 
         # Validate that loaded data is a dict
         if not isinstance(schema, dict):
             raise ValueError(
-                f"Schema file {schema_path} must contain a JSON object, "
-                f"got {type(schema).__name__}"
+                f"Schema file {schema_path} must contain a JSON object, got {type(schema).__name__}"
             )
 
         # Cache and return
@@ -140,7 +143,7 @@ class SchemaLoader:
             >>> resolved = loader.get_resolved_schema("task_decomposer_output")
         """
         # Normalize schema name
-        normalized_name = schema_name.replace('.json', '')
+        normalized_name = schema_name.replace(".json", "")
 
         # Check cache first
         if normalized_name in self._resolved_cache:
@@ -158,9 +161,7 @@ class SchemaLoader:
             base_uri=schema_uri,
             referrer=schema,
             store={},
-            handlers={
-                'file': self._file_uri_handler
-            }
+            handlers={"file": self._file_uri_handler},
         )
 
         # Resolve all references
@@ -169,21 +170,22 @@ class SchemaLoader:
         except RefResolutionError as e:
             raise RefResolutionError(
                 f"Failed to resolve $ref in schema '{normalized_name}': {e}"
-            )
+            ) from e
+
+        # Combine allOf object compositions into single objects
+        resolved_schema = merge_object_all_of(resolved_schema)
 
         # Validate the resolved schema
         try:
             Draft7Validator.check_schema(resolved_schema)
         except SchemaError as e:
-            raise SchemaError(
-                f"Invalid schema '{normalized_name}' after resolution: {e}"
-            )
+            raise SchemaError(f"Invalid schema '{normalized_name}' after resolution: {e}") from e
 
         # Cache and return
         with self._lock:
             self._resolved_cache[normalized_name] = resolved_schema
 
-        return resolved_schema
+        return cast("Dict[str, Any]", resolved_schema)
 
     def preload_schemas(self, schema_names: list[str]) -> None:
         """Preload and resolve multiple schemas for better performance.
@@ -221,11 +223,7 @@ class SchemaLoader:
             self._schema_cache.clear()
             self._resolved_cache.clear()
 
-    def _resolve_refs(
-        self,
-        schema: Any,
-        resolver: RefResolver
-    ) -> Any:
+    def _resolve_refs(self, schema: Any, resolver: RefResolver) -> Any:
         """Recursively resolve all $ref pointers in a schema.
 
         Args:
@@ -236,18 +234,15 @@ class SchemaLoader:
             Resolved schema with all $ref expanded
         """
         if isinstance(schema, dict):
-            if '$ref' in schema:
+            if "$ref" in schema:
                 # Resolve the reference
-                ref_url = schema['$ref']
+                ref_url = schema["$ref"]
                 with resolver.resolving(ref_url) as resolved:
                     # Recursively resolve the referenced schema
                     return self._resolve_refs(resolved, resolver)
             else:
                 # Recursively resolve nested objects
-                return {
-                    key: self._resolve_refs(value, resolver)
-                    for key, value in schema.items()
-                }
+                return {key: self._resolve_refs(value, resolver) for key, value in schema.items()}
         elif isinstance(schema, list):
             # Recursively resolve arrays
             return [self._resolve_refs(item, resolver) for item in schema]
@@ -265,11 +260,111 @@ class SchemaLoader:
             Loaded schema from file
         """
         # Convert file:// URI to path
-        if uri.startswith('file://'):
+        if uri.startswith("file://"):
             path = Path(uri[7:])  # Remove 'file://'
         else:
             path = Path(uri)
 
         # Load and return schema
-        with open(path, 'r', encoding='utf-8') as f:
-            return json.load(f)
+        with open(path, encoding="utf-8") as f:
+            return cast("Dict[str, Any]", json.load(f))
+
+
+#: Keywords an allOf branch may contain to be merged into a single object schema.
+_MERGEABLE_KEYWORDS = frozenset(
+    {
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "description",
+        "title",
+        "$comment",
+        "examples",
+        "default",
+    }
+)
+
+
+def _is_mergeable_object_branch(branch: Any) -> bool:
+    """Whether an allOf branch is a plain object schema that can be merged."""
+    return (
+        isinstance(branch, dict)
+        and set(branch) <= _MERGEABLE_KEYWORDS
+        and branch.get("type", "object") == "object"
+        and not isinstance(branch.get("additionalProperties"), dict)
+    )
+
+
+def merge_object_all_of(schema: Any) -> Any:
+    """Merge ``allOf`` compositions of object schemas into one object schema.
+
+    The shared schemas compose objects as ``allOf: [core, {extra fields}]``
+    where every part declares ``additionalProperties: false``. In JSON Schema
+    each part is checked on its own, so each part rejects the other's fields
+    and no object containing fields from both parts can be valid.
+
+    This framework treats such an ``allOf`` as object composition instead:
+    properties and required fields are combined, and the result is closed
+    (``additionalProperties: false``) if any part was closed. A property
+    declared in several parts must satisfy all of its declarations. Branches
+    that are not plain object schemas (``if``/``then``, ``oneOf``, ...) are
+    left in ``allOf`` unchanged. The result is also flat, which suits strict
+    structured-output decoding.
+
+    Args:
+        schema: A schema with all $ref pointers already resolved
+
+    Returns:
+        The schema with mergeable allOf compositions flattened
+    """
+    if isinstance(schema, list):
+        return [merge_object_all_of(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+
+    schema = {key: merge_object_all_of(value) for key, value in schema.items()}
+    branches = schema.get("allOf")
+    if not isinstance(branches, list):
+        return schema
+
+    mergeable = [branch for branch in branches if _is_mergeable_object_branch(branch)]
+    if len(mergeable) < 2:
+        return schema
+
+    remaining = [branch for branch in branches if not _is_mergeable_object_branch(branch)]
+    # The schema's own keywords (besides allOf) take part in the merge as well
+    own = {key: value for key, value in schema.items() if key != "allOf"}
+    parts = mergeable + ([own] if _is_mergeable_object_branch(own) else [])
+    rest = {} if _is_mergeable_object_branch(own) else own
+
+    merged: Dict[str, Any] = {"type": "object"}
+    properties: Dict[str, Any] = {}
+    required: list = []
+    closed = False
+    for part in parts:
+        for key in ("description", "title", "$comment", "examples", "default"):
+            if key in part:
+                merged[key] = part[key]  # later parts (the schema itself) win
+        for name, prop_schema in part.get("properties", {}).items():
+            if name not in properties:
+                properties[name] = prop_schema
+            elif properties[name] != prop_schema:
+                properties[name] = merge_object_all_of({"allOf": [properties[name], prop_schema]})
+        for name in part.get("required", []):
+            if name not in required:
+                required.append(name)
+        if part.get("additionalProperties") is False:
+            closed = True
+
+    if properties:
+        merged["properties"] = properties
+    if required:
+        merged["required"] = required
+    if closed:
+        merged["additionalProperties"] = False
+
+    result = {**rest, **merged}
+    if remaining:
+        result["allOf"] = remaining
+    return result

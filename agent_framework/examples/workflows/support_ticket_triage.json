@@ -1,0 +1,703 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "support_ticket_triage",
+  "workflow_name": "Support Ticket Triage",
+  "description": "Runnable tour of every node type on the dag strategy: a task classifies a support ticket, a switch routes it to a category handler, a conditional escalates urgent tickets, a group gathers context in parallel, a loop summarizes each earlier message, an aggregator merges the gathered context and a final task composes the reply from explicitly mapped branch outputs.",
+  "version": "1.0.0",
+  "execution_strategy": "dag",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": [
+          "ticket"
+        ],
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "minLength": 1
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Earlier messages in the conversation"
+          }
+        }
+      }
+    },
+    "examples": [
+      {
+        "ticket": "I was charged twice for my subscription this month.",
+        "history": [
+          "Hi, I upgraded my plan yesterday.",
+          "The upgrade page timed out."
+        ]
+      }
+    ]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": [],
+        "properties": {}
+      }
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "classify_ticket",
+      "node_type": "task",
+      "name": "Classify Ticket",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "ticket": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "category",
+              "urgency"
+            ],
+            "properties": {
+              "category": {
+                "type": "string",
+                "enum": [
+                  "billing",
+                  "technical",
+                  "general"
+                ]
+              },
+              "urgency": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You triage customer support tickets. Classify the ticket into one category (billing, technical or general) and rate its urgency from 1 (low) to 10 (critical). Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      }
+    },
+    {
+      "node_id": "route_by_category",
+      "node_type": "switch",
+      "name": "Route by Category",
+      "description": "Runs exactly one handler, chosen by the classified category.",
+      "dependencies": [
+        "classify_ticket"
+      ],
+      "switch_config": {
+        "switch_field": "classify_ticket.output.category",
+        "cases": {
+          "billing": "handle_billing",
+          "technical": "handle_technical"
+        },
+        "default": "handle_general"
+      }
+    },
+    {
+      "node_id": "handle_billing",
+      "node_type": "task",
+      "name": "Billing Handler",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "ticket": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "reply"
+            ],
+            "properties": {
+              "reply": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a billing support specialist. Draft a short, friendly reply that resolves the billing ticket. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      }
+    },
+    {
+      "node_id": "handle_technical",
+      "node_type": "task",
+      "name": "Technical Handler",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "ticket": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "reply"
+            ],
+            "properties": {
+              "reply": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a technical support engineer. Draft a short reply with concrete troubleshooting steps for the ticket. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      }
+    },
+    {
+      "node_id": "handle_general",
+      "node_type": "task",
+      "name": "General Handler",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "ticket": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "reply"
+            ],
+            "properties": {
+              "reply": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a customer support agent. Draft a short, helpful reply to the ticket. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      }
+    },
+    {
+      "node_id": "check_urgency",
+      "node_type": "conditional",
+      "name": "Check Urgency",
+      "description": "Escalates tickets with urgency 8 or higher; others get a standard SLA note.",
+      "dependencies": [
+        "classify_ticket"
+      ],
+      "conditional_config": {
+        "condition": "classify_ticket.output.urgency >= 8",
+        "if_true": "escalate",
+        "if_false": "standard_sla"
+      }
+    },
+    {
+      "node_id": "escalate",
+      "node_type": "task",
+      "name": "Escalate",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "ticket": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "note"
+            ],
+            "properties": {
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Write a one-paragraph escalation note for the on-call support lead explaining why this ticket is urgent. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      }
+    },
+    {
+      "node_id": "standard_sla",
+      "node_type": "task",
+      "name": "Standard SLA",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "ticket": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "note"
+            ],
+            "properties": {
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Write one sentence telling the customer when they can expect a full answer under the standard support SLA. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      }
+    },
+    {
+      "node_id": "gather_context",
+      "node_type": "group",
+      "name": "Gather Context",
+      "description": "Collects related knowledge and account hints in parallel.",
+      "dependencies": [
+        "classify_ticket"
+      ],
+      "group_nodes": [
+        "find_articles",
+        "account_hints"
+      ],
+      "group_execution": "parallel"
+    },
+    {
+      "node_id": "find_articles",
+      "node_type": "task",
+      "name": "Find Help Articles",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "ticket": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "articles"
+            ],
+            "properties": {
+              "articles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Suggest up to three help-center article titles that could help with this ticket. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      }
+    },
+    {
+      "node_id": "account_hints",
+      "node_type": "task",
+      "name": "Account Hints",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "ticket": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "checks"
+            ],
+            "properties": {
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "List what account details a support agent should check before replying to this ticket. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "ticket": {
+          "from": "workflow_input.ticket"
+        }
+      }
+    },
+    {
+      "node_id": "summarize_history",
+      "node_type": "loop",
+      "name": "Summarize History",
+      "description": "Summarizes each earlier message; results are accumulated per iteration.",
+      "dependencies": [],
+      "loop_config": {
+        "condition_type": "for_each",
+        "iterate_over": "workflow_input.history",
+        "max_iterations": 20,
+        "loop_body": [
+          "summarize_message"
+        ]
+      }
+    },
+    {
+      "node_id": "summarize_message",
+      "node_type": "task",
+      "name": "Summarize Message",
+      "dependencies": [],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "summary"
+            ],
+            "properties": {
+              "summary": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Summarize this single customer message in at most ten words. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "message": {
+          "from": "summarize_history_current_item.output"
+        }
+      }
+    },
+    {
+      "node_id": "assemble_context",
+      "node_type": "aggregator",
+      "name": "Assemble Context",
+      "description": "Merges the context gathered by the group and the per-message summaries of the loop.",
+      "dependencies": [
+        "gather_context",
+        "summarize_history"
+      ],
+      "aggregation_config": {
+        "strategy": "merge",
+        "source_nodes": [
+          "gather_context",
+          "summarize_history"
+        ]
+      }
+    },
+    {
+      "node_id": "compose_reply",
+      "node_type": "task",
+      "name": "Compose Reply",
+      "dependencies": [
+        "route_by_category",
+        "check_urgency",
+        "assemble_context"
+      ],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [],
+            "properties": {
+              "draft_reply": {
+                "type": "string"
+              },
+              "urgency_note": {
+                "type": "string"
+              },
+              "context": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": [
+              "final_reply",
+              "internal_note"
+            ],
+            "properties": {
+              "final_reply": {
+                "type": "string"
+              },
+              "internal_note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "You are a senior support agent. Turn the draft reply into the final customer message: keep it short, add the urgency note, and use the context (help articles, account checks, conversation history) where it helps. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        }
+      },
+      "input_mapping": {
+        "draft_reply": {
+          "from": "route_by_category.output.branch_output.reply"
+        },
+        "urgency_note": {
+          "from": "check_urgency.output.branch_output.note"
+        },
+        "context": {
+          "from": "assemble_context.output"
+        }
+      },
+      "output_mapping": {
+        "is_workflow_output": true
+      }
+    }
+  ],
+  "global_config": {
+    "default_execution_config": {
+      "temperature": 0.2,
+      "max_tokens": 800
+    },
+    "default_error_handling": {
+      "strategy": "retry",
+      "max_retries": 1
+    },
+    "preserve_intermediate_outputs": true
+  }
+}

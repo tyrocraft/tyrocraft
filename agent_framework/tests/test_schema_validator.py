@@ -16,25 +16,11 @@ class TestSchemaValidator:
             "type": "object",
             "required": ["name", "age"],
             "properties": {
-                "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100
-                },
-                "age": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 120
-                },
-                "email": {
-                    "type": "string",
-                    "format": "email"
-                },
-                "status": {
-                    "type": "string",
-                    "enum": ["active", "inactive", "pending"]
-                }
-            }
+                "name": {"type": "string", "minLength": 1, "maxLength": 100},
+                "age": {"type": "number", "minimum": 0, "maximum": 120},
+                "email": {"type": "string", "format": "email"},
+                "status": {"type": "string", "enum": ["active", "inactive", "pending"]},
+            },
         }
 
     @pytest.fixture
@@ -55,13 +41,10 @@ class TestSchemaValidator:
                             "properties": {
                                 "street": {"type": "string"},
                                 "city": {"type": "string"},
-                                "zip": {
-                                    "type": "string",
-                                    "pattern": "^\\d{5}$"
-                                }
-                            }
-                        }
-                    }
+                                "zip": {"type": "string", "pattern": "^\\d{5}$"},
+                            },
+                        },
+                    },
                 },
                 "metadata": {
                     "type": "object",
@@ -70,11 +53,11 @@ class TestSchemaValidator:
                             "type": "array",
                             "items": {"type": "string"},
                             "minItems": 1,
-                            "maxItems": 10
+                            "maxItems": 10,
                         }
-                    }
-                }
-            }
+                    },
+                },
+            },
         }
 
     def test_validate_valid_data(self, simple_schema):
@@ -184,10 +167,7 @@ class TestSchemaValidator:
 
     def test_get_field_schema(self, nested_schema):
         """Test getting schema for a specific field."""
-        field_schema = SchemaValidator.get_field_schema(
-            nested_schema,
-            "user.address.zip"
-        )
+        field_schema = SchemaValidator.get_field_schema(nested_schema, "user.address.zip")
 
         assert field_schema is not None
         assert field_schema["type"] == "string"
@@ -195,10 +175,7 @@ class TestSchemaValidator:
 
     def test_get_field_schema_not_found(self, simple_schema):
         """Test getting schema for non-existent field."""
-        field_schema = SchemaValidator.get_field_schema(
-            simple_schema,
-            "nonexistent.field"
-        )
+        field_schema = SchemaValidator.get_field_schema(simple_schema, "nonexistent.field")
 
         assert field_schema is None
 
@@ -218,10 +195,7 @@ class TestSchemaValidatorEdgeCases:
 
     def test_validate_empty_data(self):
         """Test validating empty data against schema."""
-        schema = {
-            "type": "object",
-            "required": ["field"]
-        }
+        schema = {"type": "object", "required": ["field"]}
         data = {}
 
         is_valid, errors = SchemaValidator.validate(data, schema)
@@ -230,12 +204,7 @@ class TestSchemaValidatorEdgeCases:
 
     def test_extract_constraints_no_constraints(self):
         """Test extracting constraints from schema without constraints."""
-        schema = {
-            "type": "object",
-            "properties": {
-                "field": {"type": "string"}
-            }
-        }
+        schema = {"type": "object", "properties": {"field": {"type": "string"}}}
 
         constraints = SchemaValidator.extract_constraints(schema)
         # Should be empty or not contain 'field' with constraints
@@ -243,26 +212,14 @@ class TestSchemaValidatorEdgeCases:
 
     def test_extract_required_fields_no_required(self):
         """Test extracting required fields when none are required."""
-        schema = {
-            "type": "object",
-            "properties": {
-                "field": {"type": "string"}
-            }
-        }
+        schema = {"type": "object", "properties": {"field": {"type": "string"}}}
 
         required = SchemaValidator.extract_required_fields(schema)
         assert len(required) == 0
 
     def test_multiple_types(self):
         """Test extracting types for fields with multiple types."""
-        schema = {
-            "type": "object",
-            "properties": {
-                "flexible": {
-                    "type": ["string", "number"]
-                }
-            }
-        }
+        schema = {"type": "object", "properties": {"flexible": {"type": ["string", "number"]}}}
 
         types = SchemaValidator.extract_data_types(schema)
         assert "string | number" in types["flexible"]
@@ -279,12 +236,12 @@ class TestSchemaValidatorEdgeCases:
                         "required": ["id"],
                         "properties": {
                             "id": {"type": "string"},
-                            "value": {"type": "number", "minimum": 0}
-                        }
-                    }
+                            "value": {"type": "number", "minimum": 0},
+                        },
+                    },
                 }
             },
-            "required": ["items"]
+            "required": ["items"],
         }
 
         # Test required fields

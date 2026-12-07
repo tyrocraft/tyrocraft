@@ -4,7 +4,7 @@ This module provides common utility functions used across schema management clas
 to eliminate code duplication.
 """
 
-from typing import Any, Dict, Set, Optional, Callable
+from typing import Any, Callable, Dict, Optional, Set
 
 
 def build_field_path(prefix: str, field_name: str) -> str:
@@ -42,14 +42,11 @@ def normalize_type(type_value: Any) -> str:
         'string | null'
     """
     if isinstance(type_value, list):
-        return ' | '.join(type_value)
+        return " | ".join(type_value)
     return str(type_value)
 
 
-def get_field_schema_by_path(
-    schema: Dict[str, Any],
-    field_path: str
-) -> Optional[Dict[str, Any]]:
+def get_field_schema_by_path(schema: Dict[str, Any], field_path: str) -> Optional[Dict[str, Any]]:
     """Get the schema definition for a specific field path.
 
     Args:
@@ -64,34 +61,31 @@ def get_field_schema_by_path(
         >>> print(field_schema)
         {'type': 'string', 'minLength': 1}
     """
-    parts = field_path.split('.')
+    parts = field_path.split(".")
     current_schema = schema
 
     for part in parts:
         # Handle array items
-        if part == 'items':
-            if 'items' in current_schema:
-                current_schema = current_schema['items']
+        if part == "items":
+            if "items" in current_schema:
+                current_schema = current_schema["items"]
                 continue
             else:
                 return None
 
         # Navigate through properties
-        if 'properties' not in current_schema:
+        if "properties" not in current_schema:
             return None
 
-        if part not in current_schema['properties']:
+        if part not in current_schema["properties"]:
             return None
 
-        current_schema = current_schema['properties'][part]
+        current_schema = current_schema["properties"][part]
 
     return current_schema
 
 
-def extract_field_paths(
-    schema: Dict[str, Any],
-    prefix: str = ""
-) -> Set[str]:
+def extract_field_paths(schema: Dict[str, Any], prefix: str = "") -> Set[str]:
     """Recursively extract all field paths from a schema.
 
     Args:
@@ -106,30 +100,26 @@ def extract_field_paths(
         >>> print(paths)
         {'name', 'age', 'address.street', 'address.city'}
     """
-    field_paths = set()
+    field_paths: Set[str] = set()
 
-    if 'properties' not in schema:
+    if "properties" not in schema:
         return field_paths
 
-    for field_name, field_schema in schema['properties'].items():
+    for field_name, field_schema in schema["properties"].items():
         field_path = build_field_path(prefix, field_name)
         field_paths.add(field_path)
 
         if isinstance(field_schema, dict):
             # Recursively process nested properties
-            if 'properties' in field_schema:
-                nested_paths = extract_field_paths(
-                    field_schema,
-                    prefix=field_path
-                )
+            if "properties" in field_schema:
+                nested_paths = extract_field_paths(field_schema, prefix=field_path)
                 field_paths.update(nested_paths)
 
             # Process array items
-            if 'items' in field_schema and isinstance(field_schema['items'], dict):
-                if 'properties' in field_schema['items']:
+            if "items" in field_schema and isinstance(field_schema["items"], dict):
+                if "properties" in field_schema["items"]:
                     item_paths = extract_field_paths(
-                        field_schema['items'],
-                        prefix=f"{field_path}.items"
+                        field_schema["items"], prefix=f"{field_path}.items"
                     )
                     field_paths.update(item_paths)
 
@@ -137,9 +127,7 @@ def extract_field_paths(
 
 
 def traverse_schema_properties(
-    schema: Dict[str, Any],
-    callback: Callable[[str, Dict[str, Any]], None],
-    prefix: str = ""
+    schema: Dict[str, Any], callback: Callable[[str, Dict[str, Any]], None], prefix: str = ""
 ) -> None:
     """Recursively traverse schema properties and invoke callback for each field.
 
@@ -159,10 +147,10 @@ def traverse_schema_properties(
         age: number
         address.street: string
     """
-    if 'properties' not in schema:
+    if "properties" not in schema:
         return
 
-    for field_name, field_schema in schema['properties'].items():
+    for field_name, field_schema in schema["properties"].items():
         field_path = build_field_path(prefix, field_name)
 
         if isinstance(field_schema, dict):
@@ -170,18 +158,12 @@ def traverse_schema_properties(
             callback(field_path, field_schema)
 
             # Recursively process nested properties
-            if 'properties' in field_schema:
-                traverse_schema_properties(
-                    field_schema,
-                    callback,
-                    prefix=field_path
-                )
+            if "properties" in field_schema:
+                traverse_schema_properties(field_schema, callback, prefix=field_path)
 
             # Process array items
-            if 'items' in field_schema and isinstance(field_schema['items'], dict):
-                if 'properties' in field_schema['items']:
+            if "items" in field_schema and isinstance(field_schema["items"], dict):
+                if "properties" in field_schema["items"]:
                     traverse_schema_properties(
-                        field_schema['items'],
-                        callback,
-                        prefix=f"{field_path}.items"
+                        field_schema["items"], callback, prefix=f"{field_path}.items"
                     )

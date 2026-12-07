@@ -66,8 +66,7 @@ ${node_id.output.field.nested_field}
 
 - ✅ Full transparency - you can see exactly where values come from
 - ✅ Works with any node output, not just model recommenders
-- ✅ Supports default values and optional fields
-- ✅ Can be used in both `model_requirements` and `execution_config`
+- ✅ Can be used for `model_requirements.selected_model` and for every `execution_config` value
 
 ### Example Workflow
 
@@ -80,7 +79,7 @@ ${node_id.output.field.nested_field}
       "agent_component": {
         "output_schema": {
           "source_type": "file",
-          "file": "model_recommender_output_schema.json"
+          "file_path": "model_recommender_output_schema.json"
         }
       }
     },
@@ -103,33 +102,29 @@ ${node_id.output.field.nested_field}
 }
 ```
 
-### Template String Features
+### Where Templates Are Allowed
 
-#### Default Values
+A template must be the whole value (`"${...}"`); it is not interpolated into longer strings.
 
-If a template path doesn't exist, you can provide a default:
+| Field | Allowed values |
+|-------|----------------|
+| `model_requirements.selected_model` | model id string or template |
+| `execution_config.temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences` | typed value (range-checked by the schema) or template |
 
-```json
-{
-  "model_requirements": {
-    "selected_model": "${recommend_model.output.recommendation.selected_model.model_id}",
-    "default": "gpt-4"
-  }
-}
-```
+Other `model_requirements` fields (capabilities, reasoning depth, ...) are static and do not accept templates.
 
-#### Optional Fields
+### Resolution Rules
 
-Mark fields as optional if they might not be present:
+Templates are resolved when the node runs, after auto-injection and global defaults are applied:
 
-```json
-{
-  "execution_config": {
-    "temperature": "${recommend_model.output.recommendation.execution_parameters.temperature}",
-    "optional": true
-  }
-}
-```
+1. The path is looked up in the stored outputs (`node_id.output...`) or the workflow input (`workflow_input...`).
+2. If the path cannot be resolved, an `execution_config` value falls back to `global_config.default_execution_config[<key>]` when it exists.
+3. Otherwise the node fails with a `DataRoutingError` naming the field (for example `execution_config.temperature`).
+4. The resolved `execution_config` is validated against the schema (types and ranges); an out-of-range value from upstream fails the node with a clear error instead of reaching the LLM API.
+
+`stop_sequences` is sent to the OpenAI API as `stop`.
+
+> Sibling `"default"` / `"optional"` keys next to a template (as in earlier drafts of this guide) are **not** supported and are rejected by the schema. Use `global_config.default_execution_config` for fallbacks.
 
 ## Approach 2: Automatic Parameter Injection
 
@@ -163,7 +158,7 @@ The framework can automatically detect model recommender output and inject param
       "agent_component": {
         "output_schema": {
           "source_type": "file",
-          "file": "model_recommender_output_schema.json"
+          "file_path": "model_recommender_output_schema.json"
         }
       }
     },
@@ -175,8 +170,6 @@ The framework can automatically detect model recommender output and inject param
         "input_schema": {...},
         "output_schema": {...},
         "system_prompt": {...}
-        // No execution_config or model_requirements needed!
-        // They will be automatically injected from recommend_model
       }
     }
   ]
@@ -187,29 +180,32 @@ The framework can automatically detect model recommender output and inject param
 
 The framework identifies model recommender output by checking for:
 - A `recommendation` object at the top level
-- `recommendation.selected_model` field
-- `recommendation.execution_parameters` field
+- `recommendation.selected_model`
+- `recommendation.execution_parameters`
 
-If all three are present, the output is treated as model recommender output.
+Every output stored so far is checked, in completion order, and the **first** match is used. With more than one recommender in a workflow, use template strings to say which one a node should follow.
 
 ### Injection Behavior
 
+Injection works per key, so explicit values always win:
+
 | Scenario | Behavior |
 |----------|----------|
-| No explicit config | Parameters fully injected from recommender |
-| Explicit model only | Execution config injected, explicit model used |
-| Explicit execution config only | Model injected, explicit config used |
-| Both explicit | No injection, explicit values used |
+| No explicit config | Model and all execution parameters injected |
+| Explicit `selected_model` only | Execution parameters injected, explicit model kept |
+| Some explicit `execution_config` keys | Missing keys injected, explicit keys kept |
+| Everything explicit | Nothing injected |
 
 ## Parameter Precedence Rules
 
-When multiple sources provide LLM parameters, they are applied in this order (last wins):
+For each `execution_config` key and for `selected_model`, the first source that provides a value wins:
 
-1. **Global defaults** (`global_config.default_execution_config`)
-2. **Model registry selection** (`_select_best_model()` sets `selected_model`)
-3. **Auto-injection** (from upstream model recommender)
-4. **Node-level configuration** (`agent_component.execution_config`)
-5. **Template string injection** (`${...}` syntax)
+1. **Node-level configuration** (`agent_component.execution_config` / `model_requirements.selected_model`), including template strings, which are resolved in place
+2. **Auto-injection** from an upstream model recommender
+3. **Global defaults** (`global_config.default_execution_config`)
+4. **Model registry selection**: only when no model has been chosen by 1–3 (via `suggested_model`, the global `suggested_model` or the best-fitting registry model)
+
+An unresolved template falls back to the global default for that key (see [Resolution Rules](#resolution-rules)).
 
 ### Example
 
@@ -217,29 +213,29 @@ When multiple sources provide LLM parameters, they are applied in this order (la
 {
   "global_config": {
     "default_execution_config": {
-      "temperature": 0.5,     // 1. Global default
-      "max_tokens": 2000
+      "temperature": 0.5,
+      "max_tokens": 2000,
+      "top_p": 0.95
     }
   },
   "nodes": [{
     "node_id": "recommend_model",
     "agent_component": {
-      "output_schema": {"source_type": "file", "file": "model_recommender_output_schema.json"}
+      "output_schema": {"source_type": "file", "file_path": "model_recommender_output_schema.json"}
     }
   }, {
     "node_id": "execute_task",
     "dependencies": ["recommend_model"],
     "agent_component": {
-      // 2. Auto-injection happens here (if recommender output exists)
       "execution_config": {
-        "temperature": 0.7   // 3. Explicit override (final value)
+        "temperature": 0.1
       }
     }
   }]
 }
 ```
 
-**Result**: `{"temperature": 0.7, "max_tokens": 2000}` (from global default, overridden by explicit)
+If the recommender returns `{"temperature": 0.7, "max_tokens": 1500}`, `execute_task` runs with `temperature` 0.1 (explicit), `max_tokens` 1500 (injected) and `top_p` 0.95 (global default), on the recommended model.
 
 ## Best Practices
 
@@ -263,7 +259,7 @@ Use auto-injection when:
 
 ### Hybrid Approach
 
-You can combine both approaches in the same workflow:
+You can combine both approaches in the same workflow. Below, `task_with_auto_injection` takes everything from the recommender; `task_with_override` keeps its explicit model and takes the execution parameters from the recommender:
 
 ```json
 {
@@ -272,23 +268,23 @@ You can combine both approaches in the same workflow:
       "node_id": "recommend_model",
       "node_type": "task",
       "agent_component": {
-        "output_schema": {"source_type": "file", "file": "model_recommender_output_schema.json"}
+        "output_schema": {"source_type": "file", "file_path": "model_recommender_output_schema.json"}
       }
     },
     {
       "node_id": "task_with_auto_injection",
       "dependencies": ["recommend_model"],
       "agent_component": {
-        // Uses auto-injection
+        "input_schema": {...},
+        "output_schema": {...},
+        "system_prompt": {...}
       }
     },
     {
       "node_id": "task_with_override",
       "dependencies": ["recommend_model"],
       "agent_component": {
-        // Auto-injection for execution_config
         "model_requirements": {
-          // But explicit model selection
           "selected_model": "claude-3-opus"
         }
       }
@@ -299,7 +295,7 @@ You can combine both approaches in the same workflow:
 
 ### Debugging Tips
 
-1. **Check injection**: Enable debug logging to see when parameters are injected
+1. **Check injection**: Enable INFO logging (`agent_framework.core`) to see injected parameters and the selected model
 2. **Verify schema**: Ensure recommender output matches `model_recommender_output_schema.json`
 3. **Test template strings**: Use simple paths first, then add complexity
 4. **Parameter precedence**: Remember explicit config always wins
@@ -316,7 +312,7 @@ You can combine both approaches in the same workflow:
       "node_id": "recommend",
       "node_type": "task",
       "agent_component": {
-        "output_schema": {"source_type": "file", "file": "model_recommender_output_schema.json"}
+        "output_schema": {"source_type": "file", "file_path": "model_recommender_output_schema.json"}
       }
     },
     {
@@ -326,7 +322,6 @@ You can combine both approaches in the same workflow:
         "input_schema": {...},
         "output_schema": {...},
         "system_prompt": {...}
-        // Auto-injection will populate model and execution params
       }
     }
   ]
@@ -343,7 +338,7 @@ You can combine both approaches in the same workflow:
       "node_id": "recommend_model",
       "node_type": "task",
       "agent_component": {
-        "output_schema": {"source_type": "file", "file": "model_recommender_output_schema.json"}
+        "output_schema": {"source_type": "file", "file_path": "model_recommender_output_schema.json"}
       }
     },
     {
@@ -375,6 +370,8 @@ You can combine both approaches in the same workflow:
 
 ### Example 3: Explicit Override with Auto-Injection Fallback
 
+`critical_task` forces the model and a low temperature; `max_tokens` and the other parameters are injected from the recommender.
+
 ```json
 {
   "workflow_id": "override_with_fallback",
@@ -383,7 +380,7 @@ You can combine both approaches in the same workflow:
       "node_id": "recommend",
       "node_type": "task",
       "agent_component": {
-        "output_schema": {"source_type": "file", "file": "model_recommender_output_schema.json"}
+        "output_schema": {"source_type": "file", "file_path": "model_recommender_output_schema.json"}
       }
     },
     {
@@ -391,11 +388,10 @@ You can combine both approaches in the same workflow:
       "dependencies": ["recommend"],
       "agent_component": {
         "model_requirements": {
-          "selected_model": "gpt-4"  // Force specific model
+          "selected_model": "gpt-4"
         },
         "execution_config": {
-          "temperature": 0.1  // Force low temperature for consistency
-          // max_tokens will be auto-injected from recommender
+          "temperature": 0.1
         }
       }
     }

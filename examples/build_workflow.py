@@ -6,13 +6,30 @@ This example demonstrates how to use the build method to create
 a workflow definition from task_clarifier output.
 """
 
+import os
+
+from openai import OpenAI
+
 from agent_framework.core import WorkflowEngine
+
+
+def create_engine() -> WorkflowEngine:
+    """Create a WorkflowEngine backed by an OpenAI-compatible endpoint.
+
+    Configure the endpoint with environment variables, e.g. for a local vLLM server:
+        OPENAI_BASE_URL=http://localhost:8000/v1 OPENAI_API_KEY=dummy
+    """
+    client = OpenAI(
+        base_url=os.environ.get("OPENAI_BASE_URL", "http://localhost:8000/v1"),
+        api_key=os.environ.get("OPENAI_API_KEY", "not-needed-for-local-servers"),
+    )
+    return WorkflowEngine(llm_client=client)
 
 
 def example_simple_build():
     """Simple example showing the basic usage of the build method."""
     # Create a workflow engine instance
-    engine = WorkflowEngine()
+    engine = create_engine()
 
     # Example task_clarifier_output
     # In a real scenario, this would come from a task clarification workflow
@@ -25,13 +42,10 @@ def example_simple_build():
             "context": {
                 "background": "Customer support team needs automated sentiment analysis",
                 "constraints": ["Must handle multiple languages", "Real-time processing preferred"],
-                "success_criteria": ["95% accuracy", "Sub-second response time"]
-            }
+                "success_criteria": ["95% accuracy", "Sub-second response time"],
+            },
         },
-        "metadata": {
-            "clarification_version": "1.0",
-            "timestamp": "2026-01-03T00:00:00Z"
-        }
+        "metadata": {"clarification_version": "1.0", "timestamp": "2026-01-03T00:00:00Z"},
     }
 
     # Build a new workflow from the task clarifier output
@@ -43,8 +57,8 @@ def example_simple_build():
 
         # Extract the workflow definition
         # The workflow definition is nested in the output
-        validated_workflow = result.output.get('validated_workflow', {})
-        workflow_definition = validated_workflow.get('workflow_definition', {})
+        validated_workflow = result.output.get("validated_workflow", {})
+        workflow_definition = validated_workflow.get("workflow_definition", {})
 
         print(f"\nWorkflow ID: {workflow_definition.get('workflow_id')}")
         print(f"Workflow Name: {workflow_definition.get('workflow_name')}")
@@ -64,20 +78,20 @@ def example_simple_build():
 
 def example_build_with_timeout():
     """Example showing how to use the build method with custom timeout."""
-    engine = WorkflowEngine()
+    engine = create_engine()
 
     task_clarifier_output = {
         "task_specification": {
             "task_name": "Document Summarization",
             "task_description": "Summarize long technical documents",
         },
-        "metadata": {}
+        "metadata": {},
     }
 
     # Build with custom timeout (in seconds)
     result = engine.build(
         task_clarifier_output=task_clarifier_output,
-        timeout_seconds=600  # 10 minutes
+        timeout_seconds=600,  # 10 minutes
     )
 
     return result
@@ -85,7 +99,7 @@ def example_build_with_timeout():
 
 def example_build_and_execute():
     """Example showing how to build a workflow and then execute it."""
-    engine = WorkflowEngine()
+    engine = create_engine()
 
     # Step 1: Build the workflow
     task_clarifier_output = {
@@ -93,15 +107,15 @@ def example_build_and_execute():
             "task_name": "Data Validation",
             "task_description": "Validate user input data",
         },
-        "metadata": {}
+        "metadata": {},
     }
 
     build_result = engine.build(task_clarifier_output)
 
     if build_result.success:
         # Extract the workflow definition
-        validated_workflow = build_result.output.get('validated_workflow', {})
-        new_workflow_definition = validated_workflow.get('workflow_definition', {})
+        validated_workflow = build_result.output.get("validated_workflow", {})
+        new_workflow_definition = validated_workflow.get("workflow_definition", {})
 
         print("✅ Workflow built!")
 
@@ -119,7 +133,7 @@ def example_build_and_execute():
         return None
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     print("=" * 70)
     print("WorkflowEngine.build() Usage Examples")
     print("=" * 70)
@@ -131,13 +145,15 @@ if __name__ == '__main__':
     try:
         workflow = example_simple_build()
     except Exception as e:
-        print(f"⚠️  Expected error (no LLM client configured): {type(e).__name__}")
-        print("   In production, configure an LLM client before calling build()")
+        print(f"⚠️  Build failed (is an LLM server running at OPENAI_BASE_URL?): {type(e).__name__}")
+        print("   Set OPENAI_BASE_URL / OPENAI_API_KEY to point at your server")
 
     print("\n" + "=" * 70)
     print("\n✨ Key Points:")
     print("1. The build() method takes task_clarifier_output as input")
     print("2. It returns a WorkflowExecutionResult")
-    print("3. The new workflow definition is in result.output['validated_workflow']['workflow_definition']")
+    print(
+        "3. The new workflow definition is in result.output['validated_workflow']['workflow_definition']"
+    )
     print("4. You can save the workflow definition and execute it later")
-    print("5. Configure an LLM client before using build() in production")
+    print("5. Point OPENAI_BASE_URL at an OpenAI-compatible server (vLLM, SGlang, ...)")

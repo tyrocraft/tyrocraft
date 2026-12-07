@@ -3,10 +3,7 @@
 import pytest
 
 from agent_framework.core import SchemaComparator
-from agent_framework.core.schema_utils import (
-    extract_field_paths,
-    get_field_schema_by_path
-)
+from agent_framework.core.schema_utils import extract_field_paths, get_field_schema_by_path
 
 
 class TestSchemaComparator:
@@ -22,13 +19,8 @@ class TestSchemaComparator:
                 "task_id": {"type": "string"},
                 "task_description": {"type": "string"},
                 "user_context": {"type": "string"},
-                "metadata": {
-                    "type": "object",
-                    "properties": {
-                        "timestamp": {"type": "string"}
-                    }
-                }
-            }
+                "metadata": {"type": "object", "properties": {"timestamp": {"type": "string"}}},
+            },
         }
 
     @pytest.fixture
@@ -41,21 +33,13 @@ class TestSchemaComparator:
                 "task_id": {"type": "string"},
                 "analysis": {"type": "string"},
                 "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-                "metadata": {
-                    "type": "object",
-                    "properties": {
-                        "timestamp": {"type": "number"}
-                    }
-                }
-            }
+                "metadata": {"type": "object", "properties": {"timestamp": {"type": "number"}}},
+            },
         }
 
     def test_find_identical_fields(self, input_schema, output_schema):
         """Test finding fields that exist in both schemas."""
-        identical = SchemaComparator.find_identical_fields(
-            input_schema,
-            output_schema
-        )
+        identical = SchemaComparator.find_identical_fields(input_schema, output_schema)
 
         assert "task_id" in identical
         assert "metadata" in identical
@@ -67,10 +51,7 @@ class TestSchemaComparator:
 
     def test_find_derived_fields(self, input_schema, output_schema):
         """Test finding fields that need to be derived."""
-        derived = SchemaComparator.find_derived_fields(
-            input_schema,
-            output_schema
-        )
+        derived = SchemaComparator.find_derived_fields(input_schema, output_schema)
 
         assert "analysis" in derived
         assert derived["analysis"]["type"] == "string"
@@ -86,10 +67,7 @@ class TestSchemaComparator:
 
     def test_find_field_type_changes(self, input_schema, output_schema):
         """Test finding fields where type changes."""
-        type_changes = SchemaComparator.find_field_type_changes(
-            input_schema,
-            output_schema
-        )
+        type_changes = SchemaComparator.find_field_type_changes(input_schema, output_schema)
 
         # timestamp changes from string to number
         assert "metadata.timestamp" in type_changes
@@ -100,10 +78,7 @@ class TestSchemaComparator:
 
     def test_get_transformation_summary(self, input_schema, output_schema):
         """Test getting comprehensive transformation summary."""
-        summary = SchemaComparator.get_transformation_summary(
-            input_schema,
-            output_schema
-        )
+        summary = SchemaComparator.get_transformation_summary(input_schema, output_schema)
 
         # Passthrough fields (no type change)
         assert "task_id" in summary["passthrough_fields"]
@@ -125,10 +100,7 @@ class TestSchemaComparator:
 
     def test_compare_required_fields(self, input_schema, output_schema):
         """Test comparing required fields between schemas."""
-        comparison = SchemaComparator.compare_required_fields(
-            input_schema,
-            output_schema
-        )
+        comparison = SchemaComparator.compare_required_fields(input_schema, output_schema)
 
         # Common required
         assert "task_id" in comparison["common_required"]
@@ -150,10 +122,7 @@ class TestSchemaComparatorEdgeCases:
         schema = {
             "type": "object",
             "required": ["field1"],
-            "properties": {
-                "field1": {"type": "string"},
-                "field2": {"type": "number"}
-            }
+            "properties": {"field1": {"type": "string"}, "field2": {"type": "number"}},
         }
 
         identical = SchemaComparator.find_identical_fields(schema, schema)
@@ -170,30 +139,18 @@ class TestSchemaComparatorEdgeCases:
         """Test comparing schemas with no overlap."""
         input_schema = {
             "type": "object",
-            "properties": {
-                "field_a": {"type": "string"},
-                "field_b": {"type": "number"}
-            }
+            "properties": {"field_a": {"type": "string"}, "field_b": {"type": "number"}},
         }
 
         output_schema = {
             "type": "object",
-            "properties": {
-                "field_x": {"type": "string"},
-                "field_y": {"type": "number"}
-            }
+            "properties": {"field_x": {"type": "string"}, "field_y": {"type": "number"}},
         }
 
-        identical = SchemaComparator.find_identical_fields(
-            input_schema,
-            output_schema
-        )
+        identical = SchemaComparator.find_identical_fields(input_schema, output_schema)
         assert len(identical) == 0
 
-        derived = SchemaComparator.find_derived_fields(
-            input_schema,
-            output_schema
-        )
+        derived = SchemaComparator.find_derived_fields(input_schema, output_schema)
         assert "field_x" in derived
         assert "field_y" in derived
 
@@ -216,17 +173,10 @@ class TestSchemaComparatorEdgeCases:
                 "level1": {
                     "type": "object",
                     "properties": {
-                        "level2": {
-                            "type": "object",
-                            "properties": {
-                                "level3": {
-                                    "type": "string"
-                                }
-                            }
-                        }
-                    }
+                        "level2": {"type": "object", "properties": {"level3": {"type": "string"}}}
+                    },
                 }
-            }
+            },
         }
 
         field_paths = extract_field_paths(schema)
@@ -243,13 +193,10 @@ class TestSchemaComparatorEdgeCases:
                     "type": "array",
                     "items": {
                         "type": "object",
-                        "properties": {
-                            "id": {"type": "string"},
-                            "value": {"type": "number"}
-                        }
-                    }
+                        "properties": {"id": {"type": "string"}, "value": {"type": "number"}},
+                    },
                 }
-            }
+            },
         }
 
         output_schema = {
@@ -259,19 +206,13 @@ class TestSchemaComparatorEdgeCases:
                     "type": "array",
                     "items": {
                         "type": "object",
-                        "properties": {
-                            "id": {"type": "string"},
-                            "processed": {"type": "boolean"}
-                        }
-                    }
+                        "properties": {"id": {"type": "string"}, "processed": {"type": "boolean"}},
+                    },
                 }
-            }
+            },
         }
 
-        identical = SchemaComparator.find_identical_fields(
-            input_schema,
-            output_schema
-        )
+        identical = SchemaComparator.find_identical_fields(input_schema, output_schema)
         assert "tags" in identical
         assert "tags.items.id" in identical
 
@@ -279,10 +220,7 @@ class TestSchemaComparatorEdgeCases:
         # due to the ambiguity of 'items' being both a field name and schema keyword
         # For simple field-level comparisons, use get_transformation_summary
 
-        summary = SchemaComparator.get_transformation_summary(
-            input_schema,
-            output_schema
-        )
+        summary = SchemaComparator.get_transformation_summary(input_schema, output_schema)
         assert "tags.items.value" in summary["input_only_fields"]
         assert "tags.items.processed" in summary["output_only_fields"]
 
@@ -293,14 +231,9 @@ class TestSchemaComparatorEdgeCases:
             "properties": {
                 "user": {
                     "type": "object",
-                    "properties": {
-                        "name": {
-                            "type": "string",
-                            "minLength": 1
-                        }
-                    }
+                    "properties": {"name": {"type": "string", "minLength": 1}},
                 }
-            }
+            },
         }
 
         field_schema = get_field_schema_by_path(schema, "user.name")
@@ -311,12 +244,7 @@ class TestSchemaComparatorEdgeCases:
 
     def test_get_field_schema_by_path_not_found(self):
         """Test getting non-existent field schema by path."""
-        schema = {
-            "type": "object",
-            "properties": {
-                "field": {"type": "string"}
-            }
-        }
+        schema = {"type": "object", "properties": {"field": {"type": "string"}}}
 
         field_schema = get_field_schema_by_path(schema, "nonexistent.path")
 
@@ -326,26 +254,12 @@ class TestSchemaComparatorEdgeCases:
         """Test comparing fields with multiple types."""
         input_schema = {
             "type": "object",
-            "properties": {
-                "flexible": {
-                    "type": ["string", "number"]
-                }
-            }
+            "properties": {"flexible": {"type": ["string", "number"]}},
         }
 
-        output_schema = {
-            "type": "object",
-            "properties": {
-                "flexible": {
-                    "type": "string"
-                }
-            }
-        }
+        output_schema = {"type": "object", "properties": {"flexible": {"type": "string"}}}
 
-        type_changes = SchemaComparator.find_field_type_changes(
-            input_schema,
-            output_schema
-        )
+        type_changes = SchemaComparator.find_field_type_changes(input_schema, output_schema)
 
         # Should detect type change
         assert "flexible" in type_changes

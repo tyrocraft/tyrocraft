@@ -4,9 +4,11 @@ This component selects the optimal LLM model and execution parameters
 for a given subtask based on requirements and available models.
 """
 
+from typing import Optional
+
 from openai import OpenAI
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
 
 class ModelRecommender(PrebuiltAgentComponent):
@@ -49,9 +51,9 @@ class ModelRecommender(PrebuiltAgentComponent):
     def __init__(
         self,
         llm_client: OpenAI,
-        schema_loader: SchemaLoader = SchemaLoader(),
-        prompt_loader: PromptLoader = PromptLoader(),
-        max_retries: int = 3
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
+        max_retries: int = 3,
     ):
         """Initialize the ModelRecommender.
 
@@ -66,5 +68,5 @@ class ModelRecommender(PrebuiltAgentComponent):
             schema_loader=schema_loader,
             prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries
+            max_retries=max_retries,
         )

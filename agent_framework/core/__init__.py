@@ -19,6 +19,40 @@ This package provides the foundational components for building LLM-based agents:
 
 import json
 from pathlib import Path
+from typing import Optional, cast
+
+from .agent_component import AgentComponent
+from .core_exceptions import InputValidationError, LLMError, OutputValidationError
+from .data_router import DataRouter
+from .dependency_graph import DependencyGraph
+from .model_registry import ModelRegistry
+from .node_executor import NodeExecutionResult, NodeExecutor
+from .nosql_engine import NoSQLEngine, TinyDBEngine
+from .prebuilt_agent_component import PrebuiltAgentComponent
+from .prompt_loader import PromptLoader
+from .result_aggregator import ResultAggregator
+from .schema_comparator import SchemaComparator
+from .schema_guidance import SchemaGuidance
+from .schema_loader import SchemaLoader
+from .schema_resolver import SchemaResolver
+from .schema_validator import SchemaValidator
+from .workflow_engine import WorkflowEngine, WorkflowExecutionResult
+
+# Workflow engine components
+from .workflow_exceptions import (
+    AggregationError,
+    ConditionEvaluationError,
+    DataRoutingError,
+    DependencyCycleError,
+    LoopExecutionError,
+    NodeExecutionError,
+    NodeNotFoundError,
+    WorkflowError,
+    WorkflowSchemaResolutionError,
+    WorkflowTimeoutError,
+    WorkflowValidationError,
+)
+from .workflow_validator import WorkflowValidator
 
 
 def _load_workflow_builder_definition() -> dict:
@@ -28,12 +62,12 @@ def _load_workflow_builder_definition() -> dict:
         dict: The workflow builder workflow definition ready for use with WorkflowEngine.
     """
     definition_path = Path(__file__).parent / "workflow_builder_definition.json"
-    with open(definition_path, 'r', encoding='utf-8') as f:
-        return json.load(f)
+    with open(definition_path, encoding="utf-8") as f:
+        return cast(dict, json.load(f))
 
 
 # Lazy-loaded workflow builder definition
-_workflow_builder_definition_cache: dict | None = None
+_workflow_builder_definition_cache: Optional[dict] = None
 
 
 def get_workflow_builder_definition() -> dict:
@@ -49,8 +83,8 @@ def get_workflow_builder_definition() -> dict:
     Example:
         >>> from agent_framework.core import get_workflow_builder_definition, WorkflowEngine
         >>> definition = get_workflow_builder_definition()
-        >>> engine = WorkflowEngine(definition)
-        >>> result = engine.execute(task_clarifier_output)
+        >>> engine = WorkflowEngine(llm_client=client)
+        >>> result = engine.execute(definition, task_clarifier_output)
     """
     global _workflow_builder_definition_cache
     if _workflow_builder_definition_cache is None:
@@ -62,89 +96,48 @@ def get_workflow_builder_definition() -> dict:
 # This allows: from agent_framework.core import WORKFLOW_BUILDER_DEFINITION
 WORKFLOW_BUILDER_DEFINITION = _load_workflow_builder_definition()
 
-
-
-from .schema_loader import SchemaLoader
-from .schema_validator import SchemaValidator
-from .schema_comparator import SchemaComparator
-from .schema_guidance import SchemaGuidance
-from .core_exceptions import (
-    InputValidationError,
-    OutputValidationError,
-    LLMError
-)
-from .agent_component import AgentComponent
-from .prebuilt_agent_component import PrebuiltAgentComponent
-from .nosql_engine import NoSQLEngine, TinyDBEngine
-from .model_registry import ModelRegistry
-from .prompt_loader import PromptLoader
-
-# Workflow engine components
-from .workflow_exceptions import (
-    WorkflowError,
-    WorkflowValidationError,
-    WorkflowSchemaResolutionError,
-    DependencyCycleError,
-    NodeNotFoundError,
-    DataRoutingError,
-    NodeExecutionError,
-    AggregationError,
-    WorkflowTimeoutError,
-    ConditionEvaluationError,
-    LoopExecutionError
-)
-from .workflow_validator import WorkflowValidator
-from .dependency_graph import DependencyGraph
-from .schema_resolver import SchemaResolver
-from .data_router import DataRouter
-from .result_aggregator import ResultAggregator
-from .node_executor import NodeExecutor, NodeExecutionResult
-from .workflow_engine import WorkflowEngine, WorkflowExecutionResult
-
-
-
 __all__ = [
     # Schema management
-    'SchemaLoader',
-    'SchemaValidator',
-    'SchemaComparator',
-    'SchemaGuidance',
+    "SchemaLoader",
+    "SchemaValidator",
+    "SchemaComparator",
+    "SchemaGuidance",
     # Agent components
-    'AgentComponent',
-    'PrebuiltAgentComponent',
+    "AgentComponent",
+    "PrebuiltAgentComponent",
     # Core exceptions
-    'InputValidationError',
-    'OutputValidationError',
-    'LLMError',
+    "InputValidationError",
+    "OutputValidationError",
+    "LLMError",
     # Storage
-    'NoSQLEngine',
-    'TinyDBEngine',
-    'ModelRegistry',
+    "NoSQLEngine",
+    "TinyDBEngine",
+    "ModelRegistry",
     # Prompts
-    'PromptLoader',
+    "PromptLoader",
     # Workflow engine
-    'WorkflowEngine',
-    'WorkflowExecutionResult',
-    'WorkflowValidator',
-    'DependencyGraph',
-    'SchemaResolver',
-    'DataRouter',
-    'ResultAggregator',
-    'NodeExecutor',
-    'NodeExecutionResult',
+    "WorkflowEngine",
+    "WorkflowExecutionResult",
+    "WorkflowValidator",
+    "DependencyGraph",
+    "SchemaResolver",
+    "DataRouter",
+    "ResultAggregator",
+    "NodeExecutor",
+    "NodeExecutionResult",
     # Workflow exceptions
-    'WorkflowError',
-    'WorkflowValidationError',
-    'WorkflowSchemaResolutionError',
-    'DependencyCycleError',
-    'NodeNotFoundError',
-    'DataRoutingError',
-    'NodeExecutionError',
-    'AggregationError',
-    'WorkflowTimeoutError',
-    'ConditionEvaluationError',
-    'LoopExecutionError',
+    "WorkflowError",
+    "WorkflowValidationError",
+    "WorkflowSchemaResolutionError",
+    "DependencyCycleError",
+    "NodeNotFoundError",
+    "DataRoutingError",
+    "NodeExecutionError",
+    "AggregationError",
+    "WorkflowTimeoutError",
+    "ConditionEvaluationError",
+    "LoopExecutionError",
     # Workflow builder definition
-    'WORKFLOW_BUILDER_DEFINITION',
-    'get_workflow_builder_definition'
+    "WORKFLOW_BUILDER_DEFINITION",
+    "get_workflow_builder_definition",
 ]

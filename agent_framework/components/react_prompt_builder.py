@@ -3,9 +3,11 @@
 Best for: Tool-using agents, iterative problem-solving, multi-step tasks.
 """
 
+from typing import Optional
+
 from openai import OpenAI
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
 
 class ReactPromptBuilder(PrebuiltAgentComponent):
@@ -28,9 +30,9 @@ class ReactPromptBuilder(PrebuiltAgentComponent):
     def __init__(
         self,
         llm_client: OpenAI,
-        schema_loader: SchemaLoader = SchemaLoader(),
-        prompt_loader: PromptLoader = PromptLoader(),
-        max_retries: int = 3
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
+        max_retries: int = 3,
     ):
         """Initialize the ReAct prompt builder.
 
@@ -45,5 +47,5 @@ class ReactPromptBuilder(PrebuiltAgentComponent):
             schema_loader=schema_loader,
             prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries
+            max_retries=max_retries,
         )

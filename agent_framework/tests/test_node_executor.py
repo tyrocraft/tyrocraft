@@ -1,16 +1,17 @@
 """Comprehensive tests for NodeExecutor class."""
 
+from unittest.mock import Mock, patch
+
 import pytest
-import time
-from unittest.mock import Mock, MagicMock, patch
-from agent_framework.core.node_executor import NodeExecutor, NodeExecutionResult
-from agent_framework.core.schema_resolver import SchemaResolver
+from openai import OpenAI
+
 from agent_framework.core.data_router import DataRouter
+from agent_framework.core.node_executor import NodeExecutionResult, NodeExecutor
 from agent_framework.core.result_aggregator import ResultAggregator
+from agent_framework.core.schema_resolver import SchemaResolver
 from agent_framework.core.workflow_exceptions import (
-    NodeExecutionError,
-    ConditionEvaluationError,
     LoopExecutionError,
+    NodeExecutionError,
 )
 
 
@@ -42,7 +43,7 @@ class TestNodeExecutionResult:
             execution_time_ms=123.45,
             attempts=3,
             confidence=0.85,
-            metadata={"key": "value"}
+            metadata={"key": "value"},
         )
 
         assert result.node_id == "custom_node"
@@ -81,7 +82,7 @@ class TestNodeExecutorSetup:
             schema_resolver=mock_schema_resolver,
             llm_client=mock_llm_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
     def test_initialization_defaults(self, mock_schema_resolver, mock_llm_client, data_router):
@@ -89,7 +90,7 @@ class TestNodeExecutorSetup:
         executor = NodeExecutor(
             schema_resolver=mock_schema_resolver,
             llm_client=mock_llm_client,
-            data_router=data_router
+            data_router=data_router,
         )
 
         assert executor._schema_resolver == mock_schema_resolver
@@ -116,7 +117,7 @@ class TestNodeExecutorSetup:
             workflow_id="test_workflow",
             global_config=global_config,
             inherited_constraints=inherited_constraints,
-            hooks=hooks
+            hooks=hooks,
         )
 
         assert executor._result_aggregator == result_aggregator
@@ -146,7 +147,7 @@ class TestTaskNodeExecution:
     @pytest.fixture
     def mock_llm_client(self):
         """Create a mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         # Mock the chat.completions.create method
         mock_response = Mock()
         mock_response.choices = [Mock()]
@@ -162,15 +163,13 @@ class TestTaskNodeExecution:
         # Mock resolve methods
         resolver.resolve_schema.return_value = {
             "type": "object",
-            "properties": {
-                "input": {"type": "string"}
-            }
+            "properties": {"input": {"type": "string"}},
         }
         resolver.resolve_prompt.return_value = "Test prompt"
         resolver.resolve_agent_component_config.return_value = {
             "input_schema": {"type": "object"},
             "output_schema": {"type": "object"},
-            "system_prompt": "Test prompt"
+            "system_prompt": "Test prompt",
         }
 
         return resolver
@@ -187,7 +186,7 @@ class TestTaskNodeExecution:
             schema_resolver=mock_schema_resolver,
             llm_client=mock_llm_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
     def test_execute_task_node_success(self, node_executor, mock_llm_client):
@@ -198,13 +197,13 @@ class TestTaskNodeExecution:
             "agent_component": {
                 "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                "system_prompt": {"source_type": "inline", "inline": "Test prompt"}
+                "system_prompt": {"source_type": "inline", "inline": "Test prompt"},
             },
-            "input_mapping": {}
+            "input_mapping": {},
         }
 
         # Mock AgentComponent execute
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success", "data": "test"}
             mock_agent.return_value = mock_instance
@@ -227,14 +226,12 @@ class TestTaskNodeExecution:
             "agent_component": {
                 "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                "system_prompt": {"source_type": "inline", "inline": "Test prompt"}
+                "system_prompt": {"source_type": "inline", "inline": "Test prompt"},
             },
-            "input_mapping": {
-                "input_data": {"from": "prev_node.data"}
-            }
+            "input_mapping": {"input_data": {"from": "prev_node.data"}},
         }
 
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -254,22 +251,20 @@ class TestConditionalNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for conditional tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"value": 10, "status": "active"})
 
         executor = NodeExecutor(
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         # Set up node executor callback
         mock_callback = Mock()
         mock_callback.return_value = NodeExecutionResult(
-            node_id="branch_node",
-            node_type="task",
-            output={"result": "branch executed"}
+            node_id="branch_node", node_type="task", output={"result": "branch executed"}
         )
         executor.set_node_executor_callback(mock_callback)
 
@@ -283,8 +278,8 @@ class TestConditionalNodeExecution:
             "conditional_config": {
                 "condition": "workflow_input.value",  # Simple truthy check
                 "if_true": "true_branch",
-                "if_false": "false_branch"
-            }
+                "if_false": "false_branch",
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -306,8 +301,8 @@ class TestConditionalNodeExecution:
             "conditional_config": {
                 "condition": "workflow_input.value",  # Falsy value
                 "if_true": "true_branch",
-                "if_false": "false_branch"
-            }
+                "if_false": "false_branch",
+            },
         }
 
         # Reset mock
@@ -329,8 +324,8 @@ class TestConditionalNodeExecution:
             "conditional_config": {
                 "condition": "$.workflow_input.count > 50",
                 "if_true": "true_branch",
-                "if_false": "false_branch"
-            }
+                "if_false": "false_branch",
+            },
         }
 
         node_executor._node_executor_callback.reset_mock()
@@ -347,22 +342,20 @@ class TestLoopNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for loop tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"items": [1, 2, 3]})
 
         executor = NodeExecutor(
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         # Set up node executor callback
         mock_callback = Mock()
         mock_callback.return_value = NodeExecutionResult(
-            node_id="loop_body",
-            node_type="task",
-            output={"processed": True}
+            node_id="loop_body", node_type="task", output={"processed": True}
         )
         executor.set_node_executor_callback(mock_callback)
 
@@ -383,8 +376,8 @@ class TestLoopNodeExecution:
             "loop_config": {
                 "condition_type": "count",  # Note: it's condition_type, not iteration_type
                 "max_iterations": 3,
-                "loop_body": ["loop_body_node"]  # Note: it's loop_body (list), not body
-            }
+                "loop_body": ["loop_body_node"],  # Note: it's loop_body (list), not body
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -410,8 +403,8 @@ class TestLoopNodeExecution:
                 "condition_type": "for_each",  # Note: condition_type, not iteration_type
                 "iterate_over": "workflow_input.items",  # [1, 2, 3]
                 "loop_body": ["loop_body_node"],  # Note: loop_body (list), not body
-                "max_iterations": 10
-            }
+                "max_iterations": 10,
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -424,22 +417,24 @@ class TestLoopNodeExecution:
         """Test loop node with until_success iteration."""
         # Mock group executor to fail first 2 times, then succeed
         call_count = 0
+
         def mock_group_exec(nodes, strategy):
             nonlocal call_count
             call_count += 1
             if call_count < 3:
-                return [NodeExecutionResult(
+                return [
+                    NodeExecutionResult(
+                        node_id="loop_body", node_type="task", success=False, error="Failed"
+                    )
+                ]
+            return [
+                NodeExecutionResult(
                     node_id="loop_body",
                     node_type="task",
-                    success=False,
-                    error="Failed"
-                )]
-            return [NodeExecutionResult(
-                node_id="loop_body",
-                node_type="task",
-                success=True,
-                output={"result": "success"}
-            )]
+                    success=True,
+                    output={"result": "success"},
+                )
+            ]
 
         node_executor.set_group_executor(mock_group_exec)
 
@@ -449,8 +444,8 @@ class TestLoopNodeExecution:
             "loop_config": {
                 "condition_type": "until_success",  # condition_type not iteration_type
                 "loop_body": ["loop_body_node"],  # loop_body (list) not body
-                "max_iterations": 5
-            }
+                "max_iterations": 5,
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -463,18 +458,16 @@ class TestLoopNodeExecution:
         """Test loop node with until_condition iteration."""
         # Store result that will make condition true after 2 iterations
         iteration_count = 0
+
         def mock_group_exec(nodes, strategy):
             nonlocal iteration_count
             iteration_count += 1
-            node_executor._data_router.store_output(
-                "loop_body",
-                {"count": iteration_count}
-            )
-            return [NodeExecutionResult(
-                node_id="loop_body",
-                node_type="task",
-                output={"count": iteration_count}
-            )]
+            node_executor._data_router.store_output("loop_body", {"count": iteration_count})
+            return [
+                NodeExecutionResult(
+                    node_id="loop_body", node_type="task", output={"count": iteration_count}
+                )
+            ]
 
         node_executor.set_group_executor(mock_group_exec)
 
@@ -485,8 +478,8 @@ class TestLoopNodeExecution:
                 "condition_type": "until_condition",  # condition_type not iteration_type
                 "loop_body": ["loop_body_node"],  # loop_body (list) not body
                 "condition": "loop_body.output.count",  # Path includes 'output'
-                "max_iterations": 5
-            }
+                "max_iterations": 5,
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -503,21 +496,21 @@ class TestGroupNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for group tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         executor = NodeExecutor(
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         # Set up group executor callback
         mock_callback = Mock()
         mock_callback.return_value = [
             NodeExecutionResult(node_id="sub1", node_type="task", output={"result": "1"}),
-            NodeExecutionResult(node_id="sub2", node_type="task", output={"result": "2"})
+            NodeExecutionResult(node_id="sub2", node_type="task", output={"result": "2"}),
         ]
         executor.set_group_executor(mock_callback)
 
@@ -529,7 +522,7 @@ class TestGroupNodeExecution:
             "node_id": "group1",
             "node_type": "group",
             "group_nodes": ["sub_node1", "sub_node2"],  # Note: group_nodes, not group_config.nodes
-            "group_execution_strategy": "sequential"  # Note: group_execution_strategy at top level
+            "group_execution_strategy": "sequential",  # Note: group_execution_strategy at top level
         }
 
         result = node_executor.execute_node(node)
@@ -547,7 +540,7 @@ class TestGroupNodeExecution:
             "node_id": "group2",
             "node_type": "group",
             "group_nodes": ["sub_node1", "sub_node2", "sub_node3"],  # Note: group_nodes
-            "group_execution_strategy": "parallel"  # Note: group_execution_strategy at top level
+            "group_execution_strategy": "parallel",  # Note: group_execution_strategy at top level
         }
 
         result = node_executor.execute_node(node)
@@ -565,7 +558,7 @@ class TestAggregatorNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for aggregator tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         # Store some outputs from previous nodes
@@ -577,7 +570,7 @@ class TestAggregatorNodeExecution:
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         return executor
@@ -589,8 +582,8 @@ class TestAggregatorNodeExecution:
             "node_type": "aggregator",
             "aggregation_config": {
                 "strategy": "merge",
-                "source_nodes": ["node1", "node2"]  # Note: source_nodes, not sources
-            }
+                "source_nodes": ["node1", "node2"],  # Note: source_nodes, not sources
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -607,8 +600,8 @@ class TestAggregatorNodeExecution:
             "node_type": "aggregator",
             "aggregation_config": {
                 "strategy": "first_success",
-                "source_nodes": ["node1", "node2", "node3"]  # Note: source_nodes
-            }
+                "source_nodes": ["node1", "node2", "node3"],  # Note: source_nodes
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -625,8 +618,8 @@ class TestAggregatorNodeExecution:
             "aggregation_config": {
                 "strategy": "best_score",
                 "source_nodes": ["node1", "node2", "node3"],  # Note: source_nodes
-                "score_field": "score"
-            }
+                "score_field": "score",
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -648,17 +641,17 @@ class TestErrorHandlingStrategies:
         mock_resolver.resolve_agent_component_config.return_value = {
             "input_schema": {"type": "object"},
             "output_schema": {"type": "object"},
-            "system_prompt": "Test prompt"
+            "system_prompt": "Test prompt",
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         executor = NodeExecutor(
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         return executor
@@ -667,7 +660,8 @@ class TestErrorHandlingStrategies:
         """Test retry strategy succeeding after initial failure."""
         call_count = 0
 
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+
             def mock_execute(input_data):
                 nonlocal call_count
                 call_count += 1
@@ -682,16 +676,13 @@ class TestErrorHandlingStrategies:
             node = {
                 "node_id": "task1",
                 "node_type": "task",
-                "error_handling": {
-                    "strategy": "retry",
-                    "max_retries": 3
-                },
+                "error_handling": {"strategy": "retry", "max_retries": 3},
                 "agent_component": {
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
@@ -702,7 +693,7 @@ class TestErrorHandlingStrategies:
 
     def test_skip_strategy_on_failure(self, node_executor):
         """Test skip strategy marking failed node as successful."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.side_effect = Exception("Permanent failure")
             mock_agent.return_value = mock_instance
@@ -710,15 +701,13 @@ class TestErrorHandlingStrategies:
             node = {
                 "node_id": "task2",
                 "node_type": "task",
-                "error_handling": {
-                    "strategy": "skip"
-                },
+                "error_handling": {"strategy": "skip"},
                 "agent_component": {
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
@@ -731,13 +720,11 @@ class TestErrorHandlingStrategies:
         """Test fallback strategy executing fallback node."""
         # Set up callback for fallback node execution
         fallback_result = NodeExecutionResult(
-            node_id="fallback_node",
-            node_type="task",
-            output={"result": "fallback executed"}
+            node_id="fallback_node", node_type="task", output={"result": "fallback executed"}
         )
         node_executor.set_node_executor_callback(lambda x: fallback_result)
 
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.side_effect = Exception("Primary failed")
             mock_agent.return_value = mock_instance
@@ -745,23 +732,23 @@ class TestErrorHandlingStrategies:
             node = {
                 "node_id": "task3",
                 "node_type": "task",
-                "error_handling": {
-                    "strategy": "fallback",
-                    "fallback_node": "fallback_task"
-                },
+                "error_handling": {"strategy": "fallback", "fallback_node": "fallback_task"},
                 "agent_component": {
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
 
             # Should succeed using fallback
             assert result.success is True
-            assert "fallback" in result.metadata.get("error_handling_strategy", "").lower() or result.output.get("result") == "fallback executed"
+            assert (
+                "fallback" in result.metadata.get("error_handling_strategy", "").lower()
+                or result.output.get("result") == "fallback executed"
+            )
 
 
 class TestLifecycleHooks:
@@ -781,10 +768,10 @@ class TestLifecycleHooks:
         mock_resolver.resolve_agent_component_config.return_value = {
             "input_schema": {"type": "object"},
             "output_schema": {"type": "object"},
-            "system_prompt": "Test"
+            "system_prompt": "Test",
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         # Define hooks module and function
@@ -796,20 +783,20 @@ class TestLifecycleHooks:
             llm_client=mock_client,
             data_router=data_router,
             workflow_id="test_workflow",
-            hooks={"on_node_start": "test_module.on_node_start"}
+            hooks={"on_node_start": "test_module.on_node_start"},
         )
 
         return executor
 
     def test_hook_called_on_node_start(self, node_executor, hook_calls):
         """Test that hooks are called during node execution."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
 
             # Mock the hook import
-            with patch('agent_framework.core.node_executor.importlib.import_module') as mock_import:
+            with patch("agent_framework.core.node_executor.importlib.import_module") as mock_import:
                 mock_module = Mock()
                 mock_module.on_node_start = Mock()
                 mock_import.return_value = mock_module
@@ -820,9 +807,9 @@ class TestLifecycleHooks:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Test"}
+                        "system_prompt": {"source_type": "inline", "inline": "Test"},
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 }
 
                 result = node_executor.execute_node(node)
@@ -838,24 +825,22 @@ class TestEdgeCases:
     def node_executor(self):
         """Create basic NodeExecutor."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={})
 
         return NodeExecutor(
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
     def test_execute_node_missing_node_id(self, node_executor):
         """Test executing node without node_id."""
-        node = {
-            "node_type": "task"
-        }
+        node = {"node_type": "task"}
 
         # Should handle gracefully with default node_id
-        with patch('agent_framework.core.node_executor.AgentComponent'):
+        with patch("agent_framework.core.node_executor.AgentComponent"):
             # This might raise an error or use "unknown" as node_id
             try:
                 result = node_executor.execute_node(node)
@@ -866,10 +851,7 @@ class TestEdgeCases:
 
     def test_execute_node_unknown_node_type(self, node_executor):
         """Test executing node with unknown type."""
-        node = {
-            "node_id": "test",
-            "node_type": "unknown_type"
-        }
+        node = {"node_id": "test", "node_type": "unknown_type"}
 
         # Should handle unknown type gracefully (might default to task type)
         try:
@@ -882,10 +864,7 @@ class TestEdgeCases:
 
     def test_conditional_node_missing_config(self, node_executor):
         """Test conditional node without config."""
-        node = {
-            "node_id": "cond1",
-            "node_type": "conditional"
-        }
+        node = {"node_id": "cond1", "node_type": "conditional"}
 
         # According to implementation, missing config returns success with branch_executed=None
         result = node_executor.execute_node(node)
@@ -894,10 +873,7 @@ class TestEdgeCases:
 
     def test_loop_node_missing_config(self, node_executor):
         """Test loop node without config."""
-        node = {
-            "node_id": "loop1",
-            "node_type": "loop"
-        }
+        node = {"node_id": "loop1", "node_type": "loop"}
 
         # Should raise appropriate error or handle gracefully
         try:
@@ -916,7 +892,7 @@ class TestEdgeCases:
             "aggregation_config": {
                 "strategy": "merge"
                 # Missing source_nodes
-            }
+            },
         }
 
         # Should raise an error for missing sources
@@ -941,20 +917,15 @@ class TestGlobalConfiguration:
         mock_resolver.resolve_agent_component_config.return_value = {
             "input_schema": {"type": "object"},
             "output_schema": {"type": "object"},
-            "system_prompt": "Test"
+            "system_prompt": "Test",
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={})
 
         global_config = {
-            "default_execution_config": {
-                "timeout": 30
-            },
-            "default_error_handling": {
-                "strategy": "retry",
-                "max_retries": 5
-            }
+            "default_execution_config": {"timeout": 30},
+            "default_error_handling": {"strategy": "retry", "max_retries": 5},
         }
 
         return NodeExecutor(
@@ -962,7 +933,7 @@ class TestGlobalConfiguration:
             llm_client=mock_client,
             data_router=data_router,
             workflow_id="test",
-            global_config=global_config
+            global_config=global_config,
         )
 
     def test_global_error_handling_applied(self, node_executor_with_global_config):
@@ -973,7 +944,7 @@ class TestGlobalConfiguration:
 
     def test_node_config_overrides_global(self, node_executor_with_global_config):
         """Test that node-level config overrides global config."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.side_effect = Exception("Error")
             mock_agent.return_value = mock_instance
@@ -987,9 +958,9 @@ class TestGlobalConfiguration:
                 "agent_component": {
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor_with_global_config.execute_node(node)
@@ -1008,22 +979,22 @@ class TestLLMParametersPassing:
         mock_resolver.resolve_agent_component_config.return_value = {
             "input_schema": {"type": "object"},
             "output_schema": {"type": "object"},
-            "system_prompt": "Test prompt"
+            "system_prompt": "Test prompt",
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         return NodeExecutor(
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test"
+            workflow_id="test",
         )
 
     def test_execution_config_passed_to_agent_component(self, node_executor):
         """Test that execution_config parameters are passed to AgentComponent."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1035,12 +1006,9 @@ class TestLLMParametersPassing:
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "system_prompt": {"source_type": "inline", "inline": "Test"},
-                    "execution_config": {
-                        "temperature": 0.7,
-                        "max_tokens": 2000
-                    }
+                    "execution_config": {"temperature": 0.7, "max_tokens": 2000},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
@@ -1055,7 +1023,7 @@ class TestLLMParametersPassing:
 
     def test_model_id_from_selected_model(self, node_executor):
         """Test that model_id is extracted from model_requirements.selected_model."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1067,14 +1035,10 @@ class TestLLMParametersPassing:
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "system_prompt": {"source_type": "inline", "inline": "Test"},
-                    "model_requirements": {
-                        "selected_model": "gpt-4-turbo"
-                    },
-                    "execution_config": {
-                        "temperature": 0.5
-                    }
+                    "model_requirements": {"selected_model": "gpt-4-turbo"},
+                    "execution_config": {"temperature": 0.5},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
@@ -1087,7 +1051,7 @@ class TestLLMParametersPassing:
 
     def test_llm_parameters_with_all_execution_params(self, node_executor):
         """Test that all execution parameters are correctly passed."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1099,19 +1063,17 @@ class TestLLMParametersPassing:
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "system_prompt": {"source_type": "inline", "inline": "Test"},
-                    "model_requirements": {
-                        "selected_model": "claude-3-opus"
-                    },
+                    "model_requirements": {"selected_model": "claude-3-opus"},
                     "execution_config": {
                         "temperature": 0.8,
                         "max_tokens": 4000,
                         "top_p": 0.9,
                         "frequency_penalty": 0.1,
                         "presence_penalty": 0.2,
-                        "stop_sequences": ["END"]
-                    }
+                        "stop_sequences": ["END"],
+                    },
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
@@ -1125,11 +1087,13 @@ class TestLLMParametersPassing:
             assert llm_params["top_p"] == 0.9
             assert llm_params["frequency_penalty"] == 0.1
             assert llm_params["presence_penalty"] == 0.2
-            assert llm_params["stop_sequences"] == ["END"]
+            # stop_sequences is renamed to the OpenAI API parameter "stop"
+            assert llm_params["stop"] == ["END"]
+            assert "stop_sequences" not in llm_params
 
     def test_backward_compatibility_no_execution_config(self, node_executor):
         """Test backward compatibility when no execution_config is provided."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1140,9 +1104,9 @@ class TestLLMParametersPassing:
                 "agent_component": {
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                    "system_prompt": {"source_type": "inline", "inline": "Test"}
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
@@ -1156,7 +1120,7 @@ class TestLLMParametersPassing:
 
     def test_execution_config_only_no_model(self, node_executor):
         """Test that execution_config works without selected_model."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1168,12 +1132,9 @@ class TestLLMParametersPassing:
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "system_prompt": {"source_type": "inline", "inline": "Test"},
-                    "execution_config": {
-                        "temperature": 0.3,
-                        "max_tokens": 1000
-                    }
+                    "execution_config": {"temperature": 0.3, "max_tokens": 1000},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
@@ -1187,7 +1148,7 @@ class TestLLMParametersPassing:
 
     def test_model_only_no_execution_config(self, node_executor):
         """Test that selected_model works without execution_config."""
-        with patch('agent_framework.core.node_executor.AgentComponent') as mock_agent:
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1199,11 +1160,9 @@ class TestLLMParametersPassing:
                     "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                     "system_prompt": {"source_type": "inline", "inline": "Test"},
-                    "model_requirements": {
-                        "selected_model": "gpt-3.5-turbo"
-                    }
+                    "model_requirements": {"selected_model": "gpt-3.5-turbo"},
                 },
-                "input_mapping": {}
+                "input_mapping": {},
             }
 
             result = node_executor.execute_node(node)
@@ -1223,13 +1182,11 @@ class TestBuildLLMParameters:
     def node_executor(self):
         """Create NodeExecutor instance."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={})
 
         return NodeExecutor(
-            schema_resolver=mock_resolver,
-            llm_client=mock_client,
-            data_router=data_router
+            schema_resolver=mock_resolver, llm_client=mock_client, data_router=data_router
         )
 
     def test_build_llm_parameters_empty_config(self, node_executor):
@@ -1243,12 +1200,7 @@ class TestBuildLLMParameters:
 
     def test_build_llm_parameters_execution_config_only(self, node_executor):
         """Test _build_llm_parameters with only execution_config."""
-        agent_config = {
-            "execution_config": {
-                "temperature": 0.7,
-                "max_tokens": 2000
-            }
-        }
+        agent_config = {"execution_config": {"temperature": 0.7, "max_tokens": 2000}}
         resolved_config = {}
 
         result = node_executor._build_llm_parameters(agent_config, resolved_config)
@@ -1259,11 +1211,7 @@ class TestBuildLLMParameters:
 
     def test_build_llm_parameters_selected_model_only(self, node_executor):
         """Test _build_llm_parameters with only selected_model."""
-        agent_config = {
-            "model_requirements": {
-                "selected_model": "gpt-4"
-            }
-        }
+        agent_config = {"model_requirements": {"selected_model": "gpt-4"}}
         resolved_config = {}
 
         result = node_executor._build_llm_parameters(agent_config, resolved_config)
@@ -1274,14 +1222,8 @@ class TestBuildLLMParameters:
     def test_build_llm_parameters_both_config_and_model(self, node_executor):
         """Test _build_llm_parameters with both execution_config and selected_model."""
         agent_config = {
-            "execution_config": {
-                "temperature": 0.5,
-                "max_tokens": 3000,
-                "top_p": 0.95
-            },
-            "model_requirements": {
-                "selected_model": "claude-3-sonnet"
-            }
+            "execution_config": {"temperature": 0.5, "max_tokens": 3000, "top_p": 0.95},
+            "model_requirements": {"selected_model": "claude-3-sonnet"},
         }
         resolved_config = {}
 
@@ -1387,9 +1329,7 @@ class TestModelRecommenderAutoInjection:
             assert llm_params["top_p"] == 0.9
             assert llm_params["frequency_penalty"] == 0.1
 
-    def test_auto_injection_respects_explicit_config(
-        self, mock_llm_client, recommender_output
-    ):
+    def test_auto_injection_respects_explicit_config(self, mock_llm_client, recommender_output):
         """Test that explicit config takes precedence over auto-injection."""
         # Setup
         data_router = DataRouter(workflow_input={})
@@ -1448,9 +1388,7 @@ class TestModelRecommenderAutoInjection:
             assert llm_params["temperature"] == 0.3
             assert llm_params["max_tokens"] == 1000
 
-    def test_auto_injection_partial_override(
-        self, mock_llm_client, recommender_output
-    ):
+    def test_auto_injection_partial_override(self, mock_llm_client, recommender_output):
         """Test that partial explicit config works with auto-injection."""
         # Setup
         data_router = DataRouter(workflow_input={})
@@ -1567,26 +1505,22 @@ class TestSwitchNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for switch tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
-        data_router = DataRouter(workflow_input={
-            "method": "RICE",
-            "category": "analysis",
-            "level": 3
-        })
+        mock_client = Mock(spec=OpenAI)
+        data_router = DataRouter(
+            workflow_input={"method": "RICE", "category": "analysis", "level": 3}
+        )
 
         executor = NodeExecutor(
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         # Set up node executor callback
         mock_callback = Mock()
         mock_callback.return_value = NodeExecutionResult(
-            node_id="branch_node",
-            node_type="task",
-            output={"result": "branch executed"}
+            node_id="branch_node", node_type="task", output={"result": "branch executed"}
         )
         executor.set_node_executor_callback(mock_callback)
 
@@ -1603,10 +1537,10 @@ class TestSwitchNodeExecution:
                     "RICE": "rice_builder",
                     "CREATE": "create_builder",
                     "CoT": "cot_builder",
-                    "Few-Shot": "few_shot_builder"
+                    "Few-Shot": "few_shot_builder",
                 },
-                "default": "default_builder"
-            }
+                "default": "default_builder",
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1630,12 +1564,9 @@ class TestSwitchNodeExecution:
             "node_type": "switch",
             "switch_config": {
                 "switch_field": "workflow_input.method",
-                "cases": {
-                    "RICE": "rice_builder",
-                    "CREATE": "create_builder"
-                },
-                "default": "default_builder"
-            }
+                "cases": {"RICE": "rice_builder", "CREATE": "create_builder"},
+                "default": "default_builder",
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1654,12 +1585,9 @@ class TestSwitchNodeExecution:
             "node_type": "switch",
             "switch_config": {
                 "switch_field": "workflow_input.method",
-                "cases": {
-                    "RICE": "rice_builder",
-                    "CREATE": "create_builder"
-                }
+                "cases": {"RICE": "rice_builder", "CREATE": "create_builder"},
                 # No default
-            }
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1681,9 +1609,9 @@ class TestSwitchNodeExecution:
                 "cases": {
                     "analysis": "analysis_handler",
                     "generation": "generation_handler",
-                    "transformation": "transform_handler"
-                }
-            }
+                    "transformation": "transform_handler",
+                },
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1700,12 +1628,8 @@ class TestSwitchNodeExecution:
             "node_type": "switch",
             "switch_config": {
                 "switch_field": "workflow_input.level",
-                "cases": {
-                    "1": "level_1_handler",
-                    "2": "level_2_handler",
-                    "3": "level_3_handler"
-                }
-            }
+                "cases": {"1": "level_1_handler", "2": "level_2_handler", "3": "level_3_handler"},
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1719,8 +1643,7 @@ class TestSwitchNodeExecution:
         """Test switch node using value from upstream node output."""
         # Store upstream node output
         node_executor._data_router.store_output(
-            "recommender",
-            {"recommended_method": "ReAct", "confidence": 0.95}
+            "recommender", {"recommended_method": "ReAct", "confidence": 0.95}
         )
 
         node = {
@@ -1731,10 +1654,10 @@ class TestSwitchNodeExecution:
                 "cases": {
                     "RICE": "rice_builder",
                     "ReAct": "react_builder",
-                    "Few-Shot": "few_shot_builder"
+                    "Few-Shot": "few_shot_builder",
                 },
-                "default": "default_builder"
-            }
+                "default": "default_builder",
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1751,11 +1674,9 @@ class TestSwitchNodeExecution:
             "node_type": "switch",
             "switch_config": {
                 "switch_field": "workflow_input.nonexistent",
-                "cases": {
-                    "value1": "handler1"
-                },
-                "default": "default_handler"
-            }
+                "cases": {"value1": "handler1"},
+                "default": "default_handler",
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1768,14 +1689,14 @@ class TestSwitchNodeExecution:
     def test_switch_node_no_callback_raises_error(self):
         """Test switch node raises error when callback is not configured."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"method": "RICE"})
 
         executor = NodeExecutor(
             schema_resolver=mock_resolver,
             llm_client=mock_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
         # Don't set the callback
 
@@ -1784,8 +1705,8 @@ class TestSwitchNodeExecution:
             "node_type": "switch",
             "switch_config": {
                 "switch_field": "workflow_input.method",
-                "cases": {"RICE": "rice_builder"}
-            }
+                "cases": {"RICE": "rice_builder"},
+            },
         }
 
         with pytest.raises(NodeExecutionError) as exc_info:
@@ -1796,10 +1717,7 @@ class TestSwitchNodeExecution:
     def test_switch_node_branch_failure_propagates(self, node_executor):
         """Test that branch execution failure propagates correctly."""
         node_executor._node_executor_callback.return_value = NodeExecutionResult(
-            node_id="rice_builder",
-            node_type="task",
-            success=False,
-            error="Branch execution failed"
+            node_id="rice_builder", node_type="task", success=False, error="Branch execution failed"
         )
 
         node = {
@@ -1807,8 +1725,8 @@ class TestSwitchNodeExecution:
             "node_type": "switch",
             "switch_config": {
                 "switch_field": "workflow_input.method",
-                "cases": {"RICE": "rice_builder"}
-            }
+                "cases": {"RICE": "rice_builder"},
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1823,12 +1741,9 @@ class TestSwitchNodeExecution:
             "node_type": "switch",
             "switch_config": {
                 "switch_field": "workflow_input.method",
-                "cases": {
-                    "RICE": "rice_builder",
-                    "CREATE": "create_builder"
-                },
-                "default": "default_builder"
-            }
+                "cases": {"RICE": "rice_builder", "CREATE": "create_builder"},
+                "default": "default_builder",
+            },
         }
 
         result = node_executor.execute_node(node)
@@ -1848,8 +1763,8 @@ class TestSwitchNodeExecution:
             {
                 "recommended_method": "Chain-of-Thought",
                 "confidence": 0.92,
-                "reasoning": "Complex reasoning task detected"
-            }
+                "reasoning": "Complex reasoning task detected",
+            },
         )
 
         node = {
@@ -1864,10 +1779,10 @@ class TestSwitchNodeExecution:
                     "Few-Shot": "few_shot_prompt_builder",
                     "RTF": "rtf_prompt_builder",
                     "Zero-Shot": "zero_shot_prompt_builder",
-                    "ReAct": "react_prompt_builder"
+                    "ReAct": "react_prompt_builder",
                 },
-                "default": "zero_shot_prompt_builder"
-            }
+                "default": "zero_shot_prompt_builder",
+            },
         }
 
         result = node_executor.execute_node(node)

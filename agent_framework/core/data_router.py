@@ -33,9 +33,8 @@ class DataRouter:
         >>> router.store_output("node_1", result)
         >>> workflow_output = router.build_workflow_output(output_mapping)
     """
-    def __init__(
-        self, workflow_input: Dict[str, Any], workflow_id: Optional[str] = None
-    ):
+
+    def __init__(self, workflow_input: Dict[str, Any], workflow_id: Optional[str] = None):
         """Initialize the DataRouter.
 
         Args:
@@ -85,9 +84,7 @@ class DataRouter:
         """
         return node_id in self._node_outputs
 
-    def route_input(
-        self, input_mapping: Dict[str, Any], node_id: str
-    ) -> Dict[str, Any]:
+    def route_input(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
         """Route input data to a node based on its input mapping.
         Resolves each field in the input mapping from either workflow_input
         or previous node outputs, applying transforms and defaults as needed.
@@ -131,13 +128,11 @@ class DataRouter:
                     node_id=node_id,
                     reason=str(e),
                     workflow_id=self._workflow_id,
-                )
+                ) from e
 
         return result
 
-    def _resolve_mapping(
-        self, mapping: Dict[str, Any], node_id: str, field_name: str
-    ) -> Any:
+    def _resolve_mapping(self, mapping: Dict[str, Any], node_id: str, field_name: str) -> Any:
         """Resolve a single input mapping.
 
         Args:
@@ -180,6 +175,22 @@ class DataRouter:
             value = self._apply_transform(value, transform)
 
         return value
+
+    @staticmethod
+    def is_template_string(value: Any) -> bool:
+        """Whether a value is a template string like ``${node_id.output.field}``."""
+        return isinstance(value, str) and value.startswith("${") and value.endswith("}")
+
+    def resolve_template_string(self, template: str) -> Any:
+        """Resolve a template string like ``${node_id.output.field}``.
+
+        Args:
+            template: Template string in the format ${path}
+
+        Returns:
+            The resolved value, or None if the path does not exist
+        """
+        return self._resolve_template_string(template)
 
     def _resolve_template_string(self, template: str) -> Any:
         """Resolve a template string like ${node_id.output.field}.
@@ -309,9 +320,7 @@ class DataRouter:
 
         return current
 
-    def build_workflow_output(
-        self, output_nodes: List[Dict[str, Any]]
-    ) -> Dict[str, Any]:
+    def build_workflow_output(self, output_nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Build the workflow output from node outputs.
         Collects outputs from nodes marked as workflow output and
         maps them according to workflow_output_field mappings.
@@ -351,9 +360,7 @@ class DataRouter:
 
         return result
 
-    def get_node_input_preview(
-        self, input_mapping: Dict[str, Any], node_id: str
-    ) -> Dict[str, Any]:
+    def get_node_input_preview(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
         """Get a preview of what input data a node would receive.
         Similar to route_input but returns debug info instead of raising errors.
 
@@ -455,9 +462,7 @@ class DataRouter:
 
         return has_selected_model and has_execution_params
 
-    def inject_execution_parameters(
-        self, node_id: str, agent_config: Dict[str, Any]
-    ) -> None:
+    def inject_execution_parameters(self, node_id: str, agent_config: Dict[str, Any]) -> None:
         """Auto-inject execution parameters from upstream model recommender.
 
         This method searches for upstream nodes that output model recommendations
@@ -484,7 +489,7 @@ class DataRouter:
             >>> # agent_config now has model_requirements and execution_config populated
         """
         # Find upstream recommender node
-        for upstream_id, output in self._node_outputs.items():
+        for output in self._node_outputs.values():
             if self._is_model_recommender_output(output):
                 recommendation = output.get("recommendation", {})
 
@@ -501,13 +506,13 @@ class DataRouter:
                             # If it's already a string, use it directly
                             model_reqs["selected_model"] = selected_model
 
-                # Inject execution_parameters (only if not already set)
-                if "execution_parameters" in recommendation:
-                    # Only inject if no explicit execution_config exists
-                    if "execution_config" not in agent_config:
-                        exec_params = recommendation["execution_parameters"]
-                        if isinstance(exec_params, dict):
-                            agent_config["execution_config"] = copy.deepcopy(exec_params)
+                # Inject execution_parameters (per key; explicit keys win)
+                exec_params = recommendation.get("execution_parameters")
+                if isinstance(exec_params, dict):
+                    exec_config = agent_config.setdefault("execution_config", {})
+                    for key, value in exec_params.items():
+                        if key not in exec_config:
+                            exec_config[key] = copy.deepcopy(value)
 
                 # Stop after finding the first model recommender
                 # (in the future, we could support multiple recommenders with priority rules)

@@ -4,9 +4,9 @@ This component assembles complete workflow definitions from the outputs
 of all upstream pipeline components.
 """
 
-from typing import Any
+from typing import Any, Optional
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
 
 class WorkflowAssembler(PrebuiltAgentComponent):
@@ -75,9 +75,9 @@ class WorkflowAssembler(PrebuiltAgentComponent):
     def __init__(
         self,
         llm_client: Any,
-        schema_loader: SchemaLoader = SchemaLoader(),
-        prompt_loader: PromptLoader = PromptLoader(),
-        max_retries: int = 3
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
+        max_retries: int = 3,
     ):
         """Initialize the WorkflowAssembler.
 
@@ -92,5 +92,5 @@ class WorkflowAssembler(PrebuiltAgentComponent):
             schema_loader=schema_loader,
             prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries
+            max_retries=max_retries,
         )

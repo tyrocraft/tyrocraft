@@ -6,7 +6,10 @@ This module provides prompt loading and rendering functionality.
 import re
 from pathlib import Path
 from threading import Lock
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, List, Optional, Tuple, Union
+
+#: Directory holding the prompts shipped with the package.
+DEFAULT_PROMPT_DIRECTORY = Path(__file__).resolve().parent.parent / "prompts"
 
 
 class PromptLoader:
@@ -33,17 +36,20 @@ class PromptLoader:
         >>> rendered = loader.render_prompt(template, {"task": "..."})
     """
 
-    def __init__(self, prompt_directory: str = "./prompts/"):
+    def __init__(self, prompt_directory: Optional[Union[str, Path]] = None):
         """Initialize the PromptLoader.
 
         Args:
             prompt_directory: Path to directory containing prompt files.
-                Defaults to "./prompts/". The directory will be created
-                if it doesn't exist.
+                Defaults to the prompts bundled with the agent_framework
+                package. A custom directory will be created if it
+                doesn't exist.
 
         Raises:
             ValueError: If prompt_directory path is invalid
         """
+        if prompt_directory is None:
+            prompt_directory = DEFAULT_PROMPT_DIRECTORY
         self.prompt_directory = Path(prompt_directory)
         self._prompt_cache: Dict[Tuple[str, str], str] = {}
         self._lock = Lock()
@@ -51,11 +57,7 @@ class PromptLoader:
         # Create prompt directory if it doesn't exist
         self.prompt_directory.mkdir(parents=True, exist_ok=True)
 
-    def load_prompt(
-        self,
-        component_name: str,
-        prompt_type: str = "system"
-    ) -> str:
+    def load_prompt(self, component_name: str, prompt_type: str = "system") -> str:
         """Load a prompt file for a specific component.
 
         Prompts are organized in subdirectories by component name.
@@ -85,7 +87,7 @@ class PromptLoader:
         component_dir = self.prompt_directory / component_name
 
         # Try different extensions
-        for ext in ['.md', '.txt']:
+        for ext in [".md", ".txt"]:
             prompt_path = component_dir / f"{prompt_type}{ext}"
             if prompt_path.exists():
                 break
@@ -100,7 +102,7 @@ class PromptLoader:
 
         # Load prompt content
         try:
-            with open(prompt_path, 'r', encoding='utf-8') as f:
+            with open(prompt_path, encoding="utf-8") as f:
                 content = f.read()
         except UnicodeDecodeError as e:
             raise UnicodeDecodeError(
@@ -108,8 +110,8 @@ class PromptLoader:
                 e.object,
                 e.start,
                 e.end,
-                f"Prompt file {prompt_path} must be UTF-8 encoded"
-            )
+                f"Prompt file {prompt_path} must be UTF-8 encoded",
+            ) from e
 
         # Cache and return
         with self._lock:
@@ -118,10 +120,7 @@ class PromptLoader:
         return content
 
     @staticmethod
-    def render_prompt(
-        template: str,
-        variables: Dict[str, str]
-    ) -> str:
+    def render_prompt(template: str, variables: Dict[str, str]) -> str:
         """Render a prompt template with variable substitution.
 
         Supports two variable formats:
@@ -146,16 +145,16 @@ class PromptLoader:
         result = template
 
         # Find all variable placeholders
-        pattern = r'\{([^}]+)\}'
+        pattern = r"\{([^}]+)\}"
         matches = re.finditer(pattern, template)
 
         for match in matches:
             placeholder = match.group(0)  # Full placeholder: {var} or {var:default}
-            var_spec = match.group(1)     # Variable spec: var or var:default
+            var_spec = match.group(1)  # Variable spec: var or var:default
 
             # Check if variable has default value
-            if ':' in var_spec:
-                var_name, default_value = var_spec.split(':', 1)
+            if ":" in var_spec:
+                var_name, default_value = var_spec.split(":", 1)
                 value = variables.get(var_name, default_value)
             else:
                 var_name = var_spec
@@ -202,7 +201,7 @@ class PromptLoader:
 
             # Find all prompt files in component directory
             for prompt_file in component_dir.iterdir():
-                if prompt_file.is_file() and prompt_file.suffix in ['.md', '.txt']:
+                if prompt_file.is_file() and prompt_file.suffix in [".md", ".txt"]:
                     # Remove extension to get prompt type
                     prompt_type = prompt_file.stem
                     prompts.append(prompt_type)
@@ -254,8 +253,7 @@ class PromptLoader:
 
             # Find prompt files
             prompt_files = [
-                f for f in component_dir.iterdir()
-                if f.is_file() and f.suffix in ['.md', '.txt']
+                f for f in component_dir.iterdir() if f.is_file() and f.suffix in [".md", ".txt"]
             ]
 
             if not prompt_files:
@@ -268,16 +266,12 @@ class PromptLoader:
             # Validate each prompt file
             for prompt_file in prompt_files:
                 try:
-                    with open(prompt_file, 'r', encoding='utf-8') as f:
+                    with open(prompt_file, encoding="utf-8") as f:
                         f.read()
                 except UnicodeDecodeError:
-                    errors.append(
-                        f"Prompt file {prompt_file} is not valid UTF-8"
-                    )
+                    errors.append(f"Prompt file {prompt_file} is not valid UTF-8")
                 except Exception as e:
-                    errors.append(
-                        f"Error reading prompt file {prompt_file}: {e}"
-                    )
+                    errors.append(f"Error reading prompt file {prompt_file}: {e}")
 
         is_valid = len(errors) == 0
         return is_valid, errors

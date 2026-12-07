@@ -1,0 +1,123 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "single_task_summary",
+  "workflow_name": "Single Task Summary",
+  "description": "The smallest useful workflow: one task node on the single_task strategy that summarizes a text into a headline and key points.",
+  "version": "1.0.0",
+  "execution_strategy": "single_task",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "max_points": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 3
+          }
+        }
+      }
+    },
+    "examples": [
+      {
+        "text": "The quarterly report shows revenue grew 12% while support costs fell after the new self-service portal launched.",
+        "max_points": 3
+      }
+    ]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "summarize",
+      "node_type": "task",
+      "name": "Summarize",
+      "dependencies": [],
+      "input_mapping": {
+        "text": {
+          "from": "workflow_input.text"
+        },
+        "max_points": {
+          "from": "workflow_input.max_points",
+          "optional": true,
+          "default": 3
+        }
+      },
+      "output_mapping": {
+        "is_workflow_output": true
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "max_points": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "headline",
+              "key_points"
+            ],
+            "properties": {
+              "headline": {
+                "type": "string"
+              },
+              "key_points": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              }
+            }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Summarize the text as a one-line headline plus at most max_points key points. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "basic"
+        },
+        "execution_config": {
+          "temperature": 0.2,
+          "max_tokens": 400
+        }
+      }
+    }
+  ]
+}
