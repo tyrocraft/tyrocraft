@@ -1346,7 +1346,8 @@ class NodeExecutor:
             # Fall back to simple path resolution for backward compatibility
             # Simple pattern matching for common conditions
             # Pattern: path operator value
-            match = re.match(r"^\s*(\S+)\s*(==|!=|>|>=|<|<=)\s*(.+?)\s*$", condition)
+            # >= and <= must come before > and < (see the JSONPath branch above)
+            match = re.match(r"^\s*(\S+)\s*(>=|<=|==|!=|>|<)\s*(.+?)\s*$", condition)
             if match:
                 path, operator, value_str = match.groups()
                 left_value = self._resolve_condition_path(path, context)

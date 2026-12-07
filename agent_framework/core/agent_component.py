@@ -372,9 +372,8 @@ Please provide your response in valid JSON format matching the output schema."""
         # Step 2: Check all required fields are present
         required_fields = self._validator.extract_required_fields(self.output_schema)
         missing_fields = []
-        for field_path in required_fields:
-            # Check if field exists in output data
-            if not self._field_exists_in_data(output_data, field_path):
+        for field_path in sorted(required_fields):
+            if self._required_field_missing(output_data, field_path.split(".")):
                 missing_fields.append(field_path)
 
         if missing_fields:
@@ -392,6 +391,32 @@ Please provide your response in valid JSON format matching the output schema."""
 
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
+
+    @classmethod
+    def _required_field_missing(cls, data: Any, parts: List[str]) -> bool:
+        """Check whether a required field (as returned by extract_required_fields) is missing.
+
+        A nested field is only missing when its parent is present: an absent
+        optional parent is not an error, and a required parent is reported via
+        its own path. The ``items`` segment stands for every element of an
+        array. Type mismatches are left to JSON Schema validation.
+
+        Args:
+            data: Data (sub)tree to check
+            parts: Remaining path segments
+        Returns:
+            True if the field is missing where it is required
+        """
+        if not parts:
+            return False
+        part, rest = parts[0], parts[1:]
+        if part == "items" and isinstance(data, list):
+            return any(cls._required_field_missing(item, rest) for item in data)
+        if not isinstance(data, dict):
+            return False
+        if part not in data:
+            return not rest
+        return cls._required_field_missing(data[part], rest)
 
     @staticmethod
     def _field_exists_in_data(data: Dict[str, Any], field_path: str) -> bool:

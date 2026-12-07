@@ -146,6 +146,20 @@ class TestJSONPathConditions:
         result = node_executor._evaluate_condition(condition, "test_node")
         assert result is True
 
+    @pytest.mark.parametrize(
+        ("condition", "expected"),
+        [
+            ("task1.output.items_processed >= 3", True),
+            ("task1.output.items_processed >= 4", False),
+            ("task1.output.items_processed <= 3", True),
+            ("task1.output.items_processed <= 2", False),
+            ("task1.output.items_processed>=3", True),
+        ],
+    )
+    def test_simple_path_two_char_operators(self, node_executor, condition, expected):
+        """>= and <= must not be parsed as > / < followed by '= value'."""
+        assert node_executor._evaluate_condition(condition, "test_node") is expected
+
     def test_backward_compatibility_truthy_check(self, node_executor):
         """Test that simple truthy check still works."""
         condition = "workflow_input.metadata.status"

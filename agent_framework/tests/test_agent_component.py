@@ -260,6 +260,58 @@ class TestLLMComponent:
         is_valid, errors = component._validate_output_data(output_data)
         assert is_valid is False
 
+    @pytest.fixture
+    def nested_component(self, simple_input_schema, mock_llm_client):
+        """Component whose output has required fields in array items and an optional object."""
+        return AgentComponent(
+            input_schema=simple_input_schema,
+            output_schema={
+                "type": "object",
+                "required": ["findings"],
+                "properties": {
+                    "findings": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "label"],
+                            "properties": {"id": {"type": "string"}, "label": {"type": "string"}},
+                        },
+                    },
+                    "summary": {
+                        "type": "object",
+                        "required": ["text"],
+                        "properties": {"text": {"type": "string"}},
+                    },
+                },
+            },
+            system_prompt="You are a helpful assistant.",
+            llm_client=mock_llm_client,
+        )
+
+    @pytest.mark.parametrize(
+        "output_data",
+        [
+            {"findings": []},
+            {"findings": [{"id": "1", "label": "a"}, {"id": "2", "label": "b"}]},
+            {"findings": [{"id": "1", "label": "a"}], "summary": {"text": "ok"}},
+        ],
+    )
+    def test_validate_output_nested_required_valid(self, nested_component, output_data):
+        """Required fields of array items and of absent optional objects are not 'missing'."""
+        assert nested_component._validate_output_data(output_data) == (True, [])
+
+    @pytest.mark.parametrize(
+        ("output_data", "missing"),
+        [
+            ({"findings": [{"id": "1", "label": "a"}, {"id": "2"}]}, "findings.items.label"),
+            ({"findings": [], "summary": {}}, "summary.text"),
+        ],
+    )
+    def test_validate_output_nested_required_missing(self, nested_component, output_data, missing):
+        is_valid, errors = nested_component._validate_output_data(output_data)
+        assert is_valid is False
+        assert any(missing in err for err in errors)
+
     def test_execute_success_first_attempt(self, component, mock_llm_client):
         """Test successful execution on first attempt."""
         input_data = {"task": "Analyze data"}
