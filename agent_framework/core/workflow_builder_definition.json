@@ -6,8 +6,10 @@
   "version": "1.0.0",
   "execution_strategy": "dag",
   "workflow_input": {
-    "source_type": "file",
-    "file_path": "schemas/task_clarifier_output_schema.json"
+    "schema": {
+      "source_type": "file",
+      "file_path": "schemas/task_clarifier_output_schema.json"
+    }
   },
   "workflow_output": {
     "schema": {
@@ -189,6 +191,7 @@
       "name": "Parallel Method Recommendations",
       "description": "Recommend optimal prompt engineering methods for each subtask in parallel, considering task characteristics, operation types, and complexity levels.",
       "dependencies": [
+        "decompose_task",
         "prepare_subtask_contexts"
       ],
       "loop_config": {
