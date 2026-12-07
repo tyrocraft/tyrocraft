@@ -844,12 +844,19 @@ class WorkflowEngine:
         """Execute a group of nodes.
 
         Args:
-            node_ids: List of node IDs to execute
+            node_ids: List of node IDs to execute; nodes that another listed
+                container executes itself are skipped here
             strategy: Execution strategy (sequential or parallel)
         Returns:
             List of NodeExecutionResults
         """
         results: List[NodeExecutionResult] = []
+        # As at the top level, nodes run by another container in the same body
+        # (e.g. the cases of a switch inside a loop body) are left to it.
+        nested: Set[str] = set()
+        for node_id in node_ids:
+            nested.update(self._get_descendant_node_ids(node_id))
+        node_ids = [node_id for node_id in node_ids if node_id not in nested]
         if strategy == "sequential":
             for node_id in node_ids:
                 result = self._execute_single_node_by_id(node_id)
