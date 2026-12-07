@@ -25,8 +25,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
-
+from typing import cast
 
 # Resolve paths relative to the agent_framework package
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -55,8 +54,8 @@ def load_json_schema(schema_name: str) -> dict:
     if not schema_path.exists():
         raise FileNotFoundError(f"Schema not found: {schema_path}")
 
-    with open(schema_path, 'r', encoding='utf-8') as f:
-        return json.load(f)
+    with open(schema_path, encoding='utf-8') as f:
+        return cast(dict, json.load(f))
 
 
 def load_prompt(component_name: str) -> str:
@@ -72,7 +71,7 @@ def load_prompt(component_name: str) -> str:
     if not prompt_path.exists():
         raise FileNotFoundError(f"Prompt not found: {prompt_path}")
 
-    with open(prompt_path, 'r', encoding='utf-8') as f:
+    with open(prompt_path, encoding='utf-8') as f:
         return f.read()
 
 
@@ -1129,7 +1128,7 @@ def verify_source_files() -> tuple[bool, list[str]]:
     return len(missing) == 0, missing
 
 
-def main():
+def main() -> None:
     """Main entry point for the script."""
     parser = argparse.ArgumentParser(
         description="Rebuild the workflow builder workflow definition from source files."
@@ -1192,8 +1191,8 @@ def main():
         print("\n--- Generated Definition ---")
         print(json.dumps(definition, indent=2))
     else:
-        with open(output_path, 'w', encoding='utf-8') as f:
-            json.dump(definition, f, indent=2)
+        with open(output_path, 'w', encoding='utf-8') as output_file:
+            json.dump(definition, output_file, indent=2)
         print(f"Workflow builder definition written to: {output_path}")
 
     # Print summary
@@ -1202,7 +1201,7 @@ def main():
     loop_count = sum(1 for n in definition["nodes"] if n["node_type"] == "loop")
     task_count = sum(1 for n in definition["nodes"] if n["node_type"] == "task")
 
-    print(f"\nSummary:")
+    print("\nSummary:")
     print(f"  Total nodes: {node_count}")
     print(f"  - Task nodes: {task_count}")
     print(f"  - Loop nodes: {loop_count}")

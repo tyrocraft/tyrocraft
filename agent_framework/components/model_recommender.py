@@ -5,9 +5,10 @@ for a given subtask based on requirements and available models.
 """
 
 from typing import Optional
+
 from openai import OpenAI
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
 
 class ModelRecommender(PrebuiltAgentComponent):

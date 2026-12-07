@@ -7,12 +7,9 @@ Provides different levels of schema guidance for LLM consumption:
 - Full: Enhanced + JSON paths + descriptions
 """
 
-from typing import Dict, List, Set, Tuple
-from agent_framework.core.schema_utils import (
-    extract_field_paths,
-    get_field_schema_by_path,
-    normalize_type
-)
+from typing import Dict
+
+from agent_framework.core.schema_utils import extract_field_paths, get_field_schema_by_path
 from agent_framework.core.schema_validator import SchemaValidator
 
 

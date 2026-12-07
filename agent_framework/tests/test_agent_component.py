@@ -1,11 +1,17 @@
 """Tests for LLMComponent class."""
 
 import json
+from unittest.mock import Mock
+
 import pytest
 from openai import OpenAI
-from unittest.mock import Mock, MagicMock
 
-from agent_framework.core import AgentComponent, InputValidationError, OutputValidationError, LLMError
+from agent_framework.core import (
+    AgentComponent,
+    InputValidationError,
+    LLMError,
+    OutputValidationError,
+)
 from agent_framework.core.agent_component import ExecutionMetadata
 
 

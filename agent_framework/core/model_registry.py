@@ -23,10 +23,9 @@ Example:
     >>> top_models = registry.query_models(requirements, top_n=5)
 """
 
-from typing import Any, Dict, List, Optional
-from pathlib import Path
 import logging
 from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional, cast
 
 from agent_framework.core.nosql_engine import TinyDBEngine
 
@@ -112,7 +111,7 @@ class ModelRegistry:
         if existing:
             logger.warning(f"Model {model_metadata['model_id']} already exists. Updating.")
             self.update_model(model_metadata["model_id"], model_metadata)
-            return model_metadata["model_id"]
+            return cast("str", model_metadata["model_id"])
 
         # Insert the model
         doc_id = self.engine.insert(self.collection_name, model_metadata)
@@ -247,7 +246,7 @@ class ModelRegistry:
             return []
 
         # Score and rank models
-        scored_models = []
+        scored_models: List[Dict[str, Any]] = []
         for model in all_models:
             score = self._calculate_match_score(model, requirements)
             if score >= min_score:
@@ -306,7 +305,7 @@ class ModelRegistry:
         optional_caps = requirements.get("optional_capabilities", [])
         reasoning_depth = requirements.get("reasoning_depth", "basic")
         min_context = requirements.get("min_context_window", 0)
-        structured_output = requirements.get("structured_output", "none")
+        # Note: requirements["structured_output"] is not part of the score yet.
         domain_tags = requirements.get("domain_tags", [])
 
         # Get model data
@@ -386,7 +385,7 @@ class ModelRegistry:
         # Ensure score is in [0, 1]
         score = max(0.0, min(1.0, score))
 
-        return score
+        return cast("float", score)
 
     def _format_for_recommender(self, model: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -477,15 +476,15 @@ class ModelRegistry:
         """
         return self.engine.drop_collection(self.collection_name)
 
-    def close(self):
+    def close(self) -> None:
         """Close the database connection."""
         self.engine.close()
 
-    def __enter__(self):
+    def __enter__(self) -> "ModelRegistry":
         """Context manager support."""
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
         """Context manager cleanup."""
         self.close()
         return False

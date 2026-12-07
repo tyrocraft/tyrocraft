@@ -4,10 +4,10 @@ This module provides resolution of schema and prompt sources for workflow nodes.
 """
 
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
-from .schema_loader import SchemaLoader
 from .prompt_loader import PromptLoader
+from .schema_loader import SchemaLoader
 from .workflow_exceptions import WorkflowSchemaResolutionError
 
 
@@ -105,7 +105,7 @@ class SchemaResolver:
                 source_path=source_path,
                 node_id=node_id,
                 original_error=e,
-            )
+            ) from e
 
     def _resolve_inline_schema(self, schema_source: Dict[str, Any]) -> Dict[str, Any]:
         """Resolve an inline schema source.
@@ -236,7 +236,7 @@ class SchemaResolver:
                 source_path=source_path,
                 node_id=node_id,
                 original_error=e,
-            )
+            ) from e
 
     def _resolve_inline_prompt(self, prompt_source: Dict[str, Any]) -> str:
         """Resolve an inline prompt source.
@@ -303,9 +303,9 @@ class SchemaResolver:
         if source_type == "inline":
             return "<inline>"
         elif source_type == "file":
-            return schema_source.get("file_path", "<unknown>")
+            return cast("str", schema_source.get("file_path", "<unknown>"))
         elif source_type == "reference":
-            return schema_source.get("reference", "<unknown>")
+            return cast("str", schema_source.get("reference", "<unknown>"))
         return "<unknown>"
 
     def _get_prompt_source_path(self, prompt_source: Dict[str, Any]) -> str:
@@ -320,9 +320,9 @@ class SchemaResolver:
         if source_type == "inline":
             return "<inline>"
         elif source_type == "file":
-            return prompt_source.get("file_path", "<unknown>")
+            return cast("str", prompt_source.get("file_path", "<unknown>"))
         elif source_type == "component":
-            return prompt_source.get("component_name", "<unknown>")
+            return cast("str", prompt_source.get("component_name", "<unknown>"))
         return "<unknown>"
 
     def resolve_agent_component_config(

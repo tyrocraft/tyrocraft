@@ -112,7 +112,7 @@ class ResultAggregator:
                 source_nodes=source_nodes,
                 reason=str(e),
                 workflow_id=self._workflow_id,
-            )
+            ) from e
 
     def merge(
         self, results: List[Dict[str, Any]], config: Dict[str, Any]
@@ -184,7 +184,6 @@ class ResultAggregator:
                 workflow_id=self._workflow_id,
             )
         success_field = config.get("success_field", "error")
-        invert = success_field != "error"
         for result in results:
             if success_field == "error":
                 # Success if error is missing or falsy

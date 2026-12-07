@@ -1,26 +1,16 @@
 """Tests for WorkflowEngine class."""
 
 import json
-
 import tempfile
-
 from pathlib import Path
-
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 from openai import OpenAI
 
-from agent_framework.core.workflow_engine import WorkflowEngine, WorkflowExecutionResult
-
-from agent_framework.core.schema_loader import SchemaLoader
-
 from agent_framework.core.prompt_loader import PromptLoader
-
-from agent_framework.core.workflow_exceptions import (
-    WorkflowValidationError,
-    WorkflowTimeoutError,
-)
+from agent_framework.core.schema_loader import SchemaLoader
+from agent_framework.core.workflow_engine import WorkflowEngine, WorkflowExecutionResult
 
 
 class TestWorkflowEngineSetup:
@@ -2166,7 +2156,7 @@ class TestErrorHandlingStrategies:
         node_result = result.node_results["task1"]
         assert node_result.success
         assert node_result.metadata.get("error_handling_strategy") == "fallback"
-        assert node_result.metadata.get("fallback_used") == False
+        assert node_result.metadata.get("fallback_used") is False
 
     def test_fallback_strategy_uses_fallback(self, engine):
         """Test fallback strategy uses fallback node on failure."""
@@ -2226,7 +2216,7 @@ class TestErrorHandlingStrategies:
         node_result = result.node_results["task1"]
         assert node_result.success
         assert node_result.metadata.get("error_handling_strategy") == "fallback"
-        assert node_result.metadata.get("fallback_used") == True
+        assert node_result.metadata.get("fallback_used") is True
         assert node_result.metadata.get("fallback_node") == "task2"
 
     def test_escalate_strategy_success(self, engine):
@@ -2475,7 +2465,7 @@ class TestOrchestrationHints:
 
         # Check metadata
         task1_result = result.node_results["task1"]
-        assert task1_result.metadata.get("can_fail_gracefully") == False
+        assert task1_result.metadata.get("can_fail_gracefully") is False
 
     def test_can_fail_gracefully_true_continues_execution(self, engine):
         """Test that nodes with can_fail_gracefully=true continue execution on failure."""
@@ -2546,7 +2536,7 @@ class TestOrchestrationHints:
         # Check that task1 failed but task2 succeeded
         task1_result = result.node_results["task1"]
         assert not task1_result.success
-        assert task1_result.metadata.get("can_fail_gracefully") == True
+        assert task1_result.metadata.get("can_fail_gracefully") is True
 
         task2_result = result.node_results["task2"]
         assert task2_result.success
@@ -3493,7 +3483,7 @@ class TestExecutionStrategies:
         assert not result.node_results["task1"].success
         assert result.node_results["task2"].success
         # Verify can_fail_gracefully metadata was added
-        assert result.node_results["task1"].metadata.get("can_fail_gracefully") == True
+        assert result.node_results["task1"].metadata.get("can_fail_gracefully") is True
 
     def test_get_workflow_schema(self, engine):
         """Test getting workflow schema."""

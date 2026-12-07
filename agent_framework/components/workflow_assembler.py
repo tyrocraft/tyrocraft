@@ -6,7 +6,7 @@ of all upstream pipeline components.
 
 from typing import Any, Optional
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
 
 class WorkflowAssembler(PrebuiltAgentComponent):

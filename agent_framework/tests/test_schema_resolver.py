@@ -1,19 +1,14 @@
 """Tests for SchemaResolver class."""
 
 import json
-
 import tempfile
-
 from pathlib import Path
 
 import pytest
 
-from agent_framework.core.schema_resolver import SchemaResolver
-
-from agent_framework.core.schema_loader import SchemaLoader
-
 from agent_framework.core.prompt_loader import PromptLoader
-
+from agent_framework.core.schema_loader import SchemaLoader
+from agent_framework.core.schema_resolver import SchemaResolver
 from agent_framework.core.workflow_exceptions import WorkflowSchemaResolutionError
 
 

@@ -4,13 +4,13 @@ This module provides a wrapper for LLMComponent that loads schemas and prompts
 from pre-built files. It follows a convention-based approach for loading
 configurations from the file system.
 """
-from typing import Any, Dict, Optional, Literal, get_args
+from typing import Any, Dict, Literal, Optional, get_args
+
 from openai import OpenAI
 
 from .agent_component import AgentComponent
-from .schema_loader import SchemaLoader
 from .prompt_loader import PromptLoader
-
+from .schema_loader import SchemaLoader
 
 AvailablePrebuiltComponents = Literal[
     "task_clarifier",

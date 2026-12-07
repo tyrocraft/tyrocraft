@@ -6,7 +6,7 @@ This module provides prompt loading and rendering functionality.
 import re
 from pathlib import Path
 from threading import Lock
-from typing import Dict, List, Tuple, Optional, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 #: Directory holding the prompts shipped with the package.
 DEFAULT_PROMPT_DIRECTORY = Path(__file__).resolve().parent.parent / "prompts"
@@ -106,7 +106,7 @@ class PromptLoader:
 
         # Load prompt content
         try:
-            with open(prompt_path, 'r', encoding='utf-8') as f:
+            with open(prompt_path, encoding='utf-8') as f:
                 content = f.read()
         except UnicodeDecodeError as e:
             raise UnicodeDecodeError(
@@ -115,7 +115,7 @@ class PromptLoader:
                 e.start,
                 e.end,
                 f"Prompt file {prompt_path} must be UTF-8 encoded"
-            )
+            ) from e
 
         # Cache and return
         with self._lock:
@@ -274,7 +274,7 @@ class PromptLoader:
             # Validate each prompt file
             for prompt_file in prompt_files:
                 try:
-                    with open(prompt_file, 'r', encoding='utf-8') as f:
+                    with open(prompt_file, encoding='utf-8') as f:
                         f.read()
                 except UnicodeDecodeError:
                     errors.append(

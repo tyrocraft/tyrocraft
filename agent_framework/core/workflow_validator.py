@@ -2,14 +2,12 @@
 
 This module provides validation functionality for workflow definitions.
 """
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 from .schema_loader import SchemaLoader
 from .schema_validator import SchemaValidator
 from .workflow_exceptions import (
     WorkflowValidationError,
-    DependencyCycleError,
-    NodeNotFoundError,
 )
 
 
@@ -535,7 +533,7 @@ class WorkflowValidator:
         Returns:
             Workflow ID or "unknown" if not present
         """
-        return workflow_definition.get("workflow_id", "unknown")
+        return cast("str", workflow_definition.get("workflow_id", "unknown"))
 
     def validate_and_raise(self, workflow_definition: Dict[str, Any]) -> None:
         """Validate workflow and raise exception if invalid.

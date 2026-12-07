@@ -28,7 +28,7 @@ class WorkflowValidationError(WorkflowError):
         self.workflow_definition = workflow_definition
 
         message = (
-            f"Workflow validation failed"
+            "Workflow validation failed"
             + (f" for '{workflow_id}'" if workflow_id else "")
             + ":\n"
             + "\n".join(f"  - {e}" for e in errors)

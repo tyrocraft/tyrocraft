@@ -5,19 +5,20 @@ ensuring tasks are deeply specified to build agent-workflows.
 """
 import json
 import time
-from openai import OpenAI
-from typing import Any, Optional, Literal
+from typing import Any, Literal, Optional
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+from openai import OpenAI
+
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
 
 def terminal(text: str, color: Optional[Literal["green", "yellow", "red"]] = None) -> None:
     if color == "green":
-        print("\033[92m{}\033[00m".format(text))
+        print(f"\033[92m{text}\033[00m")
     elif color == "yellow":
-        print("\033[93m{}\033[00m".format(text))
+        print(f"\033[93m{text}\033[00m")
     elif color == "red":
-        print("\033[91m{}\033[00m".format(text))
+        print(f"\033[91m{text}\033[00m")
     else:
         print(text)
 
@@ -128,23 +129,28 @@ class TaskClarifier(PrebuiltAgentComponent):
             >>> # Green: Completion message and export confirmation
         """
 
-        def construct_input_data(user_message: str, conversation_history: list[dict[str, str]] = []) -> dict[str, Any]:
+        def construct_input_data(
+            user_message: str, conversation_history: Optional[list[dict[str, str]]] = None
+        ) -> dict[str, Any]:
             return {
                 "user": user_message,
                 "session_context": {"preferences": {"accuracy_requirements": accuracy_requirements}},
-                "clarification_history": conversation_history
+                "clarification_history": conversation_history or [],
             }
 
         start_time = time.time()
         result = self.execute(input_data=construct_input_data(user_message=conversation_starter))
 
         while not result["readiness_assessment"]["is_complete"]:
-            terminal(text=f">>> completeness_score: {result["readiness_assessment"]["completeness_score"]}/100", color="yellow")
+            completeness_score = result["readiness_assessment"]["completeness_score"]
+            terminal(text=f">>> completeness_score: {completeness_score}/100", color="yellow")
             recent_clarification: str = result["task_specification"]["clarification_history"][-1]["question"]
             terminal(text=f"assistant: {recent_clarification}", color="yellow")
 
-            if recent_answer := str(input("user: ")) is None:
+            recent_answer = input("user: ").strip()
+            if not recent_answer:
                 terminal(text="ValueError: Non-empty user input required.", color="red")
+                continue
             result = self.execute(
                 input_data=construct_input_data(
                     user_message=recent_answer,

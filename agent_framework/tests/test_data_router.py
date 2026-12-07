@@ -3,7 +3,6 @@
 import pytest
 
 from agent_framework.core.data_router import DataRouter
-
 from agent_framework.core.workflow_exceptions import DataRoutingError
 
 

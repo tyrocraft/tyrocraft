@@ -3,7 +3,6 @@
 import pytest
 
 from agent_framework.core.result_aggregator import ResultAggregator
-
 from agent_framework.core.workflow_exceptions import AggregationError
 
 

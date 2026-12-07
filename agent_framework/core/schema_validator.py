@@ -3,16 +3,15 @@
 This module provides schema validation and constraint extraction functionality.
 """
 
-import json
-from typing import Any, Dict, List, Tuple, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from jsonschema import Draft7Validator, ValidationError
+from jsonschema import Draft7Validator
 
 from .schema_utils import (
     build_field_path,
-    normalize_type,
     get_field_schema_by_path,
-    traverse_schema_properties
+    normalize_type,
+    traverse_schema_properties,
 )
 
 

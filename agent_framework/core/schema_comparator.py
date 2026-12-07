@@ -6,11 +6,7 @@ between input and output schemas.
 
 from typing import Any, Dict, List, Set, Tuple
 
-from .schema_utils import (
-    normalize_type,
-    get_field_schema_by_path,
-    extract_field_paths
-)
+from .schema_utils import extract_field_paths, get_field_schema_by_path, normalize_type
 
 
 class SchemaComparator:

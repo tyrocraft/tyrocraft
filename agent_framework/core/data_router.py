@@ -131,7 +131,7 @@ class DataRouter:
                     node_id=node_id,
                     reason=str(e),
                     workflow_id=self._workflow_id,
-                )
+                ) from e
 
         return result
 
@@ -484,7 +484,7 @@ class DataRouter:
             >>> # agent_config now has model_requirements and execution_config populated
         """
         # Find upstream recommender node
-        for upstream_id, output in self._node_outputs.items():
+        for output in self._node_outputs.values():
             if self._is_model_recommender_output(output):
                 recommendation = output.get("recommendation", {})
 

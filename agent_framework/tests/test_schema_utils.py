@@ -1,13 +1,12 @@
 """Tests for schema_utils module."""
 
-import pytest
 
 from agent_framework.core.schema_utils import (
     build_field_path,
-    normalize_type,
-    get_field_schema_by_path,
     extract_field_paths,
-    traverse_schema_properties
+    get_field_schema_by_path,
+    normalize_type,
+    traverse_schema_properties,
 )
 
 

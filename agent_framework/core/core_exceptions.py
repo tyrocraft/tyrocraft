@@ -2,7 +2,7 @@
 
 This module provides the exceptions for LLM Components.
 """
-from typing import Any, Dict, List, Tuple, Optional
+from typing import Any, Dict, List, Optional
 
 
 class InputValidationError(ValueError):
@@ -11,7 +11,7 @@ class InputValidationError(ValueError):
     def __init__(self, errors: List[str], input_data: Dict[str, Any]):
         self.errors = errors
         self.input_data = input_data
-        message = f"Input validation failed:\n" + "\n".join(f"  - {e}" for e in errors)
+        message = "Input validation failed:\n" + "\n".join(f"  - {e}" for e in errors)
         super().__init__(message)
 
 

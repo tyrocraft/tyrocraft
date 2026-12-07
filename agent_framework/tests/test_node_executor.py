@@ -1,17 +1,17 @@
 """Comprehensive tests for NodeExecutor class."""
 
+from unittest.mock import Mock, patch
+
 import pytest
 from openai import OpenAI
-import time
-from unittest.mock import Mock, MagicMock, patch
-from agent_framework.core.node_executor import NodeExecutor, NodeExecutionResult
-from agent_framework.core.schema_resolver import SchemaResolver
+
 from agent_framework.core.data_router import DataRouter
+from agent_framework.core.node_executor import NodeExecutionResult, NodeExecutor
 from agent_framework.core.result_aggregator import ResultAggregator
+from agent_framework.core.schema_resolver import SchemaResolver
 from agent_framework.core.workflow_exceptions import (
-    NodeExecutionError,
-    ConditionEvaluationError,
     LoopExecutionError,
+    NodeExecutionError,
 )
 
 

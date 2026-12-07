@@ -35,13 +35,13 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypedDict
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from agent_framework.core.model_registry import ModelRegistry
 from agent_framework.components.model_metadata_curator import ModelMetadataCurator
+from agent_framework.core.model_registry import ModelRegistry
 
 # Configure logging
 logging.basicConfig(
@@ -49,6 +49,14 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+
+class ModelPair(TypedDict):
+    """A model card and its matching deployment config."""
+
+    model_id: str
+    card_path: Path
+    config_path: Path
 
 
 class ModelRegistryPopulator:
@@ -83,19 +91,18 @@ class ModelRegistryPopulator:
             llm_client=llm_client
         )
 
+        self.registry: Optional[ModelRegistry] = None
         if not dry_run:
             self.registry = ModelRegistry(db_path=str(registry_db_path))
-        else:
-            self.registry = None
 
-    def find_model_pairs(self) -> List[Dict[str, str | Path]]:
+    def find_model_pairs(self) -> List[ModelPair]:
         """
         Find matching pairs of model cards and deployment configs.
 
         Returns:
             List of dicts with 'model_id', 'card_path', and 'config_path'
         """
-        pairs = []
+        pairs: List[ModelPair] = []
 
         # Find all model card files
         if not self.model_cards_dir.exists():
@@ -113,11 +120,11 @@ class ModelRegistryPopulator:
             config_path = self.deployment_configs_dir / f"{model_id}.json"
 
             if config_path.exists():
-                pairs.append({
-                    "model_id": model_id,
-                    "card_path": card_path,
-                    "config_path": config_path
-                })
+                pairs.append(ModelPair(
+                    model_id=model_id,
+                    card_path=card_path,
+                    config_path=config_path,
+                ))
                 logger.debug(f"Found pair for {model_id}")
             else:
                 logger.warning(
@@ -138,7 +145,7 @@ class ModelRegistryPopulator:
             Model card content as string
         """
         try:
-            with open(path, 'r', encoding='utf-8') as f:
+            with open(path, encoding='utf-8') as f:
                 return f.read()
         except Exception as e:
             logger.error(f"Error loading model card {path}: {e}")
@@ -155,8 +162,9 @@ class ModelRegistryPopulator:
             Deployment config dictionary
         """
         try:
-            with open(path, 'r', encoding='utf-8') as f:
-                return json.load(f)
+            with open(path, encoding='utf-8') as f:
+                config: Dict[str, Any] = json.load(f)
+                return config
         except Exception as e:
             logger.error(f"Error loading deployment config {path}: {e}")
             return {}
@@ -200,7 +208,7 @@ class ModelRegistryPopulator:
             logger.info(
                 f"Curation completed for {model_id}: "
                 f"confidence={curated_metadata.get('metadata', {}).get('confidence_score', 0):.2f}, "
-                f"attempts={exec_metadata.get('attempts', 0)}"
+                f"attempts={exec_metadata.attempts}"
             )
 
             # Check if review is needed
@@ -223,7 +231,7 @@ class ModelRegistryPopulator:
         Returns:
             Statistics about the population process
         """
-        stats = {
+        stats: Dict[str, Any] = {
             "total_pairs": 0,
             "successful": 0,
             "failed": 0,
@@ -277,7 +285,7 @@ class ModelRegistryPopulator:
             }
 
             # Add to registry
-            if not self.dry_run:
+            if self.registry is not None:
                 try:
                     self.registry.add_model(curated_metadata)
                     logger.info(f"Added {model_id} to registry")
@@ -293,7 +301,7 @@ class ModelRegistryPopulator:
 
         return stats
 
-    def print_summary(self, stats: Dict[str, Any]):
+    def print_summary(self, stats: Dict[str, Any]) -> None:
         """Print summary of population process."""
         print("\n" + "="*60)
         print("MODEL REGISTRY POPULATION SUMMARY")
@@ -312,7 +320,7 @@ class ModelRegistryPopulator:
             print(f"\nTotal models now in registry: {total_in_registry}")
 
 
-def create_llm_client(client_type: str, api_key: Optional[str] = None):
+def create_llm_client(client_type: str, api_key: Optional[str] = None) -> Any:
     """
     Create LLM client based on type.
 
@@ -335,7 +343,7 @@ def create_llm_client(client_type: str, api_key: Optional[str] = None):
         sys.exit(1)
 
 
-def main():
+def main() -> None:
     """Main entry point."""
     parser = argparse.ArgumentParser(
         description="Populate model registry from model cards and deployment configs"

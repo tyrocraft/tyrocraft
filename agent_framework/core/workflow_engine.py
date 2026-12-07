@@ -7,24 +7,23 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set
+
 from openai import OpenAI
 
-from .schema_loader import SchemaLoader
-from .schema_validator import SchemaValidator
-from .prompt_loader import PromptLoader
-from .workflow_validator import WorkflowValidator
-from .dependency_graph import DependencyGraph
-from .schema_resolver import SchemaResolver
 from .data_router import DataRouter
+from .dependency_graph import DependencyGraph
+from .node_executor import NodeExecutionResult, NodeExecutor
+from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
-from .node_executor import NodeExecutor, NodeExecutionResult
+from .schema_loader import SchemaLoader
+from .schema_resolver import SchemaResolver
+from .schema_validator import SchemaValidator
 from .workflow_exceptions import (
     WorkflowError,
-    WorkflowValidationError,
     WorkflowTimeoutError,
-    NodeExecutionError,
-    NodeNotFoundError,
+    WorkflowValidationError,
 )
+from .workflow_validator import WorkflowValidator
 
 
 @dataclass
@@ -141,6 +140,34 @@ class WorkflowEngine:
         # Node IDs that are executed by a parent (group/loop/conditional/switch)
         # node and must therefore not be scheduled at the top level.
         self._child_node_ids: Set[str] = set()
+
+    # ------------------------------------------------------------------
+    # Execution state accessors (only valid while a workflow is executing)
+    # ------------------------------------------------------------------
+
+    @property
+    def _graph(self) -> DependencyGraph:
+        if self._dependency_graph is None:
+            raise RuntimeError("No workflow is being executed")
+        return self._dependency_graph
+
+    @property
+    def _router(self) -> DataRouter:
+        if self._data_router is None:
+            raise RuntimeError("No workflow is being executed")
+        return self._data_router
+
+    @property
+    def _executor(self) -> NodeExecutor:
+        if self._node_executor is None:
+            raise RuntimeError("No workflow is being executed")
+        return self._node_executor
+
+    @property
+    def _workflow(self) -> Dict[str, Any]:
+        if self._current_workflow is None:
+            raise RuntimeError("No workflow is being executed")
+        return self._current_workflow
 
     def validate(self, workflow_definition: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate a workflow definition.
@@ -461,8 +488,8 @@ class WorkflowEngine:
             model_registry_path=self._model_registry_path,
         )
         # Set up callbacks for group/conditional execution
-        self._node_executor.set_group_executor(self._execute_group)
-        self._node_executor.set_node_executor_callback(self._execute_single_node)
+        self._executor.set_group_executor(self._execute_group)
+        self._executor.set_node_executor_callback(self._execute_single_node)
 
     def _cleanup_execution(self) -> None:
         """Clean up execution state."""
@@ -533,9 +560,9 @@ class WorkflowEngine:
         pending = [node_id]
         while pending:
             current = pending.pop()
-            if current not in self._dependency_graph:
+            if current not in self._graph:
                 continue
-            for child in self._get_child_node_ids(self._dependency_graph.get_node(current)):
+            for child in self._get_child_node_ids(self._graph.get_node(current)):
                 if child not in descendants:
                     descendants.add(child)
                     pending.append(child)
@@ -549,7 +576,7 @@ class WorkflowEngine:
         Returns:
             True if the node's orchestration_hints allow it to fail gracefully
         """
-        node = self._dependency_graph.get_node(node_id)
+        node = self._graph.get_node(node_id)
         return bool(node.get("orchestration_hints", {}).get("can_fail_gracefully", False))
 
     def _check_timeout(
@@ -568,7 +595,7 @@ class WorkflowEngine:
             raise WorkflowTimeoutError(
                 timeout_seconds=timeout,
                 current_node=current_node,
-                workflow_id=self._current_workflow.get("workflow_id"),
+                workflow_id=self._workflow.get("workflow_id"),
             )
 
     def _execute_with_strategy(
@@ -609,7 +636,7 @@ class WorkflowEngine:
             Dictionary of node results
         """
         results: Dict[str, NodeExecutionResult] = {}
-        for node_id in self._dependency_graph.get_execution_order():
+        for node_id in self._graph.get_execution_order():
             # Child nodes are executed by their container node
             if node_id in self._child_node_ids:
                 continue
@@ -620,7 +647,7 @@ class WorkflowEngine:
             self._check_timeout(timeout, start_time, current_node=node_id)
             # Store output for downstream nodes
             if result.success:
-                self._data_router.store_output(node_id, result.output)
+                self._router.store_output(node_id, result.output)
             elif not result.metadata["can_fail_gracefully"]:
                 # Stop execution for critical nodes
                 break
@@ -642,7 +669,7 @@ class WorkflowEngine:
         """
         results: Dict[str, NodeExecutionResult] = {}
         completed: Set[str] = set()
-        all_node_ids = self._dependency_graph.get_all_node_ids()
+        all_node_ids = self._graph.get_all_node_ids()
         critical_failure = False
         with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
             while completed != all_node_ids and not critical_failure:
@@ -650,7 +677,7 @@ class WorkflowEngine:
                 # Get nodes ready for execution (children run via their container)
                 ready_nodes = [
                     node_id
-                    for node_id in self._dependency_graph.get_ready_nodes(completed)
+                    for node_id in self._graph.get_ready_nodes(completed)
                     if node_id not in self._child_node_ids
                 ]
                 if not ready_nodes:
@@ -673,7 +700,7 @@ class WorkflowEngine:
                     completed.add(node_id)
                     completed.update(self._get_descendant_node_ids(node_id))
                     if result.success:
-                        self._data_router.store_output(node_id, result.output)
+                        self._router.store_output(node_id, result.output)
                     elif not result.metadata["can_fail_gracefully"]:
                         # Let in-flight nodes finish, but schedule nothing new
                         critical_failure = True
@@ -710,7 +737,7 @@ class WorkflowEngine:
         """
         nodes = [
             node_id
-            for node_id in self._dependency_graph.get_execution_order()
+            for node_id in self._graph.get_execution_order()
             if node_id not in self._child_node_ids
         ]
         if not nodes:
@@ -719,7 +746,7 @@ class WorkflowEngine:
         result = self._execute_top_level_node(node_id)
         self._check_timeout(timeout, start_time, current_node=node_id)
         if result.success:
-            self._data_router.store_output(node_id, result.output)
+            self._router.store_output(node_id, result.output)
         return {node_id: result}
 
     def _execute_top_level_node(self, node_id: str) -> NodeExecutionResult:
@@ -743,7 +770,7 @@ class WorkflowEngine:
         except Exception as e:
             result = NodeExecutionResult(
                 node_id=node_id,
-                node_type=self._dependency_graph.get_node_type(node_id),
+                node_type=self._graph.get_node_type(node_id),
                 success=False,
                 error=str(e),
             )
@@ -758,8 +785,8 @@ class WorkflowEngine:
         Returns:
             NodeExecutionResult
         """
-        node = self._dependency_graph.get_node(node_id)
-        return self._node_executor.execute_node(node)
+        node = self._graph.get_node(node_id)
+        return self._executor.execute_node(node)
 
     def _execute_single_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a single node definition.
@@ -776,7 +803,7 @@ class WorkflowEngine:
             return self._execute_single_node_by_id(node["node_id"])
         else:
             # This is a full node definition
-            return self._node_executor.execute_node(node)
+            return self._executor.execute_node(node)
 
     def _execute_group(
         self, node_ids: List[str], strategy: str
@@ -795,7 +822,7 @@ class WorkflowEngine:
                 result = self._execute_single_node_by_id(node_id)
                 results.append(result)
                 if result.success:
-                    self._data_router.store_output(node_id, result.output)
+                    self._router.store_output(node_id, result.output)
         elif strategy == "parallel":
             with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
                 futures = {
@@ -808,7 +835,7 @@ class WorkflowEngine:
                         result = future.result()
                         results.append(result)
                         if result.success:
-                            self._data_router.store_output(node_id, result.output)
+                            self._router.store_output(node_id, result.output)
                     except Exception as e:
                         results.append(
                             NodeExecutionResult(
@@ -824,7 +851,7 @@ class WorkflowEngine:
                 result = self._execute_single_node_by_id(node_id)
                 results.append(result)
                 if result.success:
-                    self._data_router.store_output(node_id, result.output)
+                    self._router.store_output(node_id, result.output)
         return results
 
     def _optimize_parallel_execution(self, ready_nodes: List[str]) -> List[str]:
@@ -841,7 +868,7 @@ class WorkflowEngine:
         non_candidates = []
 
         for node_id in ready_nodes:
-            node = self._dependency_graph.get_node(node_id)
+            node = self._graph.get_node(node_id)
             hints = node.get("orchestration_hints", {})
             if hints.get("parallel_candidate", False):
                 parallel_candidates.append(node_id)
@@ -862,10 +889,10 @@ class WorkflowEngine:
             Workflow output dictionary
         """
         output_nodes = [
-            self._dependency_graph.get_node(node_id)
-            for node_id in self._dependency_graph.get_workflow_output_nodes()
+            self._graph.get_node(node_id)
+            for node_id in self._graph.get_workflow_output_nodes()
         ]
-        return self._data_router.build_workflow_output(output_nodes)
+        return self._router.build_workflow_output(output_nodes)
 
     def get_execution_plan(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Get the execution plan for a workflow without executing.

@@ -4,9 +4,10 @@ Best for: Straightforward tasks with clear requirements.
 """
 
 from typing import Optional
+
 from openai import OpenAI
 
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
 
 class RtfPromptBuilder(PrebuiltAgentComponent):

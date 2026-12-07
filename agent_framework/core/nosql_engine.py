@@ -31,12 +31,11 @@ Example:
     ... })
 """
 
-from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Union
-from pathlib import Path
-import json
 import threading
+from abc import ABC, abstractmethod
 from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional, cast
 
 
 class NoSQLEngine(ABC):
@@ -249,13 +248,13 @@ class TinyDBEngine(NoSQLEngine):
     def __init__(self, db_path: str = ":memory:", auto_create_dir: bool = True):
         """Initialize the TinyDB engine."""
         try:
-            from tinydb import TinyDB, Query
+            from tinydb import Query, TinyDB
             from tinydb.storages import MemoryStorage
         except ImportError:
             raise ImportError(
                 "TinyDB is required for TinyDBEngine. "
                 "Install it with: pip install tinydb"
-            )
+            ) from None
 
         self._db_path = db_path
         self._lock = threading.RLock()
@@ -272,12 +271,12 @@ class TinyDBEngine(NoSQLEngine):
         else:
             self._db = TinyDB(db_path)
 
-    def _get_table(self, collection: str):
+    def _get_table(self, collection: str) -> Any:
         """Get or create a table for a collection."""
         with self._lock:
             return self._db.table(collection)
 
-    def _build_query(self, query_dict: Dict[str, Any]):
+    def _build_query(self, query_dict: Dict[str, Any]) -> Any:
         """
         Build a TinyDB query from a dictionary.
 
@@ -391,7 +390,7 @@ class TinyDBEngine(NoSQLEngine):
             if limit:
                 results = results[:limit]
 
-            return results
+            return cast("List[Dict[str, Any]]", results)
 
     def find_one(self, collection: str, query: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Find a single document matching a query."""
@@ -403,7 +402,7 @@ class TinyDBEngine(NoSQLEngine):
                 result = table.all()
                 return result[0] if result else None
             else:
-                return table.get(tinydb_query)
+                return cast("Optional[Dict[str, Any]]", table.get(tinydb_query))
 
     def update(self, collection: str, query: Dict[str, Any],
                update_data: Dict[str, Any]) -> int:
@@ -513,11 +512,11 @@ class TinyDBEngine(NoSQLEngine):
         with self._lock:
             self._db.close()
 
-    def __enter__(self):
+    def __enter__(self) -> "TinyDBEngine":
         """Context manager support."""
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
         """Context manager cleanup."""
         self.close()
         return False

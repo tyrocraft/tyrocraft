@@ -6,10 +6,10 @@ This module provides schema loading and reference resolution functionality.
 import json
 from pathlib import Path
 from threading import Lock
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Union, cast
 
-from jsonschema import RefResolver, Draft7Validator
-from jsonschema.exceptions import SchemaError, RefResolutionError
+from jsonschema import Draft7Validator, RefResolver
+from jsonschema.exceptions import RefResolutionError, SchemaError
 
 #: Directory holding the schemas shipped with the package.
 DEFAULT_SCHEMA_DIRECTORY = Path(__file__).resolve().parent.parent / "schemas"
@@ -102,14 +102,14 @@ class SchemaLoader:
 
         # Load schema from file
         try:
-            with open(schema_path, 'r', encoding='utf-8') as f:
+            with open(schema_path, encoding='utf-8') as f:
                 schema = json.load(f)
         except json.JSONDecodeError as e:
             raise json.JSONDecodeError(
                 f"Invalid JSON in schema file {schema_path}: {e.msg}",
                 e.doc,
                 e.pos
-            )
+            ) from e
 
         # Validate that loaded data is a dict
         if not isinstance(schema, dict):
@@ -175,7 +175,7 @@ class SchemaLoader:
         except RefResolutionError as e:
             raise RefResolutionError(
                 f"Failed to resolve $ref in schema '{normalized_name}': {e}"
-            )
+            ) from e
 
         # Validate the resolved schema
         try:
@@ -183,13 +183,13 @@ class SchemaLoader:
         except SchemaError as e:
             raise SchemaError(
                 f"Invalid schema '{normalized_name}' after resolution: {e}"
-            )
+            ) from e
 
         # Cache and return
         with self._lock:
             self._resolved_cache[normalized_name] = resolved_schema
 
-        return resolved_schema
+        return cast("Dict[str, Any]", resolved_schema)
 
     def preload_schemas(self, schema_names: list[str]) -> None:
         """Preload and resolve multiple schemas for better performance.
@@ -277,5 +277,5 @@ class SchemaLoader:
             path = Path(uri)
 
         # Load and return schema
-        with open(path, 'r', encoding='utf-8') as f:
-            return json.load(f)
+        with open(path, encoding='utf-8') as f:
+            return cast("Dict[str, Any]", json.load(f))

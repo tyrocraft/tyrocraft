@@ -1,10 +1,12 @@
 """Tests for JSONPath condition evaluation in workflow conditional nodes."""
 
+from unittest.mock import Mock
+
 import pytest
 from openai import OpenAI
-from unittest.mock import Mock, MagicMock
-from agent_framework.core.node_executor import NodeExecutor
+
 from agent_framework.core.data_router import DataRouter
+from agent_framework.core.node_executor import NodeExecutor
 from agent_framework.core.schema_resolver import SchemaResolver
 from agent_framework.core.workflow_exceptions import ConditionEvaluationError
 

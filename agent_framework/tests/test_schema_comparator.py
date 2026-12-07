@@ -3,10 +3,7 @@
 import pytest
 
 from agent_framework.core import SchemaComparator
-from agent_framework.core.schema_utils import (
-    extract_field_paths,
-    get_field_schema_by_path
-)
+from agent_framework.core.schema_utils import extract_field_paths, get_field_schema_by_path
 
 
 class TestSchemaComparator:

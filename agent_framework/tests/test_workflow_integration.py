@@ -4,13 +4,12 @@ These tests verify that all workflow engine components work together correctly
 in realistic scenarios.
 """
 
+from unittest.mock import Mock
+
 import pytest
 from openai import OpenAI
-from unittest.mock import Mock, MagicMock
+
 from agent_framework.core.workflow_engine import WorkflowEngine
-from agent_framework.core.workflow_exceptions import (
-    WorkflowValidationError,
-)
 
 
 class TestBasicWorkflowIntegration:

@@ -7,20 +7,21 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, cast
+
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 from openai import OpenAI
 
 from .agent_component import AgentComponent
-from .schema_resolver import SchemaResolver
 from .data_router import DataRouter
-from .result_aggregator import ResultAggregator
 from .model_registry import ModelRegistry
+from .result_aggregator import ResultAggregator
+from .schema_resolver import SchemaResolver
 from .workflow_exceptions import (
-    NodeExecutionError,
     ConditionEvaluationError,
     LoopExecutionError,
+    NodeExecutionError,
 )
 
 logger = logging.getLogger(__name__)
@@ -230,7 +231,7 @@ class NodeExecutor:
         node_error_handling = node.get("error_handling", {})
         error_handling.update(node_error_handling)
 
-        return error_handling
+        return cast("Dict[str, Any]", error_handling)
 
     def _execute_with_retry(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
         """Execute node with retry strategy.
@@ -325,7 +326,7 @@ class NodeExecutor:
             raise NodeExecutionError(
                 node_id=node_id,
                 node_type=node_type,
-                original_error=last_error,
+                original_error=last_error or RuntimeError("Node was not executed"),
                 workflow_id=self._workflow_id,
                 attempts=max_retries,
             )
@@ -501,7 +502,7 @@ class NodeExecutor:
                         node_type=node_type,
                         original_error=e,
                         workflow_id=self._workflow_id,
-                    )
+                    ) from e
 
             if not self._node_executor_callback:
                 elapsed_ms = (time.time() - start_time) * 1000
@@ -522,7 +523,7 @@ class NodeExecutor:
                     node_type=node_type,
                     original_error=ValueError("Node executor callback not configured for fallback"),
                     workflow_id=self._workflow_id,
-                )
+                ) from e
 
             # Execute fallback node
             try:
@@ -584,7 +585,7 @@ class NodeExecutor:
                         f"Primary execution failed: {e}. Fallback execution also failed: {fallback_error}"
                     ),
                     workflow_id=self._workflow_id,
-                )
+                ) from fallback_error
 
     def _execute_with_escalate(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
         """Execute node with escalate strategy.
@@ -690,7 +691,7 @@ class NodeExecutor:
                     node_type=node_type,
                     original_error=e,
                     workflow_id=self._workflow_id,
-                )
+                ) from e
 
     def _execute_node_impl(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a node without error handling.
@@ -739,7 +740,7 @@ class NodeExecutor:
                     node_type=node_type,
                     original_error=e,
                     workflow_id=self._workflow_id,
-                )
+                ) from e
 
     def _get_node_timeout_from_constraints(self) -> Optional[float]:
         """Extract node timeout from inherited constraints.
@@ -860,7 +861,7 @@ class NodeExecutor:
                 logger.info(
                     f"Node {node_id}: Using component-specific model {suggested_model}"
                 )
-                return suggested_model
+                return cast("Optional[str]", suggested_model)
             else:
                 logger.warning(
                     f"Node {node_id}: Component-specific model {suggested_model} "
@@ -875,7 +876,7 @@ class NodeExecutor:
                 logger.info(
                     f"Node {node_id}: Using global config model {global_suggested_model}"
                 )
-                return global_suggested_model
+                return cast("Optional[str]", global_suggested_model)
             else:
                 logger.warning(
                     f"Node {node_id}: Global config model {global_suggested_model} "
@@ -1200,7 +1201,7 @@ class NodeExecutor:
                             node_id=node_id,
                             reason=f"Invalid JSONPath expression: {e}",
                             workflow_id=self._workflow_id,
-                        )
+                        ) from e
                 else:
                     # Pattern: just a JSONPath (truthy check)
                     try:
@@ -1216,7 +1217,7 @@ class NodeExecutor:
                             node_id=node_id,
                             reason=f"Invalid JSONPath expression: {e}",
                             workflow_id=self._workflow_id,
-                        )
+                        ) from e
 
             # Fall back to simple path resolution for backward compatibility
             # Simple pattern matching for common conditions
@@ -1238,7 +1239,7 @@ class NodeExecutor:
                 node_id=node_id,
                 reason=str(e),
                 workflow_id=self._workflow_id,
-            )
+            ) from e
 
     def _build_condition_context(self) -> Dict[str, Any]:
         """Build the context for condition evaluation.
@@ -1313,17 +1314,17 @@ class NodeExecutor:
             Boolean result
         """
         if operator == "==":
-            return left == right
+            return cast("bool", left == right)
         elif operator == "!=":
-            return left != right
+            return cast("bool", left != right)
         elif operator == ">":
-            return left > right
+            return cast("bool", left > right)
         elif operator == ">=":
-            return left >= right
+            return cast("bool", left >= right)
         elif operator == "<":
-            return left < right
+            return cast("bool", left < right)
         elif operator == "<=":
-            return left <= right
+            return cast("bool", left <= right)
         else:
             raise ValueError(f"Unknown operator: {operator}")
 
@@ -1438,7 +1439,7 @@ class NodeExecutor:
                 max_iterations=max_iterations,
                 reason=str(e),
                 workflow_id=self._workflow_id,
-            )
+            ) from e
 
     def _execute_aggregator_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute an aggregator node.
@@ -1588,7 +1589,7 @@ class NodeExecutor:
                         node_id=node_id,
                         reason=f"Invalid JSONPath expression: {e}",
                         workflow_id=self._workflow_id,
-                    )
+                    ) from e
 
             # Fall back to simple path resolution
             return self._resolve_condition_path(switch_field, context)
@@ -1601,4 +1602,4 @@ class NodeExecutor:
                 node_id=node_id,
                 reason=str(e),
                 workflow_id=self._workflow_id,
-            )
+            ) from e

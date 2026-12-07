@@ -4,7 +4,7 @@ This module provides common utility functions used across schema management clas
 to eliminate code duplication.
 """
 
-from typing import Any, Dict, Set, Optional, Callable
+from typing import Any, Callable, Dict, Optional, Set
 
 
 def build_field_path(prefix: str, field_name: str) -> str:
@@ -106,7 +106,7 @@ def extract_field_paths(
         >>> print(paths)
         {'name', 'age', 'address.street', 'address.city'}
     """
-    field_paths = set()
+    field_paths: Set[str] = set()
 
     if 'properties' not in schema:
         return field_paths

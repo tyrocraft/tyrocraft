@@ -7,14 +7,15 @@ is designed for dynamic configuration without file-based schema/prompt loading.
 
 import json
 import time
-from typing import Any, Dict, List, Optional
 from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, cast
+
 from openai import OpenAI
 
-from .schema_validator import SchemaValidator
-from .schema_guidance import SchemaGuidance
+from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .schema_comparator import SchemaComparator
-from .core_exceptions import InputValidationError, OutputValidationError, LLMError
+from .schema_guidance import SchemaGuidance
+from .schema_validator import SchemaValidator
 
 
 @dataclass
@@ -161,7 +162,7 @@ class AgentComponent:
         try:
             Draft7Validator.check_schema(self.input_schema)
         except SchemaError as e:
-            raise ValueError(f"Invalid input schema: {e}")
+            raise ValueError(f"Invalid input schema: {e}") from e
 
     def _validate_output_schema(self) -> None:
         """Validate that output schema is a valid JSON schema.
@@ -175,7 +176,7 @@ class AgentComponent:
         try:
             Draft7Validator.check_schema(self.output_schema)
         except SchemaError as e:
-            raise ValueError(f"Invalid output schema: {e}")
+            raise ValueError(f"Invalid output schema: {e}") from e
 
     def validate_input_data(self, input_data: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate input data against input schema.
@@ -291,10 +292,10 @@ Please provide your response in valid JSON format matching the output schema."""
             if isinstance(total_tokens, int):
                 self._last_execution_metadata.total_tokens += total_tokens
 
-            return response_text
+            return cast("str", response_text)
 
         except Exception as e:
-            raise LLMError(f"LLM call failed: {e}", original_error=e)
+            raise LLMError(f"LLM call failed: {e}", original_error=e) from e
 
     @staticmethod
     def _parse_llm_response(response: str) -> Dict[str, Any]:
@@ -555,7 +556,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
             else:
                 # 4th+ attempt: Correction with custom prompt
                 instruction = self._build_correction_prompt(
-                    response_text,
+                    response_text or "",
                     errors,
                     attempt
                 )
