@@ -15,15 +15,15 @@ concurrency:
 jobs:
   lint:
     name: Lint & type check
-    # Pinned: setup-python has no Python 3.9 builds for ubuntu-latest (26.04)
+    # Pinned: ubuntu-latest (26.04) lacks setup-python builds for end-of-life Pythons
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          # mypy checks against python_version = 3.9 (pyproject.toml), so the
-          # installed dependencies must be the 3.9 ones as well
-          python-version: "3.9"
+          # mypy checks against python_version = 3.10 (pyproject.toml), so the
+          # installed dependencies must be the 3.10 ones as well
+          python-version: "3.10"
           cache: pip
       - name: Install
         run: pip install -e ".[dev]"
@@ -36,12 +36,12 @@ jobs:
 
   test:
     name: Tests (Python ${{ matrix.python-version }})
-    # Pinned: setup-python has no Python 3.9 builds for ubuntu-latest (26.04)
+    # Pinned: ubuntu-latest (26.04) lacks setup-python builds for end-of-life Pythons
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

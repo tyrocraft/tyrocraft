@@ -24,10 +24,19 @@ Example:
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, cast
 
 from agent_framework.core.nosql_engine import TinyDBEngine
+
+
+def _utc_now_iso() -> str:
+    """Current UTC time as a naive ISO string (the format stored so far).
+
+    Replaces the deprecated datetime.utcnow() without changing stored values.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+
 
 logger = logging.getLogger(__name__)
 
@@ -446,9 +455,7 @@ class ModelRegistry:
                 "schema_adherence": performance.get("schema_adherence", "good"),
             },
             "metadata": {
-                "release_date": model.get("metadata", {}).get(
-                    "curator_timestamp", datetime.utcnow().isoformat()
-                ),
+                "release_date": model.get("metadata", {}).get("curator_timestamp", _utc_now_iso()),
                 "parameter_count": basic_info.get("parameter_count", "unknown"),
                 "specializations": model.get("domain_tags", []),
             },
