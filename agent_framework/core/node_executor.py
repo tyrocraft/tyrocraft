@@ -1108,9 +1108,16 @@ class NodeExecutor:
         # Resolve ${...} templates in execution_config / model_requirements
         self._resolve_config_templates(agent_config, node_id)
 
-        # Validate and select model based on requirements
+        # Validate and select model based on requirements. A model that is
+        # already chosen (explicit, injected from a model recommender or
+        # resolved from a template) wins; the registry only fills the gap.
         model_reqs = agent_config.get("model_requirements", {})
-        if model_reqs and self._model_registry:
+        if model_reqs.get("selected_model"):
+            logger.info(
+                f"Node {node_id}: Using selected model {model_reqs['selected_model']} "
+                "(explicit, recommended or templated); skipping registry selection"
+            )
+        elif model_reqs and self._model_registry:
             # Select the best model based on requirements with fallback logic
             selected_model = self._select_best_model(model_reqs, node_id)
 

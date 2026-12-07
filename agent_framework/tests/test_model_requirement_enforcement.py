@@ -301,6 +301,43 @@ class TestModelRequirementEnforcement:
             assert result.success is True
             assert result.node_id == "test_node"
 
+    @pytest.mark.parametrize("inject", [False, True], ids=["explicit", "recommended"])
+    def test_selected_model_is_not_overridden_by_registry(self, node_executor, inject):
+        """A chosen model (explicit or from a model recommender) wins over registry selection."""
+        model_reqs = {"required_capabilities": ["reasoning"], "min_context_window": 1000000}
+        if inject:
+            node_executor._data_router.store_output(
+                "recommend_model",
+                {
+                    "recommendation": {
+                        "selected_model": {"model_id": "recommended-model"},
+                        "execution_parameters": {"temperature": 0.1},
+                    }
+                },
+            )
+        else:
+            model_reqs["selected_model"] = "recommended-model"
+        node = {
+            "node_id": "test_node",
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {"source_type": "inline", "inline": "Test prompt"},
+                "model_requirements": model_reqs,
+            },
+        }
+        mock_agent = MagicMock()
+        mock_agent.execute.return_value = {"result": "success"}
+
+        with patch(
+            "agent_framework.core.node_executor.AgentComponent", return_value=mock_agent
+        ) as agent_cls:
+            result = node_executor._execute_task_node(node)
+
+        assert result.success is True
+        assert agent_cls.call_args.kwargs["llm_parameters"]["model"] == "recommended-model"
+
     def test_execute_task_node_no_suitable_model_raises_error(self, node_executor):
         """Test that execution raises error when no suitable model found."""
         node = {
