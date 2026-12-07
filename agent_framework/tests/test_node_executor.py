@@ -1,6 +1,7 @@
 """Comprehensive tests for NodeExecutor class."""
 
 import pytest
+from openai import OpenAI
 import time
 from unittest.mock import Mock, MagicMock, patch
 from agent_framework.core.node_executor import NodeExecutor, NodeExecutionResult
@@ -146,7 +147,7 @@ class TestTaskNodeExecution:
     @pytest.fixture
     def mock_llm_client(self):
         """Create a mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         # Mock the chat.completions.create method
         mock_response = Mock()
         mock_response.choices = [Mock()]
@@ -254,7 +255,7 @@ class TestConditionalNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for conditional tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"value": 10, "status": "active"})
 
         executor = NodeExecutor(
@@ -347,7 +348,7 @@ class TestLoopNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for loop tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"items": [1, 2, 3]})
 
         executor = NodeExecutor(
@@ -503,7 +504,7 @@ class TestGroupNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for group tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         executor = NodeExecutor(
@@ -565,7 +566,7 @@ class TestAggregatorNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for aggregator tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         # Store some outputs from previous nodes
@@ -651,7 +652,7 @@ class TestErrorHandlingStrategies:
             "system_prompt": "Test prompt"
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         executor = NodeExecutor(
@@ -784,7 +785,7 @@ class TestLifecycleHooks:
             "system_prompt": "Test"
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         # Define hooks module and function
@@ -838,7 +839,7 @@ class TestEdgeCases:
     def node_executor(self):
         """Create basic NodeExecutor."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={})
 
         return NodeExecutor(
@@ -944,7 +945,7 @@ class TestGlobalConfiguration:
             "system_prompt": "Test"
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={})
 
         global_config = {
@@ -1011,7 +1012,7 @@ class TestLLMParametersPassing:
             "system_prompt": "Test prompt"
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"data": "test"})
 
         return NodeExecutor(
@@ -1223,7 +1224,7 @@ class TestBuildLLMParameters:
     def node_executor(self):
         """Create NodeExecutor instance."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={})
 
         return NodeExecutor(
@@ -1567,7 +1568,7 @@ class TestSwitchNodeExecution:
     def node_executor(self):
         """Create a NodeExecutor instance for switch tests."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={
             "method": "RICE",
             "category": "analysis",
@@ -1768,7 +1769,7 @@ class TestSwitchNodeExecution:
     def test_switch_node_no_callback_raises_error(self):
         """Test switch node raises error when callback is not configured."""
         mock_resolver = Mock(spec=SchemaResolver)
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         data_router = DataRouter(workflow_input={"method": "RICE"})
 
         executor = NodeExecutor(

@@ -188,6 +188,14 @@
           "type": "string",
           "description": "Input field path to iterate over when condition_type is 'for_each'"
         },
+        "loop_body": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "description": "IDs of the nodes executed (sequentially) in each iteration"
+        },
         "accumulate_results": {
           "type": "boolean",
           "default": true,

@@ -3,9 +3,10 @@
 import json
 import tempfile
 from pathlib import Path
-from unittest.mock import Mock, MagicMock
+from unittest.mock import Mock, MagicMock, patch
 
 import pytest
+from openai import OpenAI
 
 from agent_framework.core.node_executor import NodeExecutor, NodeExecutionResult
 from agent_framework.core.schema_resolver import SchemaResolver
@@ -175,7 +176,7 @@ class TestModelRequirementEnforcement:
         prompt_loader = PromptLoader(prompt_dir)
         schema_resolver = SchemaResolver(schema_loader, prompt_loader)
         data_router = DataRouter({}, "test_workflow")
-        mock_llm = Mock()
+        mock_llm = Mock(spec=OpenAI)
 
         executor = NodeExecutor(
             schema_resolver=schema_resolver,
@@ -305,9 +306,9 @@ class TestModelRequirementEnforcement:
                 "node_id": "test_node",
                 "node_type": "task",
                 "agent_component": {
-                    "input_schema": {"source_type": "inline", "schema": {"type": "object"}},
-                    "output_schema": {"source_type": "inline", "schema": {"type": "object"}},
-                    "system_prompt": {"source_type": "inline", "prompt": "Test prompt"},
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test prompt"},
                     "model_requirements": {
                         "suggested_model": "gpt-4",
                         "required_capabilities": ["reasoning", "json_output"],
@@ -317,7 +318,7 @@ class TestModelRequirementEnforcement:
             }
 
             # Patch AgentComponent
-            with pytest.mock.patch('agent_framework.core.node_executor.AgentComponent', return_value=mock_agent):
+            with patch('agent_framework.core.node_executor.AgentComponent', return_value=mock_agent):
                 result = node_executor._execute_task_node(node)
 
             assert result.success is True
@@ -329,9 +330,9 @@ class TestModelRequirementEnforcement:
             "node_id": "test_node",
             "node_type": "task",
             "agent_component": {
-                "input_schema": {"source_type": "inline", "schema": {"type": "object"}},
-                "output_schema": {"source_type": "inline", "schema": {"type": "object"}},
-                "system_prompt": {"source_type": "inline", "prompt": "Test prompt"},
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {"source_type": "inline", "inline": "Test prompt"},
                 "model_requirements": {
                     "required_capabilities": ["reasoning"],
                     "min_context_window": 1000000  # Impossible requirement
@@ -352,7 +353,7 @@ class TestModelRequirementEnforcement:
         prompt_loader = PromptLoader(prompt_dir)
         schema_resolver = SchemaResolver(schema_loader, prompt_loader)
         data_router = DataRouter({}, "test_workflow")
-        mock_llm = Mock()
+        mock_llm = Mock(spec=OpenAI)
 
         # Create executor without model registry
         executor = NodeExecutor(

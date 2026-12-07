@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from openai import OpenAI
 
 from agent_framework.core.workflow_engine import WorkflowEngine, WorkflowExecutionResult
 
@@ -65,29 +66,28 @@ class TestWorkflowEngineSetup:
 
         schema_dir, prompt_dir = temp_dirs
 
-        engine = WorkflowEngine(
-            schema_directory=schema_dir, prompt_directory=prompt_dir
+        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir)
         )
 
         assert engine._max_parallel == 10
 
         assert engine._default_timeout_seconds == 300.0
 
-        assert engine._llm_client is None
+        assert isinstance(engine._llm_client, OpenAI)
 
     def test_initialization_custom(self, temp_dirs):
         """Test initialization with custom parameters."""
 
         schema_dir, prompt_dir = temp_dirs
 
-        mock_llm = Mock()
+        mock_llm = Mock(spec=OpenAI)
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
             max_parallel=5,
-            default_timeout_seconds=120.0,
+            default_timeout_seconds=120,
         )
 
         assert engine._max_parallel == 5
@@ -105,8 +105,7 @@ class TestWorkflowEngineSetup:
 
         prompt_loader = PromptLoader(prompt_dir)
 
-        engine = WorkflowEngine(
-            schema_loader=schema_loader, prompt_loader=prompt_loader
+        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=schema_loader, prompt_loader=prompt_loader
         )
 
         assert engine._schema_loader == schema_loader
@@ -123,7 +122,7 @@ class TestWorkflowEngineValidation:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(schema_directory=schema_dir, prompt_directory=prompt_dir)
+        return WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir))
 
     @pytest.fixture
     def temp_dirs(self):
@@ -205,7 +204,7 @@ class TestWorkflowEngineExecutionPlan:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(schema_directory=schema_dir, prompt_directory=prompt_dir)
+        return WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir))
 
     @pytest.fixture
     def temp_dirs(self):
@@ -360,7 +359,7 @@ class TestWorkflowEngineExecution:
     def mock_llm_client(self):
         """Create mock LLM client."""
 
-        client = Mock()
+        client = Mock(spec=OpenAI)
 
         response = Mock()
 
@@ -383,8 +382,8 @@ class TestWorkflowEngineExecution:
         schema_dir, prompt_dir = temp_dirs
 
         return WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -510,7 +509,7 @@ class TestWorkflowEngineCustomAggregator:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(schema_directory=schema_dir, prompt_directory=prompt_dir)
+        return WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir))
 
     @pytest.fixture
     def temp_dirs(self):
@@ -564,7 +563,7 @@ class TestWorkflowEngineLLMClient:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(schema_directory=schema_dir, prompt_directory=prompt_dir)
+        return WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir))
 
     @pytest.fixture
     def temp_dirs(self):
@@ -599,7 +598,7 @@ class TestWorkflowEngineLLMClient:
     def test_set_llm_client(self, engine):
         """Test setting LLM client after initialization."""
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
 
         engine.set_llm_client(mock_client)
 
@@ -710,7 +709,7 @@ class TestGlobalConfiguration:
     @pytest.fixture
     def mock_llm_client(self):
         """Create mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps({"result": "processed"})
@@ -724,9 +723,8 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         # Create engine with default max_parallel
-        engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             max_parallel=5,
         )
 
@@ -772,10 +770,10 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
-            default_timeout_seconds=300.0,
+            default_timeout_seconds=300,
         )
 
         workflow = {
@@ -817,8 +815,8 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -860,8 +858,8 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -903,8 +901,8 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -946,8 +944,8 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -986,8 +984,8 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -1095,7 +1093,7 @@ class TestInheritedConstraints:
     @pytest.fixture
     def mock_llm_client(self):
         """Create mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps({"result": "processed"})
@@ -1109,8 +1107,8 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -1163,8 +1161,8 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -1212,8 +1210,8 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -1264,8 +1262,8 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -1305,8 +1303,8 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -1389,7 +1387,7 @@ class TestLifecycleHooks:
     def engine(self, temp_dirs):
         """Create a WorkflowEngine instance."""
         schema_dir, prompt_dir = temp_dirs
-        mock_llm = Mock()
+        mock_llm = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps({"result": "success"})
@@ -1398,8 +1396,8 @@ class TestLifecycleHooks:
         mock_llm.chat.completions.create.return_value = response
 
         return WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
         )
 
@@ -1945,7 +1943,7 @@ class TestErrorHandlingStrategies:
     def engine(self, temp_dirs):
         """Create a WorkflowEngine instance."""
         schema_dir, prompt_dir = temp_dirs
-        mock_llm = Mock()
+        mock_llm = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = '{"result": "processed"}'
@@ -1953,8 +1951,8 @@ class TestErrorHandlingStrategies:
         response.usage.total_tokens = 100
         mock_llm.chat.completions.create.return_value = response
         return WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
         )
 
@@ -2402,7 +2400,7 @@ class TestOrchestrationHints:
     @pytest.fixture
     def mock_llm_client(self):
         """Create a mock LLM client."""
-        mock = Mock()
+        mock = Mock(spec=OpenAI)
         mock.chat.completions.create.return_value = Mock(
             choices=[Mock(message=Mock(content='{"result": "success"}'))]
         )
@@ -2413,8 +2411,8 @@ class TestOrchestrationHints:
         """Create a WorkflowEngine instance."""
         schema_dir, prompt_dir = temp_dirs
         engine = WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
         return engine
@@ -2530,7 +2528,8 @@ class TestOrchestrationHints:
         def side_effect(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            if call_count == 1:
+            # task1 uses the default retry strategy (3 attempts): fail all of them
+            if call_count <= 3:
                 raise Exception("Simulated failure in task1")
             return Mock(choices=[Mock(message=Mock(content='{"result": "success"}'))])
 
@@ -2726,7 +2725,7 @@ class TestExecutionStrategies:
     @pytest.fixture
     def mock_llm_client(self):
         """Create mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps({"result": "processed"})
@@ -2740,8 +2739,8 @@ class TestExecutionStrategies:
         """Create engine with temp directories and mock LLM."""
         schema_dir, prompt_dir = temp_dirs
         return WorkflowEngine(
-            schema_directory=schema_dir,
-            prompt_directory=prompt_dir,
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
         )
 
@@ -3189,31 +3188,30 @@ class TestExecutionStrategies:
                     "node_id": "group1",
                     "node_type": "group",
                     "dependencies": [],
-                    "group_config": {
-                        "execution_strategy": "sequential",
-                        "nodes": [
-                            {
-                                "node_id": "task1",
-                                "node_type": "task",
-                                "agent_component": {
-                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
-                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
-                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
-                                },
-                                "input_mapping": {},
-                            },
-                            {
-                                "node_id": "task2",
-                                "node_type": "task",
-                                "agent_component": {
-                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
-                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
-                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
-                                },
-                                "input_mapping": {},
-                            },
-                        ],
+                    "group_nodes": ["task1", "task2"],
+                    "group_execution": "sequential",
+                },
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
                     },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
                 },
             ],
         }
@@ -3223,10 +3221,12 @@ class TestExecutionStrategies:
 
         # Group should execute both tasks sequentially
         assert result.success
+        # Grouped tasks run only through the group, not as top-level nodes
         assert len(result.node_results) == 1
         group_result = result.node_results["group1"]
         assert group_result.success
-        assert len(group_result.metadata.get("group_results", [])) == 2
+        assert group_result.metadata.get("sub_node_count") == 2
+        assert set(group_result.output) == {"task1", "task2"}
 
     def test_group_node_parallel_execution(self, engine):
         """Test group node with parallel execution."""
@@ -3245,31 +3245,30 @@ class TestExecutionStrategies:
                     "node_id": "group1",
                     "node_type": "group",
                     "dependencies": [],
-                    "group_config": {
-                        "execution_strategy": "parallel",
-                        "nodes": [
-                            {
-                                "node_id": "task1",
-                                "node_type": "task",
-                                "agent_component": {
-                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
-                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
-                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
-                                },
-                                "input_mapping": {},
-                            },
-                            {
-                                "node_id": "task2",
-                                "node_type": "task",
-                                "agent_component": {
-                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
-                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
-                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
-                                },
-                                "input_mapping": {},
-                            },
-                        ],
+                    "group_nodes": ["task1", "task2"],
+                    "group_execution": "parallel",
+                },
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
                     },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "task2",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
                 },
             ],
         }
@@ -3279,10 +3278,12 @@ class TestExecutionStrategies:
 
         # Group should execute both tasks in parallel
         assert result.success
+        # Grouped tasks run only through the group, not as top-level nodes
         assert len(result.node_results) == 1
         group_result = result.node_results["group1"]
         assert group_result.success
-        assert len(group_result.metadata.get("group_results", [])) == 2
+        assert group_result.metadata.get("sub_node_count") == 2
+        assert set(group_result.output) == {"task1", "task2"}
 
     def test_group_node_with_unknown_strategy_defaults_to_sequential(self, engine):
         """Test group node with unknown strategy defaults to sequential."""
@@ -3335,12 +3336,14 @@ class TestExecutionStrategies:
             "version": "1.0",
             "execution_strategy": "sequential",
             "workflow_input": {
-                "source_type": "inline",
                 "schema": {
-                    "type": "object",
-                    "required": ["required_field"],
-                    "properties": {
-                        "required_field": {"type": "string"},
+                    "source_type": "inline",
+                    "inline": {
+                        "type": "object",
+                        "required": ["required_field"],
+                        "properties": {
+                            "required_field": {"type": "string"},
+                        },
                     },
                 },
             },
@@ -3431,7 +3434,7 @@ class TestExecutionStrategies:
 
         def side_effect(*args, **kwargs):
             call_count[0] += 1
-            if call_count[0] == 1:
+            if call_count[0] <= 3:  # task1 exhausts its 3 default retries
                 raise Exception("Task failed")
             # Second call succeeds
             response = Mock()

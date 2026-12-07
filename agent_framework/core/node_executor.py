@@ -1065,7 +1065,11 @@ class NodeExecutor:
         """
         node_id = node.get("node_id", "unknown")
         group_nodes = node.get("group_nodes", [])
-        execution_strategy = node.get("group_execution_strategy", "sequential")
+        # The schema names this field "group_execution"; "group_execution_strategy"
+        # is still accepted for backward compatibility.
+        execution_strategy = node.get(
+            "group_execution", node.get("group_execution_strategy", "sequential")
+        )
         if not self._group_executor:
             raise NodeExecutionError(
                 node_id=node_id,
@@ -1394,7 +1398,11 @@ class NodeExecutor:
                 iteration += 1
                 # Check condition before executing (for count type, just iterate)
                 if condition_type == "until_condition":
-                    condition = loop_config.get("condition", "")
+                    # The schema names this field "success_condition"; "condition"
+                    # is still accepted for backward compatibility.
+                    condition = loop_config.get(
+                        "success_condition", loop_config.get("condition", "")
+                    )
                     if self._evaluate_condition(condition, node_id):
                         break
                 # Execute loop body

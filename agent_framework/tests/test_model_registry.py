@@ -331,9 +331,11 @@ class TestModelRegistry:
 
         models = populated_registry.query_models(requirements, top_n=10)
 
-        # Only GPT-4 should match (reasoning score >= 0.9)
-        assert len(models) == 1
+        # Reasoning depth is a weighted score (20%), not a hard filter: models
+        # below the "expert" level (0.9) are kept but ranked lower.
+        assert len(models) == 2
         assert models[0]["model_id"] == "test/gpt-4"
+        assert models[0]["_match_score"] > models[1]["_match_score"]
 
     def test_query_by_context_window(self, populated_registry):
         """Test querying models by minimum context window."""

@@ -5,6 +5,7 @@ in realistic scenarios.
 """
 
 import pytest
+from openai import OpenAI
 from unittest.mock import Mock, MagicMock
 from agent_framework.core.workflow_engine import WorkflowEngine
 from agent_framework.core.workflow_exceptions import (
@@ -18,7 +19,7 @@ class TestBasicWorkflowIntegration:
     @pytest.fixture
     def mock_llm_client(self):
         """Create a mock LLM client with realistic responses."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         mock_response = Mock()
         mock_response.choices = [Mock()]
         mock_response.choices[0].message.content = '{"result": "success", "data": "processed"}'
@@ -55,11 +56,8 @@ class TestBasicWorkflowIntegration:
                     "source_type": "inline",
                     "inline": {
                         "type": "object",
-                        "properties": {"output": {"type": "string"}}
+                        "properties": {"result": {"type": "string"}}
                     }
-                },
-                "output_mapping": {
-                    "output": {"from": "task1.result"}
                 }
             },
             "nodes": [
@@ -78,12 +76,14 @@ class TestBasicWorkflowIntegration:
                         },
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Process the input data"
-                        }
+                            "inline": "Process the input data (integration test prompt, padded to meet minimum length)"
+                        },
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {
                         "data": {"from": "workflow_input.input"}
-                    }
+                    },
+                    "output_mapping": {"is_workflow_output": True}
                 }
             ]
         }
@@ -113,8 +113,7 @@ class TestBasicWorkflowIntegration:
                 "schema": {
                     "source_type": "inline",
                     "inline": {"type": "object"}
-                },
-                "output_mapping": {}
+                }
             },
             "nodes": [
                 {
@@ -132,8 +131,9 @@ class TestBasicWorkflowIntegration:
                         },
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 1"
-                        }
+                            "inline": "Task 1 (integration test prompt, padded to meet minimum length)"
+                        },
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -152,11 +152,12 @@ class TestBasicWorkflowIntegration:
                         },
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 2"
-                        }
+                            "inline": "Task 2 (integration test prompt, padded to meet minimum length)"
+                        },
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {
-                        "prev_result": {"from": "task1.result"}
+                        "prev_result": {"from": "task1.output.result"}
                     }
                 }
             ]
@@ -187,8 +188,7 @@ class TestBasicWorkflowIntegration:
                 "schema": {
                     "source_type": "inline",
                     "inline": {"type": "object"}
-                },
-                "output_mapping": {}
+                }
             },
             "nodes": [
                 {
@@ -206,8 +206,9 @@ class TestBasicWorkflowIntegration:
                         },
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 1"
-                        }
+                            "inline": "Task 1 (integration test prompt, padded to meet minimum length)"
+                        },
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -226,8 +227,9 @@ class TestBasicWorkflowIntegration:
                         },
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 2"
-                        }
+                            "inline": "Task 2 (integration test prompt, padded to meet minimum length)"
+                        },
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -246,8 +248,9 @@ class TestBasicWorkflowIntegration:
                         },
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 3"
-                        }
+                            "inline": "Task 3 (integration test prompt, padded to meet minimum length)"
+                        },
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 }
@@ -268,7 +271,7 @@ class TestDAGWorkflowIntegration:
     @pytest.fixture
     def mock_llm_client(self):
         """Create mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         mock_response = Mock()
         mock_response.choices = [Mock()]
         mock_response.choices[0].message.content = '{"result": "success"}'
@@ -301,8 +304,7 @@ class TestDAGWorkflowIntegration:
                 "schema": {
                     "source_type": "inline",
                     "inline": {"type": "object"}
-                },
-                "output_mapping": {}
+                }
             },
             "nodes": [
                 {
@@ -312,7 +314,8 @@ class TestDAGWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task A"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task A (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -323,7 +326,8 @@ class TestDAGWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task B"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task B (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -334,11 +338,12 @@ class TestDAGWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task C"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task C (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {
-                        "data_a": {"from": "task_a.result"},
-                        "data_b": {"from": "task_b.result"}
+                        "data_a": {"from": "task_a.output.result"},
+                        "data_b": {"from": "task_b.output.result"}
                     }
                 },
                 {
@@ -348,10 +353,11 @@ class TestDAGWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task D"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task D (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {
-                        "data_c": {"from": "task_c.result"}
+                        "data_c": {"from": "task_c.output.result"}
                     }
                 }
             ]
@@ -375,7 +381,7 @@ class TestConditionalWorkflowIntegration:
     @pytest.fixture
     def mock_llm_client(self):
         """Create mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         mock_response = Mock()
         mock_response.choices = [Mock()]
         mock_response.choices[0].message.content = '{"result": "success"}'
@@ -391,7 +397,7 @@ class TestConditionalWorkflowIntegration:
         """Create workflow engine."""
         return WorkflowEngine(llm_client=mock_llm_client)
 
-    def test_conditional_workflow(self, engine):
+    def test_conditional_workflow(self, engine, mock_llm_client):
         """Test workflow with conditional branching."""
         workflow = {
             "workflow_id": "conditional_test",
@@ -411,8 +417,7 @@ class TestConditionalWorkflowIntegration:
                 "schema": {
                     "source_type": "inline",
                     "inline": {"type": "object"}
-                },
-                "output_mapping": {}
+                }
             },
             "nodes": [
                 {
@@ -432,7 +437,8 @@ class TestConditionalWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "High value processing"}
+                        "system_prompt": {"source_type": "inline", "inline": "High value processing (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -443,26 +449,42 @@ class TestConditionalWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Low value processing"}
+                        "system_prompt": {"source_type": "inline", "inline": "Low value processing (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 }
             ]
         }
 
-        # Test with high value
+        def prompts_sent():
+            return [
+                str(call.kwargs["messages"])
+                for call in mock_llm_client.chat.completions.create.call_args_list
+            ]
+
+        # Test with high value: only the if_true branch may run
         workflow_input_high = {"value": 100}
         result_high = engine.execute(workflow, workflow_input_high)
 
         assert result_high.success is True
         assert "check_value" in result_high.node_results
+        # Branch targets run through the conditional node, not as top-level nodes
+        assert set(result_high.node_results) == {"check_value"}
+        sent = prompts_sent()
+        assert len(sent) == 1
+        assert "High value processing" in sent[0]
 
-        # Test with low value
+        # Test with low value: only the if_false branch may run
+        mock_llm_client.chat.completions.create.reset_mock()
         workflow_input_low = {"value": 25}
         result_low = engine.execute(workflow, workflow_input_low)
 
         assert result_low.success is True
         assert "check_value" in result_low.node_results
+        sent = prompts_sent()
+        assert len(sent) == 1
+        assert "Low value processing" in sent[0]
 
 
 class TestLoopWorkflowIntegration:
@@ -471,7 +493,7 @@ class TestLoopWorkflowIntegration:
     @pytest.fixture
     def mock_llm_client(self):
         """Create mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         mock_response = Mock()
         mock_response.choices = [Mock()]
         mock_response.choices[0].message.content = '{"result": "success"}'
@@ -487,7 +509,7 @@ class TestLoopWorkflowIntegration:
         """Create workflow engine."""
         return WorkflowEngine(llm_client=mock_llm_client)
 
-    def test_for_each_loop_workflow(self, engine):
+    def test_for_each_loop_workflow(self, engine, mock_llm_client):
         """Test workflow with for_each loop."""
         workflow = {
             "workflow_id": "loop_test",
@@ -507,8 +529,7 @@ class TestLoopWorkflowIntegration:
                 "schema": {
                     "source_type": "inline",
                     "inline": {"type": "object"}
-                },
-                "output_mapping": {}
+                }
             },
             "nodes": [
                 {
@@ -529,10 +550,11 @@ class TestLoopWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Process item"}
+                        "system_prompt": {"source_type": "inline", "inline": "Process item (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {
-                        "current": {"from": "process_items_current_item"}
+                        "current": {"from": "process_items_current_item.output"}
                     }
                 }
             ]
@@ -543,6 +565,9 @@ class TestLoopWorkflowIntegration:
 
         assert result.success is True
         assert "process_items" in result.node_results
+        # The loop body runs once per item, and never on its own at top level
+        assert "process_item" not in result.node_results
+        assert mock_llm_client.chat.completions.create.call_count == 3
 
 
 class TestAggregatorWorkflowIntegration:
@@ -551,7 +576,7 @@ class TestAggregatorWorkflowIntegration:
     @pytest.fixture
     def mock_llm_client(self):
         """Create mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         mock_response = Mock()
         mock_response.choices = [Mock()]
         mock_response.choices[0].message.content = '{"result": "success", "score": 0.9}'
@@ -584,8 +609,7 @@ class TestAggregatorWorkflowIntegration:
                 "schema": {
                     "source_type": "inline",
                     "inline": {"type": "object"}
-                },
-                "output_mapping": {}
+                }
             },
             "nodes": [
                 {
@@ -595,7 +619,8 @@ class TestAggregatorWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task 1"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task 1 (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -606,7 +631,8 @@ class TestAggregatorWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task 2"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task 2 (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -635,7 +661,7 @@ class TestErrorHandlingIntegration:
     @pytest.fixture
     def failing_llm_client(self):
         """Create an LLM client that fails."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         client.chat.completions.create.side_effect = Exception("LLM Error")
         return client
 
@@ -661,8 +687,7 @@ class TestErrorHandlingIntegration:
                 "schema": {
                     "source_type": "inline",
                     "inline": {"type": "object"}
-                },
-                "output_mapping": {}
+                }
             },
             "nodes": [
                 {
@@ -675,7 +700,8 @@ class TestErrorHandlingIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 }
@@ -695,7 +721,7 @@ class TestWorkflowValidation:
     @pytest.fixture
     def engine(self):
         """Create workflow engine."""
-        return WorkflowEngine(llm_client=Mock())
+        return WorkflowEngine(llm_client=Mock(spec=OpenAI))
 
     def test_invalid_workflow_detected(self, engine):
         """Test that invalid workflows are detected."""
@@ -704,8 +730,9 @@ class TestWorkflowValidation:
             # Missing required fields
         }
 
-        with pytest.raises(WorkflowValidationError):
-            engine.validate(invalid_workflow)
+        is_valid, errors = engine.validate(invalid_workflow)
+        assert is_valid is False
+        assert errors
 
     def test_circular_dependency_detected(self, engine):
         """Test that circular dependencies are detected."""
@@ -724,8 +751,7 @@ class TestWorkflowValidation:
                 "schema": {
                     "source_type": "inline",
                     "inline": {"type": "object"}
-                },
-                "output_mapping": {}
+                }
             },
             "nodes": [
                 {
@@ -735,7 +761,8 @@ class TestWorkflowValidation:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task 1"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task 1 (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 },
@@ -746,12 +773,14 @@ class TestWorkflowValidation:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task 2"}
+                        "system_prompt": {"source_type": "inline", "inline": "Task 2 (integration test prompt, padded to meet minimum length)"},
+                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
                     },
                     "input_mapping": {}
                 }
             ]
         }
 
-        with pytest.raises(WorkflowValidationError):
-            engine.validate(workflow)
+        is_valid, errors = engine.validate(workflow)
+        assert is_valid is False
+        assert errors

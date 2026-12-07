@@ -6,7 +6,10 @@ This module provides prompt loading and rendering functionality.
 import re
 from pathlib import Path
 from threading import Lock
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional, Union
+
+#: Directory holding the prompts shipped with the package.
+DEFAULT_PROMPT_DIRECTORY = Path(__file__).resolve().parent.parent / "prompts"
 
 
 class PromptLoader:
@@ -33,17 +36,20 @@ class PromptLoader:
         >>> rendered = loader.render_prompt(template, {"task": "..."})
     """
 
-    def __init__(self, prompt_directory: str = "./prompts/"):
+    def __init__(self, prompt_directory: Optional[Union[str, Path]] = None):
         """Initialize the PromptLoader.
 
         Args:
             prompt_directory: Path to directory containing prompt files.
-                Defaults to "./prompts/". The directory will be created
-                if it doesn't exist.
+                Defaults to the prompts bundled with the agent_framework
+                package. A custom directory will be created if it
+                doesn't exist.
 
         Raises:
             ValueError: If prompt_directory path is invalid
         """
+        if prompt_directory is None:
+            prompt_directory = DEFAULT_PROMPT_DIRECTORY
         self.prompt_directory = Path(prompt_directory)
         self._prompt_cache: Dict[Tuple[str, str], str] = {}
         self._lock = Lock()

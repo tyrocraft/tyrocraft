@@ -1,6 +1,7 @@
 """Tests for JSONPath condition evaluation in workflow conditional nodes."""
 
 import pytest
+from openai import OpenAI
 from unittest.mock import Mock, MagicMock
 from agent_framework.core.node_executor import NodeExecutor
 from agent_framework.core.data_router import DataRouter
@@ -15,7 +16,7 @@ class TestJSONPathConditions:
     def node_executor(self):
         """Create a NodeExecutor instance for testing."""
         schema_resolver = Mock(spec=SchemaResolver)
-        llm_client = Mock()
+        llm_client = Mock(spec=OpenAI)
 
         # Set up some test data for the data router
         workflow_input = {

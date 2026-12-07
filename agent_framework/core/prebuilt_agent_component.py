@@ -70,8 +70,8 @@ class PrebuiltAgentComponent(AgentComponent):
         self,
         component_name: AvailablePrebuiltComponents,
         llm_client: OpenAI,
-        schema_loader: SchemaLoader = SchemaLoader(),
-        prompt_loader: PromptLoader = PromptLoader(),
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
         llm_parameters: Optional[Dict[str, Any]] = None,
         max_retries: int = 3
     ):
@@ -106,6 +106,10 @@ class PrebuiltAgentComponent(AgentComponent):
             raise AssertionError(f"Invalid component_name: {component_name}. Must be one of: {available_components}")
         self.component_name = component_name
 
+        if schema_loader is None:
+            schema_loader = SchemaLoader()
+        if prompt_loader is None:
+            prompt_loader = PromptLoader()
         if not isinstance(schema_loader, SchemaLoader):
             raise AssertionError(f"Invalid schema_loader: {type(schema_loader)}. Must be instance of SchemaLoader.")
         if not isinstance(prompt_loader, PromptLoader):
@@ -119,5 +123,16 @@ class PrebuiltAgentComponent(AgentComponent):
             llm_client=llm_client,
             llm_parameters=llm_parameters,
             max_retries=max_retries,
-            custom_correction_prompt=prompt_loader.load_prompt(self.component_name, prompt_type="correction")
+            custom_correction_prompt=self._load_optional_prompt(prompt_loader, "correction")
         )
+
+    def _load_optional_prompt(self, prompt_loader: PromptLoader, prompt_type: str) -> Optional[str]:
+        """Load a prompt that may legitimately be absent (e.g. the correction prompt).
+
+        Returns:
+            The prompt text, or None if no prompt file of that type exists.
+        """
+        try:
+            return prompt_loader.load_prompt(self.component_name, prompt_type=prompt_type)
+        except FileNotFoundError:
+            return None

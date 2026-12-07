@@ -286,8 +286,10 @@ Please provide your response in valid JSON format matching the output schema."""
             response_text = response.choices[0].message.content
 
             # Update token count if available
-            if hasattr(response, 'usage') and hasattr(response.usage, 'total_tokens'):
-                self._last_execution_metadata.total_tokens += response.usage.total_tokens
+            usage = getattr(response, 'usage', None)
+            total_tokens = getattr(usage, 'total_tokens', None)
+            if isinstance(total_tokens, int):
+                self._last_execution_metadata.total_tokens += total_tokens
 
             return response_text
 

@@ -2,9 +2,11 @@
 
 import json
 import pytest
+from openai import OpenAI
 from unittest.mock import Mock, MagicMock
 
 from agent_framework.core import AgentComponent, InputValidationError, OutputValidationError, LLMError
+from agent_framework.core.agent_component import ExecutionMetadata
 
 
 class TestLLMComponent:
@@ -57,7 +59,7 @@ class TestLLMComponent:
     @pytest.fixture
     def mock_llm_client(self):
         """Create a mock LLM client."""
-        client = Mock()
+        client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps({
@@ -91,7 +93,7 @@ class TestLLMComponent:
         assert component.output_schema == simple_output_schema
         assert component.system_prompt == "Test prompt"
         assert component.llm_client == mock_llm_client
-        assert component.max_retries == 3
+        assert component.max_retries == 4
 
     def test_init_custom_max_retries(self, simple_input_schema, simple_output_schema, mock_llm_client):
         """Test initialization with custom max_retries."""
@@ -126,7 +128,7 @@ class TestLLMComponent:
 
     def test_init_missing_llm_client(self, simple_input_schema, simple_output_schema):
         """Test initialization fails without LLM client."""
-        with pytest.raises(ValueError, match="llm_client must be provided"):
+        with pytest.raises(AssertionError, match="Invalid llm_client"):
             AgentComponent(
                 input_schema=simple_input_schema,
                 output_schema=simple_output_schema,
@@ -272,11 +274,11 @@ class TestLLMComponent:
 
         # Check metadata
         metadata = component.get_execution_metadata()
-        assert metadata["attempts"] == 1
-        assert metadata["confidence"] == 1.0
-        assert metadata["input_valid"] is True
-        assert metadata["output_valid"] is True
-        assert metadata["requires_human_review"] is False
+        assert metadata.attempts == 1
+        assert metadata.confidence == 1.0
+        assert metadata.input_valid is True
+        assert metadata.output_valid is True
+        assert metadata.requires_human_review is False
 
     def test_execute_invalid_input(self, component):
         """Test execution with invalid input."""
@@ -311,8 +313,8 @@ class TestLLMComponent:
 
         assert result["confidence"] == 0.8
         metadata = component.get_execution_metadata()
-        assert metadata["attempts"] == 2
-        assert metadata["confidence"] == 0.8  # Second attempt: 1.0 - (2-1) * 0.2
+        assert metadata.attempts == 2
+        assert metadata.confidence == 0.8  # Second attempt: 1.0 - (2-1) * 0.2
 
     def test_execute_max_retries_exceeded(self, simple_input_schema, simple_output_schema, mock_llm_client):
         """Test execution fails after max retries."""
@@ -390,14 +392,14 @@ class TestLLMComponent:
         component.execute(input_data)
 
         metadata = component.get_execution_metadata()
-        assert "attempts" in metadata
-        assert "confidence" in metadata
-        assert "validation_errors" in metadata
-        assert "input_valid" in metadata
-        assert "output_valid" in metadata
-        assert "requires_human_review" in metadata
-        assert "total_tokens" in metadata
-        assert "execution_time_ms" in metadata
+        assert hasattr(metadata, "attempts")
+        assert hasattr(metadata, "confidence")
+        assert hasattr(metadata, "validation_errors")
+        assert hasattr(metadata, "input_valid")
+        assert hasattr(metadata, "output_valid")
+        assert hasattr(metadata, "requires_human_review")
+        assert hasattr(metadata, "total_tokens")
+        assert hasattr(metadata, "execution_time_ms")
 
     def test_build_correction_prompt(self, component):
         """Test building correction prompt."""
@@ -432,7 +434,7 @@ class TestLLMComponent:
     def test_call_llm_with_strict_schema(self, component, mock_llm_client):
         """Test LLM call with strict schema enforcement."""
         # Initialize metadata first
-        component._last_execution_metadata = {"total_tokens": 0}
+        component._last_execution_metadata = ExecutionMetadata()
 
         instruction = "Test instruction"
         component._call_llm(instruction, use_strict_schema=True)
@@ -445,7 +447,7 @@ class TestLLMComponent:
     def test_call_llm_without_strict_schema(self, component, mock_llm_client):
         """Test LLM call without strict schema enforcement."""
         # Initialize metadata first
-        component._last_execution_metadata = {"total_tokens": 0}
+        component._last_execution_metadata = ExecutionMetadata()
 
         instruction = "Test instruction"
         component._call_llm(instruction, use_strict_schema=False)
@@ -503,7 +505,7 @@ class TestLLMComponent:
             }
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps({
@@ -542,7 +544,7 @@ class TestLLMComponent:
             }
         }
 
-        mock_client = Mock()
+        mock_client = Mock(spec=OpenAI)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps({

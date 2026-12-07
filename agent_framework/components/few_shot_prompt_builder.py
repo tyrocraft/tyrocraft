@@ -3,6 +3,7 @@
 Best for: Pattern matching, style replication, example-driven tasks.
 """
 
+from typing import Optional
 from openai import OpenAI
 
 from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
@@ -28,8 +29,8 @@ class FewShotPromptBuilder(PrebuiltAgentComponent):
     def __init__(
         self,
         llm_client: OpenAI,
-        schema_loader: SchemaLoader = SchemaLoader(),
-        prompt_loader: PromptLoader = PromptLoader(),
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
         max_retries: int = 3
     ):
         """Initialize the Few-Shot prompt builder.

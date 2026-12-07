@@ -6,10 +6,13 @@ This module provides schema loading and reference resolution functionality.
 import json
 from pathlib import Path
 from threading import Lock
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Union
 
 from jsonschema import RefResolver, Draft7Validator
 from jsonschema.exceptions import SchemaError, RefResolutionError
+
+#: Directory holding the schemas shipped with the package.
+DEFAULT_SCHEMA_DIRECTORY = Path(__file__).resolve().parent.parent / "schemas"
 
 
 class SchemaLoader:
@@ -35,17 +38,20 @@ class SchemaLoader:
         >>> resolved = loader.get_resolved_schema("task_decomposer_output")
     """
 
-    def __init__(self, schema_directory: str = "./schemas/"):
+    def __init__(self, schema_directory: Optional[Union[str, Path]] = None):
         """Initialize the SchemaLoader.
 
         Args:
             schema_directory: Path to directory containing schema files.
-                Defaults to "./schemas/". The directory will be created
-                if it doesn't exist.
+                Defaults to the schemas bundled with the agent_framework
+                package. A custom directory will be created if it
+                doesn't exist.
 
         Raises:
             ValueError: If schema_directory path is invalid
         """
+        if schema_directory is None:
+            schema_directory = DEFAULT_SCHEMA_DIRECTORY
         self.schema_directory = Path(schema_directory)
         self._schema_cache: Dict[str, Dict[str, Any]] = {}
         self._resolved_cache: Dict[str, Dict[str, Any]] = {}
