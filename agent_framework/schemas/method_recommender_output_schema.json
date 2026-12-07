@@ -139,5 +139,44 @@
     "metadata": {
       "$ref": "common/metadata.json#/$defs/analysis_metadata"
     }
-  }
+  },
+  "examples": [
+    {
+      "analysis": {
+        "task_description": "Analyze customer feedback to extract sentiment and key topics",
+        "task_category": "analysis",
+        "complexity": "medium",
+        "insufficient_information": false,
+        "missing_information": [],
+        "assumptions": ["Feedback texts are in English"],
+        "key_requirements": [
+          "Classify the sentiment of every feedback item",
+          "Return results in the output contract's structure"
+        ]
+      },
+      "recommendation": {
+        "primary_method": "Chain-of-Thought",
+        "confidence": "high",
+        "reasoning": [
+          "Sentiment with themes benefits from explicit step-by-step reasoning",
+          "Structured output is defined by the output contract"
+        ],
+        "alternative_methods": [
+          {
+            "method": "Few-Shot",
+            "when_to_use": "If labeled examples of feedback are available"
+          }
+        ]
+      },
+      "implementation_guidance": {
+        "critical_components": ["Reasoning steps per feedback item", "Output schema"],
+        "common_pitfalls": ["Mixing sentiment and topic extraction in one step"],
+        "suggested_iterations": "Add few-shot examples if classification is inconsistent"
+      },
+      "metadata": {
+        "analysis_timestamp": "2025-01-15T10:30:00Z",
+        "analyzer_version": "1.0.0"
+      }
+    }
+  ]
 }

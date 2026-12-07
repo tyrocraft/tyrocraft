@@ -94,6 +94,17 @@ class ResultAggregator:
                 return self.best_score(results, config)
             elif strategy == "concat":
                 return self.concat(results, config)
+            elif strategy == "custom":
+                # Schema form: "strategy": "custom", "custom_aggregator": "<registered name>"
+                name = config.get("custom_aggregator")
+                if name not in self._custom_aggregators:
+                    raise AggregationError(
+                        strategy=strategy,
+                        source_nodes=source_nodes,
+                        reason=f"Custom aggregator not registered: {name}",
+                        workflow_id=self._workflow_id,
+                    )
+                return self._custom_aggregators[name](results)
             elif strategy in self._custom_aggregators:
                 return self._custom_aggregators[strategy](results)
             else:

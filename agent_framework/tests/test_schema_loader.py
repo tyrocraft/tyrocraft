@@ -299,9 +299,32 @@ class TestMergeObjectAllOf:
         schema = SchemaLoader().get_resolved_schema("task_decomposer_output_schema")
         item = schema["properties"]["execution_plan"]["properties"]["subtasks"]["items"]
         subtask = {
-            "id": "extract_data",
+            "subtask_id": "extract_data",
             "description": "Extract the relevant data from the input documents",
             "operation_type": "extraction",
             "estimated_complexity": "moderate",
+            "dependencies": [],
         }
         assert list(Draft7Validator(item).iter_errors(subtask)) == []
+
+
+BUNDLED_SCHEMAS = sorted(
+    path.stem
+    for path in Path(SchemaLoader().schema_directory).glob("*.json")
+    if "examples" in json.loads(path.read_text())
+)
+
+
+@pytest.mark.parametrize("schema_name", BUNDLED_SCHEMAS)
+def test_bundled_schema_examples_are_valid(schema_name):
+    """Examples are shown to people and LLMs: they must satisfy their own schema."""
+    from jsonschema import Draft7Validator
+
+    loader = SchemaLoader()
+    validator = Draft7Validator(loader.get_resolved_schema(schema_name))
+    for index, example in enumerate(loader.load_schema(schema_name)["examples"]):
+        errors = [
+            f"{'/'.join(map(str, e.absolute_path))}: {e.message}"
+            for e in validator.iter_errors(example)
+        ]
+        assert errors == [], f"example {index}: {errors[:3]}"

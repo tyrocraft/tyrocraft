@@ -10,20 +10,19 @@ Analyze task descriptions and recommend the most effective prompt engineering me
 
 ## Input Handling
 
-You receive either:
+You receive `subtask_specification`: one subtask as emitted by the Data Contract Designer, with:
+- `subtask_id`, `description`, `operation_type`, `estimated_complexity`, `dependencies`
+- `inputs_description` / `outputs_description`
+- `position_in_workflow`: step number, total steps, whether it is the final step
+- `data_flow`: where the input comes from, where the output goes, and the required formats
+- `orchestration_hints` and (optionally) `inherited_constraints`
+- `input_contract` / `output_contract`: the exact input sources and the JSON Schemas of input and output
 
-**Simple string input:** Plain text task description - analyze as standalone task.
-
-**Structured input from decomposer:** JSON object with:
-- `subtask`: Contains description, operation_type, estimated_complexity
-- `context`: Provides original_task, workflow position, dependencies, inherited_constraints
-- `orchestration_hints`: Execution metadata
-
-**When processing structured input:**
-- Primary analysis focus: `subtask.description`
-- Use `context` for workflow insights (I/O formats, dependencies, position)
+**When analyzing the subtask:**
+- Primary analysis focus: `description`
+- Use `data_flow`, `position_in_workflow` and the contracts for workflow insights (I/O formats, dependencies, position)
 - Treat operation_type and complexity as hints (override if analysis suggests otherwise)
-- Consider `required_output_format` from dependencies when selecting methods
+- Consider the `output_contract` schema and `required_output_format` when selecting methods
 - Account for workflow position (intermediate steps may need different methods than final outputs)
 
 ## Analysis Process

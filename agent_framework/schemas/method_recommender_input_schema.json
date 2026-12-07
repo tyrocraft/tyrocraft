@@ -6,8 +6,8 @@
   "required": ["subtask_specification"],
   "properties": {
     "subtask_specification": {
-      "$ref": "common/subtask.json#/$defs/subtask_specification",
-      "description": "Specification of the subtask requiring a prompt method recommendation"
+      "$ref": "common/subtask.json#/$defs/enriched_subtask",
+      "description": "The subtask to recommend a prompt engineering method for, as emitted by the data contract designer"
     },
     "preferences": {
       "type": "object",
@@ -55,26 +55,168 @@
   "examples": [
     {
       "subtask_specification": {
-        "description": "Extract key findings from research papers",
-        "operation_type": "extraction",
-        "context": {
-          "domain": "academic research"
+        "subtask_id": "subtask_1",
+        "description": "Analyze customer feedback to extract sentiment and key topics",
+        "operation_type": "analysis",
+        "estimated_complexity": "moderate",
+        "dependencies": [],
+        "position_in_workflow": {
+          "step_number": 1,
+          "total_steps": 2,
+          "is_final_step": false
+        },
+        "data_flow": {
+          "input_from": "user",
+          "expected_input_format": "Array of customer feedback strings",
+          "output_to": "subtask_2",
+          "required_output_format": "Structured JSON with sentiment and topics"
+        },
+        "orchestration_hints": {
+          "can_fail_gracefully": false,
+          "critical_for_success": true,
+          "parallel_candidate": false
+        },
+        "inherited_constraints": {
+          "domain": "customer service",
+          "tone": "professional",
+          "audience": "business stakeholders",
+          "token_budget": "moderate",
+          "error_tolerance": "low",
+          "other_constraints": []
+        },
+        "input_contract": {
+          "sources": {
+            "feedback_items": {
+              "from": "workflow_input",
+              "description": "Raw customer feedback texts to analyze"
+            }
+          },
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["feedback_items"],
+            "properties": {
+              "feedback_items": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            }
+          }
+        },
+        "output_contract": {
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["overall_sentiment", "topics"],
+            "properties": {
+              "overall_sentiment": {
+                "type": "string",
+                "enum": ["positive", "neutral", "negative", "mixed"]
+              },
+              "sentiment_score": {
+                "type": "number",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "topics": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "consumed_by": ["subtask_2"],
+          "is_final_output": false
         }
       }
     },
     {
       "subtask_specification": {
-        "description": "Generate a comprehensive analysis of customer sentiment from feedback data, identifying trends and actionable insights",
-        "operation_type": "analysis",
-        "context": {
-          "domain": "customer support",
-          "complexity_indicators": {
-            "requires_reasoning": true,
-            "requires_structure": true
-          },
-          "expected_output_format": "Structured JSON with sentiment scores, themes, and recommendations"
+        "subtask_id": "subtask_2",
+        "description": "Generate executive summary from analysis results",
+        "operation_type": "generation",
+        "estimated_complexity": "moderate",
+        "dependencies": ["subtask_1"],
+        "position_in_workflow": {
+          "step_number": 2,
+          "total_steps": 2,
+          "is_final_step": true
         },
-        "estimated_complexity": "complex"
+        "data_flow": {
+          "input_from": "subtask_1",
+          "expected_input_format": "Structured JSON with sentiment and topics",
+          "output_to": "final",
+          "required_output_format": "Executive summary document"
+        },
+        "orchestration_hints": {
+          "can_fail_gracefully": false,
+          "critical_for_success": true,
+          "parallel_candidate": false
+        },
+        "inherited_constraints": {
+          "domain": "customer service",
+          "tone": "professional",
+          "audience": "business stakeholders",
+          "token_budget": "moderate",
+          "error_tolerance": "low",
+          "other_constraints": []
+        },
+        "input_contract": {
+          "sources": {
+            "sentiment_data": {
+              "from": "subtask_1.output",
+              "description": "Sentiment analysis results"
+            }
+          },
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["overall_sentiment", "topics"],
+            "properties": {
+              "overall_sentiment": {
+                "type": "string"
+              },
+              "sentiment_score": {
+                "type": "number"
+              },
+              "topics": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        "output_contract": {
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["executive_summary", "key_insights", "recommendations"],
+            "properties": {
+              "executive_summary": {
+                "type": "string",
+                "minLength": 100
+              },
+              "key_insights": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "recommendations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "consumed_by": [],
+          "is_final_output": true
+        }
       },
       "metadata": {
         "request_id": "req_method_rec_001",

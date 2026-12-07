@@ -610,3 +610,28 @@ class TestLLMComponent:
             "derived_field" in str(err) and "empty" in str(err).lower()
             for err in exc_info.value.errors
         )
+
+    @pytest.mark.parametrize("null_schema", [{"type": "null"}, {"type": ["string", "null"]}])
+    def test_derived_field_may_be_null_when_schema_allows_it(self, null_schema):
+        """Regression: a derived field typed null (e.g. user_message_template) always failed."""
+        output_schema = {
+            "type": "object",
+            "required": ["derived_field"],
+            "properties": {"derived_field": null_schema},
+        }
+        mock_client = Mock(spec=OpenAI)
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps({"derived_field": None})
+        response.usage.total_tokens = 100
+        mock_client.chat.completions.create.return_value = response
+
+        component = AgentComponent(
+            input_schema={"type": "object", "properties": {"input_field": {"type": "string"}}},
+            output_schema=output_schema,
+            system_prompt="Test",
+            llm_client=mock_client,
+            max_retries=1,
+        )
+
+        assert component.execute({"input_field": "test"}) == {"derived_field": None}

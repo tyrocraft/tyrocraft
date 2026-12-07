@@ -44,6 +44,8 @@ The Agent Framework follows a strict unidirectional data flow:
 
 **Dependency Direction**: Arrows indicate allowed reference direction. A component may only reference components to its LEFT (upstream) in this flow.
 
+> `WorkflowEngine.build()` does not run the LLM-based `workflow_assembler` component: it assembles the workflow definition in Python (`agent_framework/core/workflow_assembly.py`) from the decomposer, designer and per-subtask outputs. The `workflow_assembler` component and its schemas remain available for direct use.
+
 ### 1.2 Schema Hierarchy Levels
 
 ```
@@ -288,12 +290,12 @@ Each component in the pipeline has a strict input/output contract:
 │           │                      │                            │             │
 │           │                      ▼                            │             │
 │           │  prompt_builder (switch on recommended method)    │             │
-│           │  ├─ INPUT:  subtask, data_contract, method_rec    │             │
+│           │  ├─ INPUT:  subtask (enriched), method_rec        │             │
 │           │  └─ OUTPUT: prompt, orchestration                 │             │
 │           │                      │                            │             │
 │           │                      ▼                            │             │
 │           │  model_recommender                                │             │
-│           │  ├─ INPUT:  orchestration_requirements, models    │             │
+│           │  ├─ INPUT:  subtask_id, orchestration_requirements│             │
 │           │  └─ OUTPUT: recommendation (model, params)        │             │
 │           │                                                   │             │
 │           └───────────────────────┬───────────────────────────┘             │
@@ -319,8 +321,8 @@ Downstream components consume upstream outputs:
 | `task_decomposer` | `task_clarifier.clarified_task` (optional) |
 | `data_contract_designer` | `task_decomposer.execution_plan` |
 | `method_recommender` | `data_contract_designer.enriched_subtasks[]` (per subtask) |
-| `prompt_builder` | `data_contract_designer.data_contracts`, `method_recommender.recommendation` |
-| `model_recommender` | `prompt_builder.orchestration.model_requirements` |
+| `prompt_builder` | `data_contract_designer.enriched_subtasks[]` (per subtask, as `subtask`), the whole `method_recommender` output (as `method_recommendation`) |
+| `model_recommender` | `prompt_builder.orchestration` (as `orchestration_requirements`), the subtask's `subtask_id` |
 | `workflow_assembler` | `task_decomposer`, `data_contract_designer`, all `subtask_packages[]` |
 | `workflow_definition` | `workflow_assembler.workflow_definition` (final output) |
 

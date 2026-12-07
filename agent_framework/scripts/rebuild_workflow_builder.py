@@ -11,8 +11,10 @@ The workflow structure implements:
 - subtask_processing (loop for_each)
   - loop_body: method_recommender → switch (runs only the selected prompt builder)
     → model_recommender
-- aggregate_subtask_results
-- assemble_workflow
+
+The meta-workflow outputs the decomposition, the data contracts and the
+per-subtask results. WorkflowEngine.build() then assembles the final workflow
+definition from them deterministically (agent_framework.core.workflow_assembly).
 
 Key Principles:
 - Use SchemaLoader and PromptLoader for all schema/prompt access
@@ -162,7 +164,9 @@ class WorkflowBuilder:
             description="Analyze the clarified task specification to identify optimal subtask boundaries, dependencies, and execution strategy.",
             dependencies=[],
             input_mapping={"task_description": {"from": "workflow_input"}},
-            consumed_by=["design_contracts", "subtask_processing"],
+            consumed_by=["design_contracts"],
+            is_workflow_output=True,
+            workflow_output_field="decomposition",
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
                 "optional_capabilities": ["long_context"],
@@ -193,6 +197,8 @@ class WorkflowBuilder:
                 "task_context": {"from": "workflow_input.task_specification"},
             },
             consumed_by=["subtask_processing"],
+            is_workflow_output=True,
+            workflow_output_field="contracts",
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
                 "reasoning_depth": "advanced",
@@ -219,7 +225,6 @@ class WorkflowBuilder:
             dependencies=[],
             input_mapping={
                 "subtask_specification": {"from": "subtask_processing_current_item.output"},
-                "metadata": {"from": "workflow_input.metadata", "optional": True},
             },
             consumed_by=["route_to_prompt_builder"],
             model_requirements={
@@ -257,15 +262,8 @@ class WorkflowBuilder:
             description=f"Build system prompt using {method} method.",
             dependencies=[],
             input_mapping={
+                "subtask": {"from": "subtask_processing_current_item.output"},
                 "method_recommendation": {"from": "method_recommender.output"},
-                "data_contract": {
-                    "from": "design_contracts.output.data_contracts",
-                    "optional": True,
-                },
-                "task_context": {
-                    "from": "workflow_input.task_specification.context",
-                    "optional": True,
-                },
             },
             consumed_by=["model_recommender"],
             model_requirements={
@@ -292,9 +290,10 @@ class WorkflowBuilder:
             description="Select optimal model for the current subtask.",
             dependencies=[],
             input_mapping={
-                "subtask_id": {"from": "subtask_processing_current_item.output"},
-                "orchestration_requirements": {"from": "method_recommender.output"},
-                "available_models": {"from": "workflow_input", "optional": True, "default": []},
+                "subtask_id": {"from": "subtask_processing_current_item.output.subtask_id"},
+                "orchestration_requirements": {
+                    "from": "route_to_prompt_builder.output.branch_output.orchestration"
+                },
             },
             consumed_by=[],
             model_requirements={
@@ -320,7 +319,7 @@ class WorkflowBuilder:
             "description": "Route to the appropriate prompt builder based on recommended method.",
             "dependencies": ["method_recommender"],
             "switch_config": {
-                "switch_field": "method_recommender.output.recommended_method",
+                "switch_field": "method_recommender.output.recommendation.primary_method",
                 "cases": {
                     "RICE": "rice_prompt_builder",
                     "CREATE": "create_prompt_builder",
@@ -352,7 +351,7 @@ class WorkflowBuilder:
             "dependencies": ["decompose_task", "design_contracts"],
             "loop_config": {
                 "condition_type": "for_each",
-                "iterate_over": "decompose_task.output.execution_plan.subtasks",
+                "iterate_over": "design_contracts.output.enriched_subtasks",
                 "loop_body": [
                     "method_recommender",
                     "route_to_prompt_builder",
@@ -369,60 +368,11 @@ class WorkflowBuilder:
                 "accumulate_results": True,
             },
             "output_mapping": {
-                "consumed_by": ["aggregate_subtask_results"],
-                "is_workflow_output": False,
+                "consumed_by": [],
+                "is_workflow_output": True,
+                "workflow_output_field": "subtask_results",
             },
         }
-
-    def build_aggregate_subtask_results_node(self) -> Dict[str, Any]:
-        """Build the aggregator node for subtask results."""
-        return {
-            "node_id": "aggregate_subtask_results",
-            "node_type": "aggregator",
-            "name": "Aggregate Subtask Results",
-            "description": "Combine all subtask processing results into a unified collection.",
-            "dependencies": ["subtask_processing"],
-            "aggregation_config": {"strategy": "concat", "source_nodes": ["subtask_processing"]},
-            "output_mapping": {"consumed_by": ["assemble_workflow"], "is_workflow_output": False},
-            "orchestration_hints": {
-                "can_fail_gracefully": False,
-                "critical_for_success": True,
-                "parallel_candidate": False,
-            },
-        }
-
-    def build_assemble_workflow_node(self) -> Dict[str, Any]:
-        """Build the assemble_workflow node."""
-        return self.build_prebuilt_component_node(
-            node_id="assemble_workflow",
-            component_name="workflow_assembler",
-            name="Workflow Assembly",
-            description="Assemble all components into a complete workflow definition.",
-            dependencies=["decompose_task", "design_contracts", "aggregate_subtask_results"],
-            input_mapping={
-                "decomposition": {"from": "decompose_task.output"},
-                "data_contracts": {"from": "design_contracts.output"},
-                "subtask_results": {"from": "aggregate_subtask_results.output"},
-                "original_task": {"from": "workflow_input.task_specification"},
-            },
-            consumed_by=[],
-            is_workflow_output=True,
-            workflow_output_field="workflow_definition",
-            model_requirements={
-                "required_capabilities": ["reasoning", "json_output", "long_context"],
-                "reasoning_depth": "advanced",
-                "min_context_window": 128000,
-                "structured_output": "json_schema",
-                "domain_tags": ["reasoning", "code", "instruction"],
-            },
-            execution_config={"temperature": 0.2, "max_tokens": 32000},
-            orchestration_hints={
-                "can_fail_gracefully": False,
-                "critical_for_success": True,
-                "parallel_candidate": False,
-            },
-            timeout={"value": 300, "unit": "seconds"},
-        )
 
     def build_workflow_definition(self) -> Dict[str, Any]:
         """Build the complete workflow builder definition.
@@ -462,9 +412,6 @@ class WorkflowBuilder:
                 "Zero-Shot", "zero_shot_prompt_builder", "zero_shot_prompt_builder"
             ),
             self.build_model_recommender_node(),
-            # Aggregation and assembly
-            self.build_aggregate_subtask_results_node(),
-            self.build_assemble_workflow_node(),
         ]
 
         # Build complete workflow definition
@@ -472,16 +419,29 @@ class WorkflowBuilder:
             "$schema": "http://json-schema.org/draft-07/schema#",
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
-            "description": "A comprehensive meta-workflow that transforms task_clarifier output into complete, executable agent workflows. Loops over the subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model.",
-            "version": "2.0.0",
+            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model. WorkflowEngine.build() assembles the final workflow definition from these outputs.",
+            "version": "3.0.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("task_clarifier_output_schema.json")
             },
             "workflow_output": {
-                "schema": self.build_schema_reference("workflow_definition_schema.json"),
-                "source_nodes": ["assemble_workflow"],
-                "description": "Complete, validated workflow definition ready for execution",
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {
+                        "type": "object",
+                        "required": ["decomposition", "contracts", "subtask_results"],
+                        "properties": {
+                            "decomposition": {"type": "object"},
+                            "contracts": {"type": "object"},
+                            "subtask_results": {"type": "object"},
+                        },
+                    },
+                },
+                "source_nodes": ["decompose_task", "design_contracts", "subtask_processing"],
+                "description": "Decomposition, data contracts and per-subtask results "
+                "(method, prompt, model); assembled into a workflow definition by "
+                "WorkflowEngine.build()",
             },
             "nodes": nodes,
             "global_config": {
@@ -517,7 +477,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "2.0.0",
+                "version": "3.0.0",
                 "environment": "production",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

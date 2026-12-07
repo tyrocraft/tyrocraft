@@ -353,3 +353,29 @@ class TestResultAggregatorUnknownStrategy:
             aggregator.aggregate([{}], "nonexistent_strategy")
 
         assert "Unknown aggregation strategy" in str(exc_info.value)
+
+
+class TestResultAggregatorCustom:
+    """Custom aggregators, registered by name."""
+
+    @pytest.fixture
+    def aggregator(self):
+        aggregator = ResultAggregator(workflow_id="test")
+        aggregator.register_custom_aggregator(
+            "total", lambda results: {"total": sum(r["n"] for r in results)}
+        )
+        return aggregator
+
+    def test_schema_form_strategy_custom(self, aggregator):
+        """Regression: "strategy": "custom" + "custom_aggregator" was never dispatched."""
+        result = aggregator.aggregate(
+            [{"n": 1}, {"n": 2}], "custom", {"strategy": "custom", "custom_aggregator": "total"}
+        )
+        assert result == {"total": 3}
+
+    def test_registered_name_as_strategy(self, aggregator):
+        assert aggregator.aggregate([{"n": 4}], "total") == {"total": 4}
+
+    def test_unregistered_custom_aggregator(self, aggregator):
+        with pytest.raises(AggregationError, match="not registered: missing"):
+            aggregator.aggregate([{"n": 1}], "custom", {"custom_aggregator": "missing"})

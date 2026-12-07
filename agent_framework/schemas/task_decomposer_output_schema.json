@@ -149,22 +149,27 @@
         "type": "sequential",
         "subtasks": [
           {
-            "id": "subtask_1",
+            "subtask_id": "subtask_1",
             "description": "Extract key entities and relationships from the input document",
             "operation_type": "extraction",
-            "estimated_complexity": "medium"
+            "estimated_complexity": "moderate",
+            "dependencies": []
           },
           {
-            "id": "subtask_2",
+            "subtask_id": "subtask_2",
             "description": "Generate a concise summary based on extracted information",
             "operation_type": "generation",
-            "estimated_complexity": "medium"
+            "estimated_complexity": "moderate",
+            "dependencies": ["subtask_1"]
           }
         ]
       },
       "dependency_graph": {
         "edges": [
-          {"from": "subtask_1", "to": "subtask_2"}
+          {
+            "from": "subtask_1",
+            "to": "subtask_2"
+          }
         ],
         "parallel_groups": []
       },
@@ -188,29 +193,38 @@
         "type": "dag",
         "subtasks": [
           {
-            "id": "subtask_1",
+            "subtask_id": "subtask_1",
             "description": "Perform sentiment analysis on customer feedback",
             "operation_type": "analysis",
-            "estimated_complexity": "medium"
+            "estimated_complexity": "moderate",
+            "dependencies": []
           },
           {
-            "id": "subtask_2",
+            "subtask_id": "subtask_2",
             "description": "Extract main topics and themes from feedback",
             "operation_type": "extraction",
-            "estimated_complexity": "medium"
+            "estimated_complexity": "moderate",
+            "dependencies": []
           },
           {
-            "id": "subtask_3",
+            "subtask_id": "subtask_3",
             "description": "Generate executive summary combining sentiment and topics",
             "operation_type": "generation",
-            "estimated_complexity": "high"
+            "estimated_complexity": "complex",
+            "dependencies": ["subtask_1", "subtask_2"]
           }
         ]
       },
       "dependency_graph": {
         "edges": [
-          {"from": "subtask_1", "to": "subtask_3"},
-          {"from": "subtask_2", "to": "subtask_3"}
+          {
+            "from": "subtask_1",
+            "to": "subtask_3"
+          },
+          {
+            "from": "subtask_2",
+            "to": "subtask_3"
+          }
         ],
         "parallel_groups": [
           ["subtask_1", "subtask_2"]
