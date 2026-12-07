@@ -84,7 +84,7 @@ def get_schema_reference(schema_name: str) -> dict:
     Returns:
         Schema source reference dictionary
     """
-    return {"source_type": "file", "file_path": f"schemas/{schema_name}"}
+    return {"source_type": "file", "file_path": schema_name}
 
 
 def get_prompt_reference(component_name: str) -> dict:
@@ -96,7 +96,7 @@ def get_prompt_reference(component_name: str) -> dict:
     Returns:
         Prompt source reference dictionary
     """
-    return {"source_type": "file", "file_path": f"prompts/{component_name}/system.md"}
+    return {"source_type": "file", "file_path": f"{component_name}/system.md"}
 
 
 def create_inline_prompt(content: str) -> dict:
@@ -235,7 +235,7 @@ def build_parallel_method_recommendations_node() -> dict:
         "node_type": "loop",
         "name": "Parallel Method Recommendations",
         "description": "Recommend optimal prompt engineering methods for each subtask in parallel, considering task characteristics, operation types, and complexity levels.",
-        "dependencies": ["prepare_subtask_contexts"],
+        "dependencies": ["prepare_subtask_contexts", "decompose_task"],
         "loop_config": {
             "condition_type": "for_each",
             "iterate_over": "decompose_task.output.execution_plan.subtasks",
@@ -854,7 +854,7 @@ def build_workflow_builder_definition() -> dict:
         "description": "A comprehensive meta-workflow that transforms task_clarifier output into complete, executable agent workflows. Leverages parallel processing with non-LLM aggregation nodes for efficient workflow assembly, using file-based schemas and prompts for maintainability.",
         "version": "1.0.0",
         "execution_strategy": "dag",
-        "workflow_input": get_schema_reference("task_clarifier_output_schema.json"),
+        "workflow_input": {"schema": get_schema_reference("task_clarifier_output_schema.json")},
         "workflow_output": {
             "schema": get_schema_reference("workflow_definition_schema.json"),
             "source_nodes": ["validate_workflow"],

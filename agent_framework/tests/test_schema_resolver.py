@@ -388,6 +388,15 @@ class TestSchemaResolverPromptComponent:
 
         assert "Decompose" in resolved
 
+    def test_resolve_component_prompt_schema_field(self, resolver):
+        """The workflow schema names the field 'component'; it must resolve too."""
+
+        prompt_source = {"source_type": "component", "component": "task_decomposer"}
+
+        resolved = resolver.resolve_prompt(prompt_source)
+
+        assert "Decompose" in resolved
+
     def test_resolve_component_prompt_correction(self, resolver):
         """Test resolving component correction prompt."""
 

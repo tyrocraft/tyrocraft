@@ -8,13 +8,13 @@
   "workflow_input": {
     "schema": {
       "source_type": "file",
-      "file_path": "schemas/task_clarifier_output_schema.json"
+      "file_path": "task_clarifier_output_schema.json"
     }
   },
   "workflow_output": {
     "schema": {
       "source_type": "file",
-      "file_path": "schemas/workflow_definition_schema.json"
+      "file_path": "workflow_definition_schema.json"
     },
     "source_nodes": [
       "validate_workflow"
@@ -44,15 +44,15 @@
       "agent_component": {
         "input_schema": {
           "source_type": "file",
-          "file_path": "schemas/task_decomposer_input_schema.json"
+          "file_path": "task_decomposer_input_schema.json"
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/task_decomposer_output_schema.json"
+          "file_path": "task_decomposer_output_schema.json"
         },
         "system_prompt": {
           "source_type": "file",
-          "file_path": "prompts/task_decomposer/system.md"
+          "file_path": "task_decomposer/system.md"
         },
         "model_requirements": {
           "required_capabilities": [
@@ -112,15 +112,15 @@
       "agent_component": {
         "input_schema": {
           "source_type": "file",
-          "file_path": "schemas/data_contract_designer_input_schema.json"
+          "file_path": "data_contract_designer_input_schema.json"
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/data_contract_designer_output_schema.json"
+          "file_path": "data_contract_designer_output_schema.json"
         },
         "system_prompt": {
           "source_type": "file",
-          "file_path": "prompts/data_contract_designer/system.md"
+          "file_path": "data_contract_designer/system.md"
         },
         "model_requirements": {
           "required_capabilities": [
@@ -191,8 +191,8 @@
       "name": "Parallel Method Recommendations",
       "description": "Recommend optimal prompt engineering methods for each subtask in parallel, considering task characteristics, operation types, and complexity levels.",
       "dependencies": [
-        "decompose_task",
-        "prepare_subtask_contexts"
+        "prepare_subtask_contexts",
+        "decompose_task"
       ],
       "loop_config": {
         "condition_type": "for_each",
@@ -218,15 +218,15 @@
       "agent_component": {
         "input_schema": {
           "source_type": "file",
-          "file_path": "schemas/prompt_method_recommender_input_schema.json"
+          "file_path": "method_recommender_input_schema.json"
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/prompt_method_recommender_output_schema.json"
+          "file_path": "method_recommender_output_schema.json"
         },
         "system_prompt": {
           "source_type": "file",
-          "file_path": "prompts/method_recommender/system.md"
+          "file_path": "method_recommender/system.md"
         },
         "model_requirements": {
           "required_capabilities": [
@@ -324,15 +324,15 @@
       "agent_component": {
         "input_schema": {
           "source_type": "file",
-          "file_path": "schemas/model_recommender_input_schema.json"
+          "file_path": "model_recommender_input_schema.json"
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/model_recommender_output_schema.json"
+          "file_path": "model_recommender_output_schema.json"
         },
         "system_prompt": {
           "source_type": "file",
-          "file_path": "prompts/model_recommender/system.md"
+          "file_path": "model_recommender/system.md"
         },
         "model_requirements": {
           "required_capabilities": [
@@ -644,7 +644,7 @@
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/workflow_definition_schema.json"
+          "file_path": "workflow_definition_schema.json"
         },
         "system_prompt": {
           "source_type": "inline",
@@ -881,7 +881,7 @@
     "workflow_name": "Workflow Builder",
     "version": "1.0.0",
     "environment": "production",
-    "generated_at": "2026-01-03T14:16:16.223906+00:00",
+    "generated_at": "2026-12-07T06:31:29.589971+00:00",
     "generated_by": "rebuild_workflow_builder.py",
     "tags": [
       "meta-workflow",

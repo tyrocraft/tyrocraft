@@ -87,11 +87,11 @@
           "description": "System prompt for the LLM"
         },
         "model_requirements": {
-          "$ref": "orchestration.json#/$defs/model_requirements",
+          "$ref": "#/$defs/node_model_requirements",
           "description": "Model selection requirements"
         },
         "execution_config": {
-          "$ref": "orchestration.json#/$defs/execution_config",
+          "$ref": "#/$defs/node_execution_config",
           "description": "LLM execution parameters"
         },
         "max_retries": {
@@ -104,6 +104,77 @@
         "correction_prompt": {
           "$ref": "#/$defs/prompt_source",
           "description": "Optional correction prompt for retry scenarios"
+        }
+      },
+      "additionalProperties": false
+    },
+    "template_string": {
+      "type": "string",
+      "description": "Reference resolved at run time, e.g. '${recommend_model.output.recommendation.execution_parameters.temperature}'",
+      "pattern": "^\\$\\{[^}]+\\}$"
+    },
+    "node_model_requirements": {
+      "description": "Model requirements of a workflow node: the shared requirements plus an optional fixed or templated model",
+      "allOf": [
+        {
+          "$ref": "orchestration.json#/$defs/model_requirements"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "selected_model": {
+              "type": "string",
+              "description": "Model to use for this node: a model ID or a ${...} template (e.g. from a model recommender node)"
+            }
+          }
+        }
+      ]
+    },
+    "node_execution_config": {
+      "type": "object",
+      "description": "LLM execution parameters of a workflow node; every value may also be a ${...} template resolved before the node runs",
+      "properties": {
+        "temperature": {
+          "anyOf": [
+            {"type": "number", "minimum": 0.0, "maximum": 2.0},
+            {"$ref": "#/$defs/template_string"}
+          ],
+          "description": "Sampling temperature"
+        },
+        "max_tokens": {
+          "anyOf": [
+            {"type": "integer", "minimum": 100, "maximum": 100000},
+            {"$ref": "#/$defs/template_string"}
+          ],
+          "description": "Maximum tokens to generate"
+        },
+        "top_p": {
+          "anyOf": [
+            {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            {"$ref": "#/$defs/template_string"}
+          ],
+          "description": "Nucleus sampling probability mass"
+        },
+        "frequency_penalty": {
+          "anyOf": [
+            {"type": "number", "minimum": -2.0, "maximum": 2.0},
+            {"$ref": "#/$defs/template_string"}
+          ],
+          "description": "Penalty for frequent tokens"
+        },
+        "presence_penalty": {
+          "anyOf": [
+            {"type": "number", "minimum": -2.0, "maximum": 2.0},
+            {"$ref": "#/$defs/template_string"}
+          ],
+          "description": "Penalty for tokens already present"
+        },
+        "stop_sequences": {
+          "anyOf": [
+            {"type": "array", "items": {"type": "string"}},
+            {"$ref": "#/$defs/template_string"}
+          ],
+          "description": "Sequences that stop generation"
         }
       },
       "additionalProperties": false

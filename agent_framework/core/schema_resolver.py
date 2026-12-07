@@ -57,6 +57,23 @@ class SchemaResolver:
         self._schema_loader = schema_loader or SchemaLoader(schema_directory)
         self._prompt_loader = prompt_loader or PromptLoader(prompt_directory)
 
+    def get_workflow_node_property_schema(self, *path: str) -> Dict[str, Any]:
+        """Get the resolved workflow-definition schema of a (nested) node property.
+
+        Args:
+            *path: Property names below a node, e.g. ("agent_component", "execution_config")
+        Returns:
+            The resolved JSON schema of that property
+        Raises:
+            FileNotFoundError: If the workflow definition schema is not available
+            KeyError: If the property does not exist in the schema
+        """
+        schema = self._schema_loader.get_resolved_schema("workflow_definition_schema")
+        current: Dict[str, Any] = schema["properties"]["nodes"]["items"]
+        for name in path:
+            current = current["properties"][name]
+        return current
+
     def resolve_schema(
         self, schema_source: Dict[str, Any], node_id: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -276,13 +293,14 @@ class SchemaResolver:
         """Resolve a component-based prompt source.
 
         Args:
-            prompt_source: Prompt source with component_name
+            prompt_source: Prompt source with ``component`` (the schema field;
+                ``component_name`` is accepted as a legacy alias)
         Returns:
             Prompt string from component
         """
-        component_name = prompt_source.get("component_name")
+        component_name = prompt_source.get("component") or prompt_source.get("component_name")
         if not component_name:
-            raise ValueError("Component prompt source missing 'component_name' field")
+            raise ValueError("Component prompt source missing 'component' field")
         prompt_type = prompt_source.get("prompt_type", "system")
         return self._prompt_loader.load_prompt(component_name, prompt_type)
 
@@ -317,7 +335,10 @@ class SchemaResolver:
         elif source_type == "file":
             return cast("str", prompt_source.get("file_path", "<unknown>"))
         elif source_type == "component":
-            return cast("str", prompt_source.get("component_name", "<unknown>"))
+            return cast(
+                "str",
+                prompt_source.get("component") or prompt_source.get("component_name", "<unknown>"),
+            )
         return "<unknown>"
 
     def resolve_agent_component_config(

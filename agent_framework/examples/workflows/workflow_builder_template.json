@@ -11,7 +11,9 @@
       "inline": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
-        "required": ["task_description"],
+        "required": [
+          "task_description"
+        ],
         "properties": {
           "task_description": {
             "type": "string",
@@ -28,7 +30,11 @@
           },
           "target_environment": {
             "type": "string",
-            "enum": ["development", "staging", "production"],
+            "enum": [
+              "development",
+              "staging",
+              "production"
+            ],
             "default": "development"
           },
           "preferred_models": {
@@ -50,7 +56,10 @@
       "inline": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
-        "required": ["generated_workflow", "validation_report"],
+        "required": [
+          "generated_workflow",
+          "validation_report"
+        ],
         "properties": {
           "generated_workflow": {
             "type": "object",
@@ -67,7 +76,9 @@
         }
       }
     },
-    "source_nodes": ["assemble_workflow"]
+    "source_nodes": [
+      "assemble_workflow"
+    ]
   },
   "nodes": [
     {
@@ -87,29 +98,40 @@
         }
       },
       "output_mapping": {
-        "consumed_by": ["design_contracts", "recommend_methods"],
+        "consumed_by": [
+          "design_contracts",
+          "recommend_methods"
+        ],
         "is_workflow_output": false
       },
       "agent_component": {
         "input_schema": {
           "source_type": "file",
-          "file_path": "schemas/task_decomposer_input_schema.json"
+          "file_path": "task_decomposer_input_schema.json"
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/task_decomposer_output_schema.json"
+          "file_path": "task_decomposer_output_schema.json"
         },
         "system_prompt": {
           "source_type": "component",
           "component": "task_decomposer"
         },
         "model_requirements": {
-          "required_capabilities": ["reasoning", "json_output"],
-          "optional_capabilities": ["code_generation"],
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
+          "optional_capabilities": [
+            "code_generation"
+          ],
           "reasoning_depth": "advanced",
           "min_context_window": 32000,
           "structured_output": "json_schema",
-          "domain_tags": ["reasoning", "instruction"]
+          "domain_tags": [
+            "reasoning",
+            "instruction"
+          ]
         },
         "execution_config": {
           "temperature": 0.3,
@@ -132,7 +154,9 @@
       "node_type": "task",
       "name": "Data Contract Design",
       "description": "Design formal data contracts for each subtask, specifying input sources, output schemas, and data flow dependencies between subtasks in the workflow.",
-      "dependencies": ["decompose_task"],
+      "dependencies": [
+        "decompose_task"
+      ],
       "input_mapping": {
         "workflow_description": {
           "from": "workflow_input.task_description"
@@ -145,28 +169,37 @@
         }
       },
       "output_mapping": {
-        "consumed_by": ["recommend_methods", "assemble_workflow"],
+        "consumed_by": [
+          "recommend_methods",
+          "assemble_workflow"
+        ],
         "is_workflow_output": false
       },
       "agent_component": {
         "input_schema": {
           "source_type": "file",
-          "file_path": "schemas/data_contract_designer_input_schema.json"
+          "file_path": "data_contract_designer_input_schema.json"
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/data_contract_designer_output_schema.json"
+          "file_path": "data_contract_designer_output_schema.json"
         },
         "system_prompt": {
           "source_type": "component",
           "component": "data_contract_designer"
         },
         "model_requirements": {
-          "required_capabilities": ["reasoning", "json_output"],
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
           "reasoning_depth": "advanced",
           "min_context_window": 64000,
           "structured_output": "json_schema",
-          "domain_tags": ["reasoning", "code"]
+          "domain_tags": [
+            "reasoning",
+            "code"
+          ]
         },
         "execution_config": {
           "temperature": 0.2,
@@ -185,8 +218,12 @@
       "node_type": "group",
       "name": "Method Recommendation Group",
       "description": "Recommend optimal prompt methods for each subtask in parallel, considering task characteristics and model capabilities.",
-      "dependencies": ["decompose_task"],
-      "group_nodes": ["method_recommender_parallel"],
+      "dependencies": [
+        "decompose_task"
+      ],
+      "group_nodes": [
+        "method_recommender_parallel"
+      ],
       "group_execution": "parallel",
       "orchestration_hints": {
         "can_fail_gracefully": true,
@@ -199,7 +236,9 @@
       "node_type": "loop",
       "name": "Parallel Method Recommendations",
       "description": "Iterate over each subtask and recommend the optimal prompting method based on task characteristics.",
-      "dependencies": ["decompose_task"],
+      "dependencies": [
+        "decompose_task"
+      ],
       "loop_config": {
         "condition_type": "for_each",
         "iterate_over": "decompose_task.output.execution_plan.subtasks",
@@ -212,24 +251,29 @@
         }
       },
       "output_mapping": {
-        "consumed_by": ["assemble_workflow"],
+        "consumed_by": [
+          "assemble_workflow"
+        ],
         "is_workflow_output": false
       },
       "agent_component": {
         "input_schema": {
           "source_type": "file",
-          "file_path": "schemas/prompt_method_recommender_input_schema.json"
+          "file_path": "method_recommender_input_schema.json"
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/prompt_method_recommender_output_schema.json"
+          "file_path": "method_recommender_output_schema.json"
         },
         "system_prompt": {
           "source_type": "file",
-          "file_path": "prompts/method_recommender/system.md"
+          "file_path": "method_recommender/system.md"
         },
         "model_requirements": {
-          "required_capabilities": ["reasoning", "json_output"],
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
           "reasoning_depth": "intermediate",
           "structured_output": "json_schema"
         },
@@ -249,7 +293,11 @@
       "node_type": "task",
       "name": "Model Selection",
       "description": "Select optimal models for each subtask based on method recommendations, capability requirements, and available model registry.",
-      "dependencies": ["recommend_methods", "design_contracts"],
+      "dependencies": [
+        "recommend_methods",
+        "design_contracts",
+        "method_recommender_parallel"
+      ],
       "input_mapping": {
         "method_recommendations": {
           "from": "method_recommender_parallel.output"
@@ -263,24 +311,29 @@
         }
       },
       "output_mapping": {
-        "consumed_by": ["assemble_workflow"],
+        "consumed_by": [
+          "assemble_workflow"
+        ],
         "is_workflow_output": false
       },
       "agent_component": {
         "input_schema": {
           "source_type": "file",
-          "file_path": "schemas/model_recommender_input_schema.json"
+          "file_path": "model_recommender_input_schema.json"
         },
         "output_schema": {
           "source_type": "file",
-          "file_path": "schemas/model_recommender_output_schema.json"
+          "file_path": "model_recommender_output_schema.json"
         },
         "system_prompt": {
           "source_type": "component",
           "component": "model_recommender"
         },
         "model_requirements": {
-          "required_capabilities": ["reasoning", "json_output"],
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
           "reasoning_depth": "intermediate",
           "structured_output": "json_schema"
         },
@@ -300,7 +353,13 @@
       "node_type": "task",
       "name": "Workflow Assembly",
       "description": "Assemble all components into a complete workflow definition, combining decomposition results, data contracts, method recommendations, and model selections into a validated workflow specification.",
-      "dependencies": ["decompose_task", "design_contracts", "recommend_methods", "select_models"],
+      "dependencies": [
+        "decompose_task",
+        "design_contracts",
+        "recommend_methods",
+        "select_models",
+        "method_recommender_parallel"
+      ],
       "input_mapping": {
         "decomposition": {
           "from": "decompose_task.output"
@@ -332,7 +391,13 @@
           "inline": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "type": "object",
-            "required": ["decomposition", "data_contracts", "method_recommendations", "model_selections", "original_task"],
+            "required": [
+              "decomposition",
+              "data_contracts",
+              "method_recommendations",
+              "model_selections",
+              "original_task"
+            ],
             "properties": {
               "decomposition": {
                 "type": "object"
@@ -364,11 +429,19 @@
           "inline": "You are a workflow assembly specialist. Your task is to combine the decomposition results, data contracts, method recommendations, and model selections into a complete, validated workflow definition.\n\n## Your Task\n\nAssemble a workflow definition that:\n1. Uses the execution strategy from decomposition (sequential, parallel, or dag)\n2. Creates workflow nodes for each subtask with proper AgentComponent configurations\n3. Wires up input/output mappings based on data contracts\n4. Applies the recommended prompting methods and model configurations\n5. Sets appropriate orchestration hints and error handling\n\n## Assembly Rules\n\n1. Each subtask becomes a workflow node with node_type 'task'\n2. Dependencies from decomposition map to node dependencies\n3. Data contract sources map to input_mapping\n4. Data contract consumers map to output_mapping\n5. Method recommendations provide system_prompt configurations\n6. Model selections provide model_requirements and execution_config\n\n## Output Format\n\nReturn a complete workflow definition following the workflow_definition_schema.json structure.\n\n## Critical Rules\n\n1. Output ONLY valid JSON - no explanations or markdown\n2. Ensure all node dependencies reference valid node IDs\n3. Verify data flow has no orphaned outputs or missing inputs\n4. Include validation metadata for the assembled workflow"
         },
         "model_requirements": {
-          "required_capabilities": ["reasoning", "json_output", "long_context"],
+          "required_capabilities": [
+            "reasoning",
+            "json_output",
+            "long_context"
+          ],
           "reasoning_depth": "advanced",
           "min_context_window": 100000,
           "structured_output": "json_schema",
-          "domain_tags": ["reasoning", "code", "instruction"]
+          "domain_tags": [
+            "reasoning",
+            "code",
+            "instruction"
+          ]
         },
         "execution_config": {
           "temperature": 0.2,
@@ -389,7 +462,10 @@
   ],
   "global_config": {
     "default_model_requirements": {
-      "required_capabilities": ["reasoning", "json_output"],
+      "required_capabilities": [
+        "reasoning",
+        "json_output"
+      ],
       "reasoning_depth": "intermediate",
       "structured_output": "json_schema"
     },
@@ -436,7 +512,15 @@
     "workflow_name": "Workflow Builder Meta-Workflow",
     "version": "1.0.0",
     "environment": "production",
-    "tags": ["meta-workflow", "workflow-generation", "orchestration"]
+    "tags": [
+      "meta-workflow",
+      "workflow-generation",
+      "orchestration"
+    ]
   },
-  "tags": ["meta", "workflow-builder", "production-ready"]
+  "tags": [
+    "meta",
+    "workflow-builder",
+    "production-ready"
+  ]
 }

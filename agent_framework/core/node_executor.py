@@ -3,6 +3,7 @@
 This module provides node execution functionality for workflow nodes.
 """
 
+import copy
 import importlib
 import logging
 import re
@@ -12,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, cast
 
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
+from jsonschema import Draft7Validator
 from openai import OpenAI
 
 from .agent_component import AgentComponent
@@ -21,6 +23,7 @@ from .result_aggregator import ResultAggregator
 from .schema_resolver import SchemaResolver
 from .workflow_exceptions import (
     ConditionEvaluationError,
+    DataRoutingError,
     LoopExecutionError,
     NodeExecutionError,
 )
@@ -970,6 +973,9 @@ class NodeExecutor:
         if execution_config:
             # Copy all execution parameters
             llm_parameters.update(execution_config)
+            # The schema calls it stop_sequences; the OpenAI API expects "stop"
+            if "stop_sequences" in llm_parameters:
+                llm_parameters["stop"] = llm_parameters.pop("stop_sequences")
 
         # Extract model_id from model_requirements.selected_model if available
         model_reqs = agent_config.get("model_requirements", {})
@@ -980,6 +986,82 @@ class NodeExecutor:
 
         return llm_parameters
 
+    def _resolve_config_templates(self, agent_config: Dict[str, Any], node_id: str) -> None:
+        """Resolve ``${...}`` templates in an agent component configuration.
+
+        Templates are allowed for every execution_config value and for
+        model_requirements.selected_model, e.g.
+        ``"temperature": "${recommend_model.output.recommendation.execution_parameters.temperature}"``.
+        A template whose path does not exist falls back to the value in
+        global_config.default_execution_config, if any; otherwise the node fails.
+
+        Args:
+            agent_config: Agent component configuration (modified in place)
+            node_id: The node ID (for error messages)
+        Raises:
+            DataRoutingError: If a template cannot be resolved
+            NodeExecutionError: If a resolved value is not valid for its field
+        """
+        defaults = self._global_config.get("default_execution_config", {})
+        targets = [
+            ("execution_config", agent_config.get("execution_config")),
+            ("model_requirements", agent_config.get("model_requirements")),
+        ]
+        resolved_any = False
+        for section, values in targets:
+            if not isinstance(values, dict):
+                continue
+            for key, value in list(values.items()):
+                if section == "model_requirements" and key != "selected_model":
+                    continue
+                if not DataRouter.is_template_string(value):
+                    continue
+                resolved = self._data_router.resolve_template_string(value)
+                if resolved is None and section == "execution_config" and key in defaults:
+                    resolved = defaults[key]
+                if resolved is None:
+                    raise DataRoutingError(
+                        field_name=f"{section}.{key}",
+                        source_path=value,
+                        node_id=node_id,
+                        reason="Template could not be resolved and no default is configured",
+                        workflow_id=self._workflow_id,
+                    )
+                values[key] = resolved
+                resolved_any = True
+
+        if resolved_any:
+            self._validate_execution_config(agent_config.get("execution_config", {}), node_id)
+
+    def _validate_execution_config(self, execution_config: Dict[str, Any], node_id: str) -> None:
+        """Check resolved execution parameters against the workflow schema.
+
+        Args:
+            execution_config: Resolved execution_config
+            node_id: The node ID (for error messages)
+        Raises:
+            NodeExecutionError: If a value violates the schema (type or range)
+        """
+        try:
+            schema = self._schema_resolver.get_workflow_node_property_schema(
+                "agent_component", "execution_config"
+            )
+        except (FileNotFoundError, KeyError, AttributeError):
+            return  # No full workflow schema available (e.g. custom schema directory)
+        errors = sorted(
+            f"{'.'.join(str(p) for p in error.path) or 'execution_config'}: {error.message}"
+            for error in Draft7Validator(schema).iter_errors(execution_config)
+        )
+        if errors:
+            raise NodeExecutionError(
+                node_id=node_id,
+                node_type="task",
+                original_error=ValueError(
+                    "Invalid execution_config after resolving templates: " + "; ".join(errors)
+                ),
+                workflow_id=self._workflow_id,
+            )
+
     def _execute_task_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a task node using AgentComponent.
 
@@ -989,7 +1071,13 @@ class NodeExecutor:
             NodeExecutionResult with LLM output
         """
         node_id = node.get("node_id", "unknown")
-        agent_config = node.get("agent_component", {}).copy()
+        # Deep copy: defaults, injected parameters and resolved templates must not
+        # leak back into the workflow definition (it may be executed again)
+        agent_config = copy.deepcopy(node.get("agent_component", {}))
+
+        # Precedence: explicit node config > upstream model recommender
+        # (auto-injection) > global_config defaults
+        self._data_router.inject_execution_parameters(node_id, agent_config)
 
         # Apply global configuration defaults
         if self._global_config:
@@ -1017,10 +1105,8 @@ class NodeExecutor:
                     if key not in node_error_handling:
                         node_error_handling[key] = value
 
-        # Auto-inject execution parameters from upstream model recommender
-        # This happens after global defaults but before explicit node config is finalized
-        # Explicit config takes precedence over injected parameters
-        self._data_router.inject_execution_parameters(node_id, agent_config)
+        # Resolve ${...} templates in execution_config / model_requirements
+        self._resolve_config_templates(agent_config, node_id)
 
         # Validate and select model based on requirements
         model_reqs = agent_config.get("model_requirements", {})

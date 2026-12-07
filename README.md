@@ -451,8 +451,8 @@ Workflows are defined as JSON documents with the following structure:
     "data": { "from": "extract_data.output.extracted" }
   },
   "agent_component": {
-    "input_schema": { "source_type": "file", "file_path": "schemas/analysis_input.json" },
-    "output_schema": { "source_type": "file", "file_path": "schemas/analysis_output.json" },
+    "input_schema": { "source_type": "file", "file_path": "analysis_input.json" },
+    "output_schema": { "source_type": "file", "file_path": "analysis_output.json" },
     "system_prompt": { "source_type": "component", "component": "data_analyzer" },
     "model_requirements": {
       "required_capabilities": ["reasoning", "json_output"],

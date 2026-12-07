@@ -176,6 +176,22 @@ class DataRouter:
 
         return value
 
+    @staticmethod
+    def is_template_string(value: Any) -> bool:
+        """Whether a value is a template string like ``${node_id.output.field}``."""
+        return isinstance(value, str) and value.startswith("${") and value.endswith("}")
+
+    def resolve_template_string(self, template: str) -> Any:
+        """Resolve a template string like ``${node_id.output.field}``.
+
+        Args:
+            template: Template string in the format ${path}
+
+        Returns:
+            The resolved value, or None if the path does not exist
+        """
+        return self._resolve_template_string(template)
+
     def _resolve_template_string(self, template: str) -> Any:
         """Resolve a template string like ${node_id.output.field}.
 
@@ -490,13 +506,13 @@ class DataRouter:
                             # If it's already a string, use it directly
                             model_reqs["selected_model"] = selected_model
 
-                # Inject execution_parameters (only if not already set)
-                if "execution_parameters" in recommendation:
-                    # Only inject if no explicit execution_config exists
-                    if "execution_config" not in agent_config:
-                        exec_params = recommendation["execution_parameters"]
-                        if isinstance(exec_params, dict):
-                            agent_config["execution_config"] = copy.deepcopy(exec_params)
+                # Inject execution_parameters (per key; explicit keys win)
+                exec_params = recommendation.get("execution_parameters")
+                if isinstance(exec_params, dict):
+                    exec_config = agent_config.setdefault("execution_config", {})
+                    for key, value in exec_params.items():
+                        if key not in exec_config:
+                            exec_config[key] = copy.deepcopy(value)
 
                 # Stop after finding the first model recommender
                 # (in the future, we could support multiple recommenders with priority rules)

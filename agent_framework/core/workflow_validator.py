@@ -39,7 +39,7 @@ class WorkflowValidator:
     def __init__(
         self,
         schema_loader: Optional[SchemaLoader] = None,
-        schema_directory: str = "./schemas/",
+        schema_directory: Optional[str] = None,
     ):
         """Initialize the WorkflowValidator.
 

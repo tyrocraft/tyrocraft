@@ -4,6 +4,8 @@ These tests verify that all workflow engine components work together correctly
 in realistic scenarios.
 """
 
+import copy
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -868,3 +870,180 @@ class TestIntermediateOutputs:
         assert result.node_results["prepare"].output == {}
         assert result.node_results["finalize"].output == {"result": "done"}
         assert result.output == {"result": "done"}
+
+
+class TestRecommenderParameters:
+    """Model/parameter flow from a model recommender node to a task node."""
+
+    RECOMMENDATION = {
+        "subtask_id": "analyze",
+        "recommendation": {
+            "selected_model": {"model_id": "recommended-model"},
+            "execution_parameters": {"temperature": 0.2, "max_tokens": 1500, "top_p": 0.8},
+        },
+    }
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        """First call answers as the recommender, later calls as the task."""
+        client = Mock(spec=OpenAI)
+
+        def create(**kwargs):
+            response = Mock()
+            response.choices = [Mock()]
+            is_recommender = "Recommend" in str(kwargs["messages"])
+            response.choices[0].message.content = json.dumps(
+                self.RECOMMENDATION if is_recommender else {"result": "done"}
+            )
+            response.usage = Mock(total_tokens=10)
+            return response
+
+        client.chat.completions.create.side_effect = create
+        return client
+
+    @pytest.fixture
+    def engine(self, mock_llm_client):
+        return WorkflowEngine(llm_client=mock_llm_client)
+
+    @staticmethod
+    def _workflow(task_agent_overrides=None, global_config=None):
+        requirements = {
+            "required_capabilities": ["instruction_following"],
+            "reasoning_depth": "basic",
+        }
+        task_agent = {
+            "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "system_prompt": {
+                "source_type": "inline",
+                "inline": "Analyze the data (integration test prompt, padded to meet minimum length)",
+            },
+            "model_requirements": dict(requirements),
+        }
+        for key, value in (task_agent_overrides or {}).items():
+            if isinstance(value, dict) and isinstance(task_agent.get(key), dict):
+                task_agent[key] = {**task_agent[key], **value}
+            else:
+                task_agent[key] = value
+        workflow = {
+            "workflow_id": "recommender_parameters_test",
+            "workflow_name": "Recommender Parameters Test",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": [
+                {
+                    "node_id": "recommend_model",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Recommend a model (integration test prompt, padded to minimum length)",
+                        },
+                        "model_requirements": dict(requirements),
+                    },
+                    "input_mapping": {},
+                },
+                {
+                    "node_id": "analyze",
+                    "node_type": "task",
+                    "dependencies": ["recommend_model"],
+                    "agent_component": task_agent,
+                    "input_mapping": {},
+                    "output_mapping": {"is_workflow_output": True},
+                },
+            ],
+        }
+        if global_config:
+            workflow["global_config"] = global_config
+        return workflow
+
+    @staticmethod
+    def _task_call(mock_llm_client):
+        calls = mock_llm_client.chat.completions.create.call_args_list
+        task_calls = [c.kwargs for c in calls if "Analyze the data" in str(c.kwargs["messages"])]
+        assert len(task_calls) == 1
+        return task_calls[0]
+
+    def test_templates_in_execution_config_and_selected_model(self, engine, mock_llm_client):
+        params = "${recommend_model.output.recommendation.execution_parameters"
+        workflow = self._workflow(
+            {
+                "model_requirements": {
+                    "selected_model": "${recommend_model.output.recommendation.selected_model.model_id}"
+                },
+                "execution_config": {
+                    "temperature": params + ".temperature}",
+                    "max_tokens": params + ".max_tokens}",
+                },
+            }
+        )
+        assert engine.validate(workflow) == (True, [])
+        original = copy.deepcopy(workflow)
+
+        result = engine.execute(workflow, {})
+
+        assert result.success is True, result.error
+        call = self._task_call(mock_llm_client)
+        assert call["model"] == "recommended-model"
+        assert call["temperature"] == 0.2
+        assert call["max_tokens"] == 1500
+        # The definition is not modified, so it can be executed again
+        assert workflow == original
+
+    def test_recommender_parameters_beat_global_defaults(self, engine, mock_llm_client):
+        """Auto-injected parameters take precedence over global defaults (per key)."""
+        workflow = self._workflow(
+            {"execution_config": {"max_tokens": 900}},
+            global_config={
+                "default_execution_config": {"temperature": 1.0, "stop_sequences": ["END"]}
+            },
+        )
+
+        result = engine.execute(workflow, {})
+
+        assert result.success is True, result.error
+        call = self._task_call(mock_llm_client)
+        assert call["max_tokens"] == 900  # explicit node config
+        assert call["temperature"] == 0.2  # injected from the recommender
+        assert call["top_p"] == 0.8  # injected from the recommender
+        assert call["stop"] == ["END"]  # global default
+
+    def test_unresolvable_template_uses_global_default(self, engine, mock_llm_client):
+        workflow = self._workflow(
+            {"execution_config": {"temperature": "${recommend_model.output.missing}"}},
+            global_config={"default_execution_config": {"temperature": 0.6}},
+        )
+
+        result = engine.execute(workflow, {})
+
+        assert result.success is True, result.error
+        assert self._task_call(mock_llm_client)["temperature"] == 0.6
+
+    def test_unresolvable_template_without_default_fails(self, engine):
+        workflow = self._workflow(
+            {"execution_config": {"temperature": "${recommend_model.output.missing}"}}
+        )
+
+        result = engine.execute(workflow, {})
+
+        assert result.success is False
+        assert "execution_config.temperature" in result.error
+
+    def test_resolved_value_out_of_range_fails(self, engine):
+        workflow = self._workflow(
+            {
+                "execution_config": {
+                    "max_tokens": "${recommend_model.output.recommendation.execution_parameters.top_p}"
+                }
+            }
+        )
+
+        result = engine.execute(workflow, {})
+
+        assert result.success is False
+        assert "Invalid execution_config" in result.error

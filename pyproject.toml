@@ -60,6 +60,7 @@ addopts = "-v --cov=agent_framework --cov-report=html --cov-report=term"
 [tool.ruff]
 target-version = "py39"
 line-length = 100
+extend-exclude = ["*.md"]  # docs code samples are illustrative; keep them hand-formatted
 
 [tool.ruff.lint]
 # pycodestyle errors, pyflakes, import sorting, bugbear, pyupgrade

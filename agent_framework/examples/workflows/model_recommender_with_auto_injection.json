@@ -1,8 +1,38 @@
 {
-  "$schema": "../../schemas/workflow_definition_schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
   "workflow_id": "model_recommender_auto_injection_example",
   "workflow_name": "Model Recommender with Auto-Injection Example",
+  "version": "1.0.0",
   "description": "Example workflow demonstrating automatic parameter injection from model recommender. Parameters are automatically injected into downstream task nodes without explicit configuration.",
+  "execution_strategy": "sequential",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": [
+          "data_characteristics",
+          "dataset",
+          "task_type"
+        ],
+        "properties": {
+          "data_characteristics": {},
+          "dataset": {},
+          "task_type": {}
+        }
+      }
+    },
+    "description": "Workflow input fields"
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object"
+      }
+    },
+    "description": "Outputs of the nodes marked is_workflow_output"
+  },
   "global_config": {
     "default_execution_config": {
       "temperature": 0.5,
@@ -27,18 +57,25 @@
               "data_characteristics": {
                 "type": "object",
                 "properties": {
-                  "size": {"type": "string"},
-                  "complexity": {"type": "string"}
+                  "size": {
+                    "type": "string"
+                  },
+                  "complexity": {
+                    "type": "string"
+                  }
                 },
                 "description": "Characteristics of the data"
               }
             },
-            "required": ["task_type", "data_characteristics"]
+            "required": [
+              "task_type",
+              "data_characteristics"
+            ]
           }
         },
         "output_schema": {
           "source_type": "file",
-          "file": "model_recommender_output_schema.json"
+          "file_path": "model_recommender_output_schema.json"
         },
         "system_prompt": {
           "source_type": "inline",
@@ -47,6 +84,13 @@
         "execution_config": {
           "temperature": 0.3,
           "max_tokens": 1500
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "intermediate"
         }
       },
       "input_mapping": {
@@ -56,13 +100,20 @@
         "data_characteristics": {
           "from": "workflow_input.data_characteristics"
         }
+      },
+      "dependencies": [],
+      "output_mapping": {
+        "is_workflow_output": true,
+        "workflow_output_field": "model_recommendation"
       }
     },
     {
       "node_id": "analyze_data",
       "node_type": "task",
-      "description": "Analyze data using automatically injected model and execution parameters from the recommender",
-      "dependencies": ["recommend_model_for_analysis"],
+      "description": "Analyze data using automatically injected model and execution parameters from the recommender Note: This node has NO explicit execution_config or model_requirements. The model and execution parameters will be automatically injected from the 'recommend_model_for_analysis' node output.",
+      "dependencies": [
+        "recommend_model_for_analysis"
+      ],
       "agent_component": {
         "input_schema": {
           "source_type": "inline",
@@ -74,7 +125,9 @@
                 "description": "Dataset to analyze"
               }
             },
-            "required": ["dataset"]
+            "required": [
+              "dataset"
+            ]
           }
         },
         "output_schema": {
@@ -84,7 +137,9 @@
             "properties": {
               "findings": {
                 "type": "array",
-                "items": {"type": "string"},
+                "items": {
+                  "type": "string"
+                },
                 "description": "Analysis findings"
               },
               "confidence_score": {
@@ -92,26 +147,37 @@
                 "description": "Confidence in the analysis"
               }
             },
-            "required": ["findings", "confidence_score"]
+            "required": [
+              "findings",
+              "confidence_score"
+            ]
           }
         },
         "system_prompt": {
           "source_type": "inline",
           "inline": "Analyze the provided dataset thoroughly. Identify patterns, anomalies, and key insights. Provide findings with a confidence score."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "intermediate"
         }
       },
       "input_mapping": {
         "dataset": {
           "from": "workflow_input.dataset"
         }
-      },
-      "comment": "Note: This node has NO explicit execution_config or model_requirements. The model and execution parameters will be automatically injected from the 'recommend_model_for_analysis' node output."
+      }
     },
     {
       "node_id": "generate_report",
       "node_type": "task",
-      "description": "Generate final report using auto-injected parameters",
-      "dependencies": ["analyze_data"],
+      "description": "Generate final report using auto-injected parameters Note: This node also benefits from auto-injection. All downstream nodes after a model recommender automatically receive the recommended parameters.",
+      "dependencies": [
+        "analyze_data"
+      ],
       "agent_component": {
         "input_schema": {
           "source_type": "inline",
@@ -120,13 +186,18 @@
             "properties": {
               "analysis_findings": {
                 "type": "array",
-                "items": {"type": "string"}
+                "items": {
+                  "type": "string"
+                }
               },
               "confidence": {
                 "type": "number"
               }
             },
-            "required": ["analysis_findings", "confidence"]
+            "required": [
+              "analysis_findings",
+              "confidence"
+            ]
           }
         },
         "output_schema": {
@@ -140,16 +211,28 @@
               },
               "recommendations": {
                 "type": "array",
-                "items": {"type": "string"},
+                "items": {
+                  "type": "string"
+                },
                 "description": "Action recommendations"
               }
             },
-            "required": ["report", "recommendations"]
+            "required": [
+              "report",
+              "recommendations"
+            ]
           }
         },
         "system_prompt": {
           "source_type": "inline",
           "inline": "Create a comprehensive report from the analysis findings. Include clear recommendations for action."
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "instruction_following",
+            "json_output"
+          ],
+          "reasoning_depth": "intermediate"
         }
       },
       "input_mapping": {
@@ -160,25 +243,10 @@
           "from": "analyze_data.output.confidence_score"
         }
       },
-      "comment": "Note: This node also benefits from auto-injection. All downstream nodes after a model recommender automatically receive the recommended parameters."
-    }
-  ],
-  "workflow_output": {
-    "output_nodes": [
-      {
-        "node_id": "generate_report",
-        "output_mapping": {
-          "is_workflow_output": true,
-          "workflow_output_field": "final_report"
-        }
-      },
-      {
-        "node_id": "recommend_model_for_analysis",
-        "output_mapping": {
-          "is_workflow_output": true,
-          "workflow_output_field": "model_recommendation"
-        }
+      "output_mapping": {
+        "is_workflow_output": true,
+        "workflow_output_field": "final_report"
       }
-    ]
-  }
+    }
+  ]
 }

@@ -1087,7 +1087,9 @@ class TestLLMParametersPassing:
             assert llm_params["top_p"] == 0.9
             assert llm_params["frequency_penalty"] == 0.1
             assert llm_params["presence_penalty"] == 0.2
-            assert llm_params["stop_sequences"] == ["END"]
+            # stop_sequences is renamed to the OpenAI API parameter "stop"
+            assert llm_params["stop"] == ["END"]
+            assert "stop_sequences" not in llm_params
 
     def test_backward_compatibility_no_execution_config(self, node_executor):
         """Test backward compatibility when no execution_config is provided."""
