@@ -691,6 +691,31 @@ class TestErrorHandlingStrategies:
             assert call_count == 2  # Failed once, succeeded on retry
             assert result.attempts == 2
 
+    def test_retry_strategy_with_zero_retries_runs_once(self, node_executor):
+        """Regression: max_retries 0 made no attempt at all ("Node was not executed")."""
+        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+            mock_instance = Mock()
+            mock_instance.execute.return_value = {"result": "success"}
+            mock_agent.return_value = mock_instance
+
+            node = {
+                "node_id": "task1",
+                "node_type": "task",
+                "error_handling": {"strategy": "retry", "max_retries": 0},
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {"source_type": "inline", "inline": "Test"},
+                },
+                "input_mapping": {},
+            }
+
+            result = node_executor.execute_node(node)
+
+            assert result.success is True
+            assert mock_instance.execute.call_count == 1
+            assert result.attempts == 1
+
     def test_skip_strategy_on_failure(self, node_executor):
         """Test skip strategy marking failed node as successful."""
         with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:

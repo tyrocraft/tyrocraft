@@ -1,51 +1,486 @@
-"""Tests for WorkflowEngine.build() and the bundled workflow builder definition."""
+"""End-to-end tests of WorkflowEngine.build() and the deterministic workflow assembly.
 
+The LLM is mocked: the decomposer and the data contract designer return a
+scripted two-subtask plan, every other component (method recommender, prompt
+builders, model recommender) answers with a complete instance generated from
+its output schema. The generated workflow is then executed as well.
+"""
+
+import copy
+import json
+import re
+from typing import Any, Callable, Dict, List
 from unittest.mock import Mock
 
 import pytest
 from openai import OpenAI
 
 from agent_framework.core import (
+    SchemaLoader,
+    SchemaResolver,
     WorkflowEngine,
     WorkflowExecutionResult,
     get_workflow_builder_definition,
 )
+from agent_framework.core.workflow_assembly import (
+    WorkflowAssemblyError,
+    assemble_workflow,
+    render_system_prompt,
+)
+
+CLARIFIER_OUTPUT = SchemaLoader().load_schema("task_clarifier_output_schema")["examples"][0]
+
+# Values tried for string patterns, in order
+_PATTERN_CANDIDATES = ["1.0.0", "subtask_1", "2024-01-01T00:00:00Z", "x"]
+
+
+def full_instance(schema: Any) -> Any:
+    """Build a value for every property of a (resolved) schema, honouring common keywords."""
+    if not isinstance(schema, dict):
+        return None
+    if "const" in schema:
+        return schema["const"]
+    if "enum" in schema:
+        return schema["enum"][0]
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            return full_instance(schema[key][0])
+    if "allOf" in schema:
+        merged: Dict[str, Any] = {}
+        for part in schema["allOf"]:
+            value = full_instance(part)
+            if isinstance(value, dict):
+                merged.update(value)
+        return merged
+    schema_type = schema.get("type")
+    if isinstance(schema_type, list):
+        schema_type = schema_type[0]
+    if schema_type == "object" or (schema_type is None and "properties" in schema):
+        value = {name: full_instance(sub) for name, sub in schema.get("properties", {}).items()}
+        if len(value) < schema.get("minProperties", 0):
+            extra = schema.get("additionalProperties")
+            value["field_1"] = full_instance(extra) if isinstance(extra, dict) else "x"
+        return value
+    if schema_type == "array":
+        count = max(schema.get("minItems", 0), 1)
+        return [full_instance(schema.get("items", {})) for _ in range(count)]
+    if schema_type == "string":
+        min_length = schema.get("minLength", 1)
+        if "pattern" in schema:
+            for candidate in _PATTERN_CANDIDATES:
+                if re.search(schema["pattern"], candidate) and len(candidate) >= min_length:
+                    return candidate
+        return "x" * max(min_length, 1)
+    if schema_type in ("integer", "number"):
+        return schema.get("minimum", 0)
+    if schema_type == "boolean":
+        return False
+    return None
+
+
+def scripted_llm(workflow: Dict[str, Any], respond: Callable[[str, Any], Any]) -> Mock:
+    """Mock OpenAI client: finds the calling node by its system prompt.
+
+    ``respond(node_id, generated)`` returns the answer; ``generated`` is a full
+    instance of the node's output schema.
+    """
+    resolver = SchemaResolver(SchemaLoader())
+    nodes = []
+    for node in workflow["nodes"]:
+        if "agent_component" in node:
+            config = resolver.resolve_agent_component_config(
+                node["agent_component"], node["node_id"]
+            )
+            nodes.append((node["node_id"], config["system_prompt"], config["output_schema"]))
+
+    def create(**kwargs: Any) -> Mock:
+        content = "\n".join(m["content"] for m in kwargs["messages"])
+        matches = [(nid, schema) for nid, prompt, schema in nodes if prompt in content]
+        assert len(matches) == 1, f"expected one node prompt in the call, found {len(matches)}"
+        node_id, schema = matches[0]
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps(respond(node_id, full_instance(schema)))
+        response.usage = Mock(total_tokens=1)
+        return response
+
+    client = Mock(spec=OpenAI)
+    client.chat.completions.create.side_effect = create
+    return client
+
+
+SUBTASKS = [
+    {
+        "subtask_id": "extract_pain_points",
+        "description": "Extract and rank customer pain points from the survey comments",
+        "operation_type": "extraction",
+        "estimated_complexity": "moderate",
+        "dependencies": [],
+        "inputs_description": "Survey comments from the workflow input",
+        "outputs_description": "Ranked list of pain points",
+    },
+    {
+        "subtask_id": "write_presentation",
+        "description": "Write an executive presentation about the top pain points",
+        "operation_type": "generation",
+        "estimated_complexity": "moderate",
+        "dependencies": ["extract_pain_points"],
+        "inputs_description": "Ranked pain points",
+        "outputs_description": "Presentation slides",
+    },
+]
+
+PAIN_POINTS_SCHEMA = {
+    "type": "object",
+    "required": ["pain_points"],
+    "properties": {"pain_points": {"type": "array", "items": {"type": "string"}}},
+}
+SLIDES_SCHEMA = {
+    "type": "object",
+    "required": ["slides"],
+    "properties": {"slides": {"type": "array", "items": {"type": "string"}}},
+}
+
+
+def _enriched(index: int) -> Dict[str, Any]:
+    subtask = copy.deepcopy(SUBTASKS[index])
+    first = index == 0
+    subtask.update(
+        {
+            "position_in_workflow": {
+                "step_number": index + 1,
+                "total_steps": 2,
+                "is_final_step": not first,
+            },
+            "data_flow": {
+                "input_from": "user" if first else "extract_pain_points",
+                "expected_input_format": "JSON",
+                "output_to": "write_presentation" if first else "final",
+                "required_output_format": "JSON",
+            },
+            "orchestration_hints": {
+                "can_fail_gracefully": False,
+                "critical_for_success": True,
+                "parallel_candidate": False,
+            },
+            "input_contract": {
+                "sources": (
+                    {
+                        "comments": {
+                            "from": "workflow_input.comments",
+                            "description": "Survey comments",
+                        }
+                    }
+                    if first
+                    else {
+                        "pain_points": {
+                            "from": "extract_pain_points.output.pain_points",
+                            "description": "Ranked pain points",
+                        }
+                    }
+                ),
+                "schema": (
+                    {
+                        "type": "object",
+                        "required": ["comments"],
+                        "properties": {"comments": {"type": "array", "items": {"type": "string"}}},
+                    }
+                    if first
+                    else PAIN_POINTS_SCHEMA
+                ),
+            },
+            "output_contract": {
+                "schema": PAIN_POINTS_SCHEMA if first else SLIDES_SCHEMA,
+                "consumed_by": ["write_presentation"] if first else [],
+                "is_final_output": not first,
+            },
+        }
+    )
+    return subtask
+
+
+def builder_responder(methods: List[str]) -> Callable[[str, Any], Any]:
+    """Answers for the workflow builder: scripted plan, one method per subtask."""
+    method_calls = iter(methods)
+
+    def respond(node_id: str, generated: Any) -> Any:
+        if node_id == "decompose_task":
+            generated["execution_plan"] = {"type": "sequential", "subtasks": SUBTASKS}
+        elif node_id == "design_contracts":
+            enriched = [_enriched(0), _enriched(1)]
+            generated["enriched_subtasks"] = enriched
+            generated["data_contracts"] = [
+                {key: s[key] for key in ("subtask_id", "input_contract", "output_contract")}
+                for s in enriched
+            ]
+        elif node_id == "method_recommender":
+            generated["recommendation"]["primary_method"] = next(method_calls)
+        elif node_id == "model_recommender":
+            generated["recommendation"]["selected_model"]["model_id"] = "gpt-4o"
+            generated["recommendation"]["execution_parameters"].update(
+                {"temperature": 0.2, "max_tokens": 2000, "top_p": 0.9}
+            )
+        return generated
+
+    return respond
 
 
 @pytest.fixture
-def engine():
-    """Create a WorkflowEngine with a mock LLM client and the bundled schemas."""
-    return WorkflowEngine(llm_client=Mock(spec=OpenAI))
-
-
-def test_get_workflow_builder_definition():
-    """The builder definition is a workflow with an id and nodes."""
-    definition = get_workflow_builder_definition()
-    assert isinstance(definition, dict)
-    assert definition["workflow_id"] == "workflow_builder"
-    assert definition["nodes"]
-
-
-def test_workflow_builder_definition_is_valid(engine):
-    """The bundled builder definition must validate against the workflow schema.
-
-    build() executes this definition, so an invalid definition makes build()
-    fail before any node runs.
-    """
-    is_valid, errors = engine.validate(get_workflow_builder_definition())
-    assert is_valid, errors
-
-
-def test_build_returns_execution_result(engine):
-    """build() runs the builder workflow and reports failures as a result."""
-    engine._llm_client.chat.completions.create.side_effect = Exception("LLM unavailable")
-
-    result = engine.build(
-        {"task_specification": {"task_name": "Test Task"}, "metadata": {}},
-        timeout_seconds=30,
+def built() -> Any:
+    client = scripted_llm(
+        get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
     )
+    return WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
 
-    assert isinstance(result, WorkflowExecutionResult)
-    assert result.workflow_id == "workflow_builder"
-    assert not result.success
-    assert result.error
+
+class TestBuild:
+    def test_build_succeeds_with_valid_definition(self, built: Any) -> None:
+        assert built.success, built.error
+        assert built.output["validation"] == {"is_valid": True, "errors": []}
+        assert set(built.metadata["builder_output"]) == {
+            "decomposition",
+            "contracts",
+            "subtask_results",
+        }
+
+    def test_nodes_follow_the_contracts(self, built: Any) -> None:
+        definition = built.output["workflow_definition"]
+        assert definition["workflow_id"] == "q4_customer_feedback_analysis"
+        assert definition["execution_strategy"] == "dag"
+        nodes = {n["node_id"]: n for n in definition["nodes"]}
+        assert list(nodes) == ["extract_pain_points", "write_presentation"]
+
+        first, second = nodes["extract_pain_points"], nodes["write_presentation"]
+        assert first["dependencies"] == []
+        assert second["dependencies"] == ["extract_pain_points"]
+        assert first["input_mapping"] == {"comments": {"from": "workflow_input.comments"}}
+        assert second["input_mapping"] == {
+            "pain_points": {"from": "extract_pain_points.output.pain_points"}
+        }
+        assert first["output_mapping"] == {
+            "consumed_by": ["write_presentation"],
+            "is_workflow_output": False,
+        }
+        assert second["output_mapping"]["is_workflow_output"] is True
+        assert second["agent_component"]["output_schema"]["inline"] == SLIDES_SCHEMA
+        assert definition["workflow_output"]["source_nodes"] == ["write_presentation"]
+        assert definition["workflow_input"]["schema"]["inline"]["required"] == ["comments"]
+
+    def test_model_and_parameters_come_from_the_recommender(self, built: Any) -> None:
+        node = built.output["workflow_definition"]["nodes"][0]
+        component = node["agent_component"]
+        assert component["model_requirements"]["selected_model"] == "gpt-4o"
+        assert component["execution_config"]["temperature"] == 0.2
+        assert component["execution_config"]["max_tokens"] == 2000
+        assert component["execution_config"]["top_p"] == 0.9
+
+    def test_each_subtask_used_its_methods_prompt_builder(self, built: Any) -> None:
+        results = built.metadata["builder_output"]["subtask_results"]["results"]
+        branches = [r["route_to_prompt_builder"]["branch_executed"] for r in results]
+        assert branches == ["rice_prompt_builder", "chain_of_thought_prompt_builder"]
+        prompts = [
+            n["agent_component"]["system_prompt"]["inline"]
+            for n in built.output["workflow_definition"]["nodes"]
+        ]
+        assert "## Role" in prompts[0]  # RICE
+        assert "## Reasoning framework" in prompts[1]  # Chain-of-Thought
+
+    def test_generated_workflow_executes(self, built: Any) -> None:
+        definition = built.output["workflow_definition"]
+
+        def respond(node_id: str, generated: Any) -> Any:
+            if node_id == "extract_pain_points":
+                return {"pain_points": ["slow support", "pricing"]}
+            return {"slides": ["Top pain points: slow support, pricing"]}
+
+        engine = WorkflowEngine(llm_client=scripted_llm(definition, respond))
+        result = engine.execute(definition, {"comments": ["Support is slow", "Too pricey"]})
+        assert result.success, result.error
+        assert result.output == {"slides": ["Top pain points: slow support, pricing"]}
+
+    @pytest.mark.parametrize(
+        "method,builder",
+        [
+            ("RICE", "rice_prompt_builder"),
+            ("CREATE", "create_prompt_builder"),
+            ("Chain-of-Thought", "chain_of_thought_prompt_builder"),
+            ("Few-Shot", "few_shot_prompt_builder"),
+            ("RTF", "rtf_prompt_builder"),
+            ("Zero-Shot Direct", "zero_shot_prompt_builder"),
+            ("ReAct", "react_prompt_builder"),
+        ],
+    )
+    def test_every_prompt_builder_produces_a_valid_workflow(
+        self, method: str, builder: str
+    ) -> None:
+        client = scripted_llm(
+            get_workflow_builder_definition(), builder_responder([method, method])
+        )
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
+        assert result.success, result.error
+        results = result.metadata["builder_output"]["subtask_results"]["results"]
+        assert results[0]["route_to_prompt_builder"]["branch_executed"] == builder
+
+    def test_meta_workflow_failure_is_returned_unchanged(self) -> None:
+        def respond(node_id: str, generated: Any) -> Any:
+            return (
+                {}
+                if node_id == "design_contracts"
+                else builder_responder(["RICE"])(node_id, generated)
+            )
+
+        client = scripted_llm(get_workflow_builder_definition(), respond)
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
+        assert not result.success
+        assert "design_contracts" in result.error
+        assert "workflow_definition" not in result.output
+
+
+def _builder_output() -> Dict[str, Any]:
+    respond = builder_responder(["RICE", "RICE"])
+    loader = SchemaLoader()
+
+    def generated(component: str) -> Any:
+        return full_instance(loader.get_resolved_schema(f"{component}_output_schema"))
+
+    iterations = []
+    for _ in SUBTASKS:
+        iterations.append(
+            {
+                "method_recommender": respond(
+                    "method_recommender", generated("method_recommender")
+                ),
+                "route_to_prompt_builder": {
+                    "switch_value": "RICE",
+                    "matched_case": "RICE",
+                    "branch_executed": "rice_prompt_builder",
+                    "branch_output": generated("rice_prompt_builder"),
+                },
+                "model_recommender": respond("model_recommender", generated("model_recommender")),
+            }
+        )
+    return {
+        "decomposition": respond("decompose_task", generated("task_decomposer")),
+        "contracts": respond("design_contracts", generated("data_contract_designer")),
+        "subtask_results": {"iterations": len(iterations), "results": iterations},
+    }
+
+
+class TestAssembleWorkflow:
+    def test_missing_building_block(self) -> None:
+        output = _builder_output()
+        del output["contracts"]
+        with pytest.raises(WorkflowAssemblyError, match="contracts"):
+            assemble_workflow(CLARIFIER_OUTPUT, output)
+
+    def test_result_count_must_match_subtasks(self) -> None:
+        output = _builder_output()
+        output["subtask_results"]["results"].pop()
+        with pytest.raises(WorkflowAssemblyError, match="1 subtask results for 2"):
+            assemble_workflow(CLARIFIER_OUTPUT, output)
+
+    def test_reserved_subtask_id(self) -> None:
+        output = _builder_output()
+        output["contracts"]["enriched_subtasks"][0]["subtask_id"] = "workflow_input"
+        with pytest.raises(WorkflowAssemblyError, match="reserved"):
+            assemble_workflow(CLARIFIER_OUTPUT, output)
+
+    def test_unknown_and_self_dependencies_are_dropped(self) -> None:
+        output = _builder_output()
+        output["contracts"]["enriched_subtasks"][1]["dependencies"] = [
+            "write_presentation",
+            "no_such_subtask",
+            "extract_pain_points",
+        ]
+        definition = assemble_workflow(CLARIFIER_OUTPUT, output)
+        assert definition["nodes"][1]["dependencies"] == ["extract_pain_points"]
+
+    def test_mapped_nodes_become_dependencies(self) -> None:
+        output = _builder_output()
+        output["contracts"]["enriched_subtasks"][1]["dependencies"] = []
+        definition = assemble_workflow(CLARIFIER_OUTPUT, output)
+        assert definition["nodes"][1]["dependencies"] == ["extract_pain_points"]
+
+    def test_out_of_range_parameters_fall_back_to_the_prompt_builder(self) -> None:
+        output = _builder_output()
+        params = output["subtask_results"]["results"][0]["model_recommender"]["recommendation"]
+        params["execution_parameters"]["max_tokens"] = 1  # below the node minimum of 100
+        builder_config = output["subtask_results"]["results"][0]["route_to_prompt_builder"][
+            "branch_output"
+        ]["orchestration"]["execution_config"]
+        builder_config["max_tokens"] = 1500
+        definition = assemble_workflow(CLARIFIER_OUTPUT, output)
+        assert definition["nodes"][0]["agent_component"]["execution_config"]["max_tokens"] == 1500
+
+    def test_several_final_nodes_are_keyed_by_node_id(self) -> None:
+        output = _builder_output()
+        for subtask in output["contracts"]["enriched_subtasks"]:
+            subtask["output_contract"]["is_final_output"] = True
+        definition = assemble_workflow(CLARIFIER_OUTPUT, output)
+        assert definition["workflow_output"]["source_nodes"] == [
+            "extract_pain_points",
+            "write_presentation",
+        ]
+        fields = [n["output_mapping"]["workflow_output_field"] for n in definition["nodes"]]
+        assert fields == ["extract_pain_points", "write_presentation"]
+        assert definition["workflow_output"]["schema"]["inline"]["required"] == fields
+
+    def test_whole_workflow_input_source(self) -> None:
+        output = _builder_output()
+        contract = output["contracts"]["enriched_subtasks"][0]["input_contract"]
+        contract["sources"] = {"comments": {"from": "workflow_input", "description": "All"}}
+        definition = assemble_workflow(CLARIFIER_OUTPUT, output)
+        schema = definition["workflow_input"]["schema"]["inline"]
+        assert schema == {"type": "array", "items": {"type": "string"}}
+
+
+class TestRenderSystemPrompt:
+    def test_sections_bullets_and_fenced_json(self) -> None:
+        text = render_system_prompt(
+            {
+                "role": "You are an analyst.",
+                "instructions": ["Read the input", "Answer in JSON"],
+                "context": {"business_purpose": "Find issues"},
+                "output_specification": {"schema": {"type": "object"}},
+                "unused": None,
+            },
+            "Analyze feedback",
+        )
+        assert text.startswith("# Analyze feedback\n\n## Role\n\nYou are an analyst.")
+        assert "## Instructions\n\n- Read the input\n- Answer in JSON" in text
+        assert "### Business purpose\n\nFind issues" in text
+        assert '```json\n{\n  "type": "object"\n}\n```' in text
+        assert "Unused" not in text
+
+    def test_plain_string_is_kept(self) -> None:
+        message = "# Analyst\n\nYou analyze customer feedback and report the top issues."
+        assert render_system_prompt(message, "ignored") == message
+
+
+class TestBuilderDefinition:
+    """The bundled builder definition and build() error reporting."""
+
+    def test_get_workflow_builder_definition(self) -> None:
+        """The builder definition is a workflow with an id and nodes."""
+        definition = get_workflow_builder_definition()
+        assert isinstance(definition, dict)
+        assert definition["workflow_id"] == "workflow_builder"
+        assert definition["nodes"]
+
+    def test_workflow_builder_definition_is_valid(self) -> None:
+        """build() executes this definition, so it must validate against the workflow schema."""
+        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI))
+        is_valid, errors = engine.validate(get_workflow_builder_definition())
+        assert is_valid, errors
+
+    def test_build_returns_execution_result(self) -> None:
+        """build() runs the builder workflow and reports failures as a result."""
+        client = Mock(spec=OpenAI)
+        client.chat.completions.create.side_effect = Exception("LLM unavailable")
+
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, timeout_seconds=30)
+
+        assert isinstance(result, WorkflowExecutionResult)
+        assert result.workflow_id == "workflow_builder"
+        assert not result.success
+        assert result.error

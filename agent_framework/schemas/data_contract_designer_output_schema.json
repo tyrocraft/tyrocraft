@@ -19,39 +19,7 @@
       "description": "Subtasks from task_decomposer enriched with workflow context, data flow information, and orchestration hints",
       "minItems": 1,
       "items": {
-        "allOf": [
-          { "$ref": "common/subtask.json#/$defs/subtask_decomposition" },
-          {
-            "type": "object",
-            "required": ["position_in_workflow", "data_flow", "orchestration_hints"],
-            "properties": {
-              "position_in_workflow": {
-                "$ref": "common/decomposition_context.json#/$defs/position_in_workflow",
-                "description": "Position metadata within the workflow execution order"
-              },
-              "data_flow": {
-                "$ref": "common/decomposition_context.json#/$defs/data_flow_dependencies",
-                "description": "Data flow dependencies and format requirements"
-              },
-              "orchestration_hints": {
-                "$ref": "common/decomposition_context.json#/$defs/orchestration_hints",
-                "description": "Hints for workflow orchestration and execution"
-              },
-              "inherited_constraints": {
-                "$ref": "common/decomposition_context.json#/$defs/inherited_constraints",
-                "description": "Constraints inherited from the original task"
-              },
-              "input_contract": {
-                "$ref": "common/data_contract.json#/$defs/input_contract",
-                "description": "Formal input contract with sources and schema"
-              },
-              "output_contract": {
-                "$ref": "common/data_contract.json#/$defs/output_contract",
-                "description": "Formal output contract with schema and consumers"
-              }
-            }
-          }
-        ]
+        "$ref": "common/subtask.json#/$defs/enriched_subtask"
       }
     },
     "data_contracts": {
@@ -361,10 +329,11 @@
       "workflow_id": "customer_feedback_analysis",
       "enriched_subtasks": [
         {
-          "id": "subtask_1",
+          "subtask_id": "subtask_1",
           "description": "Analyze customer feedback to extract sentiment and key topics",
           "operation_type": "analysis",
-          "estimated_complexity": "medium",
+          "estimated_complexity": "moderate",
+          "dependencies": [],
           "position_in_workflow": {
             "step_number": 1,
             "total_steps": 2,
@@ -403,7 +372,10 @@
               "properties": {
                 "feedback_items": {
                   "type": "array",
-                  "items": {"type": "string", "minLength": 1},
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
                   "minItems": 1
                 }
               }
@@ -415,9 +387,21 @@
               "type": "object",
               "required": ["overall_sentiment", "topics"],
               "properties": {
-                "overall_sentiment": {"type": "string", "enum": ["positive", "neutral", "negative", "mixed"]},
-                "sentiment_score": {"type": "number", "minimum": -1, "maximum": 1},
-                "topics": {"type": "array", "items": {"type": "object"}}
+                "overall_sentiment": {
+                  "type": "string",
+                  "enum": ["positive", "neutral", "negative", "mixed"]
+                },
+                "sentiment_score": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 1
+                },
+                "topics": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
               }
             },
             "consumed_by": ["subtask_2"],
@@ -425,10 +409,11 @@
           }
         },
         {
-          "id": "subtask_2",
+          "subtask_id": "subtask_2",
           "description": "Generate executive summary from analysis results",
           "operation_type": "generation",
-          "estimated_complexity": "medium",
+          "estimated_complexity": "moderate",
+          "dependencies": ["subtask_1"],
           "position_in_workflow": {
             "step_number": 2,
             "total_steps": 2,
@@ -465,9 +450,15 @@
               "type": "object",
               "required": ["overall_sentiment", "topics"],
               "properties": {
-                "overall_sentiment": {"type": "string"},
-                "sentiment_score": {"type": "number"},
-                "topics": {"type": "array"}
+                "overall_sentiment": {
+                  "type": "string"
+                },
+                "sentiment_score": {
+                  "type": "number"
+                },
+                "topics": {
+                  "type": "array"
+                }
               }
             }
           },
@@ -477,9 +468,22 @@
               "type": "object",
               "required": ["executive_summary", "key_insights", "recommendations"],
               "properties": {
-                "executive_summary": {"type": "string", "minLength": 100},
-                "key_insights": {"type": "array", "items": {"type": "string"}},
-                "recommendations": {"type": "array", "items": {"type": "string"}}
+                "executive_summary": {
+                  "type": "string",
+                  "minLength": 100
+                },
+                "key_insights": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "recommendations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
               }
             },
             "consumed_by": [],
@@ -504,7 +508,10 @@
               "properties": {
                 "feedback_items": {
                   "type": "array",
-                  "items": {"type": "string", "minLength": 1},
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
                   "minItems": 1,
                   "description": "Customer feedback texts for analysis"
                 }
@@ -517,10 +524,27 @@
               "type": "object",
               "required": ["overall_sentiment", "topics", "key_quotes"],
               "properties": {
-                "overall_sentiment": {"type": "string", "enum": ["positive", "neutral", "negative", "mixed"]},
-                "sentiment_score": {"type": "number", "minimum": -1, "maximum": 1},
-                "topics": {"type": "array", "items": {"type": "object"}},
-                "key_quotes": {"type": "array", "items": {"type": "object"}}
+                "overall_sentiment": {
+                  "type": "string",
+                  "enum": ["positive", "neutral", "negative", "mixed"]
+                },
+                "sentiment_score": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 1
+                },
+                "topics": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "key_quotes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
               }
             },
             "consumed_by": ["subtask_2"],
@@ -553,10 +577,24 @@
               "type": "object",
               "required": ["overall_sentiment", "topics", "key_quotes"],
               "properties": {
-                "overall_sentiment": {"type": "string"},
-                "sentiment_score": {"type": "number"},
-                "topics": {"type": "array", "items": {"type": "object"}},
-                "key_quotes": {"type": "array", "items": {"type": "object"}}
+                "overall_sentiment": {
+                  "type": "string"
+                },
+                "sentiment_score": {
+                  "type": "number"
+                },
+                "topics": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "key_quotes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
               }
             }
           },
@@ -566,9 +604,27 @@
               "type": "object",
               "required": ["executive_summary", "key_insights", "recommendations"],
               "properties": {
-                "executive_summary": {"type": "string", "minLength": 100, "maxLength": 1000},
-                "key_insights": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5},
-                "recommendations": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3}
+                "executive_summary": {
+                  "type": "string",
+                  "minLength": 100,
+                  "maxLength": 1000
+                },
+                "key_insights": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "maxItems": 5
+                },
+                "recommendations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "maxItems": 3
+                }
               }
             },
             "consumed_by": [],

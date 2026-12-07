@@ -3,83 +3,19 @@
   "title": "Model Recommender Input Schema",
   "description": "Input contract for the Model Recommender component that selects optimal LLM and execution parameters for subtasks",
   "type": "object",
-  "required": [
-    "subtask_id",
-    "orchestration_requirements",
-    "available_models"
-  ],
+  "required": ["subtask_id", "orchestration_requirements"],
   "properties": {
     "subtask_id": {
       "type": "string",
       "description": "Unique identifier for the subtask requiring model selection"
     },
     "orchestration_requirements": {
-      "type": "object",
-      "description": "Requirements extracted from prompt builder's orchestration section",
-      "required": [
-        "model_requirements",
-        "execution_parameters"
-      ],
-      "properties": {
-        "model_requirements": {
-          "$ref": "common/orchestration.json#/$defs/model_requirements"
-        },
-        "execution_parameters": {
-          "type": "object",
-          "required": [
-            "temperature",
-            "estimated_tokens"
-          ],
-          "properties": {
-            "temperature": {
-              "type": "object",
-              "description": "Acceptable temperature range for this task",
-              "required": ["minimum", "maximum"],
-              "properties": {
-                "minimum": {
-                  "type": "number",
-                  "minimum": 0.0,
-                  "maximum": 2.0
-                },
-                "maximum": {
-                  "type": "number",
-                  "minimum": 0.0,
-                  "maximum": 2.0
-                },
-                "reasoning": {
-                  "type": "string",
-                  "description": "Explanation for this temperature range"
-                }
-              }
-            },
-            "estimated_tokens": {
-              "type": "object",
-              "description": "Estimated token requirements for task output",
-              "required": ["minimum", "maximum"],
-              "properties": {
-                "minimum": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "description": "Minimum expected output tokens"
-                },
-                "maximum": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "description": "Maximum expected output tokens"
-                }
-              }
-            },
-            "streaming_preferred": {
-              "type": "boolean",
-              "description": "Whether streaming responses are preferred"
-            }
-          }
-        }
-      }
+      "$ref": "common/orchestration.json#/$defs/orchestration",
+      "description": "The orchestration block emitted by the prompt builder for this subtask (model requirements and execution config)"
     },
     "available_models": {
       "type": "array",
-      "description": "Pre-filtered models that meet minimum requirements (3-10 models)",
+      "description": "Pre-filtered models that meet minimum requirements (3-10 models). Optional: without it, recommend from the requirements alone.",
       "minItems": 1,
       "maxItems": 10,
       "items": {

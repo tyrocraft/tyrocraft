@@ -162,13 +162,12 @@ Keep problem statements concise (50-150 tokens), reasoning frameworks focused (2
 
 ## Input Structure Notes
 
-You receive subtask specifications with:
-- **task_description**: What needs to be solved through reasoning
-- **method_recommendation**: Why Chain-of-Thought was selected, complexity level, reasoning characteristics
-- **inputs/outputs**: Data specifications (use to understand reasoning inputs/outputs)
-- **constraints**: Limitations to incorporate into reasoning steps
-- **success_criteria**: Quality measures (translate into validation criteria)
-- **domain**: Business context (influences reasoning principles)
-- **data_contract** (optional): Input/output schemas with transformation hints
+You receive:
+- **subtask**: The subtask as emitted by the Data Contract Designer
+  - **description**, **inputs_description**, **outputs_description**: What needs to be solved through reasoning, and with which data
+  - **input_contract** / **output_contract**: The exact input sources and the JSON Schemas of input and output (use them to understand the reasoning inputs and outputs)
+  - **inherited_constraints**: Domain, tone, audience and other limitations to incorporate into reasoning steps
+  - **data_flow** / **position_in_workflow**: Where the subtask sits in the workflow
+- **method_recommendation**: The method recommender output: why Chain-of-Thought was selected, complexity level, reasoning characteristics
 
-Use this information to design reasoning steps that match complexity, incorporate domain best practices, and validate against success criteria.
+Use this information to design reasoning steps that match complexity, incorporate domain best practices, and produce output that satisfies the output contract.

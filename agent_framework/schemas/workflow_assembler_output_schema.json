@@ -325,7 +325,9 @@
               "properties": {
                 "feedback_items": {
                   "type": "array",
-                  "items": {"type": "string"},
+                  "items": {
+                    "type": "string"
+                  },
                   "minItems": 1
                 }
               }
@@ -341,8 +343,13 @@
               "type": "object",
               "required": ["summary", "sentiment"],
               "properties": {
-                "summary": {"type": "string"},
-                "sentiment": {"type": "string", "enum": ["positive", "neutral", "negative", "mixed"]}
+                "summary": {
+                  "type": "string"
+                },
+                "sentiment": {
+                  "type": "string",
+                  "enum": ["positive", "neutral", "negative", "mixed"]
+                }
               }
             }
           },
@@ -356,7 +363,9 @@
             "description": "Analyze customer feedback for overall sentiment",
             "dependencies": [],
             "input_mapping": {
-              "feedback": {"from": "workflow_input.feedback_items"}
+              "feedback": {
+                "from": "workflow_input.feedback_items"
+              }
             },
             "output_mapping": {
               "consumed_by": ["generate_summary"],
@@ -365,15 +374,21 @@
             "agent_component": {
               "input_schema": {
                 "source_type": "inline",
-                "inline": {"type": "object", "required": ["feedback"]}
+                "inline": {
+                  "type": "object",
+                  "required": ["feedback"]
+                }
               },
               "output_schema": {
                 "source_type": "inline",
-                "inline": {"type": "object", "required": ["sentiment", "confidence"]}
+                "inline": {
+                  "type": "object",
+                  "required": ["sentiment", "confidence"]
+                }
               },
               "system_prompt": {
                 "source_type": "inline",
-                "inline": "You are a sentiment analysis expert..."
+                "inline": "You are a sentiment analysis expert. Classify the sentiment of each feedback item and explain the main drivers."
               },
               "model_requirements": {
                 "required_capabilities": ["reasoning", "json_output"],
@@ -397,7 +412,9 @@
             "description": "Generate executive summary from analysis",
             "dependencies": ["analyze_sentiment"],
             "input_mapping": {
-              "sentiment_data": {"from": "analyze_sentiment.output"}
+              "sentiment_data": {
+                "from": "analyze_sentiment.output"
+              }
             },
             "output_mapping": {
               "consumed_by": [],
@@ -407,15 +424,21 @@
             "agent_component": {
               "input_schema": {
                 "source_type": "inline",
-                "inline": {"type": "object", "required": ["sentiment_data"]}
+                "inline": {
+                  "type": "object",
+                  "required": ["sentiment_data"]
+                }
               },
               "output_schema": {
                 "source_type": "inline",
-                "inline": {"type": "object", "required": ["summary", "sentiment"]}
+                "inline": {
+                  "type": "object",
+                  "required": ["summary", "sentiment"]
+                }
               },
               "system_prompt": {
                 "source_type": "inline",
-                "inline": "You are an expert summarizer..."
+                "inline": "You are an expert summarizer. Turn the sentiment results into a concise executive summary with recommendations."
               },
               "model_requirements": {
                 "required_capabilities": ["reasoning", "json_output", "creative_writing"],

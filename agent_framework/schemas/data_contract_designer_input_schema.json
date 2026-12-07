@@ -27,73 +27,8 @@
       "additionalProperties": true
     },
     "task_context": {
-      "type": "object",
-      "description": "Context about the overall task and expected data flow",
-      "required": ["user_input_format", "final_output_format"],
-      "properties": {
-        "user_input_format": {
-          "type": "string",
-          "description": "Description of the initial input provided to the workflow",
-          "minLength": 5,
-          "maxLength": 500,
-          "examples": [
-            "Array of customer feedback strings",
-            "Source code file content with filename and language metadata",
-            "JSON object containing user profile and preferences"
-          ]
-        },
-        "final_output_format": {
-          "type": "string",
-          "description": "Description of the expected final output from the workflow",
-          "minLength": 5,
-          "maxLength": 500,
-          "examples": [
-            "Executive summary with key insights and recommendations",
-            "Comprehensive code review report with issues and suggestions",
-            "Personalized recommendation list with explanations"
-          ]
-        },
-        "business_context": {
-          "type": "string",
-          "description": "Optional additional context about the business domain or use case",
-          "maxLength": 1000,
-          "examples": [
-            "E-commerce platform analyzing customer reviews for product improvement",
-            "Healthcare system processing patient intake forms for triage"
-          ]
-        },
-        "domain": {
-          "type": "string",
-          "description": "Business domain context",
-          "examples": [
-            "finance",
-            "healthcare",
-            "e-commerce",
-            "customer_support",
-            "software_development",
-            "marketing",
-            "hr",
-            "legal"
-          ]
-        },
-        "compliance_requirements": {
-          "type": "array",
-          "description": "Regulatory or compliance frameworks that affect data handling",
-          "items": {
-            "type": "string"
-          },
-          "examples": [
-            ["HIPAA", "GDPR"],
-            ["SOX", "PCI-DSS"]
-          ]
-        },
-        "data_sensitivity": {
-          "type": "string",
-          "enum": ["public", "internal", "confidential", "restricted"],
-          "description": "Classification level of data being processed"
-        }
-      },
-      "additionalProperties": true
+      "$ref": "task_clarifier_output_schema.json#/properties/task_specification",
+      "description": "The clarified task specification from the task clarifier (task, end-to-end input/processing/output flow, context)"
     },
     "orchestration_context": {
       "type": "object",
@@ -165,12 +100,7 @@
             "dependencies": [],
             "inputs_description": "Raw customer feedback text as an array of strings",
             "outputs_description": "Structured data with sentiment classification, topic list with frequencies, and representative quotes",
-            "estimated_complexity": "moderate",
-            "position_in_workflow": {
-              "step_number": 1,
-              "total_steps": 2,
-              "is_final_step": false
-            }
+            "estimated_complexity": "moderate"
           },
           {
             "subtask_id": "subtask_2",
@@ -179,20 +109,35 @@
             "dependencies": ["subtask_1"],
             "inputs_description": "Structured feedback analysis with sentiment, topics, and quotes",
             "outputs_description": "Executive summary document with key insights and actionable recommendations",
-            "estimated_complexity": "moderate",
-            "position_in_workflow": {
-              "step_number": 2,
-              "total_steps": 2,
-              "is_final_step": true
-            }
+            "estimated_complexity": "moderate"
           }
         ]
       },
       "task_context": {
-        "user_input_format": "Array of customer feedback strings collected from support tickets and surveys",
-        "final_output_format": "Executive summary with sentiment overview, key themes, and prioritized recommendations",
-        "business_context": "SaaS company analyzing monthly customer feedback to improve product roadmap prioritization",
-        "domain": "customer_support"
+        "task_name": "Customer Feedback Analysis",
+        "task_description": "SaaS company analyzing monthly customer feedback to improve product roadmap prioritization. Input: Array of customer feedback strings collected from support tickets and surveys. Output: Executive summary with sentiment overview, key themes, and prioritized recommendations.",
+        "end_to_end_flow": {
+          "input": {
+            "source": "Workflow input",
+            "format": "JSON",
+            "description": "Array of customer feedback strings collected from support tickets and surveys"
+          },
+          "processing": {
+            "operations": [
+              "Extract key information from customer feedback including sentiment, topics, and notable quotes",
+              "Generate executive summary from the extracted feedback analysis for stakeholder review"
+            ]
+          },
+          "output": {
+            "destination": "Workflow output",
+            "format": "JSON",
+            "description": "Executive summary with sentiment overview, key themes, and prioritized recommendations"
+          }
+        },
+        "context": {
+          "domain": "customer_support"
+        },
+        "clarification_history": []
       },
       "metadata": {
         "workflow_id": "wf_feedback_analysis_001",
@@ -212,7 +157,8 @@
             "operation_type": "analysis",
             "dependencies": [],
             "inputs_description": "Source code content with language metadata",
-            "outputs_description": "Technical analysis with quality score and categorized issues"
+            "outputs_description": "Technical analysis with quality score and categorized issues",
+            "estimated_complexity": "moderate"
           },
           {
             "subtask_id": "subtask_2",
@@ -220,7 +166,8 @@
             "operation_type": "analysis",
             "dependencies": [],
             "inputs_description": "Source code content for security scanning",
-            "outputs_description": "Security findings with severity ratings and remediation suggestions"
+            "outputs_description": "Security findings with severity ratings and remediation suggestions",
+            "estimated_complexity": "moderate"
           },
           {
             "subtask_id": "subtask_3",
@@ -228,14 +175,37 @@
             "operation_type": "generation",
             "dependencies": ["subtask_1", "subtask_2"],
             "inputs_description": "Technical analysis and security findings from parallel subtasks",
-            "outputs_description": "Unified code review report with prioritized findings and recommendations"
+            "outputs_description": "Unified code review report with prioritized findings and recommendations",
+            "estimated_complexity": "moderate"
           }
         ]
       },
       "task_context": {
-        "user_input_format": "Source code file with filename, language, and optional context about the codebase",
-        "final_output_format": "Comprehensive code review report suitable for PR review or audit",
-        "domain": "software_development"
+        "task_name": "Source Code Review",
+        "task_description": "Source Code Review. Input: Source code file with filename, language, and optional context about the codebase. Output: Comprehensive code review report suitable for PR review or audit.",
+        "end_to_end_flow": {
+          "input": {
+            "source": "Workflow input",
+            "format": "JSON",
+            "description": "Source code file with filename, language, and optional context about the codebase"
+          },
+          "processing": {
+            "operations": [
+              "Analyze code quality and identify technical issues",
+              "Scan for security vulnerabilities and compliance issues",
+              "Compile comprehensive code review report from all analyses"
+            ]
+          },
+          "output": {
+            "destination": "Workflow output",
+            "format": "JSON",
+            "description": "Comprehensive code review report suitable for PR review or audit"
+          }
+        },
+        "context": {
+          "domain": "software_development"
+        },
+        "clarification_history": []
       },
       "orchestration_context": {
         "parallel_opportunities": ["subtask_1", "subtask_2"],

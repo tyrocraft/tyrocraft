@@ -10,10 +10,12 @@
       "description": "Formal data contract from the Data Contract Designer specifying input/output schemas and data sources"
     },
     "subtask": {
-      "$ref": "common/subtask.json#/$defs/subtask_package"
+      "$ref": "common/subtask.json#/$defs/enriched_subtask",
+      "description": "The subtask to build a prompt for, as emitted by the data contract designer (includes its input/output contracts)"
     },
     "method_recommendation": {
-      "$ref": "common/method_recommendation.json#/$defs/method_recommendation"
+      "$ref": "method_recommender_output_schema.json",
+      "description": "The method recommender output for this subtask"
     },
     "business_context": {
       "type": "object",
@@ -229,67 +231,121 @@
   "examples": [
     {
       "subtask": {
-        "task_id": "extract_invoice_data",
-        "task_name": "Extract Invoice Information",
-        "task_description": "Parse invoice documents and extract key financial data including vendor information, amounts, dates, and line items",
-        "inputs": {
-          "invoice_document": "string (PDF or image file path)"
-        },
-        "outputs": {
-          "invoice_data": "object with vendor, amount, date, line_items",
-          "confidence_score": "number between 0 and 1"
-        },
+        "subtask_id": "subtask_1",
+        "description": "Analyze customer feedback to extract sentiment and key topics",
+        "operation_type": "analysis",
+        "estimated_complexity": "moderate",
         "dependencies": [],
-        "constraints": [
-          "Must handle both PDF and scanned images",
-          "Support multiple currencies (USD, EUR, GBP)",
-          "Extract data with 99%+ accuracy"
-        ],
-        "success_criteria": [
-          "All required fields extracted correctly",
-          "Validation passes for totals and calculations",
-          "Processing completes within 5 seconds"
-        ],
-        "domain": "finance",
-        "priority": "high",
-        "expected_duration": {"value": 3, "unit": "seconds"}
+        "position_in_workflow": {
+          "step_number": 1,
+          "total_steps": 2,
+          "is_final_step": false
+        },
+        "data_flow": {
+          "input_from": "user",
+          "expected_input_format": "Array of customer feedback strings",
+          "output_to": "subtask_2",
+          "required_output_format": "Structured JSON with sentiment and topics"
+        },
+        "orchestration_hints": {
+          "can_fail_gracefully": false,
+          "critical_for_success": true,
+          "parallel_candidate": false
+        },
+        "inherited_constraints": {
+          "domain": "customer service",
+          "tone": "professional",
+          "audience": "business stakeholders",
+          "token_budget": "moderate",
+          "error_tolerance": "low",
+          "other_constraints": []
+        },
+        "input_contract": {
+          "sources": {
+            "feedback_items": {
+              "from": "workflow_input",
+              "description": "Raw customer feedback texts to analyze"
+            }
+          },
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["feedback_items"],
+            "properties": {
+              "feedback_items": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            }
+          }
+        },
+        "output_contract": {
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "required": ["overall_sentiment", "topics"],
+            "properties": {
+              "overall_sentiment": {
+                "type": "string",
+                "enum": ["positive", "neutral", "negative", "mixed"]
+              },
+              "sentiment_score": {
+                "type": "number",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "topics": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "consumed_by": ["subtask_2"],
+          "is_final_output": false
+        }
       },
       "method_recommendation": {
-        "recommended_method": "RICE",
-        "reasoning": "Structured extraction with clear examples works best for document parsing tasks. RICE provides the role clarity and concrete examples needed for accurate extraction.",
-        "complexity_level": "medium",
-        "confidence_score": 0.92,
-        "adaptations": [
-          "Include examples with various invoice formats",
-          "Add handling for missing or illegible fields",
-          "Incorporate currency conversion logic"
-        ],
-        "reasoning_requirements": {
-          "requires_step_by_step": false,
-          "requires_multiple_perspectives": false,
-          "requires_self_reflection": true,
-          "requires_external_tools": true,
-          "requires_iterative_refinement": false
+        "analysis": {
+          "task_description": "Analyze customer feedback to extract sentiment and key topics",
+          "task_category": "analysis",
+          "complexity": "medium",
+          "insufficient_information": false,
+          "missing_information": [],
+          "assumptions": ["Feedback texts are in English"],
+          "key_requirements": [
+            "Classify the sentiment of every feedback item",
+            "Return results in the output contract's structure"
+          ]
         },
-        "tools": [
-          {
-            "tool_name": "image_analysis",
-            "purpose": "To process scanned invoice images",
-            "required": true
-          },
-          {
-            "tool_name": "pdf_parser",
-            "purpose": "To extract text from PDF documents",
-            "required": true
-          }
-        ],
-        "model_requirements": {
-          "suggested_model": "gpt-4-vision",
-          "minimum_capabilities": ["vision", "json_mode"],
-          "temperature": 0.1,
-          "max_tokens": 2000
+        "recommendation": {
+          "primary_method": "Chain-of-Thought",
+          "confidence": "high",
+          "reasoning": [
+            "Sentiment with themes benefits from explicit step-by-step reasoning",
+            "Structured output is defined by the output contract"
+          ],
+          "alternative_methods": [
+            {
+              "method": "Few-Shot",
+              "when_to_use": "If labeled examples of feedback are available"
+            }
+          ]
         },
-        "estimated_tokens": 800
+        "implementation_guidance": {
+          "critical_components": ["Reasoning steps per feedback item", "Output schema"],
+          "common_pitfalls": ["Mixing sentiment and topic extraction in one step"],
+          "suggested_iterations": "Add few-shot examples if classification is inconsistent"
+        },
+        "metadata": {
+          "analysis_timestamp": "2025-01-15T10:30:00Z",
+          "analyzer_version": "1.0.0"
+        }
       },
       "business_context": {
         "organization": {
@@ -307,7 +363,10 @@
       "quality_requirements": {
         "accuracy_threshold": 0.995,
         "performance_sla": {
-          "max_response_time": {"value": 5, "unit": "seconds"}
+          "max_response_time": {
+            "value": 5,
+            "unit": "seconds"
+          }
         }
       },
       "metadata": {

@@ -98,68 +98,40 @@
         },
         {
           "type": "object",
-          "required": ["id", "estimated_complexity"],
+          "required": ["subtask_id", "estimated_complexity", "dependencies"],
           "properties": {
-            "id": {
-              "$ref": "fields.json#/$defs/identifier"
+            "subtask_id": {
+              "$ref": "fields.json#/$defs/identifier",
+              "description": "Unique subtask identifier, used as node_id in the generated workflow"
             },
             "estimated_complexity": {
               "$ref": "fields.json#/$defs/estimated_complexity"
+            },
+            "dependencies": {
+              "type": "array",
+              "items": {
+                "$ref": "fields.json#/$defs/identifier"
+              },
+              "uniqueItems": true,
+              "description": "subtask_ids that must complete before this subtask (empty for the first subtasks)"
+            },
+            "inputs_description": {
+              "type": "string",
+              "description": "What this subtask receives (workflow input and/or outputs of its dependencies)"
+            },
+            "outputs_description": {
+              "type": "string",
+              "description": "What this subtask produces"
             }
           },
           "additionalProperties": false
         }
       ],
-      "description": "Subtask specification for decomposition phase with ID and complexity"
+      "description": "Subtask as emitted by the task decomposer: core fields plus subtask_id, complexity and dependencies"
     },
     "subtask_designer_input": {
-      "type": "object",
-      "description": "Subtask specification for data contract designer input",
-      "required": ["subtask_id", "description", "operation_type", "dependencies"],
-      "properties": {
-        "subtask_id": {
-          "$ref": "fields.json#/$defs/identifier"
-        },
-        "description": {
-          "$ref": "fields.json#/$defs/short_description",
-          "examples": [
-            "Extract key entities and relationships from the input document",
-            "Generate a summary based on extracted information"
-          ]
-        },
-        "operation_type": {
-          "$ref": "fields.json#/$defs/operation_type"
-        },
-        "dependencies": {
-          "$ref": "decomposition_context.json#/$defs/execution_dependencies",
-          "examples": [
-            [],
-            ["subtask_1"],
-            ["subtask_1", "subtask_2"]
-          ]
-        },
-        "inputs_description": {
-          "$ref": "fields.json#/$defs/inputs_description",
-          "examples": [
-            "Raw customer feedback text as an array of strings",
-            "Structured JSON object with sentiment scores and extracted topics"
-          ]
-        },
-        "outputs_description": {
-          "$ref": "fields.json#/$defs/outputs_description",
-          "examples": [
-            "Structured analysis with sentiment classification, topic list, and key quotes",
-            "Executive summary document with insights and recommendations"
-          ]
-        },
-        "estimated_complexity": {
-          "$ref": "fields.json#/$defs/estimated_complexity"
-        },
-        "position_in_workflow": {
-          "$ref": "decomposition_context.json#/$defs/position_in_workflow"
-        }
-      },
-      "additionalProperties": true
+      "$ref": "#/$defs/subtask_decomposition",
+      "description": "Subtask as received by the data contract designer: exactly what the task decomposer emits"
     },
     "error_condition": {
       "type": "object",
@@ -263,6 +235,50 @@
         }
       },
       "additionalProperties": false
+    },
+    "enriched_subtask": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/subtask_decomposition"
+        },
+        {
+          "type": "object",
+          "required": [
+            "position_in_workflow",
+            "data_flow",
+            "orchestration_hints",
+            "input_contract",
+            "output_contract"
+          ],
+          "properties": {
+            "position_in_workflow": {
+              "$ref": "decomposition_context.json#/$defs/position_in_workflow",
+              "description": "Position metadata within the workflow execution order"
+            },
+            "data_flow": {
+              "$ref": "decomposition_context.json#/$defs/data_flow_dependencies",
+              "description": "Data flow dependencies and format requirements"
+            },
+            "orchestration_hints": {
+              "$ref": "decomposition_context.json#/$defs/orchestration_hints",
+              "description": "Hints for workflow orchestration and execution"
+            },
+            "inherited_constraints": {
+              "$ref": "decomposition_context.json#/$defs/inherited_constraints",
+              "description": "Constraints inherited from the original task"
+            },
+            "input_contract": {
+              "$ref": "data_contract.json#/$defs/input_contract",
+              "description": "Formal input contract with sources and schema"
+            },
+            "output_contract": {
+              "$ref": "data_contract.json#/$defs/output_contract",
+              "description": "Formal output contract with schema and consumers"
+            }
+          }
+        }
+      ],
+      "description": "Subtask as emitted by the data contract designer (decomposer subtask plus workflow context and data contracts); consumed per subtask by the method recommender and the prompt builders"
     }
   }
 }

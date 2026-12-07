@@ -208,8 +208,10 @@ class WorkflowEngine:
     ) -> WorkflowExecutionResult:
         """Build a new workflow from task clarifier output.
 
-        This method uses the workflow builder meta-workflow to transform
-        task_clarifier output into a complete, executable workflow definition.
+        Runs the workflow builder meta-workflow (decompose the task, design data
+        contracts, then per subtask: recommend a method, build the prompt and
+        recommend a model), assembles the workflow definition from its outputs
+        deterministically and validates it.
 
         Args:
             task_clarifier_output: Output from task clarifier containing
@@ -217,27 +219,55 @@ class WorkflowEngine:
             timeout_seconds: Optional timeout override for the build process
 
         Returns:
-            WorkflowExecutionResult with the new workflow definition in the output.
-            The workflow definition can be accessed via result.output['validated_workflow']['workflow_definition']
+            WorkflowExecutionResult whose output holds ``workflow_definition`` and
+            ``validation`` (``is_valid``, ``errors``). ``success`` is False if the
+            meta-workflow failed, the outputs could not be assembled or the
+            assembled definition is invalid. The meta-workflow's own output is in
+            ``metadata["builder_output"]``.
 
         Example:
             >>> from agent_framework.core import WorkflowEngine
             >>> engine = WorkflowEngine()
             >>> result = engine.build(task_clarifier_output)
-            >>> new_workflow = result.output['validated_workflow']['workflow_definition']
+            >>> new_workflow = result.output["workflow_definition"]
+            >>> engine.execute(new_workflow, workflow_input)
 
         Raises:
             WorkflowValidationError: If the task_clarifier_output is invalid
             WorkflowError: If the workflow build process fails
         """
         from . import get_workflow_builder_definition
+        from .workflow_assembly import WorkflowAssemblyError, assemble_workflow
 
-        workflow_builder_definition = get_workflow_builder_definition()
-        return self.execute(
-            workflow_definition=workflow_builder_definition,
+        result = self.execute(
+            workflow_definition=get_workflow_builder_definition(),
             workflow_input=task_clarifier_output,
             timeout_seconds=timeout_seconds,
         )
+        if not result.success:
+            return result
+
+        builder_output = result.output
+        result.metadata["builder_output"] = builder_output
+        try:
+            definition = assemble_workflow(
+                task_clarifier_output, builder_output, self._schema_loader
+            )
+        except WorkflowAssemblyError as e:
+            result.success = False
+            result.error = f"Workflow assembly failed: {e}"
+            result.output = {}
+            return result
+
+        is_valid, errors = self._validator.validate(definition)
+        result.output = {
+            "workflow_definition": definition,
+            "validation": {"is_valid": is_valid, "errors": errors},
+        }
+        if not is_valid:
+            result.success = False
+            result.error = "Assembled workflow definition is invalid: " + "; ".join(errors)
+        return result
 
     def execute(
         self,

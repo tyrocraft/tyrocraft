@@ -382,15 +382,28 @@ Please provide your response in valid JSON format matching the output schema."""
         # Step 3: Check derived fields (fields in output but not in input)
         derived_fields = self._comparator.find_derived_fields(self.input_schema, self.output_schema)
 
-        # Validate that derived fields have values (not just None/empty)
-        for field_path in derived_fields:
+        # Validate that derived fields have values (not just None/empty),
+        # unless the field's schema explicitly allows null
+        for field_path, field_schema in derived_fields.items():
             if self._field_exists_in_data(output_data, field_path):
                 field_value = self._get_field_value(output_data, field_path)
+                if field_value is None and self._schema_allows_null(field_schema):
+                    continue
                 if field_value is None or field_value == "":
                     all_errors.append(f"Derived field '{field_path}' has empty value")
 
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
+
+    @staticmethod
+    def _schema_allows_null(field_schema: Any) -> bool:
+        """Whether a field schema permits null (type "null" or a type list containing it)."""
+        if not isinstance(field_schema, dict):
+            return False
+        field_type = field_schema.get("type")
+        if isinstance(field_type, list):
+            return "null" in field_type
+        return field_type == "null" or ("const" in field_schema and field_schema["const"] is None)
 
     @classmethod
     def _required_field_missing(cls, data: Any, parts: List[str]) -> bool:

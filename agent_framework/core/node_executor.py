@@ -257,7 +257,8 @@ class NodeExecutor:
         """
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
-        max_retries = error_handling.get("max_retries", 3)
+        # max_retries counts attempts; 0 (no retries) still runs the node once
+        max_retries = max(error_handling.get("max_retries", 3), 1)
         start_time = time.time()
 
         # Check inherited constraints before execution
