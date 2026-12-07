@@ -2,6 +2,7 @@
 
 This module provides validation functionality for workflow definitions.
 """
+
 from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 from .schema_loader import SchemaLoader
@@ -34,6 +35,7 @@ class WorkflowValidator:
         ...     for error in errors:
         ...         print(f"  - {error}")
     """
+
     def __init__(
         self,
         schema_loader: Optional[SchemaLoader] = None,
@@ -112,9 +114,7 @@ class WorkflowValidator:
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
 
-    def validate_schema(
-        self, workflow_definition: Dict[str, Any]
-    ) -> Tuple[bool, List[str]]:
+    def validate_schema(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate workflow definition against the JSON schema.
 
         Args:
@@ -200,9 +200,7 @@ class WorkflowValidator:
         is_valid = len(errors) == 0
         return is_valid, errors
 
-    def validate_no_cycles(
-        self, workflow_definition: Dict[str, Any]
-    ) -> Tuple[bool, List[str]]:
+    def validate_no_cycles(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Detect circular dependencies in the workflow graph.
         Uses depth-first search to detect cycles in the dependency graph.
 
@@ -255,6 +253,7 @@ class WorkflowValidator:
             path.pop()
             rec_stack.remove(node)
             return None
+
         for node in graph:
             if node not in visited:
                 cycle = dfs(node)
@@ -262,9 +261,7 @@ class WorkflowValidator:
                     return cycle
         return None
 
-    def validate_data_flow(
-        self, workflow_definition: Dict[str, Any]
-    ) -> Tuple[bool, List[str]]:
+    def validate_data_flow(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate that all input sources are valid.
 
         Checks:
@@ -299,9 +296,7 @@ class WorkflowValidator:
                     source_node_id = parts[0]
 
                     # Check if this is a valid loop context reference
-                    if self._is_valid_loop_context_reference(
-                        node_id, source_node_id, nodes
-                    ):
+                    if self._is_valid_loop_context_reference(node_id, source_node_id, nodes):
                         # Valid loop context reference
                         continue
 
@@ -310,9 +305,7 @@ class WorkflowValidator:
                             f"Node '{node_id}' input mapping '{field_name}' references "
                             f"non-existent node '{source_node_id}'"
                         )
-                    elif source_node_id not in dependencies and not mapping.get(
-                        "optional", False
-                    ):
+                    elif source_node_id not in dependencies and not mapping.get("optional", False):
                         # Source node should be a dependency (unless optional)
                         errors.append(
                             f"Node '{node_id}' input mapping '{field_name}' references "
@@ -368,9 +361,7 @@ class WorkflowValidator:
         is_valid = len(errors) == 0
         return is_valid, errors
 
-    def validate_task_nodes(
-        self, workflow_definition: Dict[str, Any]
-    ) -> Tuple[bool, List[str]]:
+    def validate_task_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate that task nodes have required agent_component configuration.
 
         Args:
@@ -386,23 +377,17 @@ class WorkflowValidator:
             node_id = node.get("node_id", "unknown")
             agent_component = node.get("agent_component")
             if not agent_component:
-                errors.append(
-                    f"Task node '{node_id}' is missing agent_component configuration"
-                )
+                errors.append(f"Task node '{node_id}' is missing agent_component configuration")
                 continue
             # Check required fields
             required_fields = ["input_schema", "output_schema", "system_prompt"]
             for field in required_fields:
                 if field not in agent_component:
-                    errors.append(
-                        f"Task node '{node_id}' agent_component is missing '{field}'"
-                    )
+                    errors.append(f"Task node '{node_id}' agent_component is missing '{field}'")
         is_valid = len(errors) == 0
         return is_valid, errors
 
-    def validate_switch_nodes(
-        self, workflow_definition: Dict[str, Any]
-    ) -> Tuple[bool, List[str]]:
+    def validate_switch_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate that switch nodes have required switch_config configuration.
 
         Checks:
@@ -424,30 +409,20 @@ class WorkflowValidator:
             node_id = node.get("node_id", "unknown")
             switch_config = node.get("switch_config")
             if not switch_config:
-                errors.append(
-                    f"Switch node '{node_id}' is missing switch_config configuration"
-                )
+                errors.append(f"Switch node '{node_id}' is missing switch_config configuration")
                 continue
             # Check required switch_field
             switch_field = switch_config.get("switch_field")
             if not switch_field:
-                errors.append(
-                    f"Switch node '{node_id}' switch_config is missing 'switch_field'"
-                )
+                errors.append(f"Switch node '{node_id}' switch_config is missing 'switch_field'")
             # Check that cases is a dict
             cases = switch_config.get("cases")
             if cases is None:
-                errors.append(
-                    f"Switch node '{node_id}' switch_config is missing 'cases'"
-                )
+                errors.append(f"Switch node '{node_id}' switch_config is missing 'cases'")
             elif not isinstance(cases, dict):
-                errors.append(
-                    f"Switch node '{node_id}' switch_config 'cases' must be an object"
-                )
+                errors.append(f"Switch node '{node_id}' switch_config 'cases' must be an object")
             elif len(cases) == 0 and not switch_config.get("default"):
-                errors.append(
-                    f"Switch node '{node_id}' must have at least one case or a default"
-                )
+                errors.append(f"Switch node '{node_id}' must have at least one case or a default")
         is_valid = len(errors) == 0
         return is_valid, errors
 

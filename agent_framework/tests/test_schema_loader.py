@@ -24,10 +24,7 @@ class TestSchemaLoader:
                 "$schema": "http://json-schema.org/draft-07/schema#",
                 "type": "object",
                 "required": ["name", "age"],
-                "properties": {
-                    "name": {"type": "string"},
-                    "age": {"type": "number", "minimum": 0}
-                }
+                "properties": {"name": {"type": "string"}, "age": {"type": "number", "minimum": 0}},
             }
             with open(schema_dir / "simple.json", "w") as f:
                 json.dump(simple_schema, f)
@@ -39,8 +36,8 @@ class TestSchemaLoader:
                 "required": ["person", "status"],
                 "properties": {
                     "person": {"$ref": "simple.json"},
-                    "status": {"type": "string", "enum": ["active", "inactive"]}
-                }
+                    "status": {"type": "string", "enum": ["active", "inactive"]},
+                },
             }
             with open(schema_dir / "with_ref.json", "w") as f:
                 json.dump(person_schema, f)

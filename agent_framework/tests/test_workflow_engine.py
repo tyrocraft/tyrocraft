@@ -56,7 +56,10 @@ class TestWorkflowEngineSetup:
 
         schema_dir, prompt_dir = temp_dirs
 
-        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir)
+        engine = WorkflowEngine(
+            llm_client=Mock(spec=OpenAI),
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
         )
 
         assert engine._max_parallel == 10
@@ -95,7 +98,8 @@ class TestWorkflowEngineSetup:
 
         prompt_loader = PromptLoader(prompt_dir)
 
-        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=schema_loader, prompt_loader=prompt_loader
+        engine = WorkflowEngine(
+            llm_client=Mock(spec=OpenAI), schema_loader=schema_loader, prompt_loader=prompt_loader
         )
 
         assert engine._schema_loader == schema_loader
@@ -112,7 +116,11 @@ class TestWorkflowEngineValidation:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir))
+        return WorkflowEngine(
+            llm_client=Mock(spec=OpenAI),
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
+        )
 
     @pytest.fixture
     def temp_dirs(self):
@@ -194,7 +202,11 @@ class TestWorkflowEngineExecutionPlan:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir))
+        return WorkflowEngine(
+            llm_client=Mock(spec=OpenAI),
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
+        )
 
     @pytest.fixture
     def temp_dirs(self):
@@ -499,7 +511,11 @@ class TestWorkflowEngineCustomAggregator:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir))
+        return WorkflowEngine(
+            llm_client=Mock(spec=OpenAI),
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
+        )
 
     @pytest.fixture
     def temp_dirs(self):
@@ -553,7 +569,11 @@ class TestWorkflowEngineLLMClient:
 
         schema_dir, prompt_dir = temp_dirs
 
-        return WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir), prompt_loader=PromptLoader(prompt_dir))
+        return WorkflowEngine(
+            llm_client=Mock(spec=OpenAI),
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
+        )
 
     @pytest.fixture
     def temp_dirs(self):
@@ -713,7 +733,9 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         # Create engine with default max_parallel
-        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI), schema_loader=SchemaLoader(schema_dir),
+        engine = WorkflowEngine(
+            llm_client=Mock(spec=OpenAI),
+            schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             max_parallel=5,
         )
@@ -991,7 +1013,7 @@ class TestGlobalConfiguration:
                 },
                 "default_model_requirements": {
                     "suggested_model": "gpt-4",
-                }
+                },
             },
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
@@ -1009,7 +1031,7 @@ class TestGlobalConfiguration:
                         },
                         "model_requirements": {
                             "suggested_model": "gpt-3.5-turbo",  # Override global default
-                        }
+                        },
                     },
                     "input_mapping": {},
                 }
@@ -1335,13 +1357,17 @@ class TestInheritedConstraints:
         # Verify constraints were cleaned up after execution
         assert engine._inherited_constraints == {}
 
+
 class TestLifecycleHooks:
     """Test suite for workflow lifecycle hooks."""
 
     @pytest.fixture
     def temp_dirs(self):
         """Create temporary directories for schemas and prompts."""
-        with tempfile.TemporaryDirectory() as schema_dir, tempfile.TemporaryDirectory() as prompt_dir:
+        with (
+            tempfile.TemporaryDirectory() as schema_dir,
+            tempfile.TemporaryDirectory() as prompt_dir,
+        ):
             # Create required schema files
             schema_path = Path(schema_dir)
 
@@ -1361,7 +1387,9 @@ class TestLifecycleHooks:
                     "hooks": {"type": "object"},
                 },
             }
-            (schema_path / "workflow_definition_schema.json").write_text(json.dumps(workflow_schema))
+            (schema_path / "workflow_definition_schema.json").write_text(
+                json.dumps(workflow_schema)
+            )
 
             (schema_path / "task_input.json").write_text(json.dumps({"type": "object"}))
             (schema_path / "task_output.json").write_text(json.dumps({"type": "object"}))
@@ -1602,7 +1630,9 @@ class TestLifecycleHooks:
 
         assert result.success
         # Verify on_node_complete hook was called
-        on_node_complete_calls = [call for call in test_hooks.hook_calls if call[0] == "on_node_complete"]
+        on_node_complete_calls = [
+            call for call in test_hooks.hook_calls if call[0] == "on_node_complete"
+        ]
         assert len(on_node_complete_calls) == 1
         hook_name, context = on_node_complete_calls[0]
         assert context["node_id"] == "task1"
@@ -1753,7 +1783,9 @@ class TestLifecycleHooks:
         assert result.success
         # Verify hooks were called for both nodes
         on_node_start_calls = [call for call in test_hooks.hook_calls if call[0] == "on_node_start"]
-        on_node_complete_calls = [call for call in test_hooks.hook_calls if call[0] == "on_node_complete"]
+        on_node_complete_calls = [
+            call for call in test_hooks.hook_calls if call[0] == "on_node_complete"
+        ]
 
         assert len(on_node_start_calls) == 2
         assert len(on_node_complete_calls) == 2
@@ -2414,9 +2446,14 @@ class TestOrchestrationHints:
             "workflow_name": "Test Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2474,9 +2511,14 @@ class TestOrchestrationHints:
             "workflow_name": "Test Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2548,9 +2590,14 @@ class TestOrchestrationHints:
             "workflow_name": "Test Workflow",
             "version": "1.0",
             "execution_strategy": "parallel",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2613,9 +2660,14 @@ class TestOrchestrationHints:
             "workflow_name": "Test Workflow",
             "version": "1.0",
             "execution_strategy": "dag",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2741,9 +2793,14 @@ class TestExecutionStrategies:
             "workflow_name": "Parallel Workflow",
             "version": "1.0",
             "execution_strategy": "parallel",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {
                     "result1": "task1.result",
                     "result2": "task2.result",
@@ -2803,9 +2860,14 @@ class TestExecutionStrategies:
             "workflow_name": "Parallel with Dependencies",
             "version": "1.0",
             "execution_strategy": "parallel",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2860,9 +2922,14 @@ class TestExecutionStrategies:
             "workflow_name": "DAG Workflow",
             "version": "1.0",
             "execution_strategy": "dag",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2905,9 +2972,14 @@ class TestExecutionStrategies:
             "workflow_name": "Single Task Workflow",
             "version": "1.0",
             "execution_strategy": "single_task",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {"result": "task1.result"},
             },
             "nodes": [
@@ -2939,9 +3011,14 @@ class TestExecutionStrategies:
             "workflow_name": "Empty Workflow",
             "version": "1.0",
             "execution_strategy": "single_task",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [],
@@ -2961,9 +3038,14 @@ class TestExecutionStrategies:
             "workflow_name": "Unknown Strategy",
             "version": "1.0",
             "execution_strategy": "unknown_strategy",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -2995,9 +3077,14 @@ class TestExecutionStrategies:
             "workflow_name": "Timeout Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3030,9 +3117,14 @@ class TestExecutionStrategies:
             "workflow_name": "Parallel Timeout Workflow",
             "version": "1.0",
             "execution_strategy": "parallel",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3060,6 +3152,7 @@ class TestExecutionStrategies:
 
     def test_parallel_execution_with_node_failure(self, engine, mock_llm_client):
         """Test parallel execution handles node failures gracefully."""
+
         # Make the mock fail for specific nodes
         def side_effect(*args, **kwargs):
             # Simulate failure
@@ -3072,9 +3165,14 @@ class TestExecutionStrategies:
             "workflow_name": "Parallel Failure Workflow",
             "version": "1.0",
             "execution_strategy": "parallel",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3117,9 +3215,14 @@ class TestExecutionStrategies:
             "workflow_name": "Parallel Optimization",
             "version": "1.0",
             "execution_strategy": "parallel",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3168,9 +3271,14 @@ class TestExecutionStrategies:
             "workflow_name": "Group Sequential Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3225,9 +3333,14 @@ class TestExecutionStrategies:
             "workflow_name": "Group Parallel Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3282,9 +3395,14 @@ class TestExecutionStrategies:
             "workflow_name": "Group Unknown Strategy Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3299,9 +3417,18 @@ class TestExecutionStrategies:
                                 "node_id": "task1",
                                 "node_type": "task",
                                 "agent_component": {
-                                    "input_schema": {"source_type": "file", "file_path": "task_input.json"},
-                                    "output_schema": {"source_type": "file", "file_path": "task_output.json"},
-                                    "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                                    "input_schema": {
+                                        "source_type": "file",
+                                        "file_path": "task_input.json",
+                                    },
+                                    "output_schema": {
+                                        "source_type": "file",
+                                        "file_path": "task_output.json",
+                                    },
+                                    "system_prompt": {
+                                        "source_type": "file",
+                                        "file_path": "task/system.md",
+                                    },
                                 },
                                 "input_mapping": {},
                             },
@@ -3337,7 +3464,8 @@ class TestExecutionStrategies:
                     },
                 },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3373,9 +3501,14 @@ class TestExecutionStrategies:
             "workflow_name": "Sequential Stop Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [
@@ -3441,9 +3574,14 @@ class TestExecutionStrategies:
             "workflow_name": "Sequential Continue Workflow",
             "version": "1.0",
             "execution_strategy": "sequential",
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
             },
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_mapping": {},
             },
             "nodes": [

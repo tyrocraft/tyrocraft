@@ -26,33 +26,25 @@ class TestJSONPathConditions:
             "items": [
                 {"name": "item1", "price": 100},
                 {"name": "item2", "price": 200},
-                {"name": "item3", "price": 50}
+                {"name": "item3", "price": 50},
             ],
-            "metadata": {
-                "status": "active",
-                "priority": "high"
-            }
+            "metadata": {"status": "active", "priority": "high"},
         }
 
         data_router = DataRouter(workflow_input=workflow_input, workflow_id="test_workflow")
 
         # Add some node outputs
-        data_router.store_output("task1", {
-            "result": "success",
-            "confidence": 0.95,
-            "items_processed": 3
-        })
+        data_router.store_output(
+            "task1", {"result": "success", "confidence": 0.95, "items_processed": 3}
+        )
 
-        data_router.store_output("task2", {
-            "result": "pending",
-            "confidence": 0.75
-        })
+        data_router.store_output("task2", {"result": "pending", "confidence": 0.75})
 
         executor = NodeExecutor(
             schema_resolver=schema_resolver,
             llm_client=llm_client,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         return executor
@@ -224,18 +216,13 @@ class TestJSONPathConditionsIntegration:
                     "type": "object",
                     "properties": {
                         "document_type": {"type": "string"},
-                        "amount": {"type": "number"}
-                    }
-                }
+                        "amount": {"type": "number"},
+                    },
+                },
             },
             "workflow_output": {
                 "source": "inline",
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "result": {"type": "string"}
-                    }
-                }
+                "schema": {"type": "object", "properties": {"result": {"type": "string"}}},
             },
             "nodes": [
                 {
@@ -244,10 +231,10 @@ class TestJSONPathConditionsIntegration:
                     "conditional_config": {
                         "condition": "$.workflow_input.document_type == 'contract'",
                         "if_true": "process_contract",
-                        "if_false": "process_other"
-                    }
+                        "if_false": "process_other",
+                    },
                 }
-            ]
+            ],
         }
 
     def test_workflow_definition_structure(self, workflow_with_jsonpath_condition):

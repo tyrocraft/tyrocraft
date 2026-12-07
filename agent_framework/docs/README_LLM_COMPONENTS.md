@@ -38,23 +38,21 @@ component = AgentComponent(
     input_schema={
         "type": "object",
         "required": ["task"],
-        "properties": {
-            "task": {"type": "string", "minLength": 1}
-        }
+        "properties": {"task": {"type": "string", "minLength": 1}},
     },
     output_schema={
         "type": "object",
         "required": ["result", "confidence"],
         "properties": {
             "result": {"type": "string"},
-            "confidence": {"type": "number", "minimum": 0, "maximum": 1}
-        }
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        },
     },
     system_prompt="You are a helpful assistant.",
     llm_client=client,
     llm_parameters={"temperature": 0.7, "max_tokens": 1000},
     max_retries=3,
-    custom_correction_prompt="Please fix the validation errors."
+    custom_correction_prompt="Please fix the validation errors.",
 )
 
 # Execute
@@ -124,7 +122,7 @@ component = PrebuiltAgentComponent(
     llm_client=client,
     schema_directory="./schemas",
     prompt_directory="./prompts",
-    llm_parameters={"temperature": 0.7}
+    llm_parameters={"temperature": 0.7},
 )
 
 result = component.execute({"task": "Analyze data"})
@@ -146,34 +144,25 @@ code_reviewer = AgentComponent(
         "required": ["code", "language"],
         "properties": {
             "code": {"type": "string", "minLength": 1},
-            "language": {"type": "string", "enum": ["python", "javascript", "java"]}
-        }
+            "language": {"type": "string", "enum": ["python", "javascript", "java"]},
+        },
     },
     output_schema={
         "type": "object",
         "required": ["analysis", "issues", "suggestions", "rating"],
         "properties": {
             "analysis": {"type": "string", "minLength": 10},
-            "issues": {
-                "type": "array",
-                "items": {"type": "string"}
-            },
-            "suggestions": {
-                "type": "array",
-                "items": {"type": "string"}
-            },
-            "rating": {"type": "integer", "minimum": 1, "maximum": 10}
-        }
+            "issues": {"type": "array", "items": {"type": "string"}},
+            "suggestions": {"type": "array", "items": {"type": "string"}},
+            "rating": {"type": "integer", "minimum": 1, "maximum": 10},
+        },
     },
     system_prompt="You are an expert code reviewer. Analyze code for bugs, style, and improvements.",
     llm_client=client,
-    llm_parameters={"model": "gpt-4", "temperature": 0.3}
+    llm_parameters={"model": "gpt-4", "temperature": 0.3},
 )
 
-result = code_reviewer.execute({
-    "code": "def calculate(x, y): return x + y",
-    "language": "python"
-})
+result = code_reviewer.execute({"code": "def calculate(x, y): return x + y", "language": "python"})
 
 print(f"Rating: {result['rating']}/10")
 print(f"Issues: {result['issues']}")
@@ -239,14 +228,11 @@ import openai
 
 client = openai.OpenAI()
 
-extractor = PrebuiltAgentComponent(
-    component_name="data_extractor",
-    llm_client=client
-)
+extractor = PrebuiltAgentComponent(component_name="data_extractor", llm_client=client)
 
-result = extractor.execute({
-    "text": "Apple Inc. announced a new product at their Cupertino headquarters."
-})
+result = extractor.execute(
+    {"text": "Apple Inc. announced a new product at their Cupertino headquarters."}
+)
 
 print(result)
 # {
@@ -305,14 +291,14 @@ except LLMError as e:
 result = component.execute(data)
 metadata = component.get_execution_metadata()
 
-print(f"Attempts: {metadata['attempts']}")                  # Number of retry attempts
-print(f"Confidence: {metadata['confidence']}")              # 1.0 - (attempts-1)*0.2
-print(f"Input valid: {metadata['input_valid']}")            # Was input valid?
-print(f"Output valid: {metadata['output_valid']}")          # Was output valid?
+print(f"Attempts: {metadata['attempts']}")  # Number of retry attempts
+print(f"Confidence: {metadata['confidence']}")  # 1.0 - (attempts-1)*0.2
+print(f"Input valid: {metadata['input_valid']}")  # Was input valid?
+print(f"Output valid: {metadata['output_valid']}")  # Was output valid?
 print(f"Requires review: {metadata['requires_human_review']}")  # Confidence < 0.7
-print(f"Total tokens: {metadata['total_tokens']}")          # Token usage
-print(f"Execution time: {metadata['execution_time_ms']}ms") # Execution time
-print(f"Validation errors: {metadata['validation_errors']}")    # All errors
+print(f"Total tokens: {metadata['total_tokens']}")  # Token usage
+print(f"Execution time: {metadata['execution_time_ms']}ms")  # Execution time
+print(f"Validation errors: {metadata['validation_errors']}")  # All errors
 ```
 
 ## Best Practices
@@ -371,17 +357,17 @@ pytest agent_framework/tests/test_prebuilt_agent_component.py -v --cov
 ```python
 from agent_framework.core import BaseLLMComponent
 
+
 class MyComponent(BaseLLMComponent):
     def get_input_schema_name(self):
         return "my_component_input_schema"
-    
+
     def get_output_schema_name(self):
         return "my_component_output_schema"
 
+
 component = MyComponent(
-    component_name="my_component",
-    llm_client=client,
-    schema_manager=schema_manager
+    component_name="my_component", llm_client=client, schema_manager=schema_manager
 )
 ```
 
@@ -394,7 +380,7 @@ component = PrebuiltAgentComponent(
     component_name="my_component",
     llm_client=client,
     schema_directory="./schemas",
-    prompt_directory="./prompts"
+    prompt_directory="./prompts",
 )
 ```
 
@@ -442,25 +428,24 @@ from agent_framework.components import WorkflowAssembler
 
 assembler = WorkflowAssembler(llm_client=client)
 
-result = assembler.execute({
-    "workflow_context": {
-        "workflow_id": "my_workflow",
-        "task_decomposer_output": {...},
-        "data_contract_designer_output": {...}
-    },
-    "subtask_packages": [
-        {
-            "subtask_id": "subtask_1",
-            "method_recommendation": {...},
-            "prompt_builder_output": {...},
-            "model_recommendation": {...}
-        }
-    ],
-    "assembly_options": {
-        "workflow_name": "My Generated Workflow",
-        "version": "1.0.0"
+result = assembler.execute(
+    {
+        "workflow_context": {
+            "workflow_id": "my_workflow",
+            "task_decomposer_output": {...},
+            "data_contract_designer_output": {...},
+        },
+        "subtask_packages": [
+            {
+                "subtask_id": "subtask_1",
+                "method_recommendation": {...},
+                "prompt_builder_output": {...},
+                "model_recommendation": {...},
+            }
+        ],
+        "assembly_options": {"workflow_name": "My Generated Workflow", "version": "1.0.0"},
     }
-})
+)
 
 # Access the complete workflow definition
 workflow_definition = result["workflow_definition"]

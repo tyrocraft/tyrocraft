@@ -2,6 +2,7 @@
 
 This module provides the main workflow orchestration engine.
 """
+
 import importlib
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -42,6 +43,7 @@ class WorkflowExecutionResult:
         metadata: Additional execution metadata
         tags: Workflow tags for categorization and search
     """
+
     workflow_id: str
     success: bool = True
     output: Dict[str, Any] = field(default_factory=dict)
@@ -87,6 +89,7 @@ class WorkflowEngine:
         ... )
         >>> result = engine.execute(workflow_definition, workflow_input)
     """
+
     def __init__(
         self,
         llm_client: OpenAI,
@@ -107,17 +110,36 @@ class WorkflowEngine:
             model_registry_path: Optional path to model registry database
         """
         if not isinstance(llm_client, OpenAI):
-            raise AssertionError(f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance.")
+            raise AssertionError(
+                f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance."
+            )
         if schema_loader is not None and not isinstance(schema_loader, SchemaLoader):
-            raise AssertionError(f"Invalid schema_loader: {type(schema_loader)}. Must be SchemaLoader-instance.")
+            raise AssertionError(
+                f"Invalid schema_loader: {type(schema_loader)}. Must be SchemaLoader-instance."
+            )
         if prompt_loader is not None and not isinstance(prompt_loader, PromptLoader):
-            raise AssertionError(f"Invalid prompt_loader: {type(prompt_loader)}. Must be PromptLoader-instance.")
-        if not isinstance(max_parallel, int) or (isinstance(max_parallel, int) and max_parallel <= 0):
-            raise AssertionError(f"Invalid max_parallel: {type(max_parallel)}. Must be positive int-type.")
-        if not isinstance(default_timeout_seconds, int) or (isinstance(default_timeout_seconds, int) and default_timeout_seconds <= 0):
-            raise AssertionError(f"Invalid default_timeout_seconds: {type(default_timeout_seconds)}. Must be positive int-type.")
-        if model_registry_path is not None and (not isinstance(model_registry_path, str) or (isinstance(model_registry_path, str) and len(model_registry_path.strip()) == 0)):
-            raise AssertionError(f"Invalid model_registry_path: {type(model_registry_path)}. Must be non-empty str-type.")
+            raise AssertionError(
+                f"Invalid prompt_loader: {type(prompt_loader)}. Must be PromptLoader-instance."
+            )
+        if not isinstance(max_parallel, int) or (
+            isinstance(max_parallel, int) and max_parallel <= 0
+        ):
+            raise AssertionError(
+                f"Invalid max_parallel: {type(max_parallel)}. Must be positive int-type."
+            )
+        if not isinstance(default_timeout_seconds, int) or (
+            isinstance(default_timeout_seconds, int) and default_timeout_seconds <= 0
+        ):
+            raise AssertionError(
+                f"Invalid default_timeout_seconds: {type(default_timeout_seconds)}. Must be positive int-type."
+            )
+        if model_registry_path is not None and (
+            not isinstance(model_registry_path, str)
+            or (isinstance(model_registry_path, str) and len(model_registry_path.strip()) == 0)
+        ):
+            raise AssertionError(
+                f"Invalid model_registry_path: {type(model_registry_path)}. Must be non-empty str-type."
+            )
 
         self._llm_client = llm_client
         self._schema_loader = schema_loader or SchemaLoader()
@@ -265,11 +287,14 @@ class WorkflowEngine:
             self._initialize_execution(workflow_definition, workflow_input)
 
             # Call on_start hook
-            self._call_hook("on_start", {
-                "workflow_id": workflow_id,
-                "workflow_input": workflow_input,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_start",
+                {
+                    "workflow_id": workflow_id,
+                    "workflow_input": workflow_input,
+                    "timestamp": time.time(),
+                },
+            )
 
             # Step 4: Execute nodes based on strategy
             strategy = workflow_definition.get("execution_strategy", "sequential")
@@ -291,7 +316,8 @@ class WorkflowEngine:
 
             # The workflow fails if any node failed that may not fail gracefully
             critical_failures = [
-                r for r in node_results.values()
+                r
+                for r in node_results.values()
                 if not r.success and not r.metadata.get("can_fail_gracefully", False)
             ]
             error = None
@@ -314,37 +340,46 @@ class WorkflowEngine:
             )
 
             if critical_failures:
-                self._call_hook("on_error", {
-                    "workflow_id": workflow_id,
-                    "error": error,
-                    "error_type": "NodeExecutionError",
-                    "execution_time_ms": elapsed_ms,
-                    "timestamp": time.time(),
-                })
+                self._call_hook(
+                    "on_error",
+                    {
+                        "workflow_id": workflow_id,
+                        "error": error,
+                        "error_type": "NodeExecutionError",
+                        "execution_time_ms": elapsed_ms,
+                        "timestamp": time.time(),
+                    },
+                )
                 return result
 
             # Call on_complete hook
-            self._call_hook("on_complete", {
-                "workflow_id": workflow_id,
-                "result": output,
-                "execution_time_ms": elapsed_ms,
-                "nodes_executed": result.nodes_executed,
-                "nodes_failed": result.nodes_failed,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_complete",
+                {
+                    "workflow_id": workflow_id,
+                    "result": output,
+                    "execution_time_ms": elapsed_ms,
+                    "nodes_executed": result.nodes_executed,
+                    "nodes_failed": result.nodes_failed,
+                    "timestamp": time.time(),
+                },
+            )
 
             return result
         except WorkflowError as e:
             elapsed_ms = (time.time() - start_time) * 1000
 
             # Call on_error hook
-            self._call_hook("on_error", {
-                "workflow_id": workflow_id,
-                "error": str(e),
-                "error_type": type(e).__name__,
-                "execution_time_ms": elapsed_ms,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_error",
+                {
+                    "workflow_id": workflow_id,
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                    "execution_time_ms": elapsed_ms,
+                    "timestamp": time.time(),
+                },
+            )
 
             # Extract metadata and tags from workflow definition
             workflow_metadata = workflow_definition.get("metadata", {})
@@ -362,13 +397,16 @@ class WorkflowEngine:
             elapsed_ms = (time.time() - start_time) * 1000
 
             # Call on_error hook
-            self._call_hook("on_error", {
-                "workflow_id": workflow_id,
-                "error": str(e),
-                "error_type": type(e).__name__,
-                "execution_time_ms": elapsed_ms,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_error",
+                {
+                    "workflow_id": workflow_id,
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                    "execution_time_ms": elapsed_ms,
+                    "timestamp": time.time(),
+                },
+            )
 
             # Extract metadata and tags from workflow definition
             workflow_metadata = workflow_definition.get("metadata", {})
@@ -407,9 +445,7 @@ class WorkflowEngine:
         Raises:
             WorkflowValidationError: If input validation fails
         """
-        workflow_schemas = self._schema_resolver.resolve_workflow_schemas(
-            workflow_definition
-        )
+        workflow_schemas = self._schema_resolver.resolve_workflow_schemas(workflow_definition)
         input_schema = workflow_schemas.get("input_schema")
         if input_schema:
             is_valid, errors = SchemaValidator.validate(workflow_input, input_schema)
@@ -707,9 +743,7 @@ class WorkflowEngine:
                 self._check_timeout(timeout, start_time)
         return results
 
-    def _execute_dag(
-        self, timeout: float, start_time: float
-    ) -> Dict[str, NodeExecutionResult]:
+    def _execute_dag(self, timeout: float, start_time: float) -> Dict[str, NodeExecutionResult]:
         """Execute nodes respecting the dependency DAG.
 
         Similar to parallel execution but respects dependencies.
@@ -805,9 +839,7 @@ class WorkflowEngine:
             # This is a full node definition
             return self._executor.execute_node(node)
 
-    def _execute_group(
-        self, node_ids: List[str], strategy: str
-    ) -> List[NodeExecutionResult]:
+    def _execute_group(self, node_ids: List[str], strategy: str) -> List[NodeExecutionResult]:
         """Execute a group of nodes.
 
         Args:
@@ -878,9 +910,7 @@ class WorkflowEngine:
         # Return parallel candidates first, then others
         return parallel_candidates + non_candidates
 
-    def _build_workflow_output(
-        self, workflow_definition: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def _build_workflow_output(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Build the final workflow output.
 
         Args:
@@ -889,8 +919,7 @@ class WorkflowEngine:
             Workflow output dictionary
         """
         output_nodes = [
-            self._graph.get_node(node_id)
-            for node_id in self._graph.get_workflow_output_nodes()
+            self._graph.get_node(node_id) for node_id in self._graph.get_workflow_output_nodes()
         ]
         return self._router.build_workflow_output(output_nodes)
 

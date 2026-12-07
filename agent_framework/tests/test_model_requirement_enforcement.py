@@ -35,10 +35,7 @@ class TestModelRequirementEnforcement:
             simple_schema = {
                 "$schema": "http://json-schema.org/draft-07/schema#",
                 "type": "object",
-                "properties": {
-                    "input": {"type": "string"},
-                    "output": {"type": "string"}
-                }
+                "properties": {"input": {"type": "string"}, "output": {"type": "string"}},
             }
 
             with open(schema_dir / "simple_schema.json", "w") as f:
@@ -64,33 +61,27 @@ class TestModelRequirementEnforcement:
                     "architecture": "transformer",
                     "parameter_count": "1.76T",
                     "context_window": 128000,
-                    "license": "proprietary"
+                    "license": "proprietary",
                 },
                 "capability_scores": {
                     "reasoning": 0.95,
                     "json_output": 0.90,
                     "code_generation": 0.85,
                     "creative_writing": 0.88,
-                    "instruction_following": 0.92
+                    "instruction_following": 0.92,
                 },
                 "domain_tags": ["reasoning", "instruction", "code"],
                 "performance_characteristics": {
                     "inference_speed": "medium",
-                    "reasoning_quality": "excellent"
+                    "reasoning_quality": "excellent",
                 },
-                "constraints": {
-                    "max_tokens_limit": 4096
-                },
+                "constraints": {"max_tokens_limit": 4096},
                 "default_parameters": {
-                    "temperature": {
-                        "deterministic": 0.0,
-                        "balanced": 0.7,
-                        "creative": 1.0
-                    }
+                    "temperature": {"deterministic": 0.0, "balanced": 0.7, "creative": 1.0}
                 },
                 "benchmark_scores": {},
                 "metadata": {},
-                "review_flags": {}
+                "review_flags": {},
             },
             {
                 "model_id": "gpt-3.5-turbo",
@@ -98,33 +89,27 @@ class TestModelRequirementEnforcement:
                     "architecture": "transformer",
                     "parameter_count": "175B",
                     "context_window": 16000,
-                    "license": "proprietary"
+                    "license": "proprietary",
                 },
                 "capability_scores": {
                     "reasoning": 0.70,
                     "json_output": 0.75,
                     "code_generation": 0.65,
                     "creative_writing": 0.70,
-                    "instruction_following": 0.80
+                    "instruction_following": 0.80,
                 },
                 "domain_tags": ["instruction", "general"],
                 "performance_characteristics": {
                     "inference_speed": "fast",
-                    "reasoning_quality": "good"
+                    "reasoning_quality": "good",
                 },
-                "constraints": {
-                    "max_tokens_limit": 4096
-                },
+                "constraints": {"max_tokens_limit": 4096},
                 "default_parameters": {
-                    "temperature": {
-                        "deterministic": 0.0,
-                        "balanced": 0.7,
-                        "creative": 1.0
-                    }
+                    "temperature": {"deterministic": 0.0, "balanced": 0.7, "creative": 1.0}
                 },
                 "benchmark_scores": {},
                 "metadata": {},
-                "review_flags": {}
+                "review_flags": {},
             },
             {
                 "model_id": "claude-3-opus",
@@ -132,34 +117,28 @@ class TestModelRequirementEnforcement:
                     "architecture": "transformer",
                     "parameter_count": "unknown",
                     "context_window": 200000,
-                    "license": "proprietary"
+                    "license": "proprietary",
                 },
                 "capability_scores": {
                     "reasoning": 0.98,
                     "json_output": 0.92,
                     "code_generation": 0.88,
                     "creative_writing": 0.95,
-                    "instruction_following": 0.94
+                    "instruction_following": 0.94,
                 },
                 "domain_tags": ["reasoning", "instruction", "creative"],
                 "performance_characteristics": {
                     "inference_speed": "medium",
-                    "reasoning_quality": "excellent"
+                    "reasoning_quality": "excellent",
                 },
-                "constraints": {
-                    "max_tokens_limit": 4096
-                },
+                "constraints": {"max_tokens_limit": 4096},
                 "default_parameters": {
-                    "temperature": {
-                        "deterministic": 0.0,
-                        "balanced": 0.7,
-                        "creative": 1.0
-                    }
+                    "temperature": {"deterministic": 0.0, "balanced": 0.7, "creative": 1.0}
                 },
                 "benchmark_scores": {},
                 "metadata": {},
-                "review_flags": {}
-            }
+                "review_flags": {},
+            },
         ]
 
         for model in models:
@@ -183,7 +162,7 @@ class TestModelRequirementEnforcement:
             llm_client=mock_llm,
             data_router=data_router,
             workflow_id="test_workflow",
-            model_registry=populated_registry
+            model_registry=populated_registry,
         )
 
         return executor
@@ -193,7 +172,7 @@ class TestModelRequirementEnforcement:
         requirements = {
             "required_capabilities": ["reasoning", "json_output"],
             "min_context_window": 32000,
-            "reasoning_depth": "advanced"
+            "reasoning_depth": "advanced",
         }
 
         # gpt-4 should meet these requirements
@@ -205,7 +184,7 @@ class TestModelRequirementEnforcement:
         requirements = {
             "required_capabilities": ["reasoning", "json_output"],
             "min_context_window": 8000,
-            "reasoning_depth": "expert"  # gpt-3.5-turbo has 0.70 reasoning, needs 0.90
+            "reasoning_depth": "expert",  # gpt-3.5-turbo has 0.70 reasoning, needs 0.90
         }
 
         # gpt-3.5-turbo should fail reasoning depth requirement
@@ -217,7 +196,7 @@ class TestModelRequirementEnforcement:
         requirements = {
             "required_capabilities": ["reasoning"],
             "min_context_window": 100000,  # gpt-3.5-turbo only has 16000
-            "reasoning_depth": "basic"
+            "reasoning_depth": "basic",
         }
 
         result = node_executor._validate_model_requirements("gpt-3.5-turbo", requirements)
@@ -225,9 +204,7 @@ class TestModelRequirementEnforcement:
 
     def test_validate_model_requirements_model_not_found(self, node_executor):
         """Test validation failure when model not in registry."""
-        requirements = {
-            "required_capabilities": ["reasoning"]
-        }
+        requirements = {"required_capabilities": ["reasoning"]}
 
         result = node_executor._validate_model_requirements("nonexistent-model", requirements)
         assert result is False
@@ -237,7 +214,7 @@ class TestModelRequirementEnforcement:
         requirements = {
             "suggested_model": "gpt-4",
             "required_capabilities": ["reasoning", "json_output"],
-            "min_context_window": 32000
+            "min_context_window": 32000,
         }
 
         selected = node_executor._select_best_model(requirements, "test_node")
@@ -247,15 +224,13 @@ class TestModelRequirementEnforcement:
         """Test model selection fallback to global config."""
         # Set global config with a suggested model
         node_executor._global_config = {
-            "default_model_requirements": {
-                "suggested_model": "claude-3-opus"
-            }
+            "default_model_requirements": {"suggested_model": "claude-3-opus"}
         }
 
         requirements = {
             "suggested_model": "nonexistent-model",  # This will fail
             "required_capabilities": ["reasoning"],
-            "min_context_window": 8000
+            "min_context_window": 8000,
         }
 
         selected = node_executor._select_best_model(requirements, "test_node")
@@ -266,7 +241,7 @@ class TestModelRequirementEnforcement:
         requirements = {
             "required_capabilities": ["reasoning", "json_output"],
             "min_context_window": 50000,  # Only claude-3-opus has this
-            "reasoning_depth": "advanced"
+            "reasoning_depth": "advanced",
         }
 
         selected = node_executor._select_best_model(requirements, "test_node")
@@ -278,7 +253,7 @@ class TestModelRequirementEnforcement:
         requirements = {
             "required_capabilities": ["reasoning"],
             "min_context_window": 1000000,  # No model has this
-            "reasoning_depth": "basic"
+            "reasoning_depth": "basic",
         }
 
         selected = node_executor._select_best_model(requirements, "test_node")
@@ -299,7 +274,7 @@ class TestModelRequirementEnforcement:
                 output_valid=True,
                 requires_human_review=False,
                 total_tokens=100,
-                execution_time_ms=500
+                execution_time_ms=500,
             )
 
             node = {
@@ -312,13 +287,15 @@ class TestModelRequirementEnforcement:
                     "model_requirements": {
                         "suggested_model": "gpt-4",
                         "required_capabilities": ["reasoning", "json_output"],
-                        "min_context_window": 32000
-                    }
-                }
+                        "min_context_window": 32000,
+                    },
+                },
             }
 
             # Patch AgentComponent
-            with patch('agent_framework.core.node_executor.AgentComponent', return_value=mock_agent):
+            with patch(
+                "agent_framework.core.node_executor.AgentComponent", return_value=mock_agent
+            ):
                 result = node_executor._execute_task_node(node)
 
             assert result.success is True
@@ -335,9 +312,9 @@ class TestModelRequirementEnforcement:
                 "system_prompt": {"source_type": "inline", "inline": "Test prompt"},
                 "model_requirements": {
                     "required_capabilities": ["reasoning"],
-                    "min_context_window": 1000000  # Impossible requirement
-                }
-            }
+                    "min_context_window": 1000000,  # Impossible requirement
+                },
+            },
         }
 
         with pytest.raises(NodeExecutionError) as exc_info:
@@ -360,14 +337,11 @@ class TestModelRequirementEnforcement:
             schema_resolver=schema_resolver,
             llm_client=mock_llm,
             data_router=data_router,
-            workflow_id="test_workflow"
+            workflow_id="test_workflow",
         )
 
         # Should still work, just skip validation
-        requirements = {
-            "suggested_model": "any-model",
-            "required_capabilities": ["reasoning"]
-        }
+        requirements = {"suggested_model": "any-model", "required_capabilities": ["reasoning"]}
 
         result = executor._validate_model_requirements("any-model", requirements)
         # Should return True since no registry is available

@@ -33,9 +33,8 @@ class DataRouter:
         >>> router.store_output("node_1", result)
         >>> workflow_output = router.build_workflow_output(output_mapping)
     """
-    def __init__(
-        self, workflow_input: Dict[str, Any], workflow_id: Optional[str] = None
-    ):
+
+    def __init__(self, workflow_input: Dict[str, Any], workflow_id: Optional[str] = None):
         """Initialize the DataRouter.
 
         Args:
@@ -85,9 +84,7 @@ class DataRouter:
         """
         return node_id in self._node_outputs
 
-    def route_input(
-        self, input_mapping: Dict[str, Any], node_id: str
-    ) -> Dict[str, Any]:
+    def route_input(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
         """Route input data to a node based on its input mapping.
         Resolves each field in the input mapping from either workflow_input
         or previous node outputs, applying transforms and defaults as needed.
@@ -135,9 +132,7 @@ class DataRouter:
 
         return result
 
-    def _resolve_mapping(
-        self, mapping: Dict[str, Any], node_id: str, field_name: str
-    ) -> Any:
+    def _resolve_mapping(self, mapping: Dict[str, Any], node_id: str, field_name: str) -> Any:
         """Resolve a single input mapping.
 
         Args:
@@ -309,9 +304,7 @@ class DataRouter:
 
         return current
 
-    def build_workflow_output(
-        self, output_nodes: List[Dict[str, Any]]
-    ) -> Dict[str, Any]:
+    def build_workflow_output(self, output_nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Build the workflow output from node outputs.
         Collects outputs from nodes marked as workflow output and
         maps them according to workflow_output_field mappings.
@@ -351,9 +344,7 @@ class DataRouter:
 
         return result
 
-    def get_node_input_preview(
-        self, input_mapping: Dict[str, Any], node_id: str
-    ) -> Dict[str, Any]:
+    def get_node_input_preview(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
         """Get a preview of what input data a node would receive.
         Similar to route_input but returns debug info instead of raising errors.
 
@@ -455,9 +446,7 @@ class DataRouter:
 
         return has_selected_model and has_execution_params
 
-    def inject_execution_parameters(
-        self, node_id: str, agent_config: Dict[str, Any]
-    ) -> None:
+    def inject_execution_parameters(self, node_id: str, agent_config: Dict[str, Any]) -> None:
         """Auto-inject execution parameters from upstream model recommender.
 
         This method searches for upstream nodes that output model recommendations

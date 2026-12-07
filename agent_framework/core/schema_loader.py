@@ -84,8 +84,8 @@ class SchemaLoader:
             return self._schema_cache[schema_name]
 
         # Normalize schema name (add .json if missing)
-        if not schema_name.endswith('.json'):
-            schema_file = schema_name + '.json'
+        if not schema_name.endswith(".json"):
+            schema_file = schema_name + ".json"
         else:
             schema_file = schema_name
             schema_name = schema_name[:-5]  # Remove .json for cache key
@@ -102,20 +102,17 @@ class SchemaLoader:
 
         # Load schema from file
         try:
-            with open(schema_path, encoding='utf-8') as f:
+            with open(schema_path, encoding="utf-8") as f:
                 schema = json.load(f)
         except json.JSONDecodeError as e:
             raise json.JSONDecodeError(
-                f"Invalid JSON in schema file {schema_path}: {e.msg}",
-                e.doc,
-                e.pos
+                f"Invalid JSON in schema file {schema_path}: {e.msg}", e.doc, e.pos
             ) from e
 
         # Validate that loaded data is a dict
         if not isinstance(schema, dict):
             raise ValueError(
-                f"Schema file {schema_path} must contain a JSON object, "
-                f"got {type(schema).__name__}"
+                f"Schema file {schema_path} must contain a JSON object, got {type(schema).__name__}"
             )
 
         # Cache and return
@@ -146,7 +143,7 @@ class SchemaLoader:
             >>> resolved = loader.get_resolved_schema("task_decomposer_output")
         """
         # Normalize schema name
-        normalized_name = schema_name.replace('.json', '')
+        normalized_name = schema_name.replace(".json", "")
 
         # Check cache first
         if normalized_name in self._resolved_cache:
@@ -164,9 +161,7 @@ class SchemaLoader:
             base_uri=schema_uri,
             referrer=schema,
             store={},
-            handlers={
-                'file': self._file_uri_handler
-            }
+            handlers={"file": self._file_uri_handler},
         )
 
         # Resolve all references
@@ -181,9 +176,7 @@ class SchemaLoader:
         try:
             Draft7Validator.check_schema(resolved_schema)
         except SchemaError as e:
-            raise SchemaError(
-                f"Invalid schema '{normalized_name}' after resolution: {e}"
-            ) from e
+            raise SchemaError(f"Invalid schema '{normalized_name}' after resolution: {e}") from e
 
         # Cache and return
         with self._lock:
@@ -227,11 +220,7 @@ class SchemaLoader:
             self._schema_cache.clear()
             self._resolved_cache.clear()
 
-    def _resolve_refs(
-        self,
-        schema: Any,
-        resolver: RefResolver
-    ) -> Any:
+    def _resolve_refs(self, schema: Any, resolver: RefResolver) -> Any:
         """Recursively resolve all $ref pointers in a schema.
 
         Args:
@@ -242,18 +231,15 @@ class SchemaLoader:
             Resolved schema with all $ref expanded
         """
         if isinstance(schema, dict):
-            if '$ref' in schema:
+            if "$ref" in schema:
                 # Resolve the reference
-                ref_url = schema['$ref']
+                ref_url = schema["$ref"]
                 with resolver.resolving(ref_url) as resolved:
                     # Recursively resolve the referenced schema
                     return self._resolve_refs(resolved, resolver)
             else:
                 # Recursively resolve nested objects
-                return {
-                    key: self._resolve_refs(value, resolver)
-                    for key, value in schema.items()
-                }
+                return {key: self._resolve_refs(value, resolver) for key, value in schema.items()}
         elif isinstance(schema, list):
             # Recursively resolve arrays
             return [self._resolve_refs(item, resolver) for item in schema]
@@ -271,11 +257,11 @@ class SchemaLoader:
             Loaded schema from file
         """
         # Convert file:// URI to path
-        if uri.startswith('file://'):
+        if uri.startswith("file://"):
             path = Path(uri[7:])  # Remove 'file://'
         else:
             path = Path(uri)
 
         # Load and return schema
-        with open(path, encoding='utf-8') as f:
+        with open(path, encoding="utf-8") as f:
             return cast("Dict[str, Any]", json.load(f))

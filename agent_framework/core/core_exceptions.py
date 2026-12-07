@@ -2,6 +2,7 @@
 
 This module provides the exceptions for LLM Components.
 """
+
 from typing import Any, Dict, List, Optional
 
 
@@ -19,19 +20,14 @@ class OutputValidationError(ValueError):
     """Raised when output data fails schema validation after all retries."""
 
     def __init__(
-        self,
-        errors: List[str],
-        output_data: Any,
-        attempts: int,
-        all_errors: List[List[str]]
+        self, errors: List[str], output_data: Any, attempts: int, all_errors: List[List[str]]
     ):
         self.errors = errors
         self.output_data = output_data
         self.attempts = attempts
         self.all_errors = all_errors
-        message = (
-            f"Output validation failed after {attempts} attempts:\n"
-            + "\n".join(f"  - {e}" for e in errors)
+        message = f"Output validation failed after {attempts} attempts:\n" + "\n".join(
+            f"  - {e}" for e in errors
         )
         super().__init__(message)
 

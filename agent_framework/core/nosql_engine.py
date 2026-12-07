@@ -82,8 +82,13 @@ class NoSQLEngine(ABC):
         pass
 
     @abstractmethod
-    def find(self, collection: str, query: Optional[Dict[str, Any]] = None,
-             limit: Optional[int] = None, skip: Optional[int] = None) -> List[Dict[str, Any]]:
+    def find(
+        self,
+        collection: str,
+        query: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+        skip: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Find documents in a collection matching a query.
 
@@ -118,8 +123,7 @@ class NoSQLEngine(ABC):
         pass
 
     @abstractmethod
-    def update(self, collection: str, query: Dict[str, Any],
-               update_data: Dict[str, Any]) -> int:
+    def update(self, collection: str, query: Dict[str, Any], update_data: Dict[str, Any]) -> int:
         """
         Update documents matching a query.
 
@@ -134,8 +138,9 @@ class NoSQLEngine(ABC):
         pass
 
     @abstractmethod
-    def update_one(self, collection: str, query: Dict[str, Any],
-                   update_data: Dict[str, Any]) -> bool:
+    def update_one(
+        self, collection: str, query: Dict[str, Any], update_data: Dict[str, Any]
+    ) -> bool:
         """
         Update a single document matching a query.
 
@@ -252,8 +257,7 @@ class TinyDBEngine(NoSQLEngine):
             from tinydb.storages import MemoryStorage
         except ImportError:
             raise ImportError(
-                "TinyDB is required for TinyDBEngine. "
-                "Install it with: pip install tinydb"
+                "TinyDB is required for TinyDBEngine. Install it with: pip install tinydb"
             ) from None
 
         self._db_path = db_path
@@ -348,7 +352,7 @@ class TinyDBEngine(NoSQLEngine):
             doc_with_metadata = {
                 **document,
                 "_created_at": datetime.utcnow().isoformat(),
-                "_updated_at": datetime.utcnow().isoformat()
+                "_updated_at": datetime.utcnow().isoformat(),
             }
             doc_id = table.insert(doc_with_metadata)
             return str(doc_id)
@@ -362,15 +366,20 @@ class TinyDBEngine(NoSQLEngine):
                 {
                     **doc,
                     "_created_at": datetime.utcnow().isoformat(),
-                    "_updated_at": datetime.utcnow().isoformat()
+                    "_updated_at": datetime.utcnow().isoformat(),
                 }
                 for doc in documents
             ]
             doc_ids = table.insert_multiple(docs_with_metadata)
             return [str(doc_id) for doc_id in doc_ids]
 
-    def find(self, collection: str, query: Optional[Dict[str, Any]] = None,
-             limit: Optional[int] = None, skip: Optional[int] = None) -> List[Dict[str, Any]]:
+    def find(
+        self,
+        collection: str,
+        query: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+        skip: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
         """Find documents in a collection matching a query."""
         with self._lock:
             table = self._get_table(collection)
@@ -404,18 +413,14 @@ class TinyDBEngine(NoSQLEngine):
             else:
                 return cast("Optional[Dict[str, Any]]", table.get(tinydb_query))
 
-    def update(self, collection: str, query: Dict[str, Any],
-               update_data: Dict[str, Any]) -> int:
+    def update(self, collection: str, query: Dict[str, Any], update_data: Dict[str, Any]) -> int:
         """Update documents matching a query."""
         with self._lock:
             table = self._get_table(collection)
             tinydb_query = self._build_query(query)
 
             # Add updated timestamp
-            update_with_metadata = {
-                **update_data,
-                "_updated_at": datetime.utcnow().isoformat()
-            }
+            update_with_metadata = {**update_data, "_updated_at": datetime.utcnow().isoformat()}
 
             if tinydb_query is None:
                 # Update all documents
@@ -425,8 +430,9 @@ class TinyDBEngine(NoSQLEngine):
 
             return len(doc_ids) if isinstance(doc_ids, list) else 1
 
-    def update_one(self, collection: str, query: Dict[str, Any],
-                   update_data: Dict[str, Any]) -> bool:
+    def update_one(
+        self, collection: str, query: Dict[str, Any], update_data: Dict[str, Any]
+    ) -> bool:
         """Update a single document matching a query."""
         with self._lock:
             table = self._get_table(collection)
@@ -438,10 +444,7 @@ class TinyDBEngine(NoSQLEngine):
                 return False
 
             # Add updated timestamp
-            update_with_metadata = {
-                **update_data,
-                "_updated_at": datetime.utcnow().isoformat()
-            }
+            update_with_metadata = {**update_data, "_updated_at": datetime.utcnow().isoformat()}
 
             # Update using doc_id
             table.update(update_with_metadata, doc_ids=[doc.doc_id])
@@ -505,7 +508,7 @@ class TinyDBEngine(NoSQLEngine):
         with self._lock:
             # Filter out the default table if it's empty
             tables = self._db.tables()
-            return [t for t in tables if t != '_default' or len(self._db.table(t)) > 0]
+            return [t for t in tables if t != "_default" or len(self._db.table(t)) > 0]
 
     def close(self) -> None:
         """Close the database connection."""

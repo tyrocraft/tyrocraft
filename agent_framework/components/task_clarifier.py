@@ -3,6 +3,7 @@
 This component clarifies vague user tasks in a conversational style,
 ensuring tasks are deeply specified to build agent-workflows.
 """
+
 import json
 import time
 from typing import Any, Literal, Optional
@@ -21,7 +22,6 @@ def terminal(text: str, color: Optional[Literal["green", "yellow", "red"]] = Non
         print(f"\033[91m{text}\033[00m")
     else:
         print(text)
-
 
 
 class TaskClarifier(PrebuiltAgentComponent):
@@ -65,7 +65,7 @@ class TaskClarifier(PrebuiltAgentComponent):
         llm_client: OpenAI,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
-        max_retries: int = 3
+        max_retries: int = 3,
     ):
         """Initialize the TaskClarifier.
 
@@ -80,14 +80,14 @@ class TaskClarifier(PrebuiltAgentComponent):
             schema_loader=schema_loader,
             prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries
+            max_retries=max_retries,
         )
 
     def execute_conversation(
-            self,
-            conversation_starter: str = "Help me to clarify my vague task.",
-            accuracy_requirements: Literal["standard", "high", "critical"] = "high",
-            target_directory: Optional[str] = None,
+        self,
+        conversation_starter: str = "Help me to clarify my vague task.",
+        accuracy_requirements: Literal["standard", "high", "critical"] = "high",
+        target_directory: Optional[str] = None,
     ) -> dict[str, Any]:
         """Execute interactive task clarification conversation loop.
 
@@ -134,7 +134,9 @@ class TaskClarifier(PrebuiltAgentComponent):
         ) -> dict[str, Any]:
             return {
                 "user": user_message,
-                "session_context": {"preferences": {"accuracy_requirements": accuracy_requirements}},
+                "session_context": {
+                    "preferences": {"accuracy_requirements": accuracy_requirements}
+                },
                 "clarification_history": conversation_history or [],
             }
 
@@ -144,7 +146,9 @@ class TaskClarifier(PrebuiltAgentComponent):
         while not result["readiness_assessment"]["is_complete"]:
             completeness_score = result["readiness_assessment"]["completeness_score"]
             terminal(text=f">>> completeness_score: {completeness_score}/100", color="yellow")
-            recent_clarification: str = result["task_specification"]["clarification_history"][-1]["question"]
+            recent_clarification: str = result["task_specification"]["clarification_history"][-1][
+                "question"
+            ]
             terminal(text=f"assistant: {recent_clarification}", color="yellow")
 
             recent_answer = input("user: ").strip()
@@ -154,7 +158,7 @@ class TaskClarifier(PrebuiltAgentComponent):
             result = self.execute(
                 input_data=construct_input_data(
                     user_message=recent_answer,
-                    conversation_history=result["task_specification"]["clarification_history"]
+                    conversation_history=result["task_specification"]["clarification_history"],
                 )
             )
         total_time_seconds = time.time() - start_time
@@ -162,7 +166,7 @@ class TaskClarifier(PrebuiltAgentComponent):
         # Add total_clarification_time to metadata
         result["metadata"]["total_clarification_time"] = {
             "value": round(total_time_seconds, 2),
-            "unit": "seconds"
+            "unit": "seconds",
         }
 
         terminal(text="TASK CLARIFICATION COMPLETE!", color="green")
@@ -170,7 +174,9 @@ class TaskClarifier(PrebuiltAgentComponent):
         if target_directory is None:
             print(result)
         else:
-            task_name: str = str(result['task_specification']['task_name']).replace(" ", "_").lower()
+            task_name: str = (
+                str(result["task_specification"]["task_name"]).replace(" ", "_").lower()
+            )
             output_path: str = f"{target_directory}/{task_name}.json"
             with open(output_path, "w") as file:
                 json.dump(result, file, indent=4)

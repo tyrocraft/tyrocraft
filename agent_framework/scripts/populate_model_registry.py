@@ -45,8 +45,7 @@ from agent_framework.core.model_registry import ModelRegistry
 
 # Configure logging
 logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
 
@@ -68,7 +67,7 @@ class ModelRegistryPopulator:
         deployment_configs_dir: Path,
         registry_db_path: Path,
         llm_client: Any,
-        dry_run: bool = False
+        dry_run: bool = False,
     ):
         """
         Initialize the populator.
@@ -87,9 +86,7 @@ class ModelRegistryPopulator:
         self.dry_run = dry_run
 
         # Initialize components
-        self.curator = ModelMetadataCurator(
-            llm_client=llm_client
-        )
+        self.curator = ModelMetadataCurator(llm_client=llm_client)
 
         self.registry: Optional[ModelRegistry] = None
         if not dry_run:
@@ -120,16 +117,16 @@ class ModelRegistryPopulator:
             config_path = self.deployment_configs_dir / f"{model_id}.json"
 
             if config_path.exists():
-                pairs.append(ModelPair(
-                    model_id=model_id,
-                    card_path=card_path,
-                    config_path=config_path,
-                ))
+                pairs.append(
+                    ModelPair(
+                        model_id=model_id,
+                        card_path=card_path,
+                        config_path=config_path,
+                    )
+                )
                 logger.debug(f"Found pair for {model_id}")
             else:
-                logger.warning(
-                    f"No deployment config found for {model_id} at {config_path}"
-                )
+                logger.warning(f"No deployment config found for {model_id} at {config_path}")
 
         logger.info(f"Found {len(pairs)} model pairs with both card and config")
         return pairs
@@ -145,7 +142,7 @@ class ModelRegistryPopulator:
             Model card content as string
         """
         try:
-            with open(path, encoding='utf-8') as f:
+            with open(path, encoding="utf-8") as f:
                 return f.read()
         except Exception as e:
             logger.error(f"Error loading model card {path}: {e}")
@@ -162,7 +159,7 @@ class ModelRegistryPopulator:
             Deployment config dictionary
         """
         try:
-            with open(path, encoding='utf-8') as f:
+            with open(path, encoding="utf-8") as f:
                 config: Dict[str, Any] = json.load(f)
                 return config
         except Exception as e:
@@ -174,7 +171,7 @@ class ModelRegistryPopulator:
         model_id: str,
         model_card: str,
         deployment_config: Dict[str, Any],
-        huggingface_id: Optional[str] = None
+        huggingface_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Curate model metadata using ModelMetadataCurator.
@@ -192,7 +189,7 @@ class ModelRegistryPopulator:
         curator_input = {
             "model_id": model_id,
             "raw_model_card": model_card,
-            "deployment_config": deployment_config
+            "deployment_config": deployment_config,
         }
 
         if huggingface_id:
@@ -236,7 +233,7 @@ class ModelRegistryPopulator:
             "successful": 0,
             "failed": 0,
             "skipped": 0,
-            "models": []
+            "models": [],
         }
 
         # Find all model pairs
@@ -269,7 +266,7 @@ class ModelRegistryPopulator:
                 model_id=model_id,
                 model_card=model_card,
                 deployment_config=deployment_config,
-                huggingface_id=huggingface_id
+                huggingface_id=huggingface_id,
             )
 
             if not curated_metadata:
@@ -281,7 +278,7 @@ class ModelRegistryPopulator:
             curated_metadata["deployment_config"] = {
                 "endpoint_url": deployment_config.get("endpoint_url", ""),
                 "api_type": deployment_config.get("api_format", "openai"),
-                "health_check": True
+                "health_check": True,
             }
 
             # Add to registry
@@ -303,9 +300,9 @@ class ModelRegistryPopulator:
 
     def print_summary(self, stats: Dict[str, Any]) -> None:
         """Print summary of population process."""
-        print("\n" + "="*60)
+        print("\n" + "=" * 60)
         print("MODEL REGISTRY POPULATION SUMMARY")
-        print("="*60)
+        print("=" * 60)
         print(f"Total model pairs found: {stats['total_pairs']}")
         print(f"Successfully added: {stats['successful']}")
         print(f"Failed: {stats['failed']}")
@@ -313,7 +310,7 @@ class ModelRegistryPopulator:
         print("\nModels added to registry:")
         for model_id in stats["models"]:
             print(f"  - {model_id}")
-        print("="*60)
+        print("=" * 60)
 
         if not self.dry_run and self.registry:
             total_in_registry = self.registry.count_models()
@@ -334,6 +331,7 @@ def create_llm_client(client_type: str, api_key: Optional[str] = None) -> Any:
     if client_type == "openai":
         try:
             from openai import OpenAI
+
             return OpenAI(api_key=api_key)
         except ImportError:
             logger.error("OpenAI package not installed. Install with: pip install openai")
@@ -352,42 +350,34 @@ def main() -> None:
         "--model-cards-dir",
         type=Path,
         required=True,
-        help="Directory containing model card markdown files"
+        help="Directory containing model card markdown files",
     )
     parser.add_argument(
         "--deployment-configs-dir",
         type=Path,
         required=True,
-        help="Directory containing deployment config JSON files"
+        help="Directory containing deployment config JSON files",
     )
     parser.add_argument(
         "--registry-db",
         type=Path,
         default=Path("./data/model_registry.db"),
-        help="Path to model registry database file"
+        help="Path to model registry database file",
     )
     parser.add_argument(
         "--llm-client",
         type=str,
         default="openai",
         choices=["openai"],
-        help="LLM client to use for curation"
+        help="LLM client to use for curation",
     )
     parser.add_argument(
-        "--api-key",
-        type=str,
-        help="API key for LLM client (or set via environment variable)"
+        "--api-key", type=str, help="API key for LLM client (or set via environment variable)"
     )
     parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Run without actually writing to registry"
+        "--dry-run", action="store_true", help="Run without actually writing to registry"
     )
-    parser.add_argument(
-        "--verbose",
-        action="store_true",
-        help="Enable verbose logging"
-    )
+    parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
 
     args = parser.parse_args()
 
@@ -413,7 +403,7 @@ def main() -> None:
         deployment_configs_dir=args.deployment_configs_dir,
         registry_db_path=args.registry_db,
         llm_client=llm_client,
-        dry_run=args.dry_run
+        dry_run=args.dry_run,
     )
 
     # Populate registry

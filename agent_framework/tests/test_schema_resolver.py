@@ -41,9 +41,7 @@ class TestSchemaResolverSetup:
 
             common_dir.mkdir()
 
-            enums = {
-                "$defs": {"status": {"type": "string", "enum": ["active", "inactive"]}}
-            }
+            enums = {"$defs": {"status": {"type": "string", "enum": ["active", "inactive"]}}}
 
             with open(common_dir / "enums.json", "w") as f:
                 json.dump(enums, f)
@@ -79,9 +77,7 @@ class TestSchemaResolverSetup:
 
         schema_dir, prompt_dir = temp_dirs
 
-        resolver = SchemaResolver(
-            schema_directory=schema_dir, prompt_directory=prompt_dir
-        )
+        resolver = SchemaResolver(schema_directory=schema_dir, prompt_directory=prompt_dir)
 
         assert resolver._schema_loader is not None
 
@@ -565,9 +561,7 @@ class TestSchemaResolverWorkflowSchemas:
             "workflow_input": {
                 "schema": {"source_type": "file", "file_path": "workflow_input.json"}
             },
-            "workflow_output": {
-                "schema": {"source_type": "inline", "inline": {"type": "object"}}
-            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
         }
 
         resolved = resolver.resolve_workflow_schemas(workflow_definition)
@@ -607,9 +601,7 @@ class TestSchemaResolverUnknownType:
 
             prompt_dir.mkdir()
 
-            yield SchemaResolver(
-                schema_directory=str(schema_dir), prompt_directory=str(prompt_dir)
-            )
+            yield SchemaResolver(schema_directory=str(schema_dir), prompt_directory=str(prompt_dir))
 
     def test_unknown_schema_source_type(self, resolver):
         """Test error on unknown schema source type."""

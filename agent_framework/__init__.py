@@ -42,5 +42,5 @@ __all__ = [
     "InputValidationError",
     "OutputValidationError",
     "LLMError",
-    "__version__"
+    "__version__",
 ]

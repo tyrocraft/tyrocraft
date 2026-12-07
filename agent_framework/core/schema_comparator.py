@@ -28,8 +28,7 @@ class SchemaComparator:
 
     @staticmethod
     def find_identical_fields(
-        input_schema: Dict[str, Any],
-        output_schema: Dict[str, Any]
+        input_schema: Dict[str, Any], output_schema: Dict[str, Any]
     ) -> Set[str]:
         """Find fields that appear in both input and output schemas.
 
@@ -59,8 +58,7 @@ class SchemaComparator:
 
     @staticmethod
     def find_derived_fields(
-        input_schema: Dict[str, Any],
-        output_schema: Dict[str, Any]
+        input_schema: Dict[str, Any], output_schema: Dict[str, Any]
     ) -> Dict[str, Any]:
         """Find fields in output that need to be derived from input.
 
@@ -103,8 +101,7 @@ class SchemaComparator:
 
     @staticmethod
     def find_field_type_changes(
-        input_schema: Dict[str, Any],
-        output_schema: Dict[str, Any]
+        input_schema: Dict[str, Any], output_schema: Dict[str, Any]
     ) -> Dict[str, Tuple[str, str]]:
         """Find fields where type changes between input and output.
 
@@ -126,10 +123,7 @@ class SchemaComparator:
             >>> print(type_changes)
             {'timestamp': ('string', 'number')}
         """
-        identical_fields = SchemaComparator.find_identical_fields(
-            input_schema,
-            output_schema
-        )
+        identical_fields = SchemaComparator.find_identical_fields(input_schema, output_schema)
 
         type_changes = {}
 
@@ -138,8 +132,8 @@ class SchemaComparator:
             output_field = get_field_schema_by_path(output_schema, field_path)
 
             if input_field and output_field:
-                input_type = normalize_type(input_field.get('type', 'unknown'))
-                output_type = normalize_type(output_field.get('type', 'unknown'))
+                input_type = normalize_type(input_field.get("type", "unknown"))
+                output_type = normalize_type(output_field.get("type", "unknown"))
 
                 if input_type != output_type:
                     type_changes[field_path] = (input_type, output_type)
@@ -148,8 +142,7 @@ class SchemaComparator:
 
     @staticmethod
     def get_transformation_summary(
-        input_schema: Dict[str, Any],
-        output_schema: Dict[str, Any]
+        input_schema: Dict[str, Any], output_schema: Dict[str, Any]
     ) -> Dict[str, Any]:
         """Get a comprehensive summary of schema transformations needed.
 
@@ -177,29 +170,22 @@ class SchemaComparator:
         output_fields = extract_field_paths(output_schema)
 
         identical_fields = input_fields & output_fields
-        type_changes = SchemaComparator.find_field_type_changes(
-            input_schema,
-            output_schema
-        )
+        type_changes = SchemaComparator.find_field_type_changes(input_schema, output_schema)
 
         # Passthrough fields are identical fields without type changes
         passthrough_fields = identical_fields - set(type_changes.keys())
 
         return {
-            'passthrough_fields': sorted(list(passthrough_fields)),
-            'derived_fields': SchemaComparator.find_derived_fields(
-                input_schema,
-                output_schema
-            ),
-            'type_changes': type_changes,
-            'input_only_fields': sorted(list(input_fields - output_fields)),
-            'output_only_fields': sorted(list(output_fields - input_fields))
+            "passthrough_fields": sorted(list(passthrough_fields)),
+            "derived_fields": SchemaComparator.find_derived_fields(input_schema, output_schema),
+            "type_changes": type_changes,
+            "input_only_fields": sorted(list(input_fields - output_fields)),
+            "output_only_fields": sorted(list(output_fields - input_fields)),
         }
 
     @staticmethod
     def compare_required_fields(
-        input_schema: Dict[str, Any],
-        output_schema: Dict[str, Any]
+        input_schema: Dict[str, Any], output_schema: Dict[str, Any]
     ) -> Dict[str, List[str]]:
         """Compare required fields between input and output schemas.
 
@@ -221,11 +207,11 @@ class SchemaComparator:
             >>> print(comparison['output_required_only'])
             ['analysis', 'confidence', 'recommendations']
         """
-        input_required = set(input_schema.get('required', []))
-        output_required = set(output_schema.get('required', []))
+        input_required = set(input_schema.get("required", []))
+        output_required = set(output_schema.get("required", []))
 
         return {
-            'common_required': sorted(list(input_required & output_required)),
-            'input_required_only': sorted(list(input_required - output_required)),
-            'output_required_only': sorted(list(output_required - input_required))
+            "common_required": sorted(list(input_required & output_required)),
+            "input_required_only": sorted(list(input_required - output_required)),
+            "output_required_only": sorted(list(output_required - input_required)),
         }

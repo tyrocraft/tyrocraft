@@ -157,8 +157,7 @@ class AggregationError(WorkflowError):
         self.reason = reason
 
         message = (
-            f"Aggregation with strategy '{strategy}' failed for nodes "
-            f"{source_nodes}: {reason}"
+            f"Aggregation with strategy '{strategy}' failed for nodes {source_nodes}: {reason}"
         )
 
         super().__init__(message, workflow_id)
@@ -198,9 +197,7 @@ class ConditionEvaluationError(WorkflowError):
         self.node_id = node_id
         self.reason = reason
 
-        message = (
-            f"Failed to evaluate condition '{condition}' for node '{node_id}': {reason}"
-        )
+        message = f"Failed to evaluate condition '{condition}' for node '{node_id}': {reason}"
         super().__init__(message, workflow_id)
 
 
@@ -220,5 +217,7 @@ class LoopExecutionError(WorkflowError):
         self.max_iterations = max_iterations
         self.reason = reason
 
-        message = f"Loop node '{node_id}' failed at iteration {iteration}/{max_iterations}: {reason}"
+        message = (
+            f"Loop node '{node_id}' failed at iteration {iteration}/{max_iterations}: {reason}"
+        )
         super().__init__(message, workflow_id)

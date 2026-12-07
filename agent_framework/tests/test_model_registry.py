@@ -32,8 +32,8 @@ class TestModelRegistry:
                     "audio_input": False,
                     "audio_output": False,
                     "video_input": False,
-                    "video_output": False
-                }
+                    "video_output": False,
+                },
             },
             "capability_scores": {
                 "reasoning": 0.95,
@@ -45,7 +45,7 @@ class TestModelRegistry:
                 "multilingual": 0.85,
                 "factual_accuracy": 0.90,
                 "long_context": 0.85,
-                "vision_understanding": 0.80
+                "vision_understanding": 0.80,
             },
             "domain_tags": ["general", "code", "reasoning", "math", "vision"],
             "performance_characteristics": {
@@ -54,43 +54,35 @@ class TestModelRegistry:
                 "memory_requirement_gb": 32,
                 "inference_speed": "medium",
                 "reasoning_quality": "excellent",
-                "schema_adherence": "excellent"
+                "schema_adherence": "excellent",
             },
             "constraints": {
                 "max_concurrent_requests": 100,
                 "max_tokens_limit": 4096,
                 "requires_api_key": True,
-                "rate_limit_tokens_per_minute": 90000
+                "rate_limit_tokens_per_minute": 90000,
             },
             "default_parameters": {
-                "temperature": {
-                    "deterministic": 0.0,
-                    "balanced": 0.7,
-                    "creative": 1.0
-                },
+                "temperature": {"deterministic": 0.0, "balanced": 0.7, "creative": 1.0},
                 "top_p": 0.95,
                 "max_tokens": 4096,
-                "repetition_penalty": 1.0
+                "repetition_penalty": 1.0,
             },
-            "benchmark_scores": {
-                "mmlu": 0.86,
-                "humaneval": 0.67,
-                "gsm8k": 0.92
-            },
+            "benchmark_scores": {"mmlu": 0.86, "humaneval": 0.67, "gsm8k": 0.92},
             "metadata": {
                 "confidence_score": 0.9,
                 "curator_version": "1.0.0",
                 "curator_timestamp": "2024-01-15T10:00:00Z",
                 "curator_notes": "Test model",
                 "curator_error": None,
-                "inference_assumptions": []
+                "inference_assumptions": [],
             },
             "review_flags": {
                 "needs_review": False,
                 "missing_information": [],
                 "low_confidence_fields": [],
-                "recommendations": []
-            }
+                "recommendations": [],
+            },
         }
 
     @pytest.fixture
@@ -114,8 +106,8 @@ class TestModelRegistry:
                     "audio_input": False,
                     "audio_output": False,
                     "video_input": False,
-                    "video_output": False
-                }
+                    "video_output": False,
+                },
             },
             "capability_scores": {
                 "reasoning": 0.85,
@@ -126,7 +118,7 @@ class TestModelRegistry:
                 "json_output": 0.75,
                 "multilingual": 0.70,
                 "factual_accuracy": 0.85,
-                "long_context": 0.65
+                "long_context": 0.65,
             },
             "domain_tags": ["general", "code", "reasoning", "chat"],
             "performance_characteristics": {
@@ -135,43 +127,35 @@ class TestModelRegistry:
                 "memory_requirement_gb": 48,
                 "inference_speed": "fast",
                 "reasoning_quality": "good",
-                "schema_adherence": "good"
+                "schema_adherence": "good",
             },
             "constraints": {
                 "max_concurrent_requests": 50,
                 "max_tokens_limit": 4096,
                 "requires_api_key": False,
-                "rate_limit_tokens_per_minute": 60000
+                "rate_limit_tokens_per_minute": 60000,
             },
             "default_parameters": {
-                "temperature": {
-                    "deterministic": 0.1,
-                    "balanced": 0.7,
-                    "creative": 0.95
-                },
+                "temperature": {"deterministic": 0.1, "balanced": 0.7, "creative": 0.95},
                 "top_p": 0.9,
                 "max_tokens": 2048,
-                "repetition_penalty": 1.1
+                "repetition_penalty": 1.1,
             },
-            "benchmark_scores": {
-                "mmlu": 0.79,
-                "humaneval": 0.62,
-                "gsm8k": 0.83
-            },
+            "benchmark_scores": {"mmlu": 0.79, "humaneval": 0.62, "gsm8k": 0.83},
             "metadata": {
                 "confidence_score": 0.85,
                 "curator_version": "1.0.0",
                 "curator_timestamp": "2024-01-15T11:00:00Z",
                 "curator_notes": "Test model",
                 "curator_error": None,
-                "inference_assumptions": []
+                "inference_assumptions": [],
             },
             "review_flags": {
                 "needs_review": False,
                 "missing_information": [],
                 "low_confidence_fields": [],
-                "recommendations": []
-            }
+                "recommendations": [],
+            },
         }
 
     @pytest.fixture
@@ -191,7 +175,9 @@ class TestModelRegistry:
             registry.close()
 
     @pytest.fixture
-    def populated_registry(self, in_memory_registry, sample_model_metadata, sample_model_metadata_llama):
+    def populated_registry(
+        self, in_memory_registry, sample_model_metadata, sample_model_metadata_llama
+    ):
         """Create a registry with sample models."""
         in_memory_registry.add_model(sample_model_metadata)
         in_memory_registry.add_model(sample_model_metadata_llama)
@@ -230,9 +216,13 @@ class TestModelRegistry:
         model = in_memory_registry.get_model("test/gpt-4")
         assert model["capability_scores"]["reasoning"] == 0.98
 
-    def test_add_multiple_models(self, in_memory_registry, sample_model_metadata, sample_model_metadata_llama):
+    def test_add_multiple_models(
+        self, in_memory_registry, sample_model_metadata, sample_model_metadata_llama
+    ):
         """Test adding multiple models at once."""
-        doc_ids = in_memory_registry.add_models([sample_model_metadata, sample_model_metadata_llama])
+        doc_ids = in_memory_registry.add_models(
+            [sample_model_metadata, sample_model_metadata_llama]
+        )
         assert len(doc_ids) == 2
 
         # Verify both models were added
@@ -252,8 +242,7 @@ class TestModelRegistry:
     def test_update_model(self, populated_registry):
         """Test updating a model."""
         success = populated_registry.update_model(
-            "test/gpt-4",
-            {"capability_scores": {"reasoning": 0.99}}
+            "test/gpt-4", {"capability_scores": {"reasoning": 0.99}}
         )
         assert success is True
 
@@ -311,9 +300,7 @@ class TestModelRegistry:
 
     def test_query_by_required_capabilities(self, populated_registry):
         """Test querying models by required capabilities."""
-        requirements = {
-            "required_capabilities": ["reasoning", "code_generation"]
-        }
+        requirements = {"required_capabilities": ["reasoning", "code_generation"]}
 
         models = populated_registry.query_models(requirements, top_n=10)
 
@@ -325,10 +312,7 @@ class TestModelRegistry:
 
     def test_query_by_reasoning_depth(self, populated_registry):
         """Test querying models by reasoning depth."""
-        requirements = {
-            "required_capabilities": ["reasoning"],
-            "reasoning_depth": "expert"
-        }
+        requirements = {"required_capabilities": ["reasoning"], "reasoning_depth": "expert"}
 
         models = populated_registry.query_models(requirements, top_n=10)
 
@@ -340,10 +324,7 @@ class TestModelRegistry:
 
     def test_query_by_context_window(self, populated_registry):
         """Test querying models by minimum context window."""
-        requirements = {
-            "required_capabilities": ["reasoning"],
-            "min_context_window": 100000
-        }
+        requirements = {"required_capabilities": ["reasoning"], "min_context_window": 100000}
 
         models = populated_registry.query_models(requirements, top_n=10)
 
@@ -355,7 +336,7 @@ class TestModelRegistry:
         """Test querying with optional capabilities as bonus."""
         requirements = {
             "required_capabilities": ["reasoning"],
-            "optional_capabilities": ["vision_understanding"]
+            "optional_capabilities": ["vision_understanding"],
         }
 
         models = populated_registry.query_models(requirements, top_n=10)
@@ -366,10 +347,7 @@ class TestModelRegistry:
 
     def test_query_by_domain_tags(self, populated_registry):
         """Test querying models by domain tags."""
-        requirements = {
-            "required_capabilities": ["reasoning"],
-            "domain_tags": ["vision"]
-        }
+        requirements = {"required_capabilities": ["reasoning"], "domain_tags": ["vision"]}
 
         models = populated_registry.query_models(requirements, top_n=10)
 
@@ -379,10 +357,7 @@ class TestModelRegistry:
 
     def test_query_with_min_score_filter(self, populated_registry):
         """Test querying with minimum score filter."""
-        requirements = {
-            "required_capabilities": ["reasoning"],
-            "reasoning_depth": "expert"
-        }
+        requirements = {"required_capabilities": ["reasoning"], "reasoning_depth": "expert"}
 
         # With high min_score, only GPT-4 should match
         models = populated_registry.query_models(requirements, top_n=10, min_score=0.8)
@@ -392,9 +367,7 @@ class TestModelRegistry:
 
     def test_query_top_n_limit(self, populated_registry):
         """Test that top_n limits results."""
-        requirements = {
-            "required_capabilities": ["reasoning"]
-        }
+        requirements = {"required_capabilities": ["reasoning"]}
 
         models = populated_registry.query_models(requirements, top_n=1)
 
@@ -403,9 +376,7 @@ class TestModelRegistry:
 
     def test_query_empty_registry(self, in_memory_registry):
         """Test querying an empty registry."""
-        requirements = {
-            "required_capabilities": ["reasoning"]
-        }
+        requirements = {"required_capabilities": ["reasoning"]}
 
         models = in_memory_registry.query_models(requirements)
         assert len(models) == 0
@@ -414,7 +385,7 @@ class TestModelRegistry:
         """Test querying with requirements that don't match any models."""
         requirements = {
             "required_capabilities": ["reasoning"],
-            "min_context_window": 1000000  # Extremely high requirement
+            "min_context_window": 1000000,  # Extremely high requirement
         }
 
         models = populated_registry.query_models(requirements)
@@ -422,9 +393,7 @@ class TestModelRegistry:
 
     def test_query_result_format(self, populated_registry):
         """Test that query results are in ModelRecommender format."""
-        requirements = {
-            "required_capabilities": ["reasoning"]
-        }
+        requirements = {"required_capabilities": ["reasoning"]}
 
         models = populated_registry.query_models(requirements, top_n=1)
 
@@ -455,9 +424,7 @@ class TestModelRegistry:
 
     def test_query_provider_extraction(self, populated_registry):
         """Test that provider is correctly extracted from model_id."""
-        requirements = {
-            "required_capabilities": ["reasoning"]
-        }
+        requirements = {"required_capabilities": ["reasoning"]}
 
         models = populated_registry.query_models(requirements, top_n=2)
 
@@ -471,9 +438,7 @@ class TestModelRegistry:
 
     def test_query_capabilities_filtering(self, populated_registry):
         """Test that capabilities are filtered by threshold."""
-        requirements = {
-            "required_capabilities": ["reasoning"]
-        }
+        requirements = {"required_capabilities": ["reasoning"]}
 
         models = populated_registry.query_models(requirements, top_n=1)
         model = models[0]
@@ -504,48 +469,40 @@ class TestModelRegistry:
                     "audio_input": False,
                     "audio_output": False,
                     "video_input": False,
-                    "video_output": False
-                }
+                    "video_output": False,
+                },
             },
             "capability_scores": {
                 "reasoning": 0.8,
-                "json_output": 0.3  # Below threshold
+                "json_output": 0.3,  # Below threshold
             },
             "domain_tags": ["general"],
             "performance_characteristics": {
                 "inference_speed": "fast",
                 "reasoning_quality": "good",
-                "schema_adherence": "fair"
+                "schema_adherence": "fair",
             },
-            "constraints": {
-                "max_tokens_limit": 2048
-            },
+            "constraints": {"max_tokens_limit": 2048},
             "default_parameters": {
-                "temperature": {
-                    "deterministic": 0.0,
-                    "balanced": 0.7,
-                    "creative": 1.0
-                }
+                "temperature": {"deterministic": 0.0, "balanced": 0.7, "creative": 1.0}
             },
             "metadata": {
                 "confidence_score": 0.8,
                 "curator_version": "1.0.0",
-                "curator_timestamp": "2024-01-15T12:00:00Z"
+                "curator_timestamp": "2024-01-15T12:00:00Z",
             },
             "review_flags": {
                 "needs_review": False,
                 "missing_information": [],
                 "low_confidence_fields": [],
-                "recommendations": []
-            }
+                "recommendations": [],
+            },
         }
 
         populated_registry.add_model(low_json_model)
 
         # Query for JSON output capability
-        requirements = {
-            "required_capabilities": ["json_output"]
-        }
+        requirements = {"required_capabilities": ["json_output"]}
 
         models = populated_registry.query_models(requirements, top_n=10)
 
@@ -555,10 +512,7 @@ class TestModelRegistry:
 
     def test_context_window_below_requirement_rejects(self, populated_registry):
         """Test that models below context window requirement are rejected."""
-        requirements = {
-            "required_capabilities": ["reasoning"],
-            "min_context_window": 10000
-        }
+        requirements = {"required_capabilities": ["reasoning"], "min_context_window": 10000}
 
         models = populated_registry.query_models(requirements, top_n=10)
 
@@ -614,7 +568,7 @@ class TestModelRegistry:
             "reasoning_depth": "advanced",
             "min_context_window": 8000,
             "structured_output": "json_schema",
-            "domain_tags": ["code", "reasoning"]
+            "domain_tags": ["code", "reasoning"],
         }
 
         models = populated_registry.query_models(requirements, top_n=10)

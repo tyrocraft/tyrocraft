@@ -68,11 +68,7 @@ Common utility functions used across schema management classes to eliminate code
 
 **Usage Example:**
 ```python
-from agent_framework.core.schema_utils import (
-    build_field_path,
-    normalize_type,
-    extract_field_paths
-)
+from agent_framework.core.schema_utils import build_field_path, normalize_type, extract_field_paths
 
 # Build field path
 path = build_field_path("user", "address")  # Returns "user.address"
@@ -81,13 +77,7 @@ path = build_field_path("user", "address")  # Returns "user.address"
 type_str = normalize_type(["string", "null"])  # Returns "string | null"
 
 # Extract all field paths
-schema = {
-    "type": "object",
-    "properties": {
-        "name": {"type": "string"},
-        "age": {"type": "number"}
-    }
-}
+schema = {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "number"}}}
 paths = extract_field_paths(schema)  # Returns {"name", "age"}
 ```
 
@@ -147,10 +137,7 @@ required = SchemaValidator.extract_required_fields(schema)
 from agent_framework.core import SchemaComparator
 
 # Find transformation requirements
-summary = SchemaComparator.get_transformation_summary(
-    input_schema,
-    output_schema
-)
+summary = SchemaComparator.get_transformation_summary(input_schema, output_schema)
 # Returns: {
 #     'passthrough_fields': ['task_id'],
 #     'derived_fields': {'analysis': {...}},
@@ -164,8 +151,10 @@ summary = SchemaComparator.get_transformation_summary(
 ```python
 from agent_framework.core.schema_utils import traverse_schema_properties
 
+
 def print_field_info(field_path, field_schema):
     print(f"{field_path}: {field_schema.get('type')}")
+
 
 traverse_schema_properties(schema, print_field_info)
 ```

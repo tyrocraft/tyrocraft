@@ -34,6 +34,7 @@ class SchemaResolver:
         >>> schema = resolver.resolve_schema(schema_source, node_id)
         >>> prompt = resolver.resolve_prompt(prompt_source, node_id)
     """
+
     def __init__(
         self,
         schema_loader: Optional[SchemaLoader] = None,
@@ -138,9 +139,7 @@ class SchemaResolver:
         # Use get_resolved_schema to also resolve any $ref in the schema
         return self._schema_loader.get_resolved_schema(schema_name)
 
-    def _resolve_reference_schema(
-        self, schema_source: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def _resolve_reference_schema(self, schema_source: Dict[str, Any]) -> Dict[str, Any]:
         """Resolve a reference-based schema source.
 
         Args:
@@ -181,16 +180,12 @@ class SchemaResolver:
             if isinstance(current, dict) and part in current:
                 current = current[part]
             else:
-                raise ValueError(
-                    f"Cannot navigate pointer '{pointer}': '{part}' not found"
-                )
+                raise ValueError(f"Cannot navigate pointer '{pointer}': '{part}' not found")
         if not isinstance(current, dict):
             raise ValueError(f"Pointer '{pointer}' does not resolve to a schema object")
         return current
 
-    def resolve_prompt(
-        self, prompt_source: Dict[str, Any], node_id: Optional[str] = None
-    ) -> str:
+    def resolve_prompt(self, prompt_source: Dict[str, Any], node_id: Optional[str] = None) -> str:
         """Resolve a prompt source to a prompt string.
 
         Supports three source types:
@@ -368,9 +363,7 @@ class SchemaResolver:
                 resolved[key] = agent_component_config[key]
         return resolved
 
-    def resolve_workflow_schemas(
-        self, workflow_definition: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def resolve_workflow_schemas(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Resolve workflow input/output schemas.
 
         Args:

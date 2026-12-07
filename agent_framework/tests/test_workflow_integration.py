@@ -44,19 +44,13 @@ class TestBasicWorkflowIntegration:
             "workflow_input": {
                 "schema": {
                     "source_type": "inline",
-                    "inline": {
-                        "type": "object",
-                        "properties": {"input": {"type": "string"}}
-                    }
+                    "inline": {"type": "object", "properties": {"input": {"type": "string"}}},
                 }
             },
             "workflow_output": {
                 "schema": {
                     "source_type": "inline",
-                    "inline": {
-                        "type": "object",
-                        "properties": {"result": {"type": "string"}}
-                    }
+                    "inline": {"type": "object", "properties": {"result": {"type": "string"}}},
                 }
             },
             "nodes": [
@@ -67,24 +61,31 @@ class TestBasicWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {
                             "source_type": "inline",
-                            "inline": {"type": "object", "properties": {"data": {"type": "string"}}}
+                            "inline": {
+                                "type": "object",
+                                "properties": {"data": {"type": "string"}},
+                            },
                         },
                         "output_schema": {
                             "source_type": "inline",
-                            "inline": {"type": "object", "properties": {"result": {"type": "string"}}}
+                            "inline": {
+                                "type": "object",
+                                "properties": {"result": {"type": "string"}},
+                            },
                         },
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Process the input data (integration test prompt, padded to meet minimum length)"
+                            "inline": "Process the input data (integration test prompt, padded to meet minimum length)",
                         },
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {
-                        "data": {"from": "workflow_input.input"}
-                    },
-                    "output_mapping": {"is_workflow_output": True}
+                    "input_mapping": {"data": {"from": "workflow_input.input"}},
+                    "output_mapping": {"is_workflow_output": True},
                 }
-            ]
+            ],
         }
 
         workflow_input = {"input": "test data"}
@@ -105,61 +106,48 @@ class TestBasicWorkflowIntegration:
             "workflow_input": {
                 "schema": {
                     "source_type": "inline",
-                    "inline": {"type": "object", "properties": {"input": {"type": "string"}}}
+                    "inline": {"type": "object", "properties": {"input": {"type": "string"}}},
                 }
             },
-            "workflow_output": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
             "nodes": [
                 {
                     "node_id": "task1",
                     "node_type": "task",
                     "dependencies": [],
                     "agent_component": {
-                        "input_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
-                        "output_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
+                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 1 (integration test prompt, padded to meet minimum length)"
+                            "inline": "Task 1 (integration test prompt, padded to meet minimum length)",
                         },
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "task2",
                     "node_type": "task",
                     "dependencies": ["task1"],
                     "agent_component": {
-                        "input_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
-                        "output_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
+                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 2 (integration test prompt, padded to meet minimum length)"
+                            "inline": "Task 2 (integration test prompt, padded to meet minimum length)",
                         },
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {
-                        "prev_result": {"from": "task1.output.result"}
-                    }
-                }
-            ]
+                    "input_mapping": {"prev_result": {"from": "task1.output.result"}},
+                },
+            ],
         }
 
         workflow_input = {"input": "test"}
@@ -177,83 +165,64 @@ class TestBasicWorkflowIntegration:
             "workflow_name": "Parallel Execution Test",
             "version": "1.0.0",
             "execution_strategy": "parallel",
-            "workflow_input": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
-            "workflow_output": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
             "nodes": [
                 {
                     "node_id": "task1",
                     "node_type": "task",
                     "dependencies": [],
                     "agent_component": {
-                        "input_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
-                        "output_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
+                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 1 (integration test prompt, padded to meet minimum length)"
+                            "inline": "Task 1 (integration test prompt, padded to meet minimum length)",
                         },
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "task2",
                     "node_type": "task",
                     "dependencies": [],
                     "agent_component": {
-                        "input_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
-                        "output_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
+                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 2 (integration test prompt, padded to meet minimum length)"
+                            "inline": "Task 2 (integration test prompt, padded to meet minimum length)",
                         },
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "task3",
                     "node_type": "task",
                     "dependencies": [],
                     "agent_component": {
-                        "input_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
-                        "output_schema": {
-                            "source_type": "inline",
-                            "inline": {"type": "object"}
-                        },
+                        "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                        "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "system_prompt": {
                             "source_type": "inline",
-                            "inline": "Task 3 (integration test prompt, padded to meet minimum length)"
+                            "inline": "Task 3 (integration test prompt, padded to meet minimum length)",
                         },
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
-                }
-            ]
+                    "input_mapping": {},
+                },
+            ],
         }
 
         workflow_input = {}
@@ -293,18 +262,8 @@ class TestDAGWorkflowIntegration:
             "workflow_name": "DAG Test",
             "version": "1.0.0",
             "execution_strategy": "dag",
-            "workflow_input": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
-            "workflow_output": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
             "nodes": [
                 {
                     "node_id": "task_a",
@@ -313,10 +272,16 @@ class TestDAGWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task A (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task A (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "task_b",
@@ -325,10 +290,16 @@ class TestDAGWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task B (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task B (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "task_c",
@@ -337,13 +308,19 @@ class TestDAGWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task C (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task C (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
                     "input_mapping": {
                         "data_a": {"from": "task_a.output.result"},
-                        "data_b": {"from": "task_b.output.result"}
-                    }
+                        "data_b": {"from": "task_b.output.result"},
+                    },
                 },
                 {
                     "node_id": "task_d",
@@ -352,14 +329,18 @@ class TestDAGWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task D (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task D (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {
-                        "data_c": {"from": "task_c.output.result"}
-                    }
-                }
-            ]
+                    "input_mapping": {"data_c": {"from": "task_c.output.result"}},
+                },
+            ],
         }
 
         workflow_input = {}
@@ -406,18 +387,10 @@ class TestConditionalWorkflowIntegration:
             "workflow_input": {
                 "schema": {
                     "source_type": "inline",
-                    "inline": {
-                        "type": "object",
-                        "properties": {"value": {"type": "number"}}
-                    }
+                    "inline": {"type": "object", "properties": {"value": {"type": "number"}}},
                 }
             },
-            "workflow_output": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
             "nodes": [
                 {
                     "node_id": "check_value",
@@ -426,8 +399,8 @@ class TestConditionalWorkflowIntegration:
                     "conditional_config": {
                         "condition": "$.workflow_input.value > 50",
                         "if_true": "high_value_task",
-                        "if_false": "low_value_task"
-                    }
+                        "if_false": "low_value_task",
+                    },
                 },
                 {
                     "node_id": "high_value_task",
@@ -436,10 +409,16 @@ class TestConditionalWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "High value processing (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "High value processing (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "low_value_task",
@@ -448,12 +427,18 @@ class TestConditionalWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Low value processing (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Low value processing (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
-                }
-            ]
+                    "input_mapping": {},
+                },
+            ],
         }
 
         def prompts_sent():
@@ -518,18 +503,10 @@ class TestLoopWorkflowIntegration:
             "workflow_input": {
                 "schema": {
                     "source_type": "inline",
-                    "inline": {
-                        "type": "object",
-                        "properties": {"items": {"type": "array"}}
-                    }
+                    "inline": {"type": "object", "properties": {"items": {"type": "array"}}},
                 }
             },
-            "workflow_output": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
             "nodes": [
                 {
                     "node_id": "process_items",
@@ -539,8 +516,8 @@ class TestLoopWorkflowIntegration:
                         "condition_type": "for_each",
                         "iterate_over": "workflow_input.items",
                         "max_iterations": 10,
-                        "loop_body": ["process_item"]
-                    }
+                        "loop_body": ["process_item"],
+                    },
                 },
                 {
                     "node_id": "process_item",
@@ -549,14 +526,18 @@ class TestLoopWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Process item (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Process item (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {
-                        "current": {"from": "process_items_current_item.output"}
-                    }
-                }
-            ]
+                    "input_mapping": {"current": {"from": "process_items_current_item.output"}},
+                },
+            ],
         }
 
         workflow_input = {"items": [1, 2, 3]}
@@ -598,18 +579,8 @@ class TestAggregatorWorkflowIntegration:
             "workflow_name": "Aggregator Test",
             "version": "1.0.0",
             "execution_strategy": "dag",
-            "workflow_input": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
-            "workflow_output": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
             "nodes": [
                 {
                     "node_id": "task1",
@@ -618,10 +589,16 @@ class TestAggregatorWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task 1 (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task 1 (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "task2",
@@ -630,21 +607,24 @@ class TestAggregatorWorkflowIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task 2 (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task 2 (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "aggregate_results",
                     "node_type": "aggregator",
                     "dependencies": ["task1", "task2"],
-                    "aggregation_config": {
-                        "strategy": "merge",
-                        "source_nodes": ["task1", "task2"]
-                    }
-                }
-            ]
+                    "aggregation_config": {"strategy": "merge", "source_nodes": ["task1", "task2"]},
+                },
+            ],
         }
 
         workflow_input = {}
@@ -676,18 +656,8 @@ class TestErrorHandlingIntegration:
             "workflow_name": "Error Test",
             "version": "1.0.0",
             "execution_strategy": "sequential",
-            "workflow_input": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
-            "workflow_output": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
             "nodes": [
                 {
                     "node_id": "failing_task",
@@ -699,12 +669,18 @@ class TestErrorHandlingIntegration:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 }
-            ]
+            ],
         }
 
         workflow_input = {}
@@ -740,18 +716,8 @@ class TestWorkflowValidation:
             "workflow_name": "Circular Test",
             "version": "1.0.0",
             "execution_strategy": "dag",
-            "workflow_input": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
-            "workflow_output": {
-                "schema": {
-                    "source_type": "inline",
-                    "inline": {"type": "object"}
-                }
-            },
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
             "nodes": [
                 {
                     "node_id": "task1",
@@ -760,10 +726,16 @@ class TestWorkflowValidation:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task 1 (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task 1 (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
+                    "input_mapping": {},
                 },
                 {
                     "node_id": "task2",
@@ -772,12 +744,18 @@ class TestWorkflowValidation:
                     "agent_component": {
                         "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                         "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
-                        "system_prompt": {"source_type": "inline", "inline": "Task 2 (integration test prompt, padded to meet minimum length)"},
-                        "model_requirements": {"required_capabilities": ["instruction_following"], "reasoning_depth": "basic"}
+                        "system_prompt": {
+                            "source_type": "inline",
+                            "inline": "Task 2 (integration test prompt, padded to meet minimum length)",
+                        },
+                        "model_requirements": {
+                            "required_capabilities": ["instruction_following"],
+                            "reasoning_depth": "basic",
+                        },
                     },
-                    "input_mapping": {}
-                }
-            ]
+                    "input_mapping": {},
+                },
+            ],
         }
 
         is_valid, errors = engine.validate(workflow)

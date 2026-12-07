@@ -1,6 +1,5 @@
 """Tests for schema_utils module."""
 
-
 from agent_framework.core.schema_utils import (
     build_field_path,
     extract_field_paths,
@@ -55,12 +54,7 @@ class TestGetFieldSchemaByPath:
 
     def test_get_top_level_field(self):
         """Test getting top-level field schema."""
-        schema = {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "minLength": 1}
-            }
-        }
+        schema = {"type": "object", "properties": {"name": {"type": "string", "minLength": 1}}}
 
         field_schema = get_field_schema_by_path(schema, "name")
         assert field_schema is not None
@@ -75,15 +69,10 @@ class TestGetFieldSchemaByPath:
                 "user": {
                     "type": "object",
                     "properties": {
-                        "address": {
-                            "type": "object",
-                            "properties": {
-                                "street": {"type": "string"}
-                            }
-                        }
-                    }
+                        "address": {"type": "object", "properties": {"street": {"type": "string"}}}
+                    },
                 }
-            }
+            },
         }
 
         field_schema = get_field_schema_by_path(schema, "user.address.street")
@@ -97,14 +86,9 @@ class TestGetFieldSchemaByPath:
             "properties": {
                 "tags": {
                     "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {"type": "string"}
-                        }
-                    }
+                    "items": {"type": "object", "properties": {"id": {"type": "string"}}},
                 }
-            }
+            },
         }
 
         field_schema = get_field_schema_by_path(schema, "tags.items.id")
@@ -113,12 +97,7 @@ class TestGetFieldSchemaByPath:
 
     def test_get_nonexistent_field(self):
         """Test getting schema for nonexistent field."""
-        schema = {
-            "type": "object",
-            "properties": {
-                "field": {"type": "string"}
-            }
-        }
+        schema = {"type": "object", "properties": {"field": {"type": "string"}}}
 
         field_schema = get_field_schema_by_path(schema, "nonexistent")
         assert field_schema is None
@@ -138,10 +117,7 @@ class TestExtractFieldPaths:
         """Test extracting simple field paths."""
         schema = {
             "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "age": {"type": "number"}
-            }
+            "properties": {"name": {"type": "string"}, "age": {"type": "number"}},
         }
 
         paths = extract_field_paths(schema)
@@ -156,12 +132,9 @@ class TestExtractFieldPaths:
             "properties": {
                 "user": {
                     "type": "object",
-                    "properties": {
-                        "name": {"type": "string"},
-                        "email": {"type": "string"}
-                    }
+                    "properties": {"name": {"type": "string"}, "email": {"type": "string"}},
                 }
-            }
+            },
         }
 
         paths = extract_field_paths(schema)
@@ -179,13 +152,10 @@ class TestExtractFieldPaths:
                     "type": "array",
                     "items": {
                         "type": "object",
-                        "properties": {
-                            "id": {"type": "string"},
-                            "value": {"type": "number"}
-                        }
-                    }
+                        "properties": {"id": {"type": "string"}, "value": {"type": "number"}},
+                    },
                 }
-            }
+            },
         }
 
         paths = extract_field_paths(schema)
@@ -202,15 +172,10 @@ class TestExtractFieldPaths:
                 "level1": {
                     "type": "object",
                     "properties": {
-                        "level2": {
-                            "type": "object",
-                            "properties": {
-                                "level3": {"type": "string"}
-                            }
-                        }
-                    }
+                        "level2": {"type": "object", "properties": {"level3": {"type": "string"}}}
+                    },
                 }
-            }
+            },
         }
 
         paths = extract_field_paths(schema)
@@ -240,10 +205,7 @@ class TestTraverseSchemaProperties:
         """Test traversing simple properties."""
         schema = {
             "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "age": {"type": "number"}
-            }
+            "properties": {"name": {"type": "string"}, "age": {"type": "number"}},
         }
 
         collected = []
@@ -266,15 +228,10 @@ class TestTraverseSchemaProperties:
                     "type": "object",
                     "properties": {
                         "name": {"type": "string"},
-                        "address": {
-                            "type": "object",
-                            "properties": {
-                                "street": {"type": "string"}
-                            }
-                        }
-                    }
+                        "address": {"type": "object", "properties": {"street": {"type": "string"}}},
+                    },
                 }
-            }
+            },
         }
 
         collected = []
@@ -298,13 +255,10 @@ class TestTraverseSchemaProperties:
                     "type": "array",
                     "items": {
                         "type": "object",
-                        "properties": {
-                            "id": {"type": "string"},
-                            "label": {"type": "string"}
-                        }
-                    }
+                        "properties": {"id": {"type": "string"}, "label": {"type": "string"}},
+                    },
                 }
-            }
+            },
         }
 
         collected = []
@@ -324,8 +278,8 @@ class TestTraverseSchemaProperties:
             "type": "object",
             "properties": {
                 "field1": {"type": "string", "minLength": 1},
-                "field2": {"type": "number", "minimum": 0}
-            }
+                "field2": {"type": "number", "minimum": 0},
+            },
         }
 
         constraints = {}

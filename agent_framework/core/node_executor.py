@@ -2,6 +2,7 @@
 
 This module provides node execution functionality for workflow nodes.
 """
+
 import importlib
 import logging
 import re
@@ -42,6 +43,7 @@ class NodeExecutionResult:
         confidence: Confidence score (for task nodes)
         metadata: Additional execution metadata
     """
+
     node_id: str
     node_type: str
     output: Dict[str, Any] = field(default_factory=dict)
@@ -79,6 +81,7 @@ class NodeExecutor:
         ... )
         >>> result = executor.execute_node(node_definition)
     """
+
     def __init__(
         self,
         schema_resolver: SchemaResolver,
@@ -194,12 +197,15 @@ class NodeExecutor:
         strategy = error_handling.get("strategy", "retry")
 
         # Call on_node_start hook
-        self._call_hook("on_node_start", {
-            "node_id": node_id,
-            "node_type": node_type,
-            "workflow_id": self._workflow_id,
-            "timestamp": time.time(),
-        })
+        self._call_hook(
+            "on_node_start",
+            {
+                "node_id": node_id,
+                "node_type": node_type,
+                "workflow_id": self._workflow_id,
+                "timestamp": time.time(),
+            },
+        )
 
         # Execute node with error handling strategy
         if strategy == "retry":
@@ -233,7 +239,9 @@ class NodeExecutor:
 
         return cast("Dict[str, Any]", error_handling)
 
-    def _execute_with_retry(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
+    def _execute_with_retry(
+        self, node: Dict[str, Any], error_handling: Dict[str, Any]
+    ) -> NodeExecutionResult:
         """Execute node with retry strategy.
 
         Retries execution on failure up to max_retries.
@@ -285,15 +293,18 @@ class NodeExecutor:
                 result.metadata["max_retries"] = max_retries
 
                 # Call on_node_complete hook
-                self._call_hook("on_node_complete", {
-                    "node_id": node_id,
-                    "node_type": node_type,
-                    "workflow_id": self._workflow_id,
-                    "output": result.output,
-                    "execution_time_ms": elapsed_ms,
-                    "success": result.success,
-                    "timestamp": time.time(),
-                })
+                self._call_hook(
+                    "on_node_complete",
+                    {
+                        "node_id": node_id,
+                        "node_type": node_type,
+                        "workflow_id": self._workflow_id,
+                        "output": result.output,
+                        "execution_time_ms": elapsed_ms,
+                        "success": result.success,
+                        "timestamp": time.time(),
+                    },
+                )
 
                 return result
             except Exception as e:
@@ -304,21 +315,25 @@ class NodeExecutor:
                 # Wait before retrying (optional exponential backoff)
                 if attempt < max_retries:
                     import time as time_module
+
                     time_module.sleep(0.1 * attempt)
 
         # All retries exhausted
         elapsed_ms = (time.time() - start_time) * 1000
 
         # Call on_node_error hook
-        self._call_hook("on_node_error", {
-            "node_id": node_id,
-            "node_type": node_type,
-            "workflow_id": self._workflow_id,
-            "error": str(last_error),
-            "error_type": type(last_error).__name__,
-            "execution_time_ms": elapsed_ms,
-            "timestamp": time.time(),
-        })
+        self._call_hook(
+            "on_node_error",
+            {
+                "node_id": node_id,
+                "node_type": node_type,
+                "workflow_id": self._workflow_id,
+                "error": str(last_error),
+                "error_type": type(last_error).__name__,
+                "execution_time_ms": elapsed_ms,
+                "timestamp": time.time(),
+            },
+        )
 
         if isinstance(last_error, NodeExecutionError):
             raise last_error
@@ -331,7 +346,9 @@ class NodeExecutor:
                 attempts=max_retries,
             )
 
-    def _execute_with_skip(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
+    def _execute_with_skip(
+        self, node: Dict[str, Any], error_handling: Dict[str, Any]
+    ) -> NodeExecutionResult:
         """Execute node with skip strategy.
 
         If execution fails, mark as success and continue.
@@ -378,15 +395,18 @@ class NodeExecutor:
             result.metadata["error_handling_strategy"] = "skip"
 
             # Call on_node_complete hook
-            self._call_hook("on_node_complete", {
-                "node_id": node_id,
-                "node_type": node_type,
-                "workflow_id": self._workflow_id,
-                "output": result.output,
-                "execution_time_ms": elapsed_ms,
-                "success": result.success,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_node_complete",
+                {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "output": result.output,
+                    "execution_time_ms": elapsed_ms,
+                    "success": result.success,
+                    "timestamp": time.time(),
+                },
+            )
 
             return result
         except Exception as e:
@@ -394,15 +414,18 @@ class NodeExecutor:
             elapsed_ms = (time.time() - start_time) * 1000
 
             # Call on_node_complete (not on_node_error since we're skipping)
-            self._call_hook("on_node_complete", {
-                "node_id": node_id,
-                "node_type": node_type,
-                "workflow_id": self._workflow_id,
-                "output": {},
-                "execution_time_ms": elapsed_ms,
-                "success": True,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_node_complete",
+                {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "output": {},
+                    "execution_time_ms": elapsed_ms,
+                    "success": True,
+                    "timestamp": time.time(),
+                },
+            )
 
             return NodeExecutionResult(
                 node_id=node_id,
@@ -417,7 +440,9 @@ class NodeExecutor:
                 },
             )
 
-    def _execute_with_fallback(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
+    def _execute_with_fallback(
+        self, node: Dict[str, Any], error_handling: Dict[str, Any]
+    ) -> NodeExecutionResult:
         """Execute node with fallback strategy.
 
         If execution fails, execute the fallback node instead.
@@ -465,15 +490,18 @@ class NodeExecutor:
             result.metadata["fallback_used"] = False
 
             # Call on_node_complete hook
-            self._call_hook("on_node_complete", {
-                "node_id": node_id,
-                "node_type": node_type,
-                "workflow_id": self._workflow_id,
-                "output": result.output,
-                "execution_time_ms": elapsed_ms,
-                "success": result.success,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_node_complete",
+                {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "output": result.output,
+                    "execution_time_ms": elapsed_ms,
+                    "success": result.success,
+                    "timestamp": time.time(),
+                },
+            )
 
             return result
         except Exception as e:
@@ -484,15 +512,18 @@ class NodeExecutor:
                 elapsed_ms = (time.time() - start_time) * 1000
 
                 # Call on_node_error hook
-                self._call_hook("on_node_error", {
-                    "node_id": node_id,
-                    "node_type": node_type,
-                    "workflow_id": self._workflow_id,
-                    "error": str(e),
-                    "error_type": type(e).__name__,
-                    "execution_time_ms": elapsed_ms,
-                    "timestamp": time.time(),
-                })
+                self._call_hook(
+                    "on_node_error",
+                    {
+                        "node_id": node_id,
+                        "node_type": node_type,
+                        "workflow_id": self._workflow_id,
+                        "error": str(e),
+                        "error_type": type(e).__name__,
+                        "execution_time_ms": elapsed_ms,
+                        "timestamp": time.time(),
+                    },
+                )
 
                 if isinstance(e, NodeExecutionError):
                     raise
@@ -508,15 +539,18 @@ class NodeExecutor:
                 elapsed_ms = (time.time() - start_time) * 1000
 
                 # Call on_node_error hook
-                self._call_hook("on_node_error", {
-                    "node_id": node_id,
-                    "node_type": node_type,
-                    "workflow_id": self._workflow_id,
-                    "error": "Node executor callback not configured",
-                    "error_type": "ValueError",
-                    "execution_time_ms": elapsed_ms,
-                    "timestamp": time.time(),
-                })
+                self._call_hook(
+                    "on_node_error",
+                    {
+                        "node_id": node_id,
+                        "node_type": node_type,
+                        "workflow_id": self._workflow_id,
+                        "error": "Node executor callback not configured",
+                        "error_type": "ValueError",
+                        "execution_time_ms": elapsed_ms,
+                        "timestamp": time.time(),
+                    },
+                )
 
                 raise NodeExecutionError(
                     node_id=node_id,
@@ -552,30 +586,36 @@ class NodeExecutor:
                 )
 
                 # Call on_node_complete hook
-                self._call_hook("on_node_complete", {
-                    "node_id": node_id,
-                    "node_type": node_type,
-                    "workflow_id": self._workflow_id,
-                    "output": result.output,
-                    "execution_time_ms": elapsed_ms,
-                    "success": result.success,
-                    "timestamp": time.time(),
-                })
+                self._call_hook(
+                    "on_node_complete",
+                    {
+                        "node_id": node_id,
+                        "node_type": node_type,
+                        "workflow_id": self._workflow_id,
+                        "output": result.output,
+                        "execution_time_ms": elapsed_ms,
+                        "success": result.success,
+                        "timestamp": time.time(),
+                    },
+                )
 
                 return result
             except Exception as fallback_error:
                 elapsed_ms = (time.time() - start_time) * 1000
 
                 # Call on_node_error hook
-                self._call_hook("on_node_error", {
-                    "node_id": node_id,
-                    "node_type": node_type,
-                    "workflow_id": self._workflow_id,
-                    "error": str(fallback_error),
-                    "error_type": type(fallback_error).__name__,
-                    "execution_time_ms": elapsed_ms,
-                    "timestamp": time.time(),
-                })
+                self._call_hook(
+                    "on_node_error",
+                    {
+                        "node_id": node_id,
+                        "node_type": node_type,
+                        "workflow_id": self._workflow_id,
+                        "error": str(fallback_error),
+                        "error_type": type(fallback_error).__name__,
+                        "execution_time_ms": elapsed_ms,
+                        "timestamp": time.time(),
+                    },
+                )
 
                 # Both primary and fallback failed
                 raise NodeExecutionError(
@@ -587,7 +627,9 @@ class NodeExecutor:
                     workflow_id=self._workflow_id,
                 ) from fallback_error
 
-    def _execute_with_escalate(self, node: Dict[str, Any], error_handling: Dict[str, Any]) -> NodeExecutionResult:
+    def _execute_with_escalate(
+        self, node: Dict[str, Any], error_handling: Dict[str, Any]
+    ) -> NodeExecutionResult:
         """Execute node with escalate strategy.
 
         If execution fails, call the escalation handler.
@@ -636,15 +678,18 @@ class NodeExecutor:
             result.metadata["error_handling_strategy"] = "escalate"
 
             # Call on_node_complete hook
-            self._call_hook("on_node_complete", {
-                "node_id": node_id,
-                "node_type": node_type,
-                "workflow_id": self._workflow_id,
-                "output": result.output,
-                "execution_time_ms": elapsed_ms,
-                "success": result.success,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_node_complete",
+                {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "output": result.output,
+                    "execution_time_ms": elapsed_ms,
+                    "success": result.success,
+                    "timestamp": time.time(),
+                },
+            )
 
             return result
         except Exception as e:
@@ -658,29 +703,36 @@ class NodeExecutor:
                     module = importlib.import_module(module_path)
                     handler_func = getattr(module, func_name)
                     # Call the handler with error context
-                    handler_func({
-                        "node_id": node_id,
-                        "node_type": node_type,
-                        "workflow_id": self._workflow_id,
-                        "error": str(e),
-                        "error_type": type(e).__name__,
-                        "timestamp": time.time(),
-                    })
+                    handler_func(
+                        {
+                            "node_id": node_id,
+                            "node_type": node_type,
+                            "workflow_id": self._workflow_id,
+                            "error": str(e),
+                            "error_type": type(e).__name__,
+                            "timestamp": time.time(),
+                        }
+                    )
                 except Exception as handler_error:
-                    print(f"Warning: Escalation handler '{escalation_handler}' failed: {handler_error}")
+                    print(
+                        f"Warning: Escalation handler '{escalation_handler}' failed: {handler_error}"
+                    )
 
             elapsed_ms = (time.time() - start_time) * 1000
 
             # Call on_node_error hook
-            self._call_hook("on_node_error", {
-                "node_id": node_id,
-                "node_type": node_type,
-                "workflow_id": self._workflow_id,
-                "error": str(e),
-                "error_type": type(e).__name__,
-                "execution_time_ms": elapsed_ms,
-                "timestamp": time.time(),
-            })
+            self._call_hook(
+                "on_node_error",
+                {
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "workflow_id": self._workflow_id,
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                    "execution_time_ms": elapsed_ms,
+                    "timestamp": time.time(),
+                },
+            )
 
             # Always raise the error after escalation
             if isinstance(e, NodeExecutionError):
@@ -770,9 +822,7 @@ class NodeExecutor:
 
         return None
 
-    def _validate_model_requirements(
-        self, model_id: str, requirements: Dict[str, Any]
-    ) -> bool:
+    def _validate_model_requirements(self, model_id: str, requirements: Dict[str, Any]) -> bool:
         """Validate if a model meets the specified requirements.
 
         Args:
@@ -784,9 +834,7 @@ class NodeExecutor:
         """
         if not self._model_registry:
             # No registry available, cannot validate
-            logger.warning(
-                "Model registry not available, skipping model requirement validation"
-            )
+            logger.warning("Model registry not available, skipping model requirement validation")
             return True
 
         # Get model from registry
@@ -837,9 +885,7 @@ class NodeExecutor:
 
         return True
 
-    def _select_best_model(
-        self, requirements: Dict[str, Any], node_id: str
-    ) -> Optional[str]:
+    def _select_best_model(self, requirements: Dict[str, Any], node_id: str) -> Optional[str]:
         """Select the best model based on requirements with fallback logic.
 
         Implements the following fallback strategy:
@@ -858,9 +904,7 @@ class NodeExecutor:
         suggested_model = requirements.get("suggested_model")
         if suggested_model:
             if self._validate_model_requirements(suggested_model, requirements):
-                logger.info(
-                    f"Node {node_id}: Using component-specific model {suggested_model}"
-                )
+                logger.info(f"Node {node_id}: Using component-specific model {suggested_model}")
                 return cast("Optional[str]", suggested_model)
             else:
                 logger.warning(
@@ -873,9 +917,7 @@ class NodeExecutor:
         global_suggested_model = global_model_reqs.get("suggested_model")
         if global_suggested_model:
             if self._validate_model_requirements(global_suggested_model, requirements):
-                logger.info(
-                    f"Node {node_id}: Using global config model {global_suggested_model}"
-                )
+                logger.info(f"Node {node_id}: Using global config model {global_suggested_model}")
                 return cast("Optional[str]", global_suggested_model)
             else:
                 logger.warning(
@@ -885,9 +927,7 @@ class NodeExecutor:
 
         # Step 3: Query model registry for best fit
         if not self._model_registry:
-            logger.error(
-                f"Node {node_id}: No model registry available and no valid model found"
-            )
+            logger.error(f"Node {node_id}: No model registry available and no valid model found")
             return None
 
         # Query registry for top models
@@ -905,9 +945,7 @@ class NodeExecutor:
             )
             return model_id
         else:
-            logger.error(
-                f"Node {node_id}: No suitable model found in registry for requirements"
-            )
+            logger.error(f"Node {node_id}: No suitable model found in registry for requirements")
             return None
 
     def _build_llm_parameters(
@@ -1354,9 +1392,7 @@ class NodeExecutor:
             # Handle for_each separately to properly inject current item
             if condition_type == "for_each":
                 iterate_over = loop_config.get("iterate_over", "")
-                items = self._resolve_condition_path(
-                    iterate_over, self._build_condition_context()
-                )
+                items = self._resolve_condition_path(iterate_over, self._build_condition_context())
                 if not items:
                     items = []
 
@@ -1460,9 +1496,7 @@ class NodeExecutor:
             if output is not None:
                 results.append(output)
         # Aggregate results
-        aggregated = self._result_aggregator.aggregate(
-            results, strategy, aggregation_config
-        )
+        aggregated = self._result_aggregator.aggregate(results, strategy, aggregation_config)
         return NodeExecutionResult(
             node_id=node_id,
             node_type="aggregator",

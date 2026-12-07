@@ -31,6 +31,7 @@ class ResultAggregator:
         >>> results = [{"score": 0.9, "data": [1]}, {"score": 0.8, "data": [2]}]
         >>> aggregated = aggregator.aggregate(results, "best_score", score_field="score")
     """
+
     def __init__(self, workflow_id: Optional[str] = None):
         """Initialize the ResultAggregator.
 
@@ -41,9 +42,7 @@ class ResultAggregator:
         self._custom_aggregators: Dict[str, Callable[[List[Dict[str, Any]]], Dict[str, Any]]] = {}
 
     def register_custom_aggregator(
-        self,
-        name: str,
-        aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
+        self, name: str, aggregator: Callable[[List[Dict[str, Any]]], Dict[str, Any]]
     ) -> None:
         """Register a custom aggregation strategy.
 
@@ -114,9 +113,7 @@ class ResultAggregator:
                 workflow_id=self._workflow_id,
             ) from e
 
-    def merge(
-        self, results: List[Dict[str, Any]], config: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def merge(self, results: List[Dict[str, Any]], config: Dict[str, Any]) -> Dict[str, Any]:
         """Merge all results into a single object.
 
         Later results override earlier ones for duplicate keys.
@@ -153,9 +150,7 @@ class ResultAggregator:
         for key, value in overlay.items():
             if key in base and isinstance(base[key], dict) and isinstance(value, dict):
                 self._deep_merge(base[key], value)
-            elif (
-                key in base and isinstance(base[key], list) and isinstance(value, list)
-            ):
+            elif key in base and isinstance(base[key], list) and isinstance(value, list):
                 # Concatenate lists
                 base[key] = base[key] + value
             else:
@@ -201,9 +196,7 @@ class ResultAggregator:
             workflow_id=self._workflow_id,
         )
 
-    def all_required(
-        self, results: List[Dict[str, Any]], config: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def all_required(self, results: List[Dict[str, Any]], config: Dict[str, Any]) -> Dict[str, Any]:
         """Require all results to be successful and merge them.
 
         Args:
@@ -233,9 +226,7 @@ class ResultAggregator:
         # All successful, merge them
         return self.merge(results, config)
 
-    def best_score(
-        self, results: List[Dict[str, Any]], config: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def best_score(self, results: List[Dict[str, Any]], config: Dict[str, Any]) -> Dict[str, Any]:
         """Select the result with the highest score.
 
         Args:
@@ -278,9 +269,7 @@ class ResultAggregator:
             )
         return best_result
 
-    def concat(
-        self, results: List[Dict[str, Any]], config: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def concat(self, results: List[Dict[str, Any]], config: Dict[str, Any]) -> Dict[str, Any]:
         """Concatenate array fields from all results.
 
         Args:

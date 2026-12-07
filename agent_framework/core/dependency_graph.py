@@ -44,9 +44,7 @@ class DependencyGraph:
         """
         self._workflow_definition = workflow_definition
         self._workflow_id = workflow_definition.get("workflow_id", "unknown")
-        self._execution_strategy = workflow_definition.get(
-            "execution_strategy", "sequential"
-        )
+        self._execution_strategy = workflow_definition.get("execution_strategy", "sequential")
 
         # Build graph structures
         self.nodes: Dict[str, Dict[str, Any]] = {}
@@ -129,9 +127,7 @@ class DependencyGraph:
             # Find nodes involved in cycle
             remaining = [n for n in self.nodes if n not in result]
 
-            raise DependencyCycleError(
-                cycle_nodes=remaining, workflow_id=self._workflow_id
-            )
+            raise DependencyCycleError(cycle_nodes=remaining, workflow_id=self._workflow_id)
 
         return result
 
@@ -228,9 +224,7 @@ class DependencyGraph:
         Returns:
             List of node IDs with no dependencies
         """
-        return [
-            node_id for node_id in self.nodes if not self.dependencies.get(node_id, [])
-        ]
+        return [node_id for node_id in self.nodes if not self.dependencies.get(node_id, [])]
 
     def get_leaf_nodes(self) -> List[str]:
         """Get nodes with no dependents (exit points).
@@ -238,9 +232,7 @@ class DependencyGraph:
         Returns:
             List of node IDs with no dependents
         """
-        return [
-            node_id for node_id in self.nodes if not self.dependents.get(node_id, [])
-        ]
+        return [node_id for node_id in self.nodes if not self.dependents.get(node_id, [])]
 
     def get_workflow_output_nodes(self) -> List[str]:
         """Get nodes that contribute to workflow output.
@@ -290,9 +282,7 @@ class DependencyGraph:
         Returns:
             New DependencyGraph containing only the specified nodes
         """
-        filtered_nodes = [
-            self.nodes[node_id] for node_id in node_ids if node_id in self.nodes
-        ]
+        filtered_nodes = [self.nodes[node_id] for node_id in node_ids if node_id in self.nodes]
 
         # Create a new workflow definition with filtered nodes
         subworkflow = {

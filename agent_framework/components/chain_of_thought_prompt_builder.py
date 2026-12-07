@@ -32,7 +32,7 @@ class ChainOfThoughtPromptBuilder(PrebuiltAgentComponent):
         llm_client: OpenAI,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
-        max_retries: int = 3
+        max_retries: int = 3,
     ):
         """Initialize the Chain-of-Thought prompt builder.
 
@@ -47,5 +47,5 @@ class ChainOfThoughtPromptBuilder(PrebuiltAgentComponent):
             schema_loader=schema_loader,
             prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries
+            max_retries=max_retries,
         )
