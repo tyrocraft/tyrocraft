@@ -230,3 +230,78 @@ class TestSchemaLoaderEdgeCases:
                 loader.load_schema("array_schema")
 
             assert "must contain a JSON object" in str(exc_info.value)
+
+
+class TestMergeObjectAllOf:
+    """allOf compositions of closed object schemas are merged into one object."""
+
+    CORE = {
+        "type": "object",
+        "required": ["description"],
+        "properties": {"description": {"type": "string"}},
+        "additionalProperties": False,
+    }
+    EXTRA = {
+        "type": "object",
+        "required": ["id"],
+        "properties": {"id": {"type": "string"}},
+        "additionalProperties": False,
+    }
+
+    def test_composed_object_accepts_fields_from_all_parts(self):
+        from jsonschema import Draft7Validator
+
+        from agent_framework.core.schema_loader import merge_object_all_of
+
+        merged = merge_object_all_of({"allOf": [self.CORE, self.EXTRA]})
+
+        assert merged == {
+            "type": "object",
+            "properties": {"description": {"type": "string"}, "id": {"type": "string"}},
+            "required": ["description", "id"],
+            "additionalProperties": False,
+        }
+        validator = Draft7Validator(merged)
+        assert validator.is_valid({"description": "d", "id": "x"})
+        assert not validator.is_valid({"description": "d", "id": "x", "other": 1})
+        assert not validator.is_valid({"description": "d"})
+
+    def test_shared_property_keeps_all_constraints(self):
+        from agent_framework.core.schema_loader import merge_object_all_of
+
+        base = {"type": "object", "properties": {"kind": {"enum": ["a", "b"]}}}
+        refined = {"type": "object", "properties": {"kind": {"const": "a"}}}
+
+        merged = merge_object_all_of({"allOf": [base, refined]})
+
+        assert merged["properties"]["kind"] == {"allOf": [{"enum": ["a", "b"]}, {"const": "a"}]}
+
+    def test_non_object_branches_are_kept(self):
+        from agent_framework.core.schema_loader import merge_object_all_of
+
+        conditional = {"if": {"required": ["a"]}, "then": {"required": ["b"]}}
+
+        merged = merge_object_all_of({"allOf": [self.CORE, self.EXTRA, conditional]})
+
+        assert merged["allOf"] == [conditional]
+        assert merged["required"] == ["description", "id"]
+
+    def test_single_branch_is_left_alone(self):
+        from agent_framework.core.schema_loader import merge_object_all_of
+
+        schema = {"allOf": [self.CORE]}
+        assert merge_object_all_of(schema) == schema
+
+    def test_task_decomposer_subtask_validates(self):
+        """Regression: the bundled decomposer schema rejected every valid subtask."""
+        from jsonschema import Draft7Validator
+
+        schema = SchemaLoader().get_resolved_schema("task_decomposer_output_schema")
+        item = schema["properties"]["execution_plan"]["properties"]["subtasks"]["items"]
+        subtask = {
+            "id": "extract_data",
+            "description": "Extract the relevant data from the input documents",
+            "operation_type": "extraction",
+            "estimated_complexity": "moderate",
+        }
+        assert list(Draft7Validator(item).iter_errors(subtask)) == []

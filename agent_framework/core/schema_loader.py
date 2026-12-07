@@ -172,6 +172,9 @@ class SchemaLoader:
                 f"Failed to resolve $ref in schema '{normalized_name}': {e}"
             ) from e
 
+        # Combine allOf object compositions into single objects
+        resolved_schema = merge_object_all_of(resolved_schema)
+
         # Validate the resolved schema
         try:
             Draft7Validator.check_schema(resolved_schema)
@@ -265,3 +268,103 @@ class SchemaLoader:
         # Load and return schema
         with open(path, encoding="utf-8") as f:
             return cast("Dict[str, Any]", json.load(f))
+
+
+#: Keywords an allOf branch may contain to be merged into a single object schema.
+_MERGEABLE_KEYWORDS = frozenset(
+    {
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "description",
+        "title",
+        "$comment",
+        "examples",
+        "default",
+    }
+)
+
+
+def _is_mergeable_object_branch(branch: Any) -> bool:
+    """Whether an allOf branch is a plain object schema that can be merged."""
+    return (
+        isinstance(branch, dict)
+        and set(branch) <= _MERGEABLE_KEYWORDS
+        and branch.get("type", "object") == "object"
+        and not isinstance(branch.get("additionalProperties"), dict)
+    )
+
+
+def merge_object_all_of(schema: Any) -> Any:
+    """Merge ``allOf`` compositions of object schemas into one object schema.
+
+    The shared schemas compose objects as ``allOf: [core, {extra fields}]``
+    where every part declares ``additionalProperties: false``. In JSON Schema
+    each part is checked on its own, so each part rejects the other's fields
+    and no object containing fields from both parts can be valid.
+
+    This framework treats such an ``allOf`` as object composition instead:
+    properties and required fields are combined, and the result is closed
+    (``additionalProperties: false``) if any part was closed. A property
+    declared in several parts must satisfy all of its declarations. Branches
+    that are not plain object schemas (``if``/``then``, ``oneOf``, ...) are
+    left in ``allOf`` unchanged. The result is also flat, which suits strict
+    structured-output decoding.
+
+    Args:
+        schema: A schema with all $ref pointers already resolved
+
+    Returns:
+        The schema with mergeable allOf compositions flattened
+    """
+    if isinstance(schema, list):
+        return [merge_object_all_of(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+
+    schema = {key: merge_object_all_of(value) for key, value in schema.items()}
+    branches = schema.get("allOf")
+    if not isinstance(branches, list):
+        return schema
+
+    mergeable = [branch for branch in branches if _is_mergeable_object_branch(branch)]
+    if len(mergeable) < 2:
+        return schema
+
+    remaining = [branch for branch in branches if not _is_mergeable_object_branch(branch)]
+    # The schema's own keywords (besides allOf) take part in the merge as well
+    own = {key: value for key, value in schema.items() if key != "allOf"}
+    parts = mergeable + ([own] if _is_mergeable_object_branch(own) else [])
+    rest = {} if _is_mergeable_object_branch(own) else own
+
+    merged: Dict[str, Any] = {"type": "object"}
+    properties: Dict[str, Any] = {}
+    required: list = []
+    closed = False
+    for part in parts:
+        for key in ("description", "title", "$comment", "examples", "default"):
+            if key in part:
+                merged[key] = part[key]  # later parts (the schema itself) win
+        for name, prop_schema in part.get("properties", {}).items():
+            if name not in properties:
+                properties[name] = prop_schema
+            elif properties[name] != prop_schema:
+                properties[name] = merge_object_all_of({"allOf": [properties[name], prop_schema]})
+        for name in part.get("required", []):
+            if name not in required:
+                required.append(name)
+        if part.get("additionalProperties") is False:
+            closed = True
+
+    if properties:
+        merged["properties"] = properties
+    if required:
+        merged["required"] = required
+    if closed:
+        merged["additionalProperties"] = False
+
+    result = {**rest, **merged}
+    if remaining:
+        result["allOf"] = remaining
+    return result
