@@ -1771,7 +1771,7 @@ Centralized definitions for all enumerated values with schema alignment across c
 - `structured_output_type`: json_schema, json_mode, none
 - `performance_speed`: fast, medium, slow
 - `quality_level`: excellent, good, fair, low
-- `error_handling_strategy`: retry, fallback, escalate, fail
+- `error_handling_strategy`: retry, skip, fallback, escalate, fail
 
 **Usage Example**:
 ```json
@@ -1842,7 +1842,7 @@ Runtime execution configuration with unified model requirements:
 **Other Definitions**:
 - `execution_config`: Temperature, max_tokens, stop_sequences
 - `validation_rule`: Runtime validation rules
-- `error_handling_config`: Strategy + max retries
+- `error_handling_config`: Strategy, max retries (after the first attempt), fallback node, escalation handler
 - `quality_requirements`: Validation rules + error handling
 - `orchestration`: Complete configuration (used by ALL prompt builder output schemas)
 

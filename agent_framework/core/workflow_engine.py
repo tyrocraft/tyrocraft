@@ -630,6 +630,7 @@ class WorkflowEngine:
         the engine callbacks. Those children must not also be scheduled as
         independent top-level nodes, otherwise they would run twice (and every
         branch of a conditional/switch would run regardless of the condition).
+        Likewise, a node's error_handling.fallback_node only runs in its place.
 
         Args:
             node: Node definition
@@ -652,6 +653,7 @@ class WorkflowEngine:
             children.extend(config.get("cases", {}).values())
             if config.get("default"):
                 children.append(config["default"])
+        children.append(node.get("error_handling", {}).get("fallback_node"))
         return [child for child in children if isinstance(child, str)]
 
     @classmethod
@@ -664,6 +666,11 @@ class WorkflowEngine:
             Set of child node IDs
         """
         child_ids: Set[str] = set()
+        default_error_handling = workflow_definition.get("global_config", {}).get(
+            "default_error_handling", {}
+        )
+        if isinstance(default_error_handling.get("fallback_node"), str):
+            child_ids.add(default_error_handling["fallback_node"])
         for node in workflow_definition.get("nodes", []):
             child_ids.update(cls._get_child_node_ids(node))
         return child_ids

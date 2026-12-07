@@ -42,7 +42,7 @@ flowchart TB
 | `WorkflowValidator` | JSON Schema validation of the definition plus reference, cycle, data-flow, aggregation, task-node and switch checks. |
 | `DependencyGraph` | Nodes and dependencies: execution order, ready nodes, parallel groups, output nodes, critical path. |
 | `DataRouter` | Stores node outputs, resolves `input_mapping` (`workflow_input...`, `node_id.output...`, loop items), resolves `${...}` templates and injects model recommender parameters. |
-| `NodeExecutor` | Executes one node by type (task, group, loop, conditional, switch, aggregator); applies error handling (retry, fallback, skip). |
+| `NodeExecutor` | Executes one node by type (task, group, loop, conditional, switch, aggregator); applies error handling (retry, then skip, fallback, escalate or fail). |
 | `SchemaResolver` | Turns schema/prompt sources (`inline`, `file`, `reference`, `component`) into concrete schemas and prompt text. |
 | `SchemaLoader` / `PromptLoader` | Load and cache schemas (resolving `$ref` and merging object `allOf`) and prompt files; default to the bundled directories. |
 | `AgentComponent` | One LLM call with input validation, output validation and correction retries; reports confidence and whether human review is needed. |

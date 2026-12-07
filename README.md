@@ -464,6 +464,30 @@ The workflow output is built from the nodes whose `output_mapping.is_workflow_ou
 
 Nodes listed as children of a container (`group_nodes`, `loop_config.loop_body`, conditional branches, switch cases) are executed by that container only, never on their own, so only the selected branch of a conditional or switch runs.
 
+### Error Handling
+
+A node's `error_handling` (or `global_config.default_error_handling` for nodes without one) decides what happens when it fails:
+
+```json
+"error_handling": {
+  "strategy": "fallback",
+  "max_retries": 2,
+  "fallback_node": "summarize_simple"
+}
+```
+
+`max_retries` (0-5, default 2) counts the retries after the first attempt, so the default is three attempts. Every strategy except `fail` retries first and only then acts:
+
+| Strategy | After the retries are used up |
+|----------|-------------------------------|
+| `retry` (default) | The node fails |
+| `skip` | The node succeeds with an empty output; `metadata.skipped_due_to_error` holds the error |
+| `fallback` | `fallback_node` runs in its place (required; it must be another node in the workflow and only runs as a fallback) |
+| `escalate` | `escalation_handler` (a `module.function` path) is called with the error context, then the node fails |
+| `fail` | Never retries: the first error fails the node |
+
+Unknown keys, unknown strategies and fallback references to missing nodes are rejected when the workflow is validated.
+
 ### Node Types
 
 **Task Node** - Executes an LLM-powered agent component:

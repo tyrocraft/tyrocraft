@@ -2218,6 +2218,7 @@ class TestErrorHandlingStrategies:
                     "error_handling": {
                         "strategy": "fallback",
                         "fallback_node": "task2",
+                        "max_retries": 0,  # use the fallback on the first failure
                     },
                     "agent_component": {
                         "input_schema": {"source_type": "file", "file_path": "task_input.json"},

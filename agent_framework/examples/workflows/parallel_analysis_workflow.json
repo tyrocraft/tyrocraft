@@ -823,7 +823,7 @@
       "max_tokens": 5000
     },
     "default_error_handling": {
-      "strategy": "fallback",
+      "strategy": "retry",
       "max_retries": 2
     },
     "max_parallel_nodes": 4,

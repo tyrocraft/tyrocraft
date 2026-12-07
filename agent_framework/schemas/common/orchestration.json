@@ -108,15 +108,32 @@
       "description": "Error handling strategy configuration",
       "properties": {
         "strategy": {
-          "$ref": "enums.json#/$defs/error_handling_strategy"
+          "$ref": "enums.json#/$defs/error_handling_strategy",
+          "default": "retry"
         },
         "max_retries": {
           "type": "integer",
-          "description": "Maximum number of retry attempts",
+          "description": "Retries after the first attempt before the strategy applies (ignored by 'fail')",
           "minimum": 0,
-          "maximum": 5
+          "maximum": 5,
+          "default": 2
+        },
+        "fallback_node": {
+          "$ref": "fields.json#/$defs/identifier",
+          "description": "Node to run in place of the failed node (strategy 'fallback'); it runs only as a fallback"
+        },
+        "escalation_handler": {
+          "type": "string",
+          "description": "Function called with the error context before the node fails (strategy 'escalate'), as module.function",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"
         }
-      }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {"strategy": {"const": "fallback"}},
+        "required": ["strategy"]
+      },
+      "then": {"required": ["fallback_node"]}
     },
     "quality_requirements": {
       "type": "object",
