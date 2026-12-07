@@ -36,6 +36,7 @@ from .schema_guidance import SchemaGuidance
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
+from .status_logger import WorkflowStatusLogger
 from .workflow_engine import WorkflowEngine, WorkflowExecutionResult
 
 # Workflow engine components
@@ -118,6 +119,7 @@ __all__ = [
     # Workflow engine
     "WorkflowEngine",
     "WorkflowExecutionResult",
+    "WorkflowStatusLogger",
     "WorkflowValidator",
     "DependencyGraph",
     "SchemaResolver",
