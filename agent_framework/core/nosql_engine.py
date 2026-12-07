@@ -33,9 +33,17 @@ Example:
 
 import threading
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, cast
+
+
+def _utc_now_iso() -> str:
+    """Current UTC time as a naive ISO string (the format stored so far).
+
+    Replaces the deprecated datetime.utcnow() without changing stored values.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
 
 class NoSQLEngine(ABC):
@@ -351,8 +359,8 @@ class TinyDBEngine(NoSQLEngine):
             # Add metadata
             doc_with_metadata = {
                 **document,
-                "_created_at": datetime.utcnow().isoformat(),
-                "_updated_at": datetime.utcnow().isoformat(),
+                "_created_at": _utc_now_iso(),
+                "_updated_at": _utc_now_iso(),
             }
             doc_id = table.insert(doc_with_metadata)
             return str(doc_id)
@@ -365,8 +373,8 @@ class TinyDBEngine(NoSQLEngine):
             docs_with_metadata = [
                 {
                     **doc,
-                    "_created_at": datetime.utcnow().isoformat(),
-                    "_updated_at": datetime.utcnow().isoformat(),
+                    "_created_at": _utc_now_iso(),
+                    "_updated_at": _utc_now_iso(),
                 }
                 for doc in documents
             ]
@@ -420,7 +428,7 @@ class TinyDBEngine(NoSQLEngine):
             tinydb_query = self._build_query(query)
 
             # Add updated timestamp
-            update_with_metadata = {**update_data, "_updated_at": datetime.utcnow().isoformat()}
+            update_with_metadata = {**update_data, "_updated_at": _utc_now_iso()}
 
             if tinydb_query is None:
                 # Update all documents
@@ -444,7 +452,7 @@ class TinyDBEngine(NoSQLEngine):
                 return False
 
             # Add updated timestamp
-            update_with_metadata = {**update_data, "_updated_at": datetime.utcnow().isoformat()}
+            update_with_metadata = {**update_data, "_updated_at": _utc_now_iso()}
 
             # Update using doc_id
             table.update(update_with_metadata, doc_ids=[doc.doc_id])

@@ -7,7 +7,7 @@ name = "agent-framework"
 version = "0.1.0"
 description = "A production-ready framework for building, validating, and executing LLM-powered agent workflows with built-in validation, intelligent model selection, and automatic error recovery."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
     { name = "Agent Framework Team" }
@@ -18,10 +18,11 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 
 dependencies = [
@@ -58,22 +59,22 @@ python_functions = "test_*"
 addopts = "-v --cov=agent_framework --cov-report=html --cov-report=term"
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py310"
 line-length = 100
 extend-exclude = ["*.md"]  # docs code samples are illustrative; keep them hand-formatted
 
 [tool.ruff.lint]
 # pycodestyle errors, pyflakes, import sorting, bugbear, pyupgrade
 select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
-# Keep typing.Dict/List annotations for now (pure churn to rewrite)
-ignore = ["UP006", "UP035"]
+# Keep typing.Dict/List/Optional/Union annotations for now (pure churn to rewrite)
+ignore = ["UP006", "UP007", "UP035", "UP045"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests use bare asserts on values and unused fixtures freely
 "agent_framework/tests/*" = ["B011", "B017", "F841"]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true

@@ -52,7 +52,7 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 
 ### Prerequisites
 
-Install [uv](https://docs.astral.sh/uv/), the fast Python package manager:
+Python 3.10–3.14. Install [uv](https://docs.astral.sh/uv/), the fast Python package manager:
 
 ```bash
 # macOS/Linux
@@ -716,10 +716,10 @@ uv pip install -e ".[dev]"
 
 pytest                                   # tests (with coverage)
 ruff check . && ruff format --check .    # lint and formatting
-mypy agent_framework                     # strict type checking (targets Python 3.9)
+mypy agent_framework                     # strict type checking (targets Python 3.10)
 ```
 
-CI (`.github/workflows/ci.yml`) runs the lint job and the tests on Python 3.9–3.12 for every push and pull request. Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip them in `git blame`.
+CI (`.github/workflows/ci.yml`) runs the lint job and the tests on Python 3.10–3.14 for every push and pull request. Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip them in `git blame`.
 
 ## Recommendations
 
