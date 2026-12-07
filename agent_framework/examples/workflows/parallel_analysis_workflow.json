@@ -68,7 +68,17 @@
         "additionalProperties": false
       }
     },
-    "description": "Document content with analysis perspective configuration"
+    "description": "Document content with analysis perspective configuration",
+    "examples": [
+      {
+        "document": {
+          "document_type": "contract",
+          "title": "Cloud Hosting Services Agreement",
+          "content": "This Services Agreement is entered into between Acme Corp (Customer) and Nimbus Hosting Ltd (Provider). Provider will host Customer's production workloads with 99.9% monthly uptime. Fees are USD 12,000 per month, payable within 30 days. Either party may terminate with 90 days written notice. Provider's liability is capped at fees paid in the preceding 12 months. Customer data stays in EU data centers and is encrypted at rest."
+        },
+        "priority_concerns": ["liability cap", "data residency"]
+      }
+    ]
   },
   "workflow_output": {
     "schema": {

@@ -39,8 +39,8 @@ class SchemaResolver:
         self,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
-        schema_directory: str = "./schemas/",
-        prompt_directory: str = "./prompts/",
+        schema_directory: Optional[str] = None,
+        prompt_directory: Optional[str] = None,
     ):
         """Initialize the SchemaResolver.
 
@@ -50,9 +50,9 @@ class SchemaResolver:
             prompt_loader: Optional PromptLoader instance. If not provided,
                 a new instance will be created.
             schema_directory: Path to schema directory (used if schema_loader
-                is not provided).
+                is not provided; defaults to the bundled schemas).
             prompt_directory: Path to prompt directory (used if prompt_loader
-                is not provided).
+                is not provided; defaults to the bundled prompts).
         """
         self._schema_loader = schema_loader or SchemaLoader(schema_directory)
         self._prompt_loader = prompt_loader or PromptLoader(prompt_directory)

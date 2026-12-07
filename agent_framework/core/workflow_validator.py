@@ -47,7 +47,7 @@ class WorkflowValidator:
             schema_loader: Optional SchemaLoader instance. If not provided,
                 a new instance will be created.
             schema_directory: Path to schema directory (used if schema_loader
-                is not provided).
+                is not provided; defaults to the bundled schemas).
         """
         self._schema_loader = schema_loader or SchemaLoader(schema_directory)
         self._workflow_schema: Optional[Dict[str, Any]] = None
