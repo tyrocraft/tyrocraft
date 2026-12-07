@@ -1047,3 +1047,107 @@ class TestRecommenderParameters:
 
         assert result.success is False
         assert "Invalid execution_config" in result.error
+
+
+class TestNestedContainersInBodies:
+    """A switch/conditional inside a loop or group body runs only its selected branch."""
+
+    @staticmethod
+    def _task(node_id, prompt):
+        return {
+            "node_id": node_id,
+            "node_type": "task",
+            "dependencies": [],
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {
+                    "source_type": "inline",
+                    "inline": f"{prompt} (integration test prompt, padded to minimum length)",
+                },
+                "model_requirements": {
+                    "required_capabilities": ["instruction_following"],
+                    "reasoning_depth": "basic",
+                },
+            },
+            "input_mapping": {},
+        }
+
+    @pytest.fixture
+    def mock_llm_client(self):
+        client = Mock(spec=OpenAI)
+
+        def create(**kwargs):
+            response = Mock()
+            response.choices = [Mock()]
+            is_classifier = "Classify item" in str(kwargs["messages"])
+            response.choices[0].message.content = json.dumps(
+                {"kind": "b"} if is_classifier else {"done": True}
+            )
+            response.usage = Mock(total_tokens=1)
+            return response
+
+        client.chat.completions.create.side_effect = create
+        return client
+
+    @pytest.mark.parametrize("container", ["loop", "group"])
+    def test_switch_in_body_runs_only_selected_case(self, mock_llm_client, container):
+        body = ["classify", "route", "handle_a", "handle_b", "after"]
+        if container == "loop":
+            outer = {
+                "node_id": "outer",
+                "node_type": "loop",
+                "dependencies": [],
+                "loop_config": {
+                    "condition_type": "for_each",
+                    "iterate_over": "workflow_input.items",
+                    "max_iterations": 5,
+                    "loop_body": body,
+                },
+            }
+        else:
+            outer = {
+                "node_id": "outer",
+                "node_type": "group",
+                "dependencies": [],
+                "group_nodes": body,
+                "group_execution": "sequential",
+            }
+        workflow = {
+            "workflow_id": "nested_switch",
+            "workflow_name": "Nested Switch",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": [
+                outer,
+                self._task("classify", "Classify item"),
+                {
+                    "node_id": "route",
+                    "node_type": "switch",
+                    "dependencies": [],
+                    "switch_config": {
+                        "switch_field": "classify.output.kind",
+                        "cases": {"a": "handle_a", "b": "handle_b"},
+                    },
+                },
+                self._task("handle_a", "Handle A"),
+                self._task("handle_b", "Handle B"),
+                self._task("after", "After routing"),
+            ],
+        }
+        engine = WorkflowEngine(llm_client=mock_llm_client)
+        assert engine.validate(workflow) == (True, [])
+
+        result = engine.execute(workflow, {"items": [1, 2]})
+
+        assert result.success is True, result.error
+        prompts = [
+            str(c.kwargs["messages"])
+            for c in mock_llm_client.chat.completions.create.call_args_list
+        ]
+        runs = 2 if container == "loop" else 1
+        assert sum("Handle B" in p for p in prompts) == runs
+        assert sum("Handle A" in p for p in prompts) == 0
+        assert sum("After routing" in p for p in prompts) == runs
