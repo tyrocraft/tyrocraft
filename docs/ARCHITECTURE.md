@@ -28,6 +28,8 @@ flowchart TB
     executor --> aggregator[ResultAggregator]
     executor --> registry[(ModelRegistry<br/>TinyDB)]
     executor --> agent[AgentComponent]
+    engine -.->|"optional"| status[(WorkflowStatusLogger<br/>NoSQLEngine + logging)]
+    executor -.-> status
     agent --> llm[[OpenAI-compatible LLM]]
 
     schemaLoader -.-> schemas[/"agent_framework/schemas"/]
@@ -46,6 +48,7 @@ flowchart TB
 | `AgentComponent` | One LLM call with input validation, output validation and correction retries; reports confidence and whether human review is needed. |
 | `ModelRegistry` | Model metadata and capability scores used to pick a model that meets a node's `model_requirements`. |
 | `ResultAggregator` | Aggregation strategies for aggregator nodes (`merge`, `concat`, `best_score`, ...). |
+| `WorkflowStatusLogger` | Optional. Records each run (engine) and each node execution, nested ones included (executor), as `NoSQLEngine` documents and `agent_framework.status` log records; metadata only. |
 
 ## Executing a workflow
 

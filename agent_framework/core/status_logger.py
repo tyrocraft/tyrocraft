@@ -1,0 +1,283 @@
+"""Workflow status logging.
+
+:class:`WorkflowStatusLogger` records the status of every workflow run and of
+every node execution, including nodes run inside groups, loops, switches and
+conditionals. Each event is
+
+- stored as a document in a :class:`~agent_framework.core.nosql_engine.NoSQLEngine`
+  (TinyDB in memory by default; pass a file-backed or other engine to keep the
+  history), so runs can be queried afterwards, and
+- emitted as a Python ``logging`` record on the ``agent_framework.status``
+  logger, with the stored document attached as ``record.status_event``.
+
+Records hold metadata only (status, timings, attempts, errors, model, token
+counts), never workflow input, node inputs or node outputs.
+
+Example:
+    >>> from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+    >>> from agent_framework.core.nosql_engine import TinyDBEngine
+    >>> status = WorkflowStatusLogger(store=TinyDBEngine("./data/status.json"))
+    >>> engine = WorkflowEngine(llm_client=client, status_logger=status)
+    >>> result = engine.execute(workflow, workflow_input)
+    >>> run = status.get_run(result.metadata["run_id"])
+    >>> failed = status.query(workflow_id="feedback_pipeline", status="failed")
+"""
+
+import logging
+import uuid
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
+
+from .nosql_engine import NoSQLEngine, TinyDBEngine
+
+if TYPE_CHECKING:
+    from .node_executor import NodeExecutionResult
+
+STATUS_LOGGER_NAME = "agent_framework.status"
+
+RUNNING = "running"
+SUCCEEDED = "succeeded"
+FAILED = "failed"
+SKIPPED = "skipped"
+
+# Execution context of the node being started: the container node running it
+# and the iteration of the nearest enclosing loop. Context variables keep this
+# correct when nodes run in parallel threads (see WorkflowEngine).
+current_parent_node: ContextVar[Optional[str]] = ContextVar("current_parent_node", default=None)
+current_loop_iteration: ContextVar[Optional[int]] = ContextVar(
+    "current_loop_iteration", default=None
+)
+
+_internal_log = logging.getLogger(__name__)
+
+
+def _now() -> str:
+    """Current UTC time as an ISO 8601 string (sortable as text)."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _iso(value: Union[str, datetime]) -> str:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
+    return value
+
+
+def _public(document: Dict[str, Any]) -> Dict[str, Any]:
+    """A stored document without the store's own bookkeeping fields (_created_at, ...)."""
+    return {k: v for k, v in document.items() if not k.startswith("_")}
+
+
+def _duration_ms(started_at: str, finished_at: str) -> float:
+    delta = datetime.fromisoformat(finished_at) - datetime.fromisoformat(started_at)
+    return round(delta.total_seconds() * 1000, 3)
+
+
+class WorkflowStatusLogger:
+    """Records workflow and node execution status in a store and as log records.
+
+    Args:
+        store: NoSQL engine for the status documents (default: in-memory TinyDB)
+        logger: Python logger for the status records
+            (default: ``logging.getLogger("agent_framework.status")``)
+        runs_collection: Collection holding one document per workflow run
+        nodes_collection: Collection holding one document per node execution
+    """
+
+    def __init__(
+        self,
+        store: Optional[NoSQLEngine] = None,
+        logger: Optional[logging.Logger] = None,
+        runs_collection: str = "workflow_runs",
+        nodes_collection: str = "workflow_node_runs",
+    ):
+        self.store = store if store is not None else TinyDBEngine(":memory:")
+        self.logger = logger or logging.getLogger(STATUS_LOGGER_NAME)
+        self.runs_collection = runs_collection
+        self.nodes_collection = nodes_collection
+
+    # ------------------------------------------------------------------ events
+
+    def workflow_started(self, run_id: str, workflow_definition: Dict[str, Any]) -> None:
+        """Record the start of a workflow run."""
+        record = {
+            "run_id": run_id,
+            "workflow_id": workflow_definition.get("workflow_id", "unknown"),
+            "workflow_name": workflow_definition.get("workflow_name"),
+            "version": workflow_definition.get("version"),
+            "execution_strategy": workflow_definition.get("execution_strategy"),
+            "tags": list(workflow_definition.get("tags", [])),
+            "status": RUNNING,
+            "started_at": _now(),
+        }
+        self.store.insert(self.runs_collection, record)
+        self._emit(logging.INFO, "Workflow %s run %s started", record)
+
+    def workflow_finished(
+        self,
+        run_id: str,
+        success: bool,
+        error: Optional[str] = None,
+        nodes_executed: int = 0,
+        nodes_failed: int = 0,
+    ) -> None:
+        """Record the end of a workflow run."""
+        run = self.store.find_one(self.runs_collection, {"run_id": run_id}) or {}
+        finished_at = _now()
+        status = SUCCEEDED if success else FAILED
+        update: Dict[str, Any] = {
+            "status": status,
+            "finished_at": finished_at,
+            "duration_ms": _duration_ms(run.get("started_at", finished_at), finished_at),
+            "nodes_executed": nodes_executed,
+            "nodes_failed": nodes_failed,
+            "error": error,
+        }
+        self.store.update(self.runs_collection, {"run_id": run_id}, update)
+        record = {**run, **update}
+        self._emit(
+            logging.INFO if success else logging.ERROR,
+            "Workflow %s run %s " + status,
+            record,
+        )
+
+    def node_started(self, run_id: str, workflow_id: Optional[str], node: Dict[str, Any]) -> str:
+        """Record the start of a node execution.
+
+        Returns:
+            The id of the node execution record, for :meth:`node_finished`
+        """
+        record = {
+            "node_run_id": uuid.uuid4().hex,
+            "run_id": run_id,
+            "workflow_id": workflow_id,
+            "node_id": node.get("node_id", "unknown"),
+            "node_type": node.get("node_type", "task"),
+            "parent_node_id": current_parent_node.get(),
+            "loop_iteration": current_loop_iteration.get(),
+            "status": RUNNING,
+            "started_at": _now(),
+        }
+        self.store.insert(self.nodes_collection, record)
+        self._emit(logging.DEBUG, "Node %s (run %s) started", record, key="node_id")
+        return str(record["node_run_id"])
+
+    def node_finished(
+        self,
+        node_run_id: str,
+        result: Optional["NodeExecutionResult"] = None,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        """Record the end of a node execution, from its result or the error it raised."""
+        query = {"node_run_id": node_run_id}
+        node = self.store.find_one(self.nodes_collection, query) or {}
+        finished_at = _now()
+        update: Dict[str, Any] = {
+            "finished_at": finished_at,
+            "duration_ms": _duration_ms(node.get("started_at", finished_at), finished_at),
+        }
+        if result is None:
+            update.update(
+                {
+                    "status": FAILED,
+                    "error": str(error) if error is not None else None,
+                    "error_type": type(error).__name__ if error is not None else None,
+                }
+            )
+        else:
+            metadata = result.metadata or {}
+            skipped = metadata.get("skipped_due_to_error")
+            if skipped is not None:
+                status = SKIPPED
+            else:
+                status = SUCCEEDED if result.success else FAILED
+            update.update(
+                {
+                    "status": status,
+                    "attempts": result.attempts,
+                    "error": skipped if skipped is not None else result.error,
+                    "error_type": metadata.get("error_type"),
+                    "model": metadata.get("model"),
+                    "total_tokens": metadata.get("total_tokens"),
+                }
+            )
+        self.store.update(self.nodes_collection, query, update)
+        level = {SUCCEEDED: logging.INFO, SKIPPED: logging.WARNING}.get(
+            update["status"], logging.ERROR
+        )
+        self._emit(level, "Node %s (run %s) " + update["status"], {**node, **update}, key="node_id")
+
+    # ------------------------------------------------------------------ queries
+
+    def get_run(self, run_id: str, include_nodes: bool = True) -> Optional[Dict[str, Any]]:
+        """A workflow run with (by default) its node executions in start order."""
+        run = self.store.find_one(self.runs_collection, {"run_id": run_id})
+        if run is None:
+            return None
+        run = _public(run)
+        if include_nodes:
+            run["nodes"] = self.get_node_runs(run_id)
+        return run
+
+    def get_node_runs(self, run_id: str) -> List[Dict[str, Any]]:
+        """Node execution records of a run, in start order."""
+        nodes = self.store.find(self.nodes_collection, {"run_id": run_id})
+        return sorted((_public(n) for n in nodes), key=lambda n: n["started_at"])
+
+    def query(
+        self,
+        workflow_id: Optional[str] = None,
+        status: Optional[str] = None,
+        since: Optional[Union[str, datetime]] = None,
+        until: Optional[Union[str, datetime]] = None,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Workflow runs matching the filters, most recent first.
+
+        Args:
+            workflow_id: Only runs of this workflow
+            status: Only runs with this status (running, succeeded, failed)
+            since: Only runs started at or after this time (datetime or ISO string)
+            until: Only runs started before this time (datetime or ISO string)
+            limit: Maximum number of runs to return
+        """
+        filters: Dict[str, Any] = {}
+        if workflow_id is not None:
+            filters["workflow_id"] = workflow_id
+        if status is not None:
+            filters["status"] = status
+        started: Dict[str, str] = {}
+        if since is not None:
+            started["$gte"] = _iso(since)
+        if until is not None:
+            started["$lt"] = _iso(until)
+        if started:
+            filters["started_at"] = started
+        runs = [_public(r) for r in self.store.find(self.runs_collection, filters)]
+        runs.sort(key=lambda r: r["started_at"], reverse=True)
+        return runs[:limit] if limit is not None else runs
+
+    # ------------------------------------------------------------------ helpers
+
+    def _emit(self, level: int, message: str, record: Dict[str, Any], key: str = "") -> None:
+        if not self.logger.isEnabledFor(level):
+            return
+        name = record.get(key or "workflow_id", "unknown")
+        self.logger.log(
+            level,
+            message,
+            name,
+            record.get("run_id"),
+            extra={"status_event": _public(record)},
+        )
+
+
+def report_status(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call a status logger method; a failure is logged and never breaks the workflow."""
+    try:
+        return method(*args, **kwargs)
+    except Exception:
+        _internal_log.warning("Workflow status logging failed", exc_info=True)
+        return None

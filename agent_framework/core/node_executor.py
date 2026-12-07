@@ -21,6 +21,12 @@ from .data_router import DataRouter
 from .model_registry import ModelRegistry
 from .result_aggregator import ResultAggregator
 from .schema_resolver import SchemaResolver
+from .status_logger import (
+    WorkflowStatusLogger,
+    current_loop_iteration,
+    current_parent_node,
+    report_status,
+)
 from .workflow_exceptions import (
     ConditionEvaluationError,
     DataRoutingError,
@@ -97,6 +103,8 @@ class NodeExecutor:
         hooks: Optional[Dict[str, str]] = None,
         model_registry: Optional[ModelRegistry] = None,
         model_registry_path: Optional[str] = None,
+        status_logger: Optional[WorkflowStatusLogger] = None,
+        run_id: Optional[str] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -111,8 +119,12 @@ class NodeExecutor:
             hooks: Optional lifecycle hooks from workflow definition
             model_registry: Optional ModelRegistry instance for model validation
             model_registry_path: Optional path to model registry database
+            status_logger: Optional status logger recording every node execution
+            run_id: Id of the workflow run, for the status logger
         """
         self._schema_resolver = schema_resolver
+        self._status_logger = status_logger
+        self._run_id = run_id or ""
         self._llm_client = llm_client
         self._data_router = data_router
         self._result_aggregator = result_aggregator or ResultAggregator(workflow_id)
@@ -183,7 +195,9 @@ class NodeExecutor:
         """Execute a single workflow node.
 
         Dispatches to the appropriate executor based on node type.
-        Applies error handling strategy if configured.
+        Applies error handling strategy if configured. With a status logger,
+        records the node's start and outcome; nodes it runs itself (group,
+        loop, switch and conditional children) are recorded with it as parent.
 
         Args:
             node: Node definition dictionary
@@ -192,6 +206,27 @@ class NodeExecutor:
         Raises:
             NodeExecutionError: If execution fails
         """
+        if self._status_logger is None:
+            return self._execute_node_with_strategy(node)
+
+        node_run_id = report_status(
+            self._status_logger.node_started, self._run_id, self._workflow_id, node
+        )
+        parent_token = current_parent_node.set(node.get("node_id", "unknown"))
+        try:
+            result = self._execute_node_with_strategy(node)
+        except Exception as e:
+            if node_run_id:
+                report_status(self._status_logger.node_finished, node_run_id, error=e)
+            raise
+        finally:
+            current_parent_node.reset(parent_token)
+        if node_run_id:
+            report_status(self._status_logger.node_finished, node_run_id, result=result)
+        return result
+
+    def _execute_node_with_strategy(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """Execute a node with its error handling strategy (see execute_node)."""
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
 
@@ -1178,6 +1213,8 @@ class NodeExecutor:
             "total_tokens": exec_metadata.total_tokens,
             "execution_time_ms": exec_metadata.execution_time_ms,
         }
+        if model_reqs.get("selected_model"):
+            metadata_dict["model"] = model_reqs["selected_model"]
         return NodeExecutionResult(
             node_id=node_id,
             node_type="task",
@@ -1501,7 +1538,7 @@ class NodeExecutor:
 
                     try:
                         # Execute loop body with current item available
-                        results = self._group_executor(loop_body, "sequential")
+                        results = self._run_loop_body(loop_body, len(iteration_results))
 
                         # Store iteration output
                         iteration_output = {r.node_id: r.output for r in results}
@@ -1538,7 +1575,7 @@ class NodeExecutor:
                     if self._evaluate_condition(condition, node_id):
                         break
                 # Execute loop body
-                results = self._group_executor(loop_body, "sequential")
+                results = self._run_loop_body(loop_body, len(iteration_results))
                 # Store iteration output
                 iteration_output = {r.node_id: r.output for r in results}
                 iteration_results.append(iteration_output)
@@ -1571,6 +1608,15 @@ class NodeExecutor:
                 reason=str(e),
                 workflow_id=self._workflow_id,
             ) from e
+
+    def _run_loop_body(self, loop_body: List[str], iteration: int) -> List[NodeExecutionResult]:
+        """Run one loop iteration; the status logger records the (0-based) iteration."""
+        assert self._group_executor is not None
+        token = current_loop_iteration.set(iteration)
+        try:
+            return cast(List[NodeExecutionResult], self._group_executor(loop_body, "sequential"))
+        finally:
+            current_loop_iteration.reset(token)
 
     def _execute_aggregator_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute an aggregator node.

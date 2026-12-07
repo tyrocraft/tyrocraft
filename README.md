@@ -22,6 +22,7 @@ A production-ready framework for building, validating, and executing LLM-powered
 - [Workflow Execution](#workflow-execution)
   - [Failure Semantics](#failure-semantics)
   - [Intermediate Outputs](#intermediate-outputs)
+  - [Workflow Status Logging](#workflow-status-logging)
 - [Architecture](#architecture)
 - [Development](#development)
 - [Recommendations](#recommendations)
@@ -713,6 +714,32 @@ if result.success:
 
 With `global_config.preserve_intermediate_outputs` (default `true`), `result.metadata["intermediate_outputs"]` holds the output of every node that ran, including nodes inside groups, loops and branches. With `false`, only nodes that feed the workflow output keep their output in `node_results`, which keeps large results small. Outputs are always kept in memory while the workflow runs, because conditions, templates and parameter injection may read them.
 
+### Workflow Status Logging
+
+Pass a `WorkflowStatusLogger` to record the status of every run and every node execution, including nodes run inside groups, loops, switches and conditionals:
+
+```python
+from agent_framework.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
+
+status = WorkflowStatusLogger(store=TinyDBEngine("./data/workflow_status.json"))
+engine = WorkflowEngine(llm_client=llm_client, status_logger=status)
+
+result = engine.execute(workflow, workflow_input)
+run = status.get_run(result.metadata["run_id"])   # the run plus its node executions
+for node in run["nodes"]:
+    print(node["node_id"], node["status"], node["duration_ms"], node.get("model"))
+
+# Run history, most recent first
+failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2026-01-01")
+```
+
+- **Two outputs per event.** Each event is stored as a document through a `NoSQLEngine`. The default store is in-memory TinyDB; pass a file-backed `TinyDBEngine` (or another `NoSQLEngine` implementation) to keep the history. Each event is also emitted as a Python `logging` record on the `agent_framework.status` logger, with the stored document in `record.status_event`.
+- **Log levels.** Run start and success are `INFO`, node start is `DEBUG`, a skipped node is `WARNING`, and failures are `ERROR`.
+- **Run documents** (`workflow_runs`) hold: `run_id`, `workflow_id`, `workflow_name`, `version`, `tags`, `status` (`running`, `succeeded` or `failed`), `started_at`, `finished_at`, `duration_ms`, `nodes_executed`, `nodes_failed` and `error`.
+- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `model` and `total_tokens`.
+- **Metadata only.** Records never contain workflow input, node inputs or node outputs.
+- **Never breaks a workflow.** A failing store or logger is reported as a warning; the workflow still runs. `result.metadata["run_id"]` is set for every run, with or without a status logger.
+
 ## Architecture
 
 See [Architecture](./docs/ARCHITECTURE.md) for component and sequence diagrams. In short: `WorkflowEngine` validates the definition (`WorkflowValidator`), builds a `DependencyGraph`, and schedules nodes per strategy; `NodeExecutor` runs each node, resolving data through the `DataRouter` and schemas/prompts through the `SchemaResolver`, and task nodes call the LLM through an `AgentComponent` that validates input and output and retries with correction prompts.
@@ -888,30 +915,6 @@ if __name__ == "__main__":
 ## Future Implementations
 
 The following features are planned for future releases:
-
-### Workflow Status Logging
-
-Real-time workflow execution status tracking with structured logging:
-
-```python
-# Planned API
-from agent_framework.logging import WorkflowLogger
-
-logger = WorkflowLogger(
-    backend="elasticsearch",  # or "postgresql", "mongodb"
-    index="workflow_executions"
-)
-
-# Automatic logging during execution
-engine = WorkflowEngine(..., logger=logger)
-
-# Query execution history
-executions = logger.query(
-    workflow_id="feedback_pipeline",
-    status="failed",
-    time_range=("2024-01-01", "2024-01-31")
-)
-```
 
 ### Workflow Visualization
 

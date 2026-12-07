@@ -3,8 +3,10 @@
 This module provides the main workflow orchestration engine.
 """
 
+import contextvars
 import importlib
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set
@@ -19,6 +21,7 @@ from .result_aggregator import ResultAggregator
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
+from .status_logger import WorkflowStatusLogger, report_status
 from .workflow_exceptions import (
     WorkflowError,
     WorkflowTimeoutError,
@@ -98,6 +101,7 @@ class WorkflowEngine:
         max_parallel: int = 10,
         default_timeout_seconds: int = 300,
         model_registry_path: Optional[str] = None,
+        status_logger: Optional[WorkflowStatusLogger] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -108,6 +112,8 @@ class WorkflowEngine:
             max_parallel: Maximum parallel node executions
             default_timeout_seconds: Default workflow timeout
             model_registry_path: Optional path to model registry database
+            status_logger: Optional WorkflowStatusLogger recording the status of
+                every run and node execution
         """
         if not isinstance(llm_client, OpenAI):
             raise AssertionError(
@@ -141,7 +147,14 @@ class WorkflowEngine:
                 f"Invalid model_registry_path: {type(model_registry_path)}. Must be non-empty str-type."
             )
 
+        if status_logger is not None and not isinstance(status_logger, WorkflowStatusLogger):
+            raise AssertionError(
+                f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
+            )
+
         self._llm_client = llm_client
+        self._status_logger = status_logger
+        self._run_id = ""
         self._schema_loader = schema_loader or SchemaLoader()
         self._prompt_loader = prompt_loader or PromptLoader()
         self._max_parallel = max_parallel
@@ -284,6 +297,9 @@ class WorkflowEngine:
         4. Executes nodes according to strategy
         5. Collects and returns results
 
+        Every run gets an id, returned in ``result.metadata["run_id"]``; with a
+        status logger, the run and each node execution are recorded under it.
+
         Args:
             workflow_definition: The workflow definition
             workflow_input: Input data for the workflow
@@ -295,6 +311,41 @@ class WorkflowEngine:
             WorkflowTimeoutError: If execution times out
             NodeExecutionError: If a node fails
         """
+        run_id = uuid.uuid4().hex
+        self._run_id = run_id
+        status = self._status_logger
+        if status:
+            report_status(status.workflow_started, run_id, workflow_definition)
+        try:
+            result = self._execute(workflow_definition, workflow_input, timeout_seconds)
+        except BaseException as e:
+            if status:
+                report_status(
+                    status.workflow_finished,
+                    run_id,
+                    success=False,
+                    error=f"{type(e).__name__}: {e}",
+                )
+            raise
+        result.metadata["run_id"] = run_id
+        if status:
+            report_status(
+                status.workflow_finished,
+                run_id,
+                success=result.success,
+                error=result.error,
+                nodes_executed=result.nodes_executed,
+                nodes_failed=result.nodes_failed,
+            )
+        return result
+
+    def _execute(
+        self,
+        workflow_definition: Dict[str, Any],
+        workflow_input: Dict[str, Any],
+        timeout_seconds: Optional[float] = None,
+    ) -> WorkflowExecutionResult:
+        """Execute a workflow (see execute); failures are returned as a result."""
         start_time = time.time()
         workflow_id = workflow_definition.get("workflow_id", "unknown")
 
@@ -553,6 +604,8 @@ class WorkflowEngine:
             inherited_constraints=self._inherited_constraints,
             hooks=self._hooks,
             model_registry_path=self._model_registry_path,
+            status_logger=self._status_logger,
+            run_id=self._run_id,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -755,7 +808,9 @@ class WorkflowEngine:
 
                 # Submit ready nodes for parallel execution
                 futures = {
-                    executor.submit(self._execute_top_level_node, node_id): node_id
+                    executor.submit(
+                        contextvars.copy_context().run, self._execute_top_level_node, node_id
+                    ): node_id
                     for node_id in ready_nodes
                 }
                 # Collect results
@@ -896,7 +951,10 @@ class WorkflowEngine:
         elif strategy == "parallel":
             with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
                 futures = {
-                    executor.submit(self._execute_single_node_by_id, node_id): node_id
+                    # Copy the context so nested nodes keep their parent (status logging)
+                    executor.submit(
+                        contextvars.copy_context().run, self._execute_single_node_by_id, node_id
+                    ): node_id
                     for node_id in node_ids
                 }
                 for future in as_completed(futures):
