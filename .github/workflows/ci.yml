@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint & type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # mypy checks against python_version = 3.9 (pyproject.toml), so the
+          # installed dependencies must be the 3.9 ones as well
+          python-version: "3.9"
+          cache: pip
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: ruff check
+        run: ruff check agent_framework examples
+      - name: ruff format
+        run: ruff format --check agent_framework examples
+      - name: mypy
+        run: mypy agent_framework
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: pytest
+        run: pytest --cov-report=term
