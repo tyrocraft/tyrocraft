@@ -21,9 +21,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          # mypy checks against python_version = 3.10 (pyproject.toml), so the
-          # installed dependencies must be the 3.10 ones as well
-          python-version: "3.10"
+          # mypy checks against python_version = 3.11 (pyproject.toml), so the
+          # installed dependencies must be the 3.11 ones as well
+          python-version: "3.11"
           cache: pip
       - name: Install
         run: pip install -e ".[dev]"
@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

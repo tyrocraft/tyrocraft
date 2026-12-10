@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import Mock
@@ -299,17 +299,13 @@ class TestQuery:
         assert all("nodes" not in r for r in status.query())
 
     def test_time_range(self, status: WorkflowStatusLogger, runs: List[str]) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         assert len(status.query(since=now - timedelta(minutes=1))) == 3
         assert status.query(since=now + timedelta(minutes=1)) == []
         assert status.query(until=(now - timedelta(minutes=1)).isoformat()) == []
         # naive datetimes are taken as UTC
         assert (
-            len(
-                status.query(
-                    until=datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=1)
-                )
-            )
+            len(status.query(until=datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=1)))
             == 3
         )
 

@@ -16,6 +16,7 @@ import pytest
 from openai import OpenAI
 
 from agent_framework.core import (
+    ModelRegistry,
     SchemaLoader,
     SchemaResolver,
     WorkflowEngine,
@@ -27,10 +28,24 @@ from agent_framework.core.workflow_assembly import (
     assemble_workflow,
     render_system_prompt,
 )
+from agent_framework.core.workflow_exceptions import WorkflowError
 
 CLARIFIER_OUTPUT = SchemaLoader().load_schema("task_clarifier_output_schema")["examples"][0]
 
 # Values tried for string patterns, in order
+#: The models build() may choose from (ModelRecommender available_models format)
+MODELS = [
+    {
+        "model_id": model_id,
+        "model_name": model_id,
+        "provider": provider,
+        "capabilities": ["reasoning", "json_output"],
+        "context_window": 128000,
+        "max_tokens_limit": 16000,
+    }
+    for model_id, provider in [("gpt-4o", "openai"), ("local/qwen-32b", "local")]
+]
+
 _PATTERN_CANDIDATES = ["1.0.0", "subtask_1", "2024-01-01T00:00:00Z", "handlers.escalate", "x"]
 
 
@@ -222,6 +237,9 @@ def builder_responder(methods: List[str]) -> Callable[[str, Any], Any]:
             }
         elif node_id == "model_recommender":
             generated["recommendation"]["selected_model"]["model_id"] = "gpt-4o"
+            generated["metadata"]["alternative_models"] = [
+                {"model_id": "local/qwen-32b", "reason_not_selected": "Weaker reasoning"}
+            ]
             generated["recommendation"]["execution_parameters"].update(
                 {"temperature": 0.2, "max_tokens": 2000, "top_p": 0.9}
             )
@@ -235,7 +253,7 @@ def built() -> Any:
     client = scripted_llm(
         get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
     )
-    return WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
+    return WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
 
 
 class TestBuild:
@@ -321,7 +339,7 @@ class TestBuild:
         client = scripted_llm(
             get_workflow_builder_definition(), builder_responder([method, method])
         )
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
         assert result.success, result.error
         results = result.metadata["builder_output"]["subtask_results"]["results"]
         assert results[0]["route_to_prompt_builder"]["branch_executed"] == builder
@@ -335,7 +353,7 @@ class TestBuild:
             )
 
         client = scripted_llm(get_workflow_builder_definition(), respond)
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
         assert not result.success
         assert "design_contracts" in result.error
         assert "workflow_definition" not in result.output
@@ -483,9 +501,120 @@ class TestBuilderDefinition:
         client = Mock(spec=OpenAI)
         client.chat.completions.create.side_effect = Exception("LLM unavailable")
 
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, timeout_seconds=30)
+        result = WorkflowEngine(llm_client=client).build(
+            CLARIFIER_OUTPUT, timeout_seconds=30, available_models=MODELS
+        )
 
         assert isinstance(result, WorkflowExecutionResult)
         assert result.workflow_id == "workflow_builder"
         assert not result.success
         assert result.error
+
+
+def _registry_model(model_id: str) -> Dict[str, Any]:
+    """Model metadata as the model metadata curator stores it in the registry."""
+    return {
+        "model_id": model_id,
+        "basic_info": {"context_window": 128000, "parameter_count": "32B"},
+        # Strong everywhere, so the builder's own nodes can run on it as well
+        "capability_scores": {
+            capability: 0.95
+            for capability in SchemaLoader().load_schema("common/enums")["$defs"][
+                "model_capability"
+            ]["enum"]
+        },
+        "domain_tags": ["general"],
+        "performance_characteristics": {"inference_speed": "fast"},
+        "constraints": {"max_tokens_limit": 8000},
+    }
+
+
+class TestAvailableModels:
+    """The model recommender only chooses from real, available models."""
+
+    @staticmethod
+    def _recommending(*model_ids: str) -> Callable[[str, Any], Any]:
+        """A builder responder whose model recommender answers the given ids in turn."""
+        answers = iter(model_ids)
+        # Enough methods for retried loop iterations
+        base = builder_responder(["RICE", "Chain-of-Thought"] * 25)
+
+        def respond(node_id: str, generated: Any) -> Any:
+            generated = base(node_id, generated)
+            if node_id == "model_recommender":
+                generated["recommendation"]["selected_model"]["model_id"] = next(answers)
+            return generated
+
+        return respond
+
+    def test_without_models_build_refuses_before_any_llm_call(self) -> None:
+        client = Mock(spec=OpenAI)
+        with pytest.raises(WorkflowError, match="No models available"):
+            WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
+        client.chat.completions.create.assert_not_called()
+
+    def test_an_empty_registry_is_no_models(self, tmp_path: Any) -> None:
+        engine = WorkflowEngine(
+            llm_client=Mock(spec=OpenAI), model_registry_path=str(tmp_path / "models.db")
+        )
+        with pytest.raises(WorkflowError, match="No models available"):
+            engine.build(CLARIFIER_OUTPUT)
+
+    def test_recommender_sees_the_models_and_is_restricted_to_them(self) -> None:
+        client = scripted_llm(
+            get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
+        )
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        assert result.success, result.error
+        recommender_prompts = [
+            str(call.kwargs["messages"])
+            for call in client.chat.completions.create.call_args_list
+            if "Model Selection Specialist" in str(call.kwargs["messages"])
+        ]
+        assert len(recommender_prompts) == 2  # one per subtask
+        assert all("local/qwen-32b" in prompt for prompt in recommender_prompts)
+
+    def test_models_come_from_the_registry_by_default(self, tmp_path: Any) -> None:
+        db_path = str(tmp_path / "models.db")
+        with ModelRegistry(db_path=db_path) as registry:
+            registry.add_models([_registry_model("local/qwen-32b"), _registry_model("gpt-4o")])
+        client = scripted_llm(
+            get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
+        )
+        result = WorkflowEngine(llm_client=client, model_registry_path=db_path).build(
+            CLARIFIER_OUTPUT
+        )
+        assert result.success, result.error
+        nodes = result.output["workflow_definition"]["nodes"]
+        selected = {n["agent_component"]["model_requirements"]["selected_model"] for n in nodes}
+        assert selected == {"gpt-4o"}
+
+    def test_an_invented_model_is_corrected(self) -> None:
+        # The first answer names a model that does not exist; the correction retry fixes it
+        client = scripted_llm(
+            get_workflow_builder_definition(),
+            self._recommending("gpt-imaginary", "gpt-4o", "local/qwen-32b"),
+        )
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        assert result.success, result.error
+        nodes = result.output["workflow_definition"]["nodes"]
+        selected = [n["agent_component"]["model_requirements"]["selected_model"] for n in nodes]
+        assert selected == ["gpt-4o", "local/qwen-32b"]
+
+    def test_a_model_that_never_becomes_available_fails_the_build(self) -> None:
+        client = scripted_llm(
+            get_workflow_builder_definition(), self._recommending(*["gpt-imaginary"] * 50)
+        )
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        assert not result.success
+        assert "model_recommender" in result.error
+        assert "workflow_definition" not in result.output
+
+    def test_bundled_definition_stays_unrestricted(self) -> None:
+        WorkflowEngine(llm_client=Mock(spec=OpenAI))._builder_definition(MODELS)
+        recommender = next(
+            n
+            for n in get_workflow_builder_definition()["nodes"]
+            if n["node_id"] == "model_recommender"
+        )
+        assert recommender["agent_component"]["output_schema"]["source_type"] == "file"

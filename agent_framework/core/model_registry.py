@@ -24,7 +24,7 @@ Example:
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Dict, List, Literal, Optional, cast
 
 from agent_framework.core.nosql_engine import TinyDBEngine
@@ -35,7 +35,7 @@ def _utc_now_iso() -> str:
 
     Replaces the deprecated datetime.utcnow() without changing stored values.
     """
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
 
 logger = logging.getLogger(__name__)
@@ -193,6 +193,14 @@ class ModelRegistry:
             List of all model metadata
         """
         return self.engine.find(self.collection_name)
+
+    def list_models_for_recommender(self) -> List[Dict[str, Any]]:
+        """List every model in the registry in the ModelRecommender format.
+
+        Returns:
+            The models as ``available_models`` entries for ModelRecommender
+        """
+        return [self._format_for_recommender(model) for model in self.list_all_models()]
 
     def count_models(self) -> int:
         """

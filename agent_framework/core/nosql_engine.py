@@ -33,7 +33,7 @@ Example:
 
 import threading
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, cast
 
@@ -43,7 +43,7 @@ def _utc_now_iso() -> str:
 
     Replaces the deprecated datetime.utcnow() without changing stored values.
     """
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
 
 class NoSQLEngine(ABC):

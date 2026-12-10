@@ -8,12 +8,14 @@ and, per subtask, recommends a prompt method, builds the prompt and recommends
 a model; the definition is then assembled from these results and validated.
 
 Point OPENAI_BASE_URL / OPENAI_API_KEY at an OpenAI-compatible server
-(vLLM, SGlang, ...) to run it.
+(vLLM, SGlang, ...) to run it. The model recommender only chooses from real,
+available models: set MODEL_REGISTRY_DB to a populated model registry, or
+OPENAI_MODEL to the model your server serves.
 """
 
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from openai import OpenAI
 
@@ -81,12 +83,37 @@ def create_engine() -> WorkflowEngine:
         base_url=os.environ.get("OPENAI_BASE_URL", "http://localhost:8000/v1"),
         api_key=os.environ.get("OPENAI_API_KEY", "not-needed-for-local-servers"),
     )
-    return WorkflowEngine(llm_client=client)
+    return WorkflowEngine(
+        llm_client=client, model_registry_path=os.environ.get("MODEL_REGISTRY_DB")
+    )
+
+
+def available_models() -> Optional[List[Dict[str, Any]]]:
+    """The models the built workflow may use.
+
+    None means "every model in the engine's registry" (MODEL_REGISTRY_DB).
+    Without a registry, the one model the server serves (OPENAI_MODEL).
+    """
+    if os.environ.get("MODEL_REGISTRY_DB"):
+        return None
+    model_id = os.environ.get("OPENAI_MODEL", "gpt-4o")
+    return [
+        {
+            "model_id": model_id,
+            "model_name": model_id,
+            "provider": "openai-compatible",
+            "capabilities": ["reasoning", "json_output", "instruction_following"],
+            "context_window": 128000,
+            "max_tokens_limit": 16000,
+        }
+    ]
 
 
 def build_workflow(engine: WorkflowEngine) -> Optional[Dict[str, Any]]:
     """Build a workflow definition and print a summary."""
-    result = engine.build(TASK_CLARIFIER_OUTPUT, timeout_seconds=600)
+    result = engine.build(
+        TASK_CLARIFIER_OUTPUT, timeout_seconds=600, available_models=available_models()
+    )
     if not result.success:
         print(f"❌ Workflow build failed: {result.error}")
         return None

@@ -441,7 +441,7 @@ print(f"Type changes: {summary['type_changes']}")
 **Error Handling**:
 - `FileNotFoundError`: Schema file doesn't exist
 - `json.JSONDecodeError`: Invalid JSON in schema file
-- `RefResolutionError`: Cannot resolve `$ref` pointer
+- `SchemaReferenceError`: Cannot resolve a `$ref` pointer (missing file or JSON pointer)
 - `SchemaError`: Schema itself is invalid
 
 #### SchemaGuidance
@@ -2229,9 +2229,9 @@ component = TaskDecomposer(
 
 ### Schema Validation Errors
 
-**Problem**: `RefResolutionError` when loading schema
+**Problem**: `SchemaReferenceError` when loading schema
 
-**Solution**: Ensure `$ref` paths are relative to schema directory:
+**Solution**: Make `$ref` paths relative to the file that contains them (a schema in `common/` refers to a sibling as `"fields.json"`), and check that any `#/...` pointer exists in the target file:
 ```json
 {"$ref": "common/metadata.json"}  // Correct
 {"$ref": "/common/metadata.json"} // Incorrect

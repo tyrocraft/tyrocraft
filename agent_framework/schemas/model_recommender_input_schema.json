@@ -3,7 +3,7 @@
   "title": "Model Recommender Input Schema",
   "description": "Input contract for the Model Recommender component that selects optimal LLM and execution parameters for subtasks",
   "type": "object",
-  "required": ["subtask_id", "orchestration_requirements"],
+  "required": ["subtask_id", "orchestration_requirements", "available_models"],
   "properties": {
     "subtask_id": {
       "type": "string",
@@ -15,9 +15,9 @@
     },
     "available_models": {
       "type": "array",
-      "description": "Pre-filtered models that meet minimum requirements (3-10 models). Optional: without it, recommend from the requirements alone.",
+      "description": "The models that can actually be used (from the model registry or passed to WorkflowEngine.build()). The recommendation must select one of them.",
       "minItems": 1,
-      "maxItems": 10,
+      "maxItems": 50,
       "items": {
         "type": "object",
         "description": "Model metadata from model registry curator",

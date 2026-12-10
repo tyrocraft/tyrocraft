@@ -107,6 +107,8 @@ Given estimated token requirements:
 
 ### Critical Constraints
 
+Choose only from the models in `available_models`: copy `model_id`, `model_name` and `provider` of `selected_model` exactly from one of them, and list only those models in `alternative_models`. Never recommend a model that is not in the list; the engine cannot run it and rejects the answer.
+
 All provided models have passed prerequisite filters (capability matching, output compatibility, context validation, health checks). You are making the final optimization decision. The orchestration engine will execute your choice directly without fallback logic. Select the best available option even if not ideal.
 
 ## Example Reasoning Flow

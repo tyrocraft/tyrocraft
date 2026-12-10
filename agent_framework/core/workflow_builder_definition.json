@@ -3,12 +3,12 @@
   "workflow_id": "workflow_builder",
   "workflow_name": "Workflow Builder",
   "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model. WorkflowEngine.build() assembles the final workflow definition from these outputs.",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "execution_strategy": "dag",
   "workflow_input": {
     "schema": {
       "source_type": "file",
-      "file_path": "task_clarifier_output_schema.json"
+      "file_path": "workflow_builder_input_schema.json"
     }
   },
   "workflow_output": {
@@ -50,7 +50,7 @@
       "dependencies": [],
       "input_mapping": {
         "task_description": {
-          "from": "workflow_input"
+          "from": "workflow_input.task_clarifier_output"
         }
       },
       "output_mapping": {
@@ -118,7 +118,7 @@
           "from": "decompose_task.output.execution_plan"
         },
         "task_context": {
-          "from": "workflow_input.task_specification"
+          "from": "workflow_input.task_clarifier_output.task_specification"
         }
       },
       "output_mapping": {
@@ -735,6 +735,9 @@
         },
         "orchestration_requirements": {
           "from": "route_to_prompt_builder.output.branch_output.orchestration"
+        },
+        "available_models": {
+          "from": "workflow_input.available_models"
         }
       },
       "output_mapping": {
@@ -824,9 +827,9 @@
   "metadata": {
     "workflow_id": "workflow_builder",
     "workflow_name": "Workflow Builder",
-    "version": "3.0.0",
+    "version": "3.1.0",
     "environment": "production",
-    "generated_at": "2026-12-07T07:32:40.812201+00:00",
+    "generated_at": "2026-12-10T08:22:48.816302+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",
