@@ -1130,7 +1130,7 @@ class WorkflowEngine:
             }
             return
 
-        output_node_ids = set(self._graph.get_workflow_output_nodes())
+        output_node_ids = set(self._output_node_ids())
         for node_id, result in node_results.items():
             if node_id not in output_node_ids:
                 result.output = {}
@@ -1167,10 +1167,12 @@ class WorkflowEngine:
         Returns:
             Workflow output dictionary
         """
-        output_nodes = [
-            self._graph.get_node(node_id) for node_id in self._graph.get_workflow_output_nodes()
-        ]
+        output_nodes = [self._graph.get_node(node_id) for node_id in self._output_node_ids()]
         return self._router.build_workflow_output(output_nodes)
+
+    def _output_node_ids(self) -> List[str]:
+        """The workflow's output nodes: the marked ones, else the top-level leaf nodes."""
+        return self._graph.get_workflow_output_nodes(exclude=self._child_node_ids)
 
     def get_execution_plan(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Get the execution plan for a workflow without executing.

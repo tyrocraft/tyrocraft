@@ -322,8 +322,10 @@ class DataRouter:
 
     def build_workflow_output(self, output_nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Build the workflow output from node outputs.
-        Collects outputs from nodes marked as workflow output and
-        maps them according to workflow_output_field mappings.
+        Collects the outputs of the given nodes: under their
+        ``output_mapping.workflow_output_field`` if set, else merged into the result.
+        Choosing the output nodes is the caller's job
+        (``DependencyGraph.get_workflow_output_nodes``).
 
         Args:
             output_nodes: List of node definitions that contribute to output
@@ -346,8 +348,6 @@ class DataRouter:
         for node in output_nodes:
             node_id = node.get("node_id", "")
             output_mapping = node.get("output_mapping", {})
-            if not output_mapping.get("is_workflow_output", False):
-                continue
             node_output = self._node_outputs.get(node_id)
             if node_output is None:
                 continue

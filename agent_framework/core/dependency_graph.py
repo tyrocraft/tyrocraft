@@ -234,24 +234,27 @@ class DependencyGraph:
         """
         return [node_id for node_id in self.nodes if not self.dependents.get(node_id, [])]
 
-    def get_workflow_output_nodes(self) -> List[str]:
+    def get_workflow_output_nodes(self, exclude: Optional[Set[str]] = None) -> List[str]:
         """Get nodes that contribute to workflow output.
 
+        Args:
+            exclude: Nodes that can't be fallback output nodes (e.g. the children
+                of group, loop, conditional and switch nodes, which their
+                container runs)
+
         Returns:
-            List of node IDs marked as workflow output
+            The node IDs marked as workflow output (output_mapping.is_workflow_output);
+            if none is marked, the leaf nodes (no dependents) that are not excluded
         """
-        output_nodes: List[str] = []
-
-        for node_id, node in self.nodes.items():
-            output_mapping = node.get("output_mapping", {})
-            if output_mapping.get("is_workflow_output", False):
-                output_nodes.append(node_id)
-
-        # If no explicit output nodes, use leaf nodes
-        if not output_nodes:
-            output_nodes = self.get_leaf_nodes()
-
-        return output_nodes
+        output_nodes = [
+            node_id
+            for node_id, node in self.nodes.items()
+            if node.get("output_mapping", {}).get("is_workflow_output", False)
+        ]
+        if output_nodes:
+            return output_nodes
+        excluded = exclude or set()
+        return [node_id for node_id in self.get_leaf_nodes() if node_id not in excluded]
 
     def get_node_type(self, node_id: str) -> str:
         """Get the type of a specific node.

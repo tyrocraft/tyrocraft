@@ -252,8 +252,8 @@ class TestDataRouterWorkflowOutput:
 
         assert output["score"] == 0.95
 
-    def test_non_output_nodes_ignored(self):
-        """Test that non-output nodes are ignored."""
+    def test_only_the_given_nodes_are_used(self):
+        """The caller chooses the output nodes (marked ones, or leaf nodes as fallback)."""
 
         router = DataRouter({})
 
@@ -261,16 +261,10 @@ class TestDataRouterWorkflowOutput:
 
         router.store_output("final", {"result": "success"})
 
-        output_nodes = [
-            {"node_id": "internal", "output_mapping": {"is_workflow_output": False}},
-            {"node_id": "final", "output_mapping": {"is_workflow_output": True}},
-        ]
+        # A fallback leaf node is not marked, but its output is used
+        output = router.build_workflow_output([{"node_id": "final"}])
 
-        output = router.build_workflow_output(output_nodes)
-
-        assert "temp" not in output
-
-        assert "result" in output
+        assert output == {"result": "success"}
 
 
 class TestDataRouterContextManagement:
