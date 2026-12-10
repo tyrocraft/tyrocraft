@@ -320,6 +320,7 @@ class TestModelRequirementEnforcement:
         node = {
             "node_id": "test_node",
             "node_type": "task",
+            "dependencies": ["recommend_model"] if inject else [],
             "agent_component": {
                 "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_schema": {"source_type": "inline", "inline": {"type": "object"}},

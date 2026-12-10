@@ -1,0 +1,187 @@
+"""Auto-injection only uses a model recommender upstream of the node."""
+
+import json
+from typing import Any, Dict, List
+from unittest.mock import Mock
+
+from openai import OpenAI
+
+from agent_framework.core import DataRouter, WorkflowEngine, get_workflow_builder_definition
+from agent_framework.tests.test_workflow_build import (
+    CLARIFIER_OUTPUT,
+    MODELS,
+    builder_responder,
+    scripted_llm,
+)
+
+RECOMMENDED = "recommended-model"
+
+
+def _recommendation(model_id: str = RECOMMENDED) -> Dict[str, Any]:
+    return {
+        "recommendation": {
+            "selected_model": {"model_id": model_id},
+            "execution_parameters": {"temperature": 0.11},
+        }
+    }
+
+
+class TestRouter:
+    def test_only_upstream_outputs_count(self) -> None:
+        router = DataRouter({})
+        router.store_output("recommend_model", _recommendation())
+        config: Dict[str, Any] = {}
+        router.inject_execution_parameters("unrelated", config, upstream=["other"])
+        assert config == {}
+
+    def test_nearest_recommender_wins(self) -> None:
+        router = DataRouter({})
+        router.store_output("far", _recommendation("far-model"))
+        router.store_output("near", _recommendation("near-model"))
+        config: Dict[str, Any] = {}
+        router.inject_execution_parameters("task", config, upstream=["near", "far"])
+        assert config["model_requirements"]["selected_model"] == "near-model"
+
+
+# ------------------------------------------------------------------ engine runs
+
+
+def _node(
+    node_id: str, dependencies: List[str], recommender: bool = False, **extra: Any
+) -> Dict[str, Any]:
+    if recommender:
+        output = {
+            "type": "object",
+            "required": ["recommendation"],
+            "properties": {"recommendation": {"type": "object"}},
+        }
+    else:
+        output = {"type": "object", "properties": {"answer": {"type": "string"}}}
+    return {
+        "node_id": node_id,
+        "node_type": "task",
+        "dependencies": dependencies,
+        "agent_component": {
+            "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "output_schema": {"source_type": "inline", "inline": output},
+            "system_prompt": {
+                "source_type": "inline",
+                "inline": f"You are the {node_id} step. Answer with a JSON object.",
+            },
+            "model_requirements": {
+                "required_capabilities": ["json_output"],
+                "reasoning_depth": "basic",
+            },
+        },
+        "input_mapping": {},
+        **extra,
+    }
+
+
+def _workflow(*nodes: Dict[str, Any], strategy: str = "dag") -> Dict[str, Any]:
+    return {
+        "workflow_id": "injection_scope",
+        "workflow_name": "Injection Scope",
+        "version": "1.0.0",
+        "execution_strategy": strategy,
+        "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+        "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+        "nodes": list(nodes),
+    }
+
+
+class Recorder:
+    """Mock LLM: the 'recommend*' steps recommend a model; records the model each step ran on."""
+
+    def __init__(self) -> None:
+        self.models: Dict[str, List[str]] = {}
+        self.client = Mock(spec=OpenAI)
+        self.client.chat.completions.create.side_effect = self._create
+
+    def _create(self, **kwargs: Any) -> Any:
+        text = "\n".join(m["content"] for m in kwargs["messages"])
+        step = text.split("You are the ", 1)[1].split(" step", 1)[0]
+        self.models.setdefault(step, []).append(kwargs["model"])
+        answer = _recommendation() if step.startswith("recommend") else {"answer": "ok"}
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps(answer)
+        response.usage = Mock(total_tokens=1)
+        return response
+
+
+def _run(workflow: Dict[str, Any]) -> Recorder:
+    recorder = Recorder()
+    result = WorkflowEngine(llm_client=recorder.client).execute(workflow, {})
+    assert result.success, result.error
+    return recorder
+
+
+class TestEngine:
+    def test_dependents_get_the_recommendation_parallel_branches_do_not(self) -> None:
+        recorder = _run(
+            _workflow(
+                _node("recommend", [], recommender=True),
+                _node("downstream", ["recommend"]),
+                _node("transitive", ["downstream"]),
+                _node("parallel", []),
+            )
+        )
+        assert recorder.models["downstream"] == [RECOMMENDED]
+        assert recorder.models["transitive"] == [RECOMMENDED]
+        assert recorder.models["parallel"] != [RECOMMENDED]
+
+    def test_input_mapping_makes_a_node_downstream(self) -> None:
+        reader = _node("reader", [])
+        reader["input_mapping"] = {"hint": {"from": "recommend.output.recommendation"}}
+        reader["dependencies"] = ["recommend"]
+        recorder = _run(_workflow(_node("recommend", [], recommender=True), reader))
+        assert recorder.models["reader"] == [RECOMMENDED]
+
+    def test_loop_body_inherits_from_the_loop_upstream(self) -> None:
+        loop = {
+            "node_id": "repeat",
+            "node_type": "loop",
+            "dependencies": ["recommend"],
+            "loop_config": {
+                "condition_type": "count",
+                "max_iterations": 2,
+                "loop_body": ["body_step"],
+            },
+        }
+        recorder = _run(
+            _workflow(_node("recommend", [], recommender=True), loop, _node("body_step", []))
+        )
+        assert recorder.models["body_step"] == [RECOMMENDED, RECOMMENDED]
+
+    def test_later_loop_sibling_is_not_upstream(self) -> None:
+        loop = {
+            "node_id": "repeat",
+            "node_type": "loop",
+            "dependencies": [],
+            "loop_config": {
+                "condition_type": "count",
+                "max_iterations": 2,
+                # recommend_late runs after first_step in each iteration
+                "loop_body": ["first_step", "recommend_late"],
+            },
+        }
+        recorder = _run(
+            _workflow(loop, _node("first_step", []), _node("recommend_late", [], recommender=True))
+        )
+        # Before the fix, iteration 2 of first_step ran on the recommended model
+        assert RECOMMENDED not in recorder.models["first_step"]
+
+
+class TestBuilder:
+    def test_builder_steps_keep_their_own_models(self) -> None:
+        """The model recommended for the built workflow is not used by the builder itself."""
+        client = scripted_llm(
+            get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
+        )
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        assert result.success, result.error
+        recommended = "gpt-4o"  # what builder_responder's model recommender picks
+        models = [call.kwargs["model"] for call in client.chat.completions.create.call_args_list]
+        assert len(models) >= 8  # two iterations of the loop
+        assert recommended not in models

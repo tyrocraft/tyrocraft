@@ -160,6 +160,7 @@ class NodeExecutor:
         # Callbacks for group node execution
         self._group_executor: Optional[Callable] = None
         self._node_executor_callback: Optional[Callable] = None
+        self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
 
     def set_group_executor(
         self, executor: Callable[[List[str], str], List[NodeExecutionResult]]
@@ -187,6 +188,14 @@ class NodeExecutor:
             callback: Callback function (node_definition) -> result
         """
         self._node_executor_callback = callback
+
+    def set_upstream_resolver(self, resolver: Callable[[str], List[str]]) -> None:
+        """Set the callback that lists a node's upstream nodes, nearest first.
+
+        Used to find the model recommender whose output a task node inherits
+        (auto-injection). Without it, only the node's direct dependencies count.
+        """
+        self._upstream_resolver = resolver
 
     def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
         """Call a lifecycle hook if it exists.
@@ -833,7 +842,11 @@ class NodeExecutor:
 
         # Precedence: explicit node config > upstream model recommender
         # (auto-injection) > global_config defaults
-        self._data_router.inject_execution_parameters(node_id, agent_config)
+        if self._upstream_resolver is not None:
+            upstream = self._upstream_resolver(node_id)
+        else:
+            upstream = list(node.get("dependencies", []))
+        self._data_router.inject_execution_parameters(node_id, agent_config, upstream)
 
         # Apply global configuration defaults
         if self._global_config:

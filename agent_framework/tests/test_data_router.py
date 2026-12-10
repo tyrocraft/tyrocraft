@@ -463,6 +463,10 @@ class TestDataRouterTemplateStrings:
         assert result["setting"] == "value123"
 
 
+#: execute_task's upstream nodes, nearest first
+UPSTREAM = ["step_2", "recommend_model", "step_1", "regular_node"]
+
+
 class TestDataRouterAutoInjection:
     """Test suite for automatic parameter injection from model recommender."""
 
@@ -534,7 +538,7 @@ class TestDataRouterAutoInjection:
         router.store_output("recommend_model", sample_recommender_output)
 
         agent_config = {}
-        router.inject_execution_parameters("execute_task", agent_config)
+        router.inject_execution_parameters("execute_task", agent_config, UPSTREAM)
 
         # Check that model was injected
         assert "model_requirements" in agent_config
@@ -555,7 +559,7 @@ class TestDataRouterAutoInjection:
         agent_config = {
             "model_requirements": {"selected_model": "claude-3-opus"},
         }
-        router.inject_execution_parameters("execute_task", agent_config)
+        router.inject_execution_parameters("execute_task", agent_config, UPSTREAM)
 
         # Explicit model should remain unchanged
         assert agent_config["model_requirements"]["selected_model"] == "claude-3-opus"
@@ -574,7 +578,7 @@ class TestDataRouterAutoInjection:
         agent_config = {
             "execution_config": {"temperature": 0.3, "max_tokens": 1000},
         }
-        router.inject_execution_parameters("execute_task", agent_config)
+        router.inject_execution_parameters("execute_task", agent_config, UPSTREAM)
 
         # Explicit execution config should remain unchanged
         assert agent_config["execution_config"]["temperature"] == 0.3
@@ -590,7 +594,7 @@ class TestDataRouterAutoInjection:
         router.store_output("regular_node", {"result": "data"})
 
         agent_config = {}
-        router.inject_execution_parameters("execute_task", agent_config)
+        router.inject_execution_parameters("execute_task", agent_config, UPSTREAM)
 
         # Config should remain empty
         assert agent_config == {}
@@ -605,7 +609,7 @@ class TestDataRouterAutoInjection:
         router.store_output("step_2", {"other": "data"})
 
         agent_config = {}
-        router.inject_execution_parameters("execute_task", agent_config)
+        router.inject_execution_parameters("execute_task", agent_config, UPSTREAM)
 
         # Should find and use the recommender output
         assert agent_config["model_requirements"]["selected_model"] == "gpt-4-turbo"
@@ -623,7 +627,7 @@ class TestDataRouterAutoInjection:
         router.store_output("recommend_model", recommender_output)
 
         agent_config = {}
-        router.inject_execution_parameters("execute_task", agent_config)
+        router.inject_execution_parameters("execute_task", agent_config, UPSTREAM)
 
         # Should handle string model_id correctly
         assert agent_config["model_requirements"]["selected_model"] == "gpt-4-turbo"
