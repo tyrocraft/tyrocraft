@@ -134,7 +134,7 @@ The framework can automatically detect model recommender output and inject param
 
 ### How It Works
 
-1. When a task node is executed, the framework searches for upstream nodes with model recommender output
+1. When a task node is executed, the framework searches its upstream nodes (see [Detection Logic](#detection-logic)) for model recommender output
 2. If found, the framework automatically injects:
    - `model_requirements.selected_model` from `recommendation.selected_model.model_id`
    - `execution_config` from `recommendation.execution_parameters`
@@ -145,7 +145,7 @@ The framework can automatically detect model recommender output and inject param
 - ✅ Automatic and seamless - no configuration needed
 - ✅ Reduces boilerplate in workflow definitions
 - ✅ Respects explicit configuration (explicit > injected)
-- ✅ Works for all downstream nodes after a model recommender
+- ✅ Works for all nodes downstream of a model recommender, and only for those
 
 ### Example Workflow
 
@@ -183,7 +183,12 @@ The framework identifies model recommender output by checking for:
 - `recommendation.selected_model`
 - `recommendation.execution_parameters`
 
-Every output stored so far is checked, in completion order, and the **first** match is used. With more than one recommender in a workflow, use template strings to say which one a node should follow.
+Only the outputs of the node's **upstream** nodes are checked, nearest first, and the nearest recommender wins. Upstream nodes are:
+
+- the node's `dependencies`, and the nodes its `input_mapping` reads from (`<node_id>.output...`), followed transitively;
+- the containers that run the node (group, loop, conditional and switch nodes; for a fallback node, the node it replaces), so a loop body node inherits what its loop depends on.
+
+A recommender in a parallel branch, or later in the same loop body, is not upstream and is never used. For example, a recommender that chooses the model for a *generated* workflow doesn't change the models of the steps around it. With several recommenders upstream, use template strings to say which one a node should follow.
 
 ### Injection Behavior
 

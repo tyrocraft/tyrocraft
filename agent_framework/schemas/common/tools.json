@@ -1,0 +1,91 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "common/tools.json",
+  "title": "MCP Tool Definitions",
+  "description": "MCP tools as the workflow builder sees them: the tools discovered on the engine's MCP servers, and the tools chosen for a subtask",
+  "$defs": {
+    "tool_id": {
+      "type": "string",
+      "description": "Tool identifier: '<server>/<tool>' (the engine's server name, then the tool's name on that server)",
+      "pattern": "^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*/.+$"
+    },
+    "available_tool": {
+      "type": "object",
+      "description": "A tool discovered on one of the engine's MCP servers",
+      "required": [
+        "tool_id",
+        "server",
+        "tool",
+        "description",
+        "side_effects"
+      ],
+      "properties": {
+        "tool_id": {
+          "$ref": "#/$defs/tool_id"
+        },
+        "server": {
+          "type": "string",
+          "description": "MCP server name"
+        },
+        "tool": {
+          "type": "string",
+          "description": "Tool name on that server"
+        },
+        "description": {
+          "type": "string",
+          "description": "What the tool does, as the server describes it"
+        },
+        "parameters": {
+          "type": "array",
+          "description": "Names of the tool's parameters",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "side_effects": {
+          "type": "boolean",
+          "description": "Whether the tool changes something (calls need approval at runtime)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "available_tools": {
+      "type": "array",
+      "description": "The tools discovered on the engine's MCP servers (empty without MCP servers)",
+      "items": {
+        "$ref": "#/$defs/available_tool"
+      },
+      "maxItems": 100,
+      "default": []
+    },
+    "selected_tool": {
+      "type": "object",
+      "description": "A tool chosen for a subtask",
+      "required": [
+        "tool_id",
+        "purpose"
+      ],
+      "properties": {
+        "tool_id": {
+          "$ref": "#/$defs/tool_id"
+        },
+        "purpose": {
+          "type": "string",
+          "description": "What the subtask's agent uses the tool for",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "selected_tools": {
+      "type": "array",
+      "description": "Tools chosen for a subtask (empty when it needs none)",
+      "items": {
+        "$ref": "#/$defs/selected_tool"
+      },
+      "maxItems": 10,
+      "default": []
+    }
+  }
+}

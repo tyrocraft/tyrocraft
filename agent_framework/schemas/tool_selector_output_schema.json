@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Tool Selector Output Schema",
+  "description": "The MCP tools chosen for a subtask (possibly none)",
+  "type": "object",
+  "required": [
+    "subtask_id",
+    "selected_tools",
+    "selection_reasoning"
+  ],
+  "properties": {
+    "subtask_id": {
+      "type": "string",
+      "description": "The subtask the tools are for"
+    },
+    "selected_tools": {
+      "$ref": "common/tools.json#/$defs/selected_tools"
+    },
+    "max_tool_calls": {
+      "type": "integer",
+      "description": "Tool calls the subtask's agent may make before it must answer (only with tools; default 10)",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "selection_reasoning": {
+      "type": "string",
+      "description": "Why these tools (or none) fit the subtask and its method",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "subtask_id": "assess_account_risk",
+      "selected_tools": [
+        {
+          "tool_id": "crm/lookup_customer",
+          "purpose": "Fetch the customer's plan and open tickets"
+        }
+      ],
+      "max_tool_calls": 5,
+      "selection_reasoning": "The subtask needs current account data, which only the CRM has; no code needs to run."
+    },
+    {
+      "subtask_id": "write_summary",
+      "selected_tools": [],
+      "selection_reasoning": "Summarizing the given text needs no external data or actions."
+    }
+  ]
+}

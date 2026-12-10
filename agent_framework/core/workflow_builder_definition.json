@@ -3,7 +3,7 @@
   "workflow_id": "workflow_builder",
   "workflow_name": "Workflow Builder",
   "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model. WorkflowEngine.build() assembles the final workflow definition from these outputs.",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "execution_strategy": "dag",
   "workflow_input": {
     "schema": {
@@ -184,6 +184,7 @@
         "iterate_over": "design_contracts.output.enriched_subtasks",
         "loop_body": [
           "method_recommender",
+          "tool_selector",
           "route_to_prompt_builder",
           "rice_prompt_builder",
           "create_prompt_builder",
@@ -216,6 +217,7 @@
       },
       "output_mapping": {
         "consumed_by": [
+          "tool_selector",
           "route_to_prompt_builder"
         ],
         "is_workflow_output": false
@@ -247,6 +249,73 @@
         "execution_config": {
           "temperature": 0.4,
           "max_tokens": 4000
+        },
+        "max_retries": 3
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": true,
+        "critical_for_success": true,
+        "parallel_candidate": false
+      },
+      "timeout": {
+        "value": 60,
+        "unit": "seconds"
+      }
+    },
+    {
+      "node_id": "tool_selector",
+      "node_type": "task",
+      "name": "Tool Selection",
+      "description": "Choose the MCP tools the current subtask's agent may call (possibly none).",
+      "dependencies": [],
+      "input_mapping": {
+        "subtask": {
+          "from": "subtask_processing_current_item.output"
+        },
+        "method_recommendation": {
+          "from": "method_recommender.output"
+        },
+        "available_tools": {
+          "from": "workflow_input.available_tools"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "rice_prompt_builder",
+          "create_prompt_builder",
+          "chain_of_thought_prompt_builder",
+          "few_shot_prompt_builder",
+          "react_prompt_builder",
+          "rtf_prompt_builder",
+          "zero_shot_prompt_builder",
+          "model_recommender"
+        ],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "file",
+          "file_path": "tool_selector_input_schema.json"
+        },
+        "output_schema": {
+          "source_type": "file",
+          "file_path": "tool_selector_output_schema.json"
+        },
+        "system_prompt": {
+          "source_type": "file",
+          "file_path": "tool_selector/system.md"
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
+          "reasoning_depth": "intermediate",
+          "structured_output": "json_schema"
+        },
+        "execution_config": {
+          "temperature": 0.2,
+          "max_tokens": 3000
         },
         "max_retries": 3
       },
@@ -301,6 +370,9 @@
         },
         "method_recommendation": {
           "from": "method_recommender.output"
+        },
+        "selected_tools": {
+          "from": "tool_selector.output.selected_tools"
         }
       },
       "output_mapping": {
@@ -363,6 +435,9 @@
         },
         "method_recommendation": {
           "from": "method_recommender.output"
+        },
+        "selected_tools": {
+          "from": "tool_selector.output.selected_tools"
         }
       },
       "output_mapping": {
@@ -425,6 +500,9 @@
         },
         "method_recommendation": {
           "from": "method_recommender.output"
+        },
+        "selected_tools": {
+          "from": "tool_selector.output.selected_tools"
         }
       },
       "output_mapping": {
@@ -487,6 +565,9 @@
         },
         "method_recommendation": {
           "from": "method_recommender.output"
+        },
+        "selected_tools": {
+          "from": "tool_selector.output.selected_tools"
         }
       },
       "output_mapping": {
@@ -549,6 +630,9 @@
         },
         "method_recommendation": {
           "from": "method_recommender.output"
+        },
+        "selected_tools": {
+          "from": "tool_selector.output.selected_tools"
         }
       },
       "output_mapping": {
@@ -611,6 +695,9 @@
         },
         "method_recommendation": {
           "from": "method_recommender.output"
+        },
+        "selected_tools": {
+          "from": "tool_selector.output.selected_tools"
         }
       },
       "output_mapping": {
@@ -673,6 +760,9 @@
         },
         "method_recommendation": {
           "from": "method_recommender.output"
+        },
+        "selected_tools": {
+          "from": "tool_selector.output.selected_tools"
         }
       },
       "output_mapping": {
@@ -738,6 +828,9 @@
         },
         "available_models": {
           "from": "workflow_input.available_models"
+        },
+        "selected_tools": {
+          "from": "tool_selector.output.selected_tools"
         }
       },
       "output_mapping": {
@@ -827,9 +920,9 @@
   "metadata": {
     "workflow_id": "workflow_builder",
     "workflow_name": "Workflow Builder",
-    "version": "3.1.0",
+    "version": "3.2.0",
     "environment": "production",
-    "generated_at": "2026-12-10T08:22:48.816302+00:00",
+    "generated_at": "2026-12-10T12:13:59.517789+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

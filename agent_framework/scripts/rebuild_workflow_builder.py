@@ -6,12 +6,13 @@ existing core components (SchemaLoader, PromptLoader, WorkflowValidator) to ensu
 that schemas and prompts are the single source of truth.
 
 The workflow structure implements:
-- workflow_input: task_clarifier_output and available_models (the models the
-  model recommender may choose from)
+- workflow_input: task_clarifier_output, available_models (the models the
+  model recommender may choose from) and available_tools (the MCP tools the
+  tool selector may choose from)
 - decompose_task → design_contracts
 - subtask_processing (loop for_each)
-  - loop_body: method_recommender → switch (runs only the selected prompt builder)
-    → model_recommender
+  - loop_body: method_recommender → tool_selector → switch (runs only the selected
+    prompt builder) → model_recommender
 
 The meta-workflow outputs the decomposition, the data contracts and the
 per-subtask results. WorkflowEngine.build() then assembles the final workflow
@@ -52,6 +53,17 @@ PACKAGE_DIR = SCRIPT_DIR.parent
 SCHEMAS_DIR = PACKAGE_DIR / "schemas"
 PROMPTS_DIR = PACKAGE_DIR / "prompts"
 OUTPUT_PATH = PACKAGE_DIR / "core" / "workflow_builder_definition.json"
+
+#: The prompt builder nodes the switch routes to (one per method)
+PROMPT_BUILDER_NODE_IDS = [
+    "rice_prompt_builder",
+    "create_prompt_builder",
+    "chain_of_thought_prompt_builder",
+    "few_shot_prompt_builder",
+    "react_prompt_builder",
+    "rtf_prompt_builder",
+    "zero_shot_prompt_builder",
+]
 
 
 class WorkflowBuilder:
@@ -227,7 +239,7 @@ class WorkflowBuilder:
             input_mapping={
                 "subtask_specification": {"from": "subtask_processing_current_item.output"},
             },
-            consumed_by=["route_to_prompt_builder"],
+            consumed_by=["tool_selector", "route_to_prompt_builder"],
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
                 "reasoning_depth": "intermediate",
@@ -265,6 +277,7 @@ class WorkflowBuilder:
             input_mapping={
                 "subtask": {"from": "subtask_processing_current_item.output"},
                 "method_recommendation": {"from": "method_recommender.output"},
+                "selected_tools": {"from": "tool_selector.output.selected_tools"},
             },
             consumed_by=["model_recommender"],
             model_requirements={
@@ -296,6 +309,7 @@ class WorkflowBuilder:
                     "from": "route_to_prompt_builder.output.branch_output.orchestration"
                 },
                 "available_models": {"from": "workflow_input.available_models"},
+                "selected_tools": {"from": "tool_selector.output.selected_tools"},
             },
             consumed_by=[],
             model_requirements={
@@ -304,6 +318,38 @@ class WorkflowBuilder:
                 "structured_output": "json_schema",
             },
             execution_config={"temperature": 0.3, "max_tokens": 4000},
+            orchestration_hints={
+                "can_fail_gracefully": True,
+                "critical_for_success": True,
+                "parallel_candidate": False,
+            },
+            timeout={"value": 60, "unit": "seconds"},
+        )
+
+    def build_tool_selector_node(self) -> Dict[str, Any]:
+        """Build the tool_selector node (inside loop).
+
+        WorkflowEngine.build() leaves it out (with the selected_tools mappings)
+        when the engine has no MCP tools.
+        """
+        return self.build_prebuilt_component_node(
+            node_id="tool_selector",
+            component_name="tool_selector",
+            name="Tool Selection",
+            description="Choose the MCP tools the current subtask's agent may call (possibly none).",
+            dependencies=[],
+            input_mapping={
+                "subtask": {"from": "subtask_processing_current_item.output"},
+                "method_recommendation": {"from": "method_recommender.output"},
+                "available_tools": {"from": "workflow_input.available_tools"},
+            },
+            consumed_by=PROMPT_BUILDER_NODE_IDS + ["model_recommender"],
+            model_requirements={
+                "required_capabilities": ["reasoning", "json_output"],
+                "reasoning_depth": "intermediate",
+                "structured_output": "json_schema",
+            },
+            execution_config={"temperature": 0.2, "max_tokens": 3000},
             orchestration_hints={
                 "can_fail_gracefully": True,
                 "critical_for_success": True,
@@ -356,6 +402,7 @@ class WorkflowBuilder:
                 "iterate_over": "design_contracts.output.enriched_subtasks",
                 "loop_body": [
                     "method_recommender",
+                    "tool_selector",
                     "route_to_prompt_builder",
                     "rice_prompt_builder",
                     "create_prompt_builder",
@@ -394,6 +441,7 @@ class WorkflowBuilder:
             self.build_subtask_processing_loop(),
             # Nodes inside the loop body
             self.build_method_recommender_node(),
+            self.build_tool_selector_node(),
             self.build_route_to_prompt_builder_node(),
             # Prompt builder nodes (all 7 methods)
             self.build_prompt_builder_node("RICE", "rice_prompt_builder", "rice_prompt_builder"),
@@ -422,7 +470,7 @@ class WorkflowBuilder:
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
             "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model. WorkflowEngine.build() assembles the final workflow definition from these outputs.",
-            "version": "3.1.0",
+            "version": "3.2.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json")
@@ -479,7 +527,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "3.1.0",
+                "version": "3.2.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

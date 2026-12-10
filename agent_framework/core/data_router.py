@@ -4,7 +4,7 @@ This module provides data routing functionality for workflow node inputs and out
 """
 
 import copy
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from .workflow_exceptions import DataRoutingError
 
@@ -322,8 +322,10 @@ class DataRouter:
 
     def build_workflow_output(self, output_nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Build the workflow output from node outputs.
-        Collects outputs from nodes marked as workflow output and
-        maps them according to workflow_output_field mappings.
+        Collects the outputs of the given nodes: under their
+        ``output_mapping.workflow_output_field`` if set, else merged into the result.
+        Choosing the output nodes is the caller's job
+        (``DependencyGraph.get_workflow_output_nodes``).
 
         Args:
             output_nodes: List of node definitions that contribute to output
@@ -346,8 +348,6 @@ class DataRouter:
         for node in output_nodes:
             node_id = node.get("node_id", "")
             output_mapping = node.get("output_mapping", {})
-            if not output_mapping.get("is_workflow_output", False):
-                continue
             node_output = self._node_outputs.get(node_id)
             if node_output is None:
                 continue
@@ -424,7 +424,7 @@ class DataRouter:
         self._workflow_input = copy.deepcopy(snapshot.get("workflow_input", {}))
         self._node_outputs = copy.deepcopy(snapshot.get("node_outputs", {}))
 
-    def _is_model_recommender_output(self, output: Dict[str, Any]) -> bool:
+    def _is_model_recommender_output(self, output: Any) -> bool:
         """Check if output matches model recommender schema.
 
         Args:
@@ -462,20 +462,25 @@ class DataRouter:
 
         return has_selected_model and has_execution_params
 
-    def inject_execution_parameters(self, node_id: str, agent_config: Dict[str, Any]) -> None:
-        """Auto-inject execution parameters from upstream model recommender.
+    def inject_execution_parameters(
+        self, node_id: str, agent_config: Dict[str, Any], upstream: Sequence[str]
+    ) -> None:
+        """Auto-inject execution parameters from an upstream model recommender.
 
-        This method searches for upstream nodes that output model recommendations
-        and automatically injects their recommendations into the agent_config.
+        Looks at the outputs of the ``upstream`` nodes, in the given order, and
+        injects the first model recommendation found into the agent_config.
+        Outputs of other nodes (parallel branches, later nodes, earlier loop
+        iterations of unrelated nodes) are never used.
 
         Args:
             node_id: The node ID (for logging/debugging)
             agent_config: Agent component configuration to inject parameters into
+            upstream: The node's upstream node IDs, nearest first (see
+                ``WorkflowEngine._upstream_nodes``)
 
         Note:
             - Only injects if no explicit configuration exists (explicit config takes precedence)
-            - Searches all upstream node outputs for model recommender output
-            - Uses the first matching model recommender found
+            - Uses the nearest upstream model recommender
 
         Example:
             >>> router.store_output("recommend_model", {
@@ -485,12 +490,15 @@ class DataRouter:
             ...     }
             ... })
             >>> agent_config = {}
-            >>> router.inject_execution_parameters("execute_task", agent_config)
+            >>> router.inject_execution_parameters(
+            ...     "execute_task", agent_config, upstream=["recommend_model"]
+            ... )
             >>> # agent_config now has model_requirements and execution_config populated
         """
-        # Find upstream recommender node
-        for output in self._node_outputs.values():
-            if self._is_model_recommender_output(output):
+        # Find the nearest upstream recommender node
+        for upstream_id in upstream:
+            output = self._node_outputs.get(upstream_id)
+            if output is not None and self._is_model_recommender_output(output):
                 recommendation = output.get("recommendation", {})
 
                 # Inject selected_model (only if not already set)

@@ -1325,6 +1325,7 @@ class TestModelRecommenderAutoInjection:
         task_node = {
             "node_id": "execute_task",
             "node_type": "task",
+            "dependencies": ["recommend_model"],
             "agent_component": {
                 "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
@@ -1381,6 +1382,7 @@ class TestModelRecommenderAutoInjection:
         task_node = {
             "node_id": "execute_task",
             "node_type": "task",
+            "dependencies": ["recommend_model"],
             "agent_component": {
                 "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
@@ -1440,6 +1442,7 @@ class TestModelRecommenderAutoInjection:
         task_node = {
             "node_id": "execute_task",
             "node_type": "task",
+            "dependencies": ["recommend_model"],
             "agent_component": {
                 "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
@@ -1499,6 +1502,7 @@ class TestModelRecommenderAutoInjection:
         task_node = {
             "node_id": "execute_task",
             "node_type": "task",
+            "dependencies": ["recommend_model"],
             "agent_component": {
                 "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
                 "output_schema": {"source_type": "inline", "inline": {"type": "object"}},

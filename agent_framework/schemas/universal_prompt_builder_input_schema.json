@@ -17,6 +17,10 @@
       "$ref": "method_recommender_output_schema.json",
       "description": "The method recommender output for this subtask"
     },
+    "selected_tools": {
+      "$ref": "common/tools.json#/$defs/selected_tools",
+      "description": "MCP tools the subtask's agent will be able to call (from the tool selector); the prompt should tell the agent when and how to use them. Empty or absent: the agent has no tools."
+    },
     "business_context": {
       "type": "object",
       "description": "Additional business or organizational context that may influence prompt generation",

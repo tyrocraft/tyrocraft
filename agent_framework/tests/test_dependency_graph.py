@@ -324,6 +324,25 @@ class TestDependencyGraphNodes:
 
         assert outputs == ["step_2"]
 
+    def test_unmarked_workflow_falls_back_to_leaf_nodes(self, workflow_with_outputs):
+        """Without marked nodes the leaf nodes are the output, except excluded ones."""
+
+        workflow_with_outputs["nodes"][1].pop("output_mapping")
+        workflow_with_outputs["nodes"].append(
+            {"node_id": "loop_child", "node_type": "task", "dependencies": []}
+        )
+        graph = DependencyGraph(workflow_with_outputs)
+
+        assert graph.get_workflow_output_nodes() == ["step_2", "loop_child"]
+        assert graph.get_workflow_output_nodes(exclude={"loop_child"}) == ["step_2"]
+
+    def test_marked_nodes_ignore_exclusions(self, workflow_with_outputs):
+        """Marked output nodes are used as they are."""
+
+        graph = DependencyGraph(workflow_with_outputs)
+
+        assert graph.get_workflow_output_nodes(exclude={"step_2"}) == ["step_2"]
+
     def test_get_node_type(self, workflow_with_outputs):
         """Test getting node type."""
 

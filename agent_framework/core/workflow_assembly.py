@@ -21,7 +21,7 @@ Example:
 
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from jsonschema import Draft7Validator
 
@@ -166,6 +166,13 @@ def _build_task_node(
     if not model_requirements.get("required_capabilities"):
         model_requirements["required_capabilities"] = ["json_output"]
 
+    tools, max_tool_calls = _selected_tools(result.get("tool_selector") or {}, node_id)
+    if tools:
+        capabilities = list(model_requirements["required_capabilities"])
+        if "function_calling" not in capabilities:
+            capabilities.append("function_calling")
+        model_requirements["required_capabilities"] = capabilities
+
     execution_config = _execution_config(
         orchestration.get("execution_config") or {},
         recommendation.get("execution_parameters") or {},
@@ -184,6 +191,10 @@ def _build_task_node(
     }
     if execution_config:
         agent_component["execution_config"] = execution_config
+    if tools:
+        agent_component["tools"] = tools
+        if max_tool_calls is not None:
+            agent_component["max_tool_calls"] = max_tool_calls
 
     node: Dict[str, Any] = {
         "node_id": node_id,
@@ -212,6 +223,24 @@ def _build_task_node(
     if error_handling:
         node["error_handling"] = error_handling
     return node
+
+
+def _selected_tools(
+    selection: Dict[str, Any], node_id: str
+) -> Tuple[List[Dict[str, str]], Optional[int]]:
+    """The node's tools ({server, tool}) and call budget from the tool selector output."""
+    tools: List[Dict[str, str]] = []
+    for entry in selection.get("selected_tools") or []:
+        server, separator, tool = str(entry.get("tool_id", "")).partition("/")
+        if not separator or not server or not tool:
+            raise WorkflowAssemblyError(
+                f"Invalid tool id {entry.get('tool_id')!r} selected for subtask '{node_id}'"
+            )
+        reference = {"server": server, "tool": tool}
+        if reference not in tools:
+            tools.append(reference)
+    max_tool_calls = selection.get("max_tool_calls")
+    return tools, max_tool_calls if isinstance(max_tool_calls, int) else None
 
 
 def _mapping_entry(source: Dict[str, Any]) -> Dict[str, Any]:

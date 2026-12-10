@@ -245,8 +245,8 @@ class TestConfig:
     @pytest.mark.parametrize(
         "entry,message",
         [
-            ({}, "either 'command'"),
-            ({"command": "x", "url": "http://h"}, "either 'command'"),
+            ({}, "exactly one of"),
+            ({"command": "x", "url": "http://h"}, "exactly one of"),
             ({"command": "x", "port": 1}, "unknown keys"),
             ({"command": "x", "side_effects": "yes"}, "side_effects"),
             ({"command": "x", "timeout_seconds": 0}, "timeout_seconds"),

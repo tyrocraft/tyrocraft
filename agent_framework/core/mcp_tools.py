@@ -26,7 +26,8 @@ works too)::
 
 ``${NAME}`` in ``env`` and ``headers`` values is replaced with the environment
 variable, so secrets stay out of the file. In Python, an entry can also be an
-in-process ``mcp.server.mcpserver.MCPServer``.
+in-process ``mcp.server.mcpserver.MCPServer``, alone or as ``{"server": obj, ...}``
+with the options above.
 
 Connections are per workflow run: a server is started or connected the first time
 a node of the run uses one of its tools and closed when the run ends. The MCP SDK
@@ -151,12 +152,16 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
         "side_effects",
         "timeout_seconds",
         "type",
+        "server",
     }
     if unknown:
         raise MCPConfigError(f"MCP server '{name}': unknown keys {sorted(unknown)}")
-    command, url = entry.get("command"), entry.get("url")
-    if bool(command) == bool(url):
-        raise MCPConfigError(f"MCP server '{name}' needs either 'command' (stdio) or 'url' (HTTP)")
+    command, url, server = entry.get("command"), entry.get("url"), entry.get("server")
+    if [bool(command), bool(url), server is not None].count(True) != 1:
+        raise MCPConfigError(
+            f"MCP server '{name}' needs exactly one of 'command' (stdio), 'url' (HTTP) "
+            "or 'server' (an in-process server object)"
+        )
 
     side_effects = entry.get("side_effects", False)
     side_effect_tools: FrozenSet[str]
@@ -185,6 +190,7 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
         cwd=entry.get("cwd"),
         url=url,
         headers=_string_mapping(name, "headers", entry.get("headers")) or {},
+        server=server,
         side_effect_tools=side_effect_tools,
         all_side_effects=all_side_effects,
         timeout_seconds=float(timeout),

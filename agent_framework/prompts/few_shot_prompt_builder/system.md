@@ -174,3 +174,13 @@ Before finalizing, verify:
 - Instructions guide application step-by-step
 - Constraints and success criteria are specific
 - Total token count aligns with complexity (3,000-6,000 range)
+
+## Tools of the Subtask's Agent
+
+If the input has a non-empty `selected_tools` list, the agent you write the prompt for can call these MCP tools (each with its `tool_id` and the `purpose` it was chosen for). Write the prompt so that the agent:
+
+- knows each tool by its purpose and when to use it (and when not to)
+- gathers what it needs with as few calls as possible, then gives its final answer in the required output format
+- treats a tool error as information: it fixes the arguments or works with what it has, and does not repeat a failing call unchanged
+
+Name only the tools in `selected_tools`; never mention or invent others. Without `selected_tools`, the agent has no tools: write a prompt that works from its input alone.

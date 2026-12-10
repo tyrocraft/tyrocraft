@@ -8,6 +8,7 @@ import copy
 import importlib
 import time
 import uuid
+from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -20,8 +21,10 @@ from .data_router import DataRouter
 from .dependency_graph import DependencyGraph
 from .mcp_tools import (
     ApprovalHandler,
+    MCPConfigError,
     MCPServerConfig,
     MCPToolManager,
+    ToolConnectionError,
     load_mcp_config,
     resolve_approval_handler,
 )
@@ -260,6 +263,14 @@ class WorkflowEngine:
         restricted to those model ids, so any other choice fails validation and
         is retried with a correction.
 
+        With MCP servers (``mcp_servers``), the tool selector chooses each
+        subtask's tools from the tools those servers offer (discovered at build
+        time, at most 100), with the same restriction to real tool ids. The
+        built workflow is invalid if a subtask with tools got a model without
+        the ``function_calling`` capability, or a side-effecting tool while the
+        engine has no ``tool_approval_handler``. Without MCP servers the tool
+        selector is skipped and the built workflow uses no tools.
+
         Args:
             task_clarifier_output: Output from task clarifier containing
                 task specification and metadata
@@ -285,7 +296,8 @@ class WorkflowEngine:
 
         Raises:
             WorkflowError: If no models are available (no ``available_models``
-                and no or an empty model registry)
+                and no or an empty model registry), or the MCP tools cannot be
+                discovered
         """
         from .workflow_assembly import WorkflowAssemblyError, assemble_workflow
 
@@ -297,11 +309,14 @@ class WorkflowEngine:
                 "to build() or configure a non-empty model registry (model_registry_path)"
             )
 
+        available_tools = self._discover_tools()
+
         result = self.execute(
-            workflow_definition=self._builder_definition(available_models),
+            workflow_definition=self._builder_definition(available_models, available_tools),
             workflow_input={
                 "task_clarifier_output": task_clarifier_output,
                 "available_models": available_models,
+                "available_tools": available_tools,
             },
             timeout_seconds=timeout_seconds,
         )
@@ -321,6 +336,11 @@ class WorkflowEngine:
             return result
 
         is_valid, errors = self._validator.validate(definition)
+        tool_errors = _tool_errors(
+            definition, available_models, available_tools, self._tool_approval_handler is not None
+        )
+        if tool_errors:
+            is_valid, errors = False, errors + tool_errors
         result.output = {
             "workflow_definition": definition,
             "validation": {"is_valid": is_valid, "errors": errors},
@@ -337,15 +357,60 @@ class WorkflowEngine:
         with ModelRegistry(db_path=self._model_registry_path) as registry:
             return registry.list_models_for_recommender()
 
-    def _builder_definition(self, available_models: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """The workflow builder definition, its model recommender limited to the given models.
+    def _discover_tools(self) -> List[Dict[str, Any]]:
+        """Every tool of the engine's MCP servers, as tool selector candidates.
 
-        The recommender's output schema is inlined with ``selected_model.model_id``
-        (and the ids of ``alternative_models``) restricted to the available ids.
+        Raises:
+            WorkflowError: If a server cannot be reached or there are more than
+                MAX_BUILD_TOOLS tools
+        """
+        if not self._mcp_servers:
+            return []
+        tools: List[Dict[str, Any]] = []
+        try:
+            with MCPToolManager(self._mcp_servers) as manager:
+                for server in sorted(self._mcp_servers):
+                    for spec in manager.list_tools(server):
+                        properties = (spec.input_schema or {}).get("properties") or {}
+                        tools.append(
+                            {
+                                "tool_id": f"{spec.server}/{spec.name}",
+                                "server": spec.server,
+                                "tool": spec.name,
+                                "description": spec.description or spec.name,
+                                "parameters": sorted(properties),
+                                "side_effects": spec.side_effects,
+                            }
+                        )
+        except (MCPConfigError, ToolConnectionError) as e:
+            raise WorkflowError(f"Cannot discover the MCP tools for the tool selector: {e}") from e
+        if len(tools) > MAX_BUILD_TOOLS:
+            raise WorkflowError(
+                f"The MCP servers offer {len(tools)} tools; the tool selector takes at most "
+                f"{MAX_BUILD_TOOLS}. Configure fewer servers for building."
+            )
+        return tools
+
+    def _builder_definition(
+        self,
+        available_models: List[Dict[str, Any]],
+        available_tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """The workflow builder definition, limited to the given models and tools.
+
+        The model recommender's output schema is inlined with
+        ``selected_model.model_id`` (and the ids of ``alternative_models``)
+        restricted to the available ids; the tool selector's likewise with the
+        available tool ids. Without tools the tool selector is left out, with
+        the ``selected_tools`` mappings of the nodes after it.
         """
         from . import get_workflow_builder_definition
 
         definition = copy.deepcopy(get_workflow_builder_definition())
+        nodes = {node["node_id"]: node for node in definition["nodes"]}
+        if "model_recommender" not in nodes or "tool_selector" not in nodes:
+            raise WorkflowError("Workflow builder definition lacks its recommender nodes")
+
         model_ids = sorted({model["model_id"] for model in available_models})
         schema = copy.deepcopy(
             self._schema_loader.get_resolved_schema("model_recommender_output_schema")
@@ -354,15 +419,30 @@ class WorkflowEngine:
         recommendation["selected_model"]["properties"]["model_id"]["enum"] = model_ids
         alternative = schema["properties"]["metadata"]["properties"]["alternative_models"]
         alternative["items"]["properties"]["model_id"]["enum"] = model_ids
+        nodes["model_recommender"]["agent_component"]["output_schema"] = _inline_schema(schema)
+
+        if available_tools:
+            tool_ids = sorted({tool["tool_id"] for tool in available_tools})
+            schema = copy.deepcopy(
+                self._schema_loader.get_resolved_schema("tool_selector_output_schema")
+            )
+            schema["properties"]["selected_tools"]["items"]["properties"]["tool_id"]["enum"] = (
+                tool_ids
+            )
+            nodes["tool_selector"]["agent_component"]["output_schema"] = _inline_schema(schema)
+            return definition
+
+        definition["nodes"] = [n for n in definition["nodes"] if n["node_id"] != "tool_selector"]
         for node in definition["nodes"]:
-            if node["node_id"] == "model_recommender":
-                node["agent_component"]["output_schema"] = {
-                    "source_type": "inline",
-                    "inline": schema,
-                }
-                break
-        else:
-            raise WorkflowError("Workflow builder definition has no model_recommender node")
+            node.get("input_mapping", {}).pop("selected_tools", None)
+            loop_body = node.get("loop_config", {}).get("loop_body")
+            if loop_body is not None:
+                node["loop_config"]["loop_body"] = [n for n in loop_body if n != "tool_selector"]
+            consumers = node.get("output_mapping", {}).get("consumed_by")
+            if consumers is not None:
+                node["output_mapping"]["consumed_by"] = [
+                    c for c in consumers if c != "tool_selector"
+                ]
         return definition
 
     def execute(
@@ -718,6 +798,41 @@ class WorkflowEngine:
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
         self._executor.set_node_executor_callback(self._execute_single_node)
+        self._executor.set_upstream_resolver(self._upstream_nodes)
+
+    def _upstream_nodes(self, node_id: str) -> List[str]:
+        """The nodes upstream of a node, nearest first.
+
+        Upstream are the node's dependencies, the nodes its input_mapping reads
+        from and the containers that run it (group, loop, conditional, switch,
+        or the node a fallback stands in for), followed transitively. A loop
+        body node is therefore downstream of whatever its loop depends on, but
+        not of a later node in the same body.
+        """
+        assert self._current_workflow is not None
+        nodes = {n["node_id"]: n for n in self._current_workflow.get("nodes", [])}
+        containers: Dict[str, List[str]] = {}
+        for container in nodes.values():
+            for child in self._get_child_node_ids(container):
+                if child:
+                    containers.setdefault(child, []).append(container["node_id"])
+
+        order: List[str] = []
+        seen = {node_id}
+        queue = deque([node_id])
+        while queue:
+            node = nodes.get(queue.popleft(), {})
+            neighbors = list(node.get("dependencies", []))
+            for mapping in (node.get("input_mapping") or {}).values():
+                if isinstance(mapping, dict):
+                    neighbors.append(str(mapping.get("from", "")).split(".", 1)[0])
+            neighbors.extend(containers.get(node.get("node_id", ""), []))
+            for neighbor in neighbors:
+                if neighbor in nodes and neighbor not in seen:
+                    seen.add(neighbor)
+                    order.append(neighbor)
+                    queue.append(neighbor)
+        return order
 
     def _cleanup_execution(self) -> None:
         """Clean up execution state."""
@@ -1130,7 +1245,7 @@ class WorkflowEngine:
             }
             return
 
-        output_node_ids = set(self._graph.get_workflow_output_nodes())
+        output_node_ids = set(self._output_node_ids())
         for node_id, result in node_results.items():
             if node_id not in output_node_ids:
                 result.output = {}
@@ -1167,10 +1282,12 @@ class WorkflowEngine:
         Returns:
             Workflow output dictionary
         """
-        output_nodes = [
-            self._graph.get_node(node_id) for node_id in self._graph.get_workflow_output_nodes()
-        ]
+        output_nodes = [self._graph.get_node(node_id) for node_id in self._output_node_ids()]
         return self._router.build_workflow_output(output_nodes)
+
+    def _output_node_ids(self) -> List[str]:
+        """The workflow's output nodes: the marked ones, else the top-level leaf nodes."""
+        return self._graph.get_workflow_output_nodes(exclude=self._child_node_ids)
 
     def get_execution_plan(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Get the execution plan for a workflow without executing.
@@ -1226,3 +1343,46 @@ class WorkflowEngine:
             The resolved workflow definition schema
         """
         return self._schema_loader.get_resolved_schema("workflow_definition_schema")
+
+
+#: Tools the tool selector can choose from in one build
+MAX_BUILD_TOOLS = 100
+
+
+def _inline_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    return {"source_type": "inline", "inline": schema}
+
+
+def _tool_errors(
+    definition: Dict[str, Any],
+    available_models: List[Dict[str, Any]],
+    available_tools: List[Dict[str, Any]],
+    has_approval_handler: bool,
+) -> List[str]:
+    """Problems with the tools of a built workflow that would make its nodes fail."""
+    capabilities = {m["model_id"]: set(m.get("capabilities") or []) for m in available_models}
+    side_effects = {t["tool_id"] for t in available_tools if t.get("side_effects")}
+    errors = []
+    for node in definition.get("nodes", []):
+        component = node.get("agent_component") or {}
+        tools = component.get("tools") or []
+        if not tools:
+            continue
+        node_id = node.get("node_id")
+        model = (component.get("model_requirements") or {}).get("selected_model")
+        if model in capabilities and "function_calling" not in capabilities[model]:
+            errors.append(
+                f"Node '{node_id}' has tools, but its model '{model}' lacks the "
+                "function_calling capability"
+            )
+        risky = sorted(
+            f"{t['server']}/{t['tool']}"
+            for t in tools
+            if f"{t['server']}/{t['tool']}" in side_effects
+        )
+        if risky and not has_approval_handler:
+            errors.append(
+                f"Node '{node_id}' uses side-effecting tools {risky}, but the engine has no "
+                "tool_approval_handler"
+            )
+    return errors

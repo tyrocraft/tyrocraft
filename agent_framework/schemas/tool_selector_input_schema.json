@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Tool Selector Input Schema",
+  "description": "Input contract for the Tool Selector, which chooses the MCP tools a subtask's agent may call",
+  "type": "object",
+  "required": [
+    "subtask",
+    "method_recommendation",
+    "available_tools"
+  ],
+  "properties": {
+    "subtask": {
+      "$ref": "common/subtask.json#/$defs/enriched_subtask",
+      "description": "The subtask to choose tools for, as emitted by the data contract designer"
+    },
+    "method_recommendation": {
+      "$ref": "method_recommender_output_schema.json",
+      "description": "The method recommender output for this subtask, including the tool needs it describes"
+    },
+    "available_tools": {
+      "type": "array",
+      "description": "Every tool the built workflow can use; choose only from these",
+      "items": {
+        "$ref": "common/tools.json#/$defs/available_tool"
+      },
+      "minItems": 1,
+      "maxItems": 100
+    }
+  },
+  "additionalProperties": false
+}
