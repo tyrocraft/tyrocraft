@@ -138,6 +138,10 @@
           }
         }
       }
+    },
+    "selected_tools": {
+      "$ref": "common/tools.json#/$defs/selected_tools",
+      "description": "MCP tools the subtask's agent will call. If not empty, select a model with the function_calling capability."
     }
   }
 }

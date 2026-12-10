@@ -1,0 +1,215 @@
+"""WorkflowEngine.build() with MCP tools: the tool selector chooses each subtask's tools."""
+
+import json
+from typing import Any, Callable, Dict, Iterator, List, Optional
+from unittest.mock import Mock
+
+import pytest
+from openai import OpenAI
+
+from agent_framework.core import WorkflowEngine, get_workflow_builder_definition, workflow_engine
+from agent_framework.core.workflow_exceptions import WorkflowError
+from agent_framework.tests.mcp_test_server import build_server
+from agent_framework.tests.test_workflow_build import (
+    CLARIFIER_OUTPUT,
+    builder_responder,
+    scripted_llm,
+)
+
+#: One model that can call tools, one that cannot
+MODELS = [
+    {
+        "model_id": "tool-caller",
+        "model_name": "tool-caller",
+        "provider": "local",
+        "capabilities": ["reasoning", "json_output", "function_calling"],
+        "context_window": 128000,
+        "max_tokens_limit": 16000,
+    },
+    {
+        "model_id": "no-tools",
+        "model_name": "no-tools",
+        "provider": "local",
+        "capabilities": ["reasoning", "json_output"],
+        "context_window": 128000,
+        "max_tokens_limit": 16000,
+    },
+]
+
+SELECTOR_PROMPT = "Tool Selection Specialist"
+
+
+def approve(context: Dict[str, Any]) -> bool:
+    """Approval handler referenced by module path."""
+    return True
+
+
+@pytest.fixture
+def notes() -> List[str]:
+    return []
+
+
+def _engine(notes: List[str], **kwargs: Any) -> Callable[[Callable[[str, Any], Any]], Any]:
+    """Build with an in-process MCP server 'calc' (write_note has side effects)."""
+
+    def build(respond: Callable[[str, Any], Any]) -> Any:
+        client = scripted_llm(get_workflow_builder_definition(), respond)
+        engine = WorkflowEngine(
+            llm_client=client,
+            mcp_servers={"calc": {"server": build_server(notes), "side_effects": ["write_note"]}},
+            **kwargs,
+        )
+        result = engine.build(CLARIFIER_OUTPUT, available_models=MODELS)
+        return result, client
+
+    return build
+
+
+def _responder(
+    selections: List[Any], model: str = "tool-caller", max_tool_calls: Optional[int] = 4
+) -> Callable[[str, Any], Any]:
+    """Builder answers; the tool selector answers ``selections`` in turn (lists of tool ids)."""
+    answers: Iterator[Any] = iter(selections)
+    base = builder_responder(["RICE", "ReAct"] * 10)
+
+    def respond(node_id: str, generated: Any) -> Any:
+        generated = base(node_id, generated)
+        if node_id == "tool_selector":
+            tool_ids = next(answers)
+            generated["selected_tools"] = [
+                {"tool_id": tool_id, "purpose": f"use {tool_id}"} for tool_id in tool_ids
+            ]
+            if tool_ids and max_tool_calls is not None:
+                generated["max_tool_calls"] = max_tool_calls
+            else:
+                generated.pop("max_tool_calls", None)
+        elif node_id == "model_recommender":
+            generated["recommendation"]["selected_model"]["model_id"] = model
+            generated["metadata"]["alternative_models"] = []
+        return generated
+
+    return respond
+
+
+def _prompts(client: Mock, marker: str) -> List[str]:
+    texts = [
+        "\n".join(m["content"] for m in call.kwargs["messages"])
+        for call in client.chat.completions.create.call_args_list
+    ]
+    return [text for text in texts if marker in text]
+
+
+def _nodes(result: Any) -> Dict[str, Dict[str, Any]]:
+    return {n["node_id"]: n for n in result.output["workflow_definition"]["nodes"]}
+
+
+class TestToolSelection:
+    def test_selected_tools_become_node_tools(self, notes: List[str]) -> None:
+        result, client = _engine(notes)(_responder([["calc/lookup", "calc/add"], []]))
+        assert result.success, result.error
+
+        nodes = _nodes(result)
+        first, second = nodes["extract_pain_points"], nodes["write_presentation"]
+        component = first["agent_component"]
+        assert component["tools"] == [
+            {"server": "calc", "tool": "lookup"},
+            {"server": "calc", "tool": "add"},
+        ]
+        assert component["max_tool_calls"] == 4
+        assert "function_calling" in component["model_requirements"]["required_capabilities"]
+        assert "tools" not in second["agent_component"]
+        assert (
+            "function_calling"
+            not in (second["agent_component"]["model_requirements"]["required_capabilities"])
+        )
+        # The built workflow is valid, tools included
+        assert result.output["validation"] == {"is_valid": True, "errors": []}
+
+    def test_selector_sees_every_discovered_tool(self, notes: List[str]) -> None:
+        result, client = _engine(notes)(_responder([[], []]))
+        assert result.success, result.error
+        prompts = _prompts(client, SELECTOR_PROMPT)
+        assert len(prompts) == 2  # one per subtask
+        for tool_id in ("calc/add", "calc/lookup", "calc/write_note", "calc/crash"):
+            assert tool_id in prompts[0]
+        assert "side_effects" in prompts[0]
+
+    def test_later_steps_receive_the_selection(self, notes: List[str]) -> None:
+        result, client = _engine(notes)(_responder([["calc/lookup"], []]))
+        assert result.success, result.error
+        recommender = _prompts(client, "Model Selection Specialist")
+        assert "calc/lookup" in recommender[0] and "calc/lookup" not in recommender[1]
+        builder_prompts = _prompts(client, "Tools of the Subtask's Agent")
+        assert any("use calc/lookup" in p for p in builder_prompts)
+
+    def test_invented_tool_is_corrected(self, notes: List[str]) -> None:
+        result, client = _engine(notes)(_responder([["calc/teleport"], ["calc/lookup"], []]))
+        assert result.success, result.error
+        assert _nodes(result)["extract_pain_points"]["agent_component"]["tools"] == [
+            {"server": "calc", "tool": "lookup"}
+        ]
+
+    def test_no_tools_without_max_tool_calls(self, notes: List[str]) -> None:
+        result, _ = _engine(notes)(_responder([["calc/add"], []], max_tool_calls=None))
+        assert result.success, result.error
+        assert "max_tool_calls" not in _nodes(result)["extract_pain_points"]["agent_component"]
+
+
+class TestBuildChecks:
+    def test_side_effect_tool_needs_an_approval_handler(self, notes: List[str]) -> None:
+        result, _ = _engine(notes)(_responder([["calc/write_note"], []]))
+        assert not result.success
+        assert "no tool_approval_handler" in result.error
+        assert result.output["validation"]["is_valid"] is False
+
+    def test_side_effect_tool_with_handler(self, notes: List[str]) -> None:
+        result, _ = _engine(notes, tool_approval_handler=f"{__name__}.approve")(
+            _responder([["calc/write_note"], []])
+        )
+        assert result.success, result.error
+
+    def test_tools_need_a_function_calling_model(self, notes: List[str]) -> None:
+        result, _ = _engine(notes)(_responder([["calc/add"], []], model="no-tools"))
+        assert not result.success
+        assert "lacks the function_calling capability" in result.error
+
+    def test_unreachable_server_fails_before_building(self) -> None:
+        client = Mock(spec=OpenAI)
+        engine = WorkflowEngine(
+            llm_client=client, mcp_servers={"broken": {"command": "af-no-such-mcp-server"}}
+        )
+        with pytest.raises(WorkflowError, match="Cannot discover the MCP tools"):
+            engine.build(CLARIFIER_OUTPUT, available_models=MODELS)
+        client.chat.completions.create.assert_not_called()
+
+    def test_too_many_tools(self, notes: List[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(workflow_engine, "MAX_BUILD_TOOLS", 3)
+        engine = WorkflowEngine(
+            llm_client=Mock(spec=OpenAI), mcp_servers={"calc": build_server(notes)}
+        )
+        with pytest.raises(WorkflowError, match="tool selector takes at most 3"):
+            engine.build(CLARIFIER_OUTPUT, available_models=MODELS)
+
+
+class TestWithoutTools:
+    def test_selector_is_skipped(self) -> None:
+        client = scripted_llm(get_workflow_builder_definition(), _responder([]))
+        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        assert result.success, result.error
+        assert _prompts(client, SELECTOR_PROMPT) == []
+        assert all("tools" not in n["agent_component"] for n in _nodes(result).values())
+
+    def test_definition_without_selector_is_valid(self) -> None:
+        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI))
+        definition = engine._builder_definition(MODELS, [])
+        assert "tool_selector" not in {n["node_id"] for n in definition["nodes"]}
+        assert "tool_selector" not in json.dumps(definition)
+        is_valid, errors = engine.validate(definition)
+        assert is_valid, errors
+
+    def test_bundled_definition_has_the_selector(self) -> None:
+        definition = get_workflow_builder_definition()
+        loop = next(n for n in definition["nodes"] if n["node_id"] == "subtask_processing")
+        body = loop["loop_config"]["loop_body"]
+        assert body.index("method_recommender") < body.index("tool_selector")
+        assert body.index("tool_selector") < body.index("route_to_prompt_builder")

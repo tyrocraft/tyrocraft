@@ -1,11 +1,12 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Workflow Builder Input Schema",
-  "description": "Input of the workflow builder meta-workflow: the task clarifier output and the models the built workflow may use. WorkflowEngine.build() assembles it.",
+  "description": "Input of the workflow builder meta-workflow: the task clarifier output, and the models and MCP tools the built workflow may use. WorkflowEngine.build() assembles it.",
   "type": "object",
   "required": [
     "task_clarifier_output",
-    "available_models"
+    "available_models",
+    "available_tools"
   ],
   "additionalProperties": false,
   "properties": {
@@ -16,6 +17,10 @@
     "available_models": {
       "$ref": "model_recommender_input_schema.json#/properties/available_models",
       "description": "The models the model recommender may choose from"
+    },
+    "available_tools": {
+      "$ref": "common/tools.json#/$defs/available_tools",
+      "description": "The MCP tools the tool selector may choose from (empty without MCP servers)"
     }
   }
 }
