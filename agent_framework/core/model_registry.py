@@ -194,6 +194,14 @@ class ModelRegistry:
         """
         return self.engine.find(self.collection_name)
 
+    def list_models_for_recommender(self) -> List[Dict[str, Any]]:
+        """List every model in the registry in the ModelRecommender format.
+
+        Returns:
+            The models as ``available_models`` entries for ModelRecommender
+        """
+        return [self._format_for_recommender(model) for model in self.list_all_models()]
+
     def count_models(self) -> int:
         """
         Count the total number of models in the registry.

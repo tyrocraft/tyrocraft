@@ -6,7 +6,8 @@ existing core components (SchemaLoader, PromptLoader, WorkflowValidator) to ensu
 that schemas and prompts are the single source of truth.
 
 The workflow structure implements:
-- workflow_input (task_clarifier output)
+- workflow_input: task_clarifier_output and available_models (the models the
+  model recommender may choose from)
 - decompose_task → design_contracts
 - subtask_processing (loop for_each)
   - loop_body: method_recommender → switch (runs only the selected prompt builder)
@@ -163,7 +164,7 @@ class WorkflowBuilder:
             name="Task Decomposition",
             description="Analyze the clarified task specification to identify optimal subtask boundaries, dependencies, and execution strategy.",
             dependencies=[],
-            input_mapping={"task_description": {"from": "workflow_input"}},
+            input_mapping={"task_description": {"from": "workflow_input.task_clarifier_output"}},
             consumed_by=["design_contracts"],
             is_workflow_output=True,
             workflow_output_field="decomposition",
@@ -194,7 +195,7 @@ class WorkflowBuilder:
             dependencies=["decompose_task"],
             input_mapping={
                 "execution_plan": {"from": "decompose_task.output.execution_plan"},
-                "task_context": {"from": "workflow_input.task_specification"},
+                "task_context": {"from": "workflow_input.task_clarifier_output.task_specification"},
             },
             consumed_by=["subtask_processing"],
             is_workflow_output=True,
@@ -294,6 +295,7 @@ class WorkflowBuilder:
                 "orchestration_requirements": {
                     "from": "route_to_prompt_builder.output.branch_output.orchestration"
                 },
+                "available_models": {"from": "workflow_input.available_models"},
             },
             consumed_by=[],
             model_requirements={
@@ -420,10 +422,10 @@ class WorkflowBuilder:
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
             "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model. WorkflowEngine.build() assembles the final workflow definition from these outputs.",
-            "version": "3.0.0",
+            "version": "3.1.0",
             "execution_strategy": "dag",
             "workflow_input": {
-                "schema": self.build_schema_reference("task_clarifier_output_schema.json")
+                "schema": self.build_schema_reference("workflow_builder_input_schema.json")
             },
             "workflow_output": {
                 "schema": {
@@ -477,7 +479,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "3.0.0",
+                "version": "3.1.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

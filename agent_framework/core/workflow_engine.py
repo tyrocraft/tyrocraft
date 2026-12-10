@@ -4,6 +4,7 @@ This module provides the main workflow orchestration engine.
 """
 
 import contextvars
+import copy
 import importlib
 import time
 import uuid
@@ -15,6 +16,7 @@ from openai import OpenAI
 
 from .data_router import DataRouter
 from .dependency_graph import DependencyGraph
+from .model_registry import ModelRegistry
 from .node_executor import NodeExecutionResult, NodeExecutor
 from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
@@ -218,6 +220,7 @@ class WorkflowEngine:
         self,
         task_clarifier_output: Dict[str, Any],
         timeout_seconds: Optional[float] = None,
+        available_models: Optional[List[Dict[str, Any]]] = None,
     ) -> WorkflowExecutionResult:
         """Build a new workflow from task clarifier output.
 
@@ -226,10 +229,20 @@ class WorkflowEngine:
         recommend a model), assembles the workflow definition from its outputs
         deterministically and validates it.
 
+        The model recommender only chooses from real, available models: the
+        ``available_models`` given here or, without them, every model in the
+        engine's model registry (``model_registry_path``). Its output schema is
+        restricted to those model ids, so any other choice fails validation and
+        is retried with a correction.
+
         Args:
             task_clarifier_output: Output from task clarifier containing
                 task specification and metadata
             timeout_seconds: Optional timeout override for the build process
+            available_models: The models the built workflow may use, in the
+                ModelRecommender ``available_models`` format (see
+                ``ModelRegistry.list_models_for_recommender()``). Defaults to
+                the models in the engine's model registry.
 
         Returns:
             WorkflowExecutionResult whose output holds ``workflow_definition`` and
@@ -246,15 +259,25 @@ class WorkflowEngine:
             >>> engine.execute(new_workflow, workflow_input)
 
         Raises:
-            WorkflowValidationError: If the task_clarifier_output is invalid
-            WorkflowError: If the workflow build process fails
+            WorkflowError: If no models are available (no ``available_models``
+                and no or an empty model registry)
         """
-        from . import get_workflow_builder_definition
         from .workflow_assembly import WorkflowAssemblyError, assemble_workflow
 
+        if available_models is None:
+            available_models = self._registry_models()
+        if not available_models:
+            raise WorkflowError(
+                "No models available for the model recommender: pass available_models "
+                "to build() or configure a non-empty model registry (model_registry_path)"
+            )
+
         result = self.execute(
-            workflow_definition=get_workflow_builder_definition(),
-            workflow_input=task_clarifier_output,
+            workflow_definition=self._builder_definition(available_models),
+            workflow_input={
+                "task_clarifier_output": task_clarifier_output,
+                "available_models": available_models,
+            },
             timeout_seconds=timeout_seconds,
         )
         if not result.success:
@@ -281,6 +304,41 @@ class WorkflowEngine:
             result.success = False
             result.error = "Assembled workflow definition is invalid: " + "; ".join(errors)
         return result
+
+    def _registry_models(self) -> List[Dict[str, Any]]:
+        """The models in the engine's model registry, in ModelRecommender format."""
+        if not self._model_registry_path:
+            return []
+        with ModelRegistry(db_path=self._model_registry_path) as registry:
+            return registry.list_models_for_recommender()
+
+    def _builder_definition(self, available_models: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """The workflow builder definition, its model recommender limited to the given models.
+
+        The recommender's output schema is inlined with ``selected_model.model_id``
+        (and the ids of ``alternative_models``) restricted to the available ids.
+        """
+        from . import get_workflow_builder_definition
+
+        definition = copy.deepcopy(get_workflow_builder_definition())
+        model_ids = sorted({model["model_id"] for model in available_models})
+        schema = copy.deepcopy(
+            self._schema_loader.get_resolved_schema("model_recommender_output_schema")
+        )
+        recommendation = schema["properties"]["recommendation"]["properties"]
+        recommendation["selected_model"]["properties"]["model_id"]["enum"] = model_ids
+        alternative = schema["properties"]["metadata"]["properties"]["alternative_models"]
+        alternative["items"]["properties"]["model_id"]["enum"] = model_ids
+        for node in definition["nodes"]:
+            if node["node_id"] == "model_recommender":
+                node["agent_component"]["output_schema"] = {
+                    "source_type": "inline",
+                    "inline": schema,
+                }
+                break
+        else:
+            raise WorkflowError("Workflow builder definition has no model_recommender node")
+        return definition
 
     def execute(
         self,
