@@ -69,6 +69,24 @@
       },
       "additionalProperties": false
     },
+    "tool_reference": {
+      "type": "object",
+      "description": "An MCP tool: the configured server's name and the tool's name on that server",
+      "required": ["server", "tool"],
+      "properties": {
+        "server": {
+          "type": "string",
+          "description": "Name of an MCP server configured on the engine",
+          "pattern": "^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$"
+        },
+        "tool": {
+          "type": "string",
+          "description": "Name of the tool on that server",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "agent_component_config": {
       "type": "object",
       "description": "Configuration for instantiating an AgentComponent at runtime",
@@ -104,6 +122,20 @@
         "correction_prompt": {
           "$ref": "#/$defs/prompt_source",
           "description": "Optional correction prompt for retry scenarios"
+        },
+        "tools": {
+          "type": "array",
+          "description": "MCP tools the LLM may call before it answers. Servers are configured on the engine (WorkflowEngine(mcp_servers=...)); the model needs the function_calling capability.",
+          "items": {"$ref": "#/$defs/tool_reference"},
+          "uniqueItems": true,
+          "default": []
+        },
+        "max_tool_calls": {
+          "type": "integer",
+          "description": "Tool calls the node may make; then it must give its final answer (default 10)",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10
         }
       },
       "additionalProperties": false

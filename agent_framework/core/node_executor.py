@@ -18,12 +18,20 @@ from openai import OpenAI
 
 from .agent_component import AgentComponent
 from .data_router import DataRouter
+from .mcp_tools import (
+    DEFAULT_MAX_TOOL_CALLS,
+    ApprovalHandler,
+    MCPConfigError,
+    MCPToolManager,
+    NodeToolbox,
+)
 from .model_registry import ModelRegistry
 from .result_aggregator import ResultAggregator
 from .schema_resolver import SchemaResolver
 from .status_logger import (
     WorkflowStatusLogger,
     current_loop_iteration,
+    current_node_run_id,
     current_parent_node,
     report_status,
 )
@@ -112,6 +120,8 @@ class NodeExecutor:
         model_registry_path: Optional[str] = None,
         status_logger: Optional[WorkflowStatusLogger] = None,
         run_id: Optional[str] = None,
+        mcp_tools: Optional[MCPToolManager] = None,
+        tool_approval_handler: Optional[ApprovalHandler] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -128,6 +138,8 @@ class NodeExecutor:
             model_registry_path: Optional path to model registry database
             status_logger: Optional status logger recording every node execution
             run_id: Id of the workflow run, for the status logger
+            mcp_tools: The run's MCP connections, for task nodes with tools
+            tool_approval_handler: Approves calls to side-effecting tools
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -139,6 +151,8 @@ class NodeExecutor:
         self._global_config = global_config or {}
         self._inherited_constraints = inherited_constraints or {}
         self._hooks = hooks or {}
+        self._mcp_tools = mcp_tools
+        self._tool_approval_handler = tool_approval_handler
         # Initialize model registry for model requirement validation
         self._model_registry = model_registry
         if self._model_registry is None and model_registry_path:
@@ -220,6 +234,7 @@ class NodeExecutor:
             self._status_logger.node_started, self._run_id, self._workflow_id, node
         )
         parent_token = current_parent_node.set(node.get("node_id", "unknown"))
+        node_run_token = current_node_run_id.set(node_run_id)
         try:
             result = self._execute_node_with_strategy(node)
         except Exception as e:
@@ -227,6 +242,7 @@ class NodeExecutor:
                 report_status(self._status_logger.node_finished, node_run_id, error=e)
             raise
         finally:
+            current_node_run_id.reset(node_run_token)
             current_parent_node.reset(parent_token)
         if node_run_id:
             report_status(self._status_logger.node_finished, node_run_id, result=result)
@@ -848,6 +864,15 @@ class NodeExecutor:
         # Resolve ${...} templates in execution_config / model_requirements
         self._resolve_config_templates(agent_config, node_id)
 
+        # A node with tools needs a model with native function calling
+        tools = agent_config.get("tools") or []
+        if tools:
+            capabilities = agent_config.setdefault("model_requirements", {}).setdefault(
+                "required_capabilities", []
+            )
+            if "function_calling" not in capabilities:
+                capabilities.append("function_calling")
+
         # Validate and select model based on requirements. A model that is
         # already chosen (explicit, injected from a model recommender or
         # resolved from a template) wins; the registry only fills the gap.
@@ -892,6 +917,8 @@ class NodeExecutor:
         # Build LLM parameters from execution_config and model selection
         llm_parameters = self._build_llm_parameters(agent_config, resolved_config)
 
+        toolbox = self._node_toolbox(node_id, tools, agent_config) if tools else None
+
         # Create AgentComponent
         max_retries = resolved_config.get("max_retries", 3)
         component = AgentComponent(
@@ -902,6 +929,7 @@ class NodeExecutor:
             llm_parameters=llm_parameters,
             max_retries=max_retries,
             custom_correction_prompt=resolved_config.get("correction_prompt"),
+            toolbox=toolbox,
         )
         # Execute
         output = component.execute(input_data)
@@ -919,6 +947,8 @@ class NodeExecutor:
         }
         if model_reqs.get("selected_model"):
             metadata_dict["model"] = model_reqs["selected_model"]
+        if toolbox is not None:
+            metadata_dict["tool_calls"] = exec_metadata.tool_calls
         return NodeExecutionResult(
             node_id=node_id,
             node_type="task",
@@ -927,6 +957,31 @@ class NodeExecutor:
             attempts=exec_metadata.attempts,
             confidence=exec_metadata.confidence,
             metadata=metadata_dict,
+        )
+
+    def _node_toolbox(
+        self, node_id: str, tools: List[Dict[str, Any]], agent_config: Dict[str, Any]
+    ) -> NodeToolbox:
+        """The MCP tools of a task node, connecting to their servers as needed."""
+        if self._mcp_tools is None:
+            raise MCPConfigError(
+                f"Node '{node_id}' has tools, but the engine has no MCP servers (mcp_servers)"
+            )
+        listener = None
+        if self._status_logger is not None:
+            status_logger, run_id = self._status_logger, self._run_id
+
+            def listener(call: Dict[str, Any]) -> None:
+                report_status(status_logger.tool_called, run_id, call)
+
+        return NodeToolbox(
+            self._mcp_tools,
+            tools,
+            max_tool_calls=agent_config.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS),
+            approval_handler=self._tool_approval_handler,
+            workflow_id=self._workflow_id,
+            node_id=node_id,
+            listener=listener,
         )
 
     def _execute_group_node(self, node: Dict[str, Any]) -> NodeExecutionResult:

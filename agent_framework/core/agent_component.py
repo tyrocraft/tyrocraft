@@ -8,7 +8,7 @@ is designed for dynamic configuration without file-based schema/prompt loading.
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Protocol, cast
 
 from openai import OpenAI
 
@@ -16,6 +16,33 @@ from .core_exceptions import InputValidationError, LLMError, OutputValidationErr
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
 from .schema_validator import SchemaValidator
+
+#: Added to the instruction when the component may call tools
+TOOL_INSTRUCTION = (
+    "\n\n## Tools\n\nYou can call the provided tools to look things up or act before you "
+    "answer (at most {budget} tool calls). When you have what you need, answer with the "
+    "final JSON object and no further tool calls."
+)
+#: Sent when the tool budget is used up
+TOOL_BUDGET_EXHAUSTED = (
+    "You have used all your tool calls. Answer now with the final JSON object, "
+    "based on what you have found."
+)
+
+
+class Toolbox(Protocol):
+    """The tools an AgentComponent may call (see mcp_tools.NodeToolbox)."""
+
+    max_tool_calls: int
+    calls_used: int
+
+    @property
+    def openai_tools(self) -> List[Dict[str, Any]]: ...
+
+    @property
+    def remaining(self) -> int: ...
+
+    def call(self, function_name: str, raw_arguments: Optional[str]) -> str: ...
 
 
 @dataclass
@@ -28,6 +55,7 @@ class ExecutionMetadata:
     requires_human_review: bool = False
     total_tokens: int = 0
     execution_time_ms: float = 0
+    tool_calls: int = 0
 
 
 class AgentComponent:
@@ -90,6 +118,7 @@ class AgentComponent:
         llm_parameters: Optional[Dict[str, Any]] = None,
         max_retries: int = 4,
         custom_correction_prompt: Optional[str] = None,
+        toolbox: Optional[Toolbox] = None,
     ):
         """Initialize the LLMComponent.
 
@@ -101,6 +130,9 @@ class AgentComponent:
             llm_parameters: Optional LLM parameters (temperature, max_tokens, etc.)
             max_retries: Maximum retry attempts (default: 4)
             custom_correction_prompt: Optional custom correction prompt
+            toolbox: Optional tools the LLM may call before it answers (native
+                ``tools`` API). Tool results and errors go back to the model; the
+                budget (``toolbox.max_tool_calls``) is shared by all attempts.
 
         Raises:
             AssertionError: If parameters are not valid and class is not instanciable
@@ -136,6 +168,7 @@ class AgentComponent:
         self.llm_parameters = llm_parameters or {}
         self.max_retries = max_retries
         self.custom_correction_prompt = custom_correction_prompt
+        self.toolbox = toolbox
 
         # Validate that schemas are provided
         if not input_schema or not output_schema:
@@ -254,6 +287,8 @@ Please provide your response in valid JSON format matching the output schema."""
     def _call_llm(self, instruction: str, use_strict_schema: bool = True) -> str:
         """Call LLM and return raw response.
 
+        With a toolbox, runs the tool-calling loop (see ``_call_llm_with_tools``).
+
         Args:
             instruction: Complete instruction prompt
             use_strict_schema: Whether to use strict response structure
@@ -264,18 +299,25 @@ Please provide your response in valid JSON format matching the output schema."""
         Raises:
             LLMError: If LLM call fails
         """
-        try:
-            # Build message
-            messages = [{"role": "user", "content": instruction}]
+        if self.toolbox is not None:
+            return self._call_llm_with_tools(instruction, use_strict_schema)
+        message = self._request([{"role": "user", "content": instruction}], use_strict_schema)
+        return cast("str", message.content)
 
-            # Build request parameters
+    def _request(
+        self,
+        messages: List[Dict[str, Any]],
+        use_strict_schema: bool,
+        **extra: Any,
+    ) -> Any:
+        """Send one chat completion request and return the response message."""
+        try:
             request_params = {
                 "model": self.llm_parameters.get("model", "gpt-4"),
                 "messages": messages,
                 **{k: v for k, v in self.llm_parameters.items() if k != "model"},
+                **extra,
             }
-
-            # Add strict response format if requested
             if use_strict_schema:
                 request_params["response_format"] = {
                     "type": "json_schema",
@@ -286,22 +328,78 @@ Please provide your response in valid JSON format matching the output schema."""
                     },
                 }
 
-            # Call LLM
             response = self.llm_client.chat.completions.create(**request_params)
 
-            # Extract response text
-            response_text = response.choices[0].message.content
-
-            # Update token count if available
             usage = getattr(response, "usage", None)
             total_tokens = getattr(usage, "total_tokens", None)
             if isinstance(total_tokens, int):
                 self._last_execution_metadata.total_tokens += total_tokens
 
-            return cast("str", response_text)
+            return response.choices[0].message
 
         except Exception as e:
             raise LLMError(f"LLM call failed: {e}", original_error=e) from e
+
+    def _call_llm_with_tools(self, instruction: str, use_strict_schema: bool) -> str:
+        """Let the model call tools until it answers, within the tool budget.
+
+        While calls are left, the model gets the tools and no response format
+        (structured output would keep it from calling tools); every requested
+        call runs and its result, or error, goes back to the model. Once the
+        budget is used up, the model is asked for its final answer with tools
+        disabled (and the strict response format, if requested). The answer is
+        then parsed and validated like any other response.
+
+        Raises:
+            LLMError: If an LLM call fails
+            ToolConnectionError: If an MCP server connection fails
+        """
+        toolbox = self.toolbox
+        assert toolbox is not None
+        messages: List[Dict[str, Any]] = [
+            {
+                "role": "user",
+                "content": instruction + TOOL_INSTRUCTION.format(budget=toolbox.remaining),
+            }
+        ]
+        while True:
+            final = toolbox.remaining == 0
+            if final and messages[-1]["role"] == "tool":
+                messages.append({"role": "user", "content": TOOL_BUDGET_EXHAUSTED})
+            message = self._request(
+                messages,
+                use_strict_schema and final,
+                tools=toolbox.openai_tools,
+                tool_choice="none" if final else "auto",
+            )
+            tool_calls = getattr(message, "tool_calls", None) or []
+            if final or not tool_calls:
+                return cast("str", message.content or "")
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": message.content,
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.function.name,
+                                "arguments": call.function.arguments,
+                            },
+                        }
+                        for call in tool_calls
+                    ],
+                }
+            )
+            for call in tool_calls:
+                if toolbox.remaining == 0:
+                    content = "Error: the tool budget is used up; this call was not run."
+                else:
+                    content = toolbox.call(call.function.name, call.function.arguments)
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
+            self._last_execution_metadata.tool_calls = toolbox.calls_used
 
     @staticmethod
     def _parse_llm_response(response: str) -> Dict[str, Any]:

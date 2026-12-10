@@ -25,6 +25,7 @@ from .agent_component import AgentComponent
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .data_router import DataRouter
 from .dependency_graph import DependencyGraph
+from .mcp_tools import MCPConfigError, MCPToolManager, ToolConnectionError, load_mcp_config
 from .model_registry import ModelRegistry
 from .node_executor import NodeExecutionResult, NodeExecutor
 from .nosql_engine import NoSQLEngine, TinyDBEngine
@@ -114,7 +115,11 @@ __all__ = [
     # Storage
     "NoSQLEngine",
     "TinyDBEngine",
+    "MCPConfigError",
+    "MCPToolManager",
     "ModelRegistry",
+    "ToolConnectionError",
+    "load_mcp_config",
     # Prompts
     "PromptLoader",
     # Workflow engine

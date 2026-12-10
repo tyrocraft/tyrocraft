@@ -1,0 +1,707 @@
+"""MCP tool support: server configuration, per-run connections and tool calls.
+
+Workflows name tools by server and tool (``{"server": "files", "tool": "read_file"}``);
+the servers themselves are configured on the engine (``WorkflowEngine(mcp_servers=...)``)
+so the same workflow runs against different setups and holds no commands, URLs or
+secrets.
+
+Server configuration, as a mapping or the path of a JSON file in the common
+``mcp.json`` layout (``{"mcpServers": {...}}``; a plain ``{name: entry}`` mapping
+works too)::
+
+    {
+      "mcpServers": {
+        "files": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"]},
+        "search": {"url": "https://tools.example.com/mcp",
+                   "headers": {"Authorization": "Bearer ${SEARCH_TOKEN}"}},
+        "python": {"command": "python-sandbox-mcp", "side_effects": true}
+      }
+    }
+
+- ``command`` (+ ``args``, ``env``, ``cwd``): a local server started as a subprocess (stdio)
+- ``url`` (+ ``headers``): a remote server (streamable HTTP)
+- ``side_effects``: ``true`` for all of the server's tools, or a list of tool names;
+  calls to these tools need the engine's approval handler
+- ``timeout_seconds``: per tool call (default 60)
+
+``${NAME}`` in ``env`` and ``headers`` values is replaced with the environment
+variable, so secrets stay out of the file. In Python, an entry can also be an
+in-process ``mcp.server.mcpserver.MCPServer``.
+
+Connections are per workflow run: a server is started or connected the first time
+a node of the run uses one of its tools and closed when the run ends. The MCP SDK
+is asynchronous; the manager runs it on a private event loop thread behind a
+synchronous API. It is an optional dependency: ``pip install agent-framework[mcp]``.
+"""
+
+import asyncio
+import hashlib
+import importlib
+import json
+import logging
+import os
+import re
+import threading
+import time
+from collections.abc import Callable, Mapping
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, FrozenSet, List, Optional, Union
+
+logger = logging.getLogger(__name__)
+
+#: Tool calls a node may make before it must give its final answer
+DEFAULT_MAX_TOOL_CALLS = 10
+#: Default timeout of one tool call
+DEFAULT_TOOL_TIMEOUT_SECONDS = 60.0
+#: Timeout for starting or connecting to a server and listing its tools
+CONNECT_TIMEOUT_SECONDS = 60.0
+#: Longer tool results are truncated before they are returned to the model
+MAX_TOOL_RESULT_CHARS = 20_000
+
+_SERVER_NAME = re.compile(r"^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$")
+_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_FUNCTION_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
+_MAX_FUNCTION_NAME = 64
+
+#: Tool call outcomes recorded by the status logger
+TOOL_SUCCEEDED = "succeeded"
+TOOL_FAILED = "failed"
+TOOL_DENIED = "denied"
+
+
+class MCPConfigError(ValueError):
+    """The MCP server configuration or a node's tool list is invalid."""
+
+
+class ToolConnectionError(RuntimeError):
+    """An MCP server could not be reached, or its connection was lost.
+
+    Unlike a failing tool call (returned to the model), this fails the node.
+    """
+
+
+ApprovalHandler = Callable[[Dict[str, Any]], bool]
+ToolCallListener = Callable[[Dict[str, Any]], None]
+
+
+# ---------------------------------------------------------------- configuration
+
+
+@dataclass(frozen=True)
+class MCPServerConfig:
+    """One configured MCP server."""
+
+    name: str
+    command: Optional[str] = None
+    args: List[str] = field(default_factory=list)
+    env: Optional[Dict[str, str]] = None
+    cwd: Optional[str] = None
+    url: Optional[str] = None
+    headers: Dict[str, str] = field(default_factory=dict)
+    server: Any = None
+    side_effect_tools: FrozenSet[str] = frozenset()
+    all_side_effects: bool = False
+    timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS
+
+    def has_side_effects(self, tool: str) -> bool:
+        """Whether calls to this tool need approval."""
+        return self.all_side_effects or tool in self.side_effect_tools
+
+
+def load_mcp_config(
+    config: Union[str, Path, Mapping[str, Any]],
+) -> Dict[str, MCPServerConfig]:
+    """Parse an MCP server configuration (mapping or JSON file path).
+
+    Raises:
+        MCPConfigError: If the configuration is invalid
+    """
+    if isinstance(config, (str, Path)):
+        try:
+            with open(config, encoding="utf-8") as f:
+                config = json.load(f)
+        except (OSError, json.JSONDecodeError) as e:
+            raise MCPConfigError(f"Cannot read MCP server configuration {config}: {e}") from e
+    if not isinstance(config, Mapping):
+        raise MCPConfigError("MCP server configuration must be a mapping of server names")
+    servers = config.get("mcpServers", config.get("mcp_servers", config))
+    if not isinstance(servers, Mapping):
+        raise MCPConfigError("'mcpServers' must be a mapping of server names")
+    return {name: _parse_server(name, entry) for name, entry in servers.items()}
+
+
+def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
+    if not isinstance(name, str) or not _SERVER_NAME.match(name):
+        raise MCPConfigError(
+            f"Invalid MCP server name {name!r}: use letters, digits, '-' and single '_'"
+        )
+    if not isinstance(entry, Mapping):
+        # An in-process server object (mcp MCPServer or low-level Server)
+        return MCPServerConfig(name=name, server=entry)
+
+    unknown = set(entry) - {
+        "command",
+        "args",
+        "env",
+        "cwd",
+        "url",
+        "headers",
+        "side_effects",
+        "timeout_seconds",
+        "type",
+    }
+    if unknown:
+        raise MCPConfigError(f"MCP server '{name}': unknown keys {sorted(unknown)}")
+    command, url = entry.get("command"), entry.get("url")
+    if bool(command) == bool(url):
+        raise MCPConfigError(f"MCP server '{name}' needs either 'command' (stdio) or 'url' (HTTP)")
+
+    side_effects = entry.get("side_effects", False)
+    side_effect_tools: FrozenSet[str]
+    if isinstance(side_effects, bool):
+        all_side_effects, side_effect_tools = side_effects, frozenset()
+    elif isinstance(side_effects, list) and all(isinstance(t, str) for t in side_effects):
+        all_side_effects, side_effect_tools = False, frozenset(side_effects)
+    else:
+        raise MCPConfigError(
+            f"MCP server '{name}': 'side_effects' must be true/false or a list of tool names"
+        )
+
+    timeout = entry.get("timeout_seconds", DEFAULT_TOOL_TIMEOUT_SECONDS)
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+        raise MCPConfigError(f"MCP server '{name}': 'timeout_seconds' must be a positive number")
+
+    args = entry.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise MCPConfigError(f"MCP server '{name}': 'args' must be a list of strings")
+
+    return MCPServerConfig(
+        name=name,
+        command=command,
+        args=list(args),
+        env=_string_mapping(name, "env", entry.get("env")),
+        cwd=entry.get("cwd"),
+        url=url,
+        headers=_string_mapping(name, "headers", entry.get("headers")) or {},
+        side_effect_tools=side_effect_tools,
+        all_side_effects=all_side_effects,
+        timeout_seconds=float(timeout),
+    )
+
+
+def _string_mapping(server: str, key: str, value: Any) -> Optional[Dict[str, str]]:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    ):
+        raise MCPConfigError(f"MCP server '{server}': '{key}' must map strings to strings")
+    return dict(value)
+
+
+def _expand_env(server: str, values: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
+    """Replace ${NAME} with environment variables (at connection time)."""
+    if values is None:
+        return None
+
+    def replace(match: "re.Match[str]") -> str:
+        variable = match.group(1)
+        if variable not in os.environ:
+            raise MCPConfigError(
+                f"MCP server '{server}' refers to environment variable {variable}, which is not set"
+            )
+        return os.environ[variable]
+
+    return {key: _ENV_REFERENCE.sub(replace, value) for key, value in values.items()}
+
+
+def resolve_approval_handler(
+    handler: Union[str, ApprovalHandler, None],
+) -> Optional[ApprovalHandler]:
+    """Resolve an approval handler given as a callable or a ``module.function`` path."""
+    if handler is None or callable(handler):
+        return handler
+    if not isinstance(handler, str) or "." not in handler:
+        raise MCPConfigError(
+            f"Invalid tool approval handler {handler!r}: give a callable or 'module.function'"
+        )
+    module_path, func_name = handler.rsplit(".", 1)
+    try:
+        func = getattr(importlib.import_module(module_path), func_name)
+    except (ImportError, AttributeError) as e:
+        raise MCPConfigError(f"Cannot load tool approval handler '{handler}': {e}") from e
+    if not callable(func):
+        raise MCPConfigError(f"Tool approval handler '{handler}' is not callable")
+    return func  # type: ignore[no-any-return]
+
+
+# ---------------------------------------------------------------- tools
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """A tool offered by a connected MCP server."""
+
+    server: str
+    name: str
+    description: str
+    input_schema: Dict[str, Any]
+    side_effects: bool
+
+    @property
+    def function_name(self) -> str:
+        """The name the LLM calls this tool by (unique per server and tool, max 64 chars)."""
+        name = _FUNCTION_NAME_UNSAFE.sub("_", f"{self.server}__{self.name}")
+        if len(name) <= _MAX_FUNCTION_NAME:
+            return name
+        digest = hashlib.sha1(name.encode()).hexdigest()[:8]
+        return f"{name[: _MAX_FUNCTION_NAME - 9]}_{digest}"
+
+    def openai_tool(self) -> Dict[str, Any]:
+        """The tool in the OpenAI chat completions ``tools`` format."""
+        parameters = self.input_schema or {"type": "object", "properties": {}}
+        return {
+            "type": "function",
+            "function": {
+                "name": self.function_name,
+                "description": self.description or f"{self.name} ({self.server})",
+                "parameters": parameters,
+            },
+        }
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """The outcome of one tool call, as text for the model."""
+
+    text: str
+    is_error: bool
+
+
+def _result_text(result: Any) -> str:
+    """Flatten an MCP CallToolResult into text."""
+    parts: List[str] = []
+    for item in getattr(result, "content", None) or []:
+        if getattr(item, "type", None) == "text":
+            parts.append(item.text)
+        else:
+            parts.append(f"[{getattr(item, 'type', 'unknown')} content omitted]")
+    structured = getattr(result, "structured_content", None)
+    if structured is not None and not parts:
+        parts.append(json.dumps(structured, ensure_ascii=False, default=str))
+    text = "\n".join(parts)
+    if len(text) > MAX_TOOL_RESULT_CHARS:
+        omitted = len(text) - MAX_TOOL_RESULT_CHARS
+        text = f"{text[:MAX_TOOL_RESULT_CHARS]}\n[... {omitted} characters truncated]"
+    return text
+
+
+def _require_mcp() -> Any:
+    try:
+        return importlib.import_module("mcp")
+    except ImportError as e:
+        raise MCPConfigError(
+            "Workflow nodes with tools need the MCP SDK: pip install agent-framework[mcp]"
+        ) from e
+
+
+# ---------------------------------------------------------------- connections
+
+
+class _Connection:
+    """One server connection, owned by a single task on the manager's loop.
+
+    The SDK's client must be entered and exited in the same task; calls may come
+    from any task.
+    """
+
+    def __init__(self, config: MCPServerConfig) -> None:
+        self.config = config
+        self.client: Any = None
+        self.tools: Dict[str, ToolSpec] = {}
+        self._ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._stop = asyncio.Event()
+        self._task = asyncio.get_running_loop().create_task(self._run())
+
+    async def _target(self, stack: AsyncExitStack) -> Any:
+        mcp = _require_mcp()
+        config = self.config
+        if config.server is not None:
+            return config.server
+        if config.command:
+            return mcp.StdioServerParameters(
+                command=config.command,
+                args=config.args,
+                env=_merged_env(_expand_env(config.name, config.env)),
+                cwd=config.cwd,
+            )
+        if not config.headers:
+            return config.url
+        httpx2 = importlib.import_module("httpx2")
+        streamable_http = importlib.import_module("mcp.client.streamable_http")
+        http_client = await stack.enter_async_context(
+            httpx2.AsyncClient(
+                headers=_expand_env(config.name, config.headers),
+                timeout=httpx2.Timeout(30.0, read=300.0),
+            )
+        )
+        return streamable_http.streamable_http_client(config.url, http_client=http_client)
+
+    async def _run(self) -> None:
+        try:
+            async with AsyncExitStack() as stack:
+                target = await self._target(stack)
+                client = _require_mcp().Client(
+                    target, read_timeout_seconds=self.config.timeout_seconds
+                )
+                self.client = await stack.enter_async_context(client)
+                self.tools = await self._list_tools()
+                self._ready.set_result(None)
+                await self._stop.wait()
+        except BaseException as e:  # noqa: BLE001 - reported through the ready future
+            if not self._ready.done():
+                self._ready.set_exception(e)
+            elif not isinstance(e, asyncio.CancelledError):
+                logger.warning("MCP server '%s' closed with an error: %s", self.config.name, e)
+
+    async def _list_tools(self) -> Dict[str, ToolSpec]:
+        tools: Dict[str, ToolSpec] = {}
+        cursor = None
+        while True:
+            listing = await self.client.list_tools(cursor=cursor)
+            for tool in listing.tools:
+                tools[tool.name] = ToolSpec(
+                    server=self.config.name,
+                    name=tool.name,
+                    description=tool.description or "",
+                    input_schema=dict(tool.input_schema or {}),
+                    side_effects=self.config.has_side_effects(tool.name),
+                )
+            cursor = listing.next_cursor
+            if not cursor:
+                return tools
+
+    async def wait_ready(self) -> None:
+        await asyncio.wait_for(asyncio.shield(self._ready), CONNECT_TIMEOUT_SECONDS)
+
+    async def close(self) -> None:
+        self._stop.set()
+        try:
+            await asyncio.wait_for(self._task, 10)
+        except Exception:  # noqa: BLE001 - best effort, includes TimeoutError
+            self._task.cancel()
+
+
+def _merged_env(env: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
+    """The subprocess environment: PATH and friends plus the configured variables."""
+    if env is None:
+        return None
+    return {**os.environ, **env}
+
+
+class MCPToolManager:
+    """MCP connections of one workflow run, with a synchronous API.
+
+    Servers are connected lazily on first use; :meth:`close` ends all of them.
+    Thread-safe: nodes running in parallel can use it concurrently.
+    """
+
+    def __init__(self, servers: Mapping[str, MCPServerConfig]) -> None:
+        self.servers = dict(servers)
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._start_lock = threading.Lock()
+        self._connections: Dict[str, _Connection] = {}
+        self._connect_locks: Dict[str, asyncio.Lock] = {}
+        self._closed = False
+
+    # -- event loop thread
+
+    def _run_coroutine(self, coroutine: Any, timeout: float) -> Any:
+        with self._start_lock:
+            if self._closed:
+                coroutine.close()
+                raise ToolConnectionError("The run's MCP connections are already closed")
+            if self._loop is None:
+                self._loop = asyncio.new_event_loop()
+                self._thread = threading.Thread(
+                    target=self._loop.run_forever, name="mcp-tools", daemon=True
+                )
+                self._thread.start()
+            loop = self._loop
+        future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+        try:
+            return future.result(timeout)
+        except TimeoutError:
+            future.cancel()
+            raise
+
+    # -- connections
+
+    async def _connection(self, server: str) -> _Connection:
+        if server not in self.servers:
+            raise MCPConfigError(
+                f"Unknown MCP server '{server}' (configured: {sorted(self.servers) or 'none'})"
+            )
+        lock = self._connect_locks.setdefault(server, asyncio.Lock())
+        async with lock:
+            connection = self._connections.get(server)
+            if connection is None:
+                connection = _Connection(self.servers[server])
+                self._connections[server] = connection
+            try:
+                await connection.wait_ready()
+            except MCPConfigError:
+                raise
+            except BaseException as e:
+                self._connections.pop(server, None)
+                raise ToolConnectionError(
+                    f"Cannot connect to MCP server '{server}': {type(e).__name__}: {e}"
+                ) from e
+            return connection
+
+    async def _drop(self, server: str, connection: _Connection) -> None:
+        if self._connections.get(server) is connection:
+            del self._connections[server]
+        await connection.close()
+
+    def resolve(self, references: List[Dict[str, Any]]) -> List[ToolSpec]:
+        """The specs of the referenced tools, connecting to their servers as needed.
+
+        Raises:
+            MCPConfigError: Unknown server or tool
+            ToolConnectionError: A server cannot be reached
+        """
+
+        async def resolve_all() -> List[ToolSpec]:
+            specs = []
+            for reference in references:
+                server, tool = reference["server"], reference["tool"]
+                connection = await self._connection(server)
+                spec = connection.tools.get(tool)
+                if spec is None:
+                    raise MCPConfigError(
+                        f"MCP server '{server}' has no tool '{tool}' "
+                        f"(available: {sorted(connection.tools)})"
+                    )
+                specs.append(spec)
+            return specs
+
+        timeout = CONNECT_TIMEOUT_SECONDS * max(1, len({r["server"] for r in references})) + 5
+        return self._run_coroutine(resolve_all(), timeout)  # type: ignore[no-any-return]
+
+    def list_tools(self, server: str) -> List[ToolSpec]:
+        """Every tool of a configured server (connects to it)."""
+
+        async def listing() -> List[ToolSpec]:
+            return list((await self._connection(server)).tools.values())
+
+        return self._run_coroutine(listing(), CONNECT_TIMEOUT_SECONDS + 5)  # type: ignore[no-any-return]
+
+    def call(self, spec: ToolSpec, arguments: Dict[str, Any]) -> ToolResult:
+        """Call a tool. Tool errors come back as an error result.
+
+        Raises:
+            ToolConnectionError: The server connection failed
+        """
+        mcp = _require_mcp()
+        connection_closed = importlib.import_module("mcp_types").CONNECTION_CLOSED
+        timeout = self.servers[spec.server].timeout_seconds
+
+        async def call() -> ToolResult:
+            connection = await self._connection(spec.server)
+            try:
+                result = await connection.client.call_tool(spec.name, arguments)
+            except mcp.MCPError as e:
+                if e.code == connection_closed:
+                    # Lost connection: fail the node; a retry or later node reconnects
+                    await self._drop(spec.server, connection)
+                    raise ToolConnectionError(
+                        f"Lost the connection to MCP server '{spec.server}' during '{spec.name}'"
+                    ) from e
+                # Any other protocol error (e.g. a timeout): the model can react to it
+                return ToolResult(text=str(e), is_error=True)
+            return ToolResult(text=_result_text(result), is_error=bool(result.is_error))
+
+        try:
+            return self._run_coroutine(call(), timeout + 5)  # type: ignore[no-any-return]
+        except (MCPConfigError, ToolConnectionError):
+            raise
+        except TimeoutError:
+            return ToolResult(text=f"The tool call timed out after {timeout:g}s", is_error=True)
+        except Exception as e:
+            raise ToolConnectionError(
+                f"MCP server '{spec.server}' failed during '{spec.name}': {type(e).__name__}: {e}"
+            ) from e
+
+    def close(self) -> None:
+        """Close every connection and stop the event loop thread."""
+        with self._start_lock:
+            if self._closed:
+                return
+            self._closed = True
+            loop, thread = self._loop, self._thread
+        if loop is None or thread is None:
+            return
+
+        async def close_all() -> None:
+            await asyncio.gather(*(c.close() for c in self._connections.values()))
+
+        try:
+            asyncio.run_coroutine_threadsafe(close_all(), loop).result(30)
+        except Exception as e:  # noqa: BLE001 - closing is best effort
+            logger.warning("Closing MCP connections failed: %s", e)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(10)
+        if not thread.is_alive():
+            loop.close()
+
+    def __enter__(self) -> "MCPToolManager":
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self.close()
+
+
+# ---------------------------------------------------------------- node toolbox
+
+
+class NodeToolbox:
+    """The tools of one task node execution: what the model may call, and the budget.
+
+    Args:
+        manager: The run's MCP connections
+        references: The node's ``agent_component.tools`` entries
+        max_tool_calls: Tool calls the node may make
+        approval_handler: Called before every side-effecting tool call with
+            ``{workflow_id, node_id, server, tool, arguments}``; returns whether
+            the call may run
+        workflow_id: For approval and status records
+        node_id: For approval and status records
+        listener: Receives a metadata record of every call (status logging)
+
+    Raises:
+        MCPConfigError: Unknown server or tool, or a side-effecting tool without
+            an approval handler
+        ToolConnectionError: A server cannot be reached
+    """
+
+    def __init__(
+        self,
+        manager: MCPToolManager,
+        references: List[Dict[str, Any]],
+        max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,
+        approval_handler: Optional[ApprovalHandler] = None,
+        workflow_id: Optional[str] = None,
+        node_id: Optional[str] = None,
+        listener: Optional[ToolCallListener] = None,
+    ) -> None:
+        self._manager = manager
+        self.max_tool_calls = max_tool_calls
+        self._approval_handler = approval_handler
+        self._workflow_id = workflow_id
+        self._node_id = node_id
+        self._listener = listener
+        self.calls_used = 0
+
+        specs = manager.resolve(references)
+        needs_approval = sorted(f"{s.server}.{s.name}" for s in specs if s.side_effects)
+        if needs_approval and approval_handler is None:
+            raise MCPConfigError(
+                f"Node '{node_id}' uses side-effecting tools {needs_approval}, "
+                "but the engine has no tool_approval_handler"
+            )
+        self._tools = {spec.function_name: spec for spec in specs}
+
+    @property
+    def openai_tools(self) -> List[Dict[str, Any]]:
+        """The node's tools in the OpenAI ``tools`` format."""
+        return [spec.openai_tool() for spec in self._tools.values()]
+
+    @property
+    def remaining(self) -> int:
+        """Tool calls left in the budget."""
+        return max(0, self.max_tool_calls - self.calls_used)
+
+    def call(self, function_name: str, raw_arguments: Optional[str]) -> str:
+        """Run one tool call requested by the model; the text goes back to the model.
+
+        Failing calls (unknown tool, invalid arguments, not approved, tool error)
+        return an error text and count against the budget.
+
+        Raises:
+            ToolConnectionError: The server connection failed
+        """
+        self.calls_used += 1
+        spec = self._tools.get(function_name)
+        if spec is None:
+            available = ", ".join(sorted(self._tools))
+            return f"Error: unknown tool '{function_name}'. Available tools: {available}"
+
+        record: Dict[str, Any] = {
+            "workflow_id": self._workflow_id,
+            "node_id": self._node_id,
+            "server": spec.server,
+            "tool": spec.name,
+            "argument_chars": len(raw_arguments or ""),
+            "result_chars": 0,
+            "error_type": None,
+        }
+        started = time.monotonic()
+        try:
+            arguments = json.loads(raw_arguments) if raw_arguments else {}
+            if not isinstance(arguments, dict):
+                raise ValueError("arguments must be a JSON object")
+        except ValueError as e:
+            self._report(record, started, TOOL_FAILED, "invalid_arguments")
+            return f"Error: invalid arguments for '{function_name}': {e}"
+
+        if spec.side_effects and not self._approved(spec, arguments):
+            self._report(record, started, TOOL_DENIED, "not_approved")
+            return f"Error: the call to '{function_name}' was not approved."
+
+        try:
+            result = self._manager.call(spec, arguments)
+        except ToolConnectionError as e:
+            self._report(record, started, TOOL_FAILED, type(e).__name__)
+            raise
+        record["result_chars"] = len(result.text)
+        if result.is_error:
+            self._report(record, started, TOOL_FAILED, "tool_error")
+            return f"Error: {result.text}"
+        self._report(record, started, TOOL_SUCCEEDED, None)
+        return result.text
+
+    def _approved(self, spec: ToolSpec, arguments: Dict[str, Any]) -> bool:
+        assert self._approval_handler is not None  # checked in __init__
+        context = {
+            "workflow_id": self._workflow_id,
+            "node_id": self._node_id,
+            "server": spec.server,
+            "tool": spec.name,
+            "arguments": arguments,
+        }
+        try:
+            return bool(self._approval_handler(context))
+        except Exception as e:  # noqa: BLE001 - a failing handler denies the call
+            logger.warning("Tool approval handler failed for %s.%s: %s", spec.server, spec.name, e)
+            return False
+
+    def _report(
+        self, record: Dict[str, Any], started: float, status: str, error_type: Optional[str]
+    ) -> None:
+        if self._listener is None:
+            return
+        record.update(
+            {
+                "status": status,
+                "error_type": error_type,
+                "duration_ms": round((time.monotonic() - started) * 1000, 3),
+            }
+        )
+        try:
+            self._listener(record)
+        except Exception:  # noqa: BLE001 - status logging never breaks a node
+            logger.warning("Tool call listener failed", exc_info=True)

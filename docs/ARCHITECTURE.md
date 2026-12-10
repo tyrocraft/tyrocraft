@@ -31,6 +31,10 @@ flowchart TB
     engine -.->|"optional"| status[(WorkflowStatusLogger<br/>NoSQLEngine + logging)]
     executor -.-> status
     agent --> llm[[OpenAI-compatible LLM]]
+    engine -.->|"optional, per run"| mcp[MCPToolManager]
+    executor -.->|"NodeToolbox"| agent
+    agent -.->|"tool calls"| mcp
+    mcp -.-> servers[[MCP servers<br/>stdio / HTTP]]
 
     schemaLoader -.-> schemas[/"agent_framework/schemas"/]
     promptLoader -.-> prompts[/"agent_framework/prompts"/]
@@ -45,10 +49,11 @@ flowchart TB
 | `NodeExecutor` | Executes one node by type (task, group, loop, conditional, switch, aggregator); applies error handling (retry, then skip, fallback, escalate or fail). |
 | `SchemaResolver` | Turns schema/prompt sources (`inline`, `file`, `reference`, `component`) into concrete schemas and prompt text. |
 | `SchemaLoader` / `PromptLoader` | Load and cache schemas (resolving `$ref` and merging object `allOf`) and prompt files; default to the bundled directories. |
-| `AgentComponent` | One LLM call with input validation, output validation and correction retries; reports confidence and whether human review is needed. |
+| `AgentComponent` | One LLM call with input validation, output validation and correction retries; reports confidence and whether human review is needed. With a toolbox, lets the model call tools (native `tools` API) within a budget before it answers. |
+| `MCPToolManager` / `NodeToolbox` | Optional (`[mcp]` extra). The run's MCP server connections (opened lazily, closed when the run ends, on a background event loop); a task node's allowlisted tools, call budget and approval of side-effecting tools. |
 | `ModelRegistry` | Model metadata and capability scores used to pick a model that meets a node's `model_requirements`. |
 | `ResultAggregator` | Aggregation strategies for aggregator nodes (`merge`, `concat`, `best_score`, ...). |
-| `WorkflowStatusLogger` | Optional. Records each run (engine) and each node execution, nested ones included (executor), as `NoSQLEngine` documents and `agent_framework.status` log records; metadata only. |
+| `WorkflowStatusLogger` | Optional. Records each run (engine), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `agent_framework.status` log records; metadata only. |
 
 ## Executing a workflow
 
