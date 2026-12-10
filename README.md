@@ -23,6 +23,7 @@ A production-ready framework for building, validating, and executing LLM-powered
   - [Failure Semantics](#failure-semantics)
   - [Intermediate Outputs](#intermediate-outputs)
   - [Workflow Status Logging](#workflow-status-logging)
+  - [MCP Tools](#mcp-tools)
 - [Architecture](#architecture)
 - [Development](#development)
 - [Recommendations](#recommendations)
@@ -82,6 +83,9 @@ uv pip install -e .
 
 # Or install with development dependencies
 uv pip install -e ".[dev]"
+
+# Optional: MCP tools for workflow nodes
+uv pip install -e ".[mcp]"
 ```
 
 ### Dependencies
@@ -90,6 +94,7 @@ uv pip install -e ".[dev]"
 - `openai>=1.0.0` - LLM client (OpenAI-compatible)
 - `tinydb>=4.8.0` - NoSQL database for model registry
 - `jsonpath-ng>=1.5.3` - JSONPath expression evaluation
+- `mcp>=2.3.0` (optional, `[mcp]` extra) - MCP SDK for [tools in workflow nodes](#mcp-tools)
 
 ## Quick Start
 
@@ -764,9 +769,59 @@ failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2
 - **Two outputs per event.** Each event is stored as a document through a `NoSQLEngine`. The default store is in-memory TinyDB; pass a file-backed `TinyDBEngine` (or another `NoSQLEngine` implementation) to keep the history. Each event is also emitted as a Python `logging` record on the `agent_framework.status` logger, with the stored document in `record.status_event`.
 - **Log levels.** Run start and success are `INFO`, node start is `DEBUG`, a skipped node is `WARNING`, and failures are `ERROR`.
 - **Run documents** (`workflow_runs`) hold: `run_id`, `workflow_id`, `workflow_name`, `version`, `tags`, `status` (`running`, `succeeded` or `failed`), `started_at`, `finished_at`, `duration_ms`, `nodes_executed`, `nodes_failed` and `error`.
-- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `model` and `total_tokens`.
+- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `model`, `total_tokens` and `tool_calls`.
+- **Tool call documents** (`workflow_tool_calls`, via `status.get_tool_calls(run_id)`) hold one record per [MCP tool](#mcp-tools) call: `node_run_id`, `node_id`, `server`, `tool`, `status` (`succeeded`, `failed` or `denied`), `error_type`, `duration_ms`, `argument_chars` and `result_chars`. They never hold the arguments or results.
 - **Metadata only.** Records never contain workflow input, node inputs or node outputs.
 - **Never breaks a workflow.** A failing store or logger is reported as a warning; the workflow still runs. `result.metadata["run_id"]` is set for every run, with or without a status logger.
+
+### MCP Tools
+
+Task nodes can call tools from [MCP](https://modelcontextprotocol.io) servers before they answer. This is how a node can retrieve data or run code. It needs the optional MCP SDK (`pip install agent-framework[mcp]`).
+
+**1. Configure the servers on the engine**, as a mapping or an `mcp.json`-style file:
+
+```python
+engine = WorkflowEngine(
+    llm_client=llm_client,
+    mcp_servers={
+        "mcpServers": {
+            "files": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"]},
+            "crm": {"url": "https://tools.example.com/mcp",
+                    "headers": {"Authorization": "Bearer ${CRM_TOKEN}"}},
+            "python": {"command": "my-python-sandbox-mcp", "side_effects": True},
+        }
+    },
+    tool_approval_handler="my_app.approvals.approve_tool_call",  # or a callable
+)
+```
+
+- **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`.
+- **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration.
+- **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
+- **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run. A node with such tools fails if no approval handler is configured.
+
+**2. List the tools a node may call** in its `agent_component`. Workflows name servers only, never commands or URLs:
+
+```json
+"agent_component": {
+  "input_schema": {...}, "output_schema": {...}, "system_prompt": {...},
+  "model_requirements": {"required_capabilities": ["json_output"], "reasoning_depth": "intermediate"},
+  "tools": [
+    {"server": "crm", "tool": "lookup_customer"},
+    {"server": "python", "tool": "run_python"}
+  ],
+  "max_tool_calls": 10
+}
+```
+
+**How a node with tools runs:**
+
+- **Allowlist.** A node can only call the tools listed for it. Tool calls use the native OpenAI-compatible `tools` API, which vLLM and SGLang support, so the node gets `function_calling` added to its required capabilities for model selection.
+- **The loop.** The model may call tools, and see their results, until it answers. While it can still call tools, no structured output format is enforced, because that would block tool calls. Its final JSON answer is validated and corrected like any other answer.
+- **Errors go back to the model.** A failing call (a tool error, invalid arguments, an unknown tool, a call that was not approved or that timed out) is returned to the model as the tool result. This works like the correction of an invalid answer: the model can fix the arguments or try another way. Only a lost or failed server connection fails the node, and then its `error_handling` applies.
+- **Budget.** `max_tool_calls` (1–100, default 10) limits a node execution. When the budget is used up, the model is asked once more for its final answer, with tools disabled and the output schema enforced.
+- **Connections per run.** A server is started or connected when a node of the run first uses it, and closed when the run ends. A workflow that names a server the engine doesn't have fails validation before any LLM call.
+- **Logging.** With a status logger, every call is recorded as metadata only (see [Workflow Status Logging](#workflow-status-logging)).
 
 ## Architecture
 
@@ -963,7 +1018,7 @@ viz.serve(workflow, port=8080)  # Opens browser with interactive DAG
 
 ### Data Retrieval Nodes
 
-Native SQL and NoSQL data retrieval nodes for workflow integration:
+Data can already be retrieved through [MCP tools](#mcp-tools) (for example a database or filesystem MCP server). Native SQL and NoSQL data retrieval nodes for workflow integration:
 
 ```python
 # Planned node types
@@ -991,7 +1046,7 @@ Native SQL and NoSQL data retrieval nodes for workflow integration:
 
 ### Python Code Execution Nodes
 
-Secure Python execution in disposable Docker sandboxes:
+Code can already be run through an [MCP tool](#mcp-tools) backed by a sandboxed Python MCP server, with calls approved through `tool_approval_handler`. Secure Python execution in disposable Docker sandboxes:
 
 ```python
 # Planned node type

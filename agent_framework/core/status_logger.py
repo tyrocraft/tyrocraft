@@ -11,7 +11,9 @@ conditionals. Each event is
   logger, with the stored document attached as ``record.status_event``.
 
 Records hold metadata only (status, timings, attempts, errors, model, token
-counts), never workflow input, node inputs or node outputs.
+counts), never workflow input, node inputs or node outputs. MCP tool calls are
+recorded the same way (server, tool, outcome, duration, argument and result
+sizes), never their arguments or results.
 
 Example:
     >>> from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
@@ -48,6 +50,8 @@ current_parent_node: ContextVar[Optional[str]] = ContextVar("current_parent_node
 current_loop_iteration: ContextVar[Optional[int]] = ContextVar(
     "current_loop_iteration", default=None
 )
+# The node execution record of the node now running (links tool calls to it)
+current_node_run_id: ContextVar[Optional[str]] = ContextVar("current_node_run_id", default=None)
 
 _internal_log = logging.getLogger(__name__)
 
@@ -84,6 +88,7 @@ class WorkflowStatusLogger:
             (default: ``logging.getLogger("agent_framework.status")``)
         runs_collection: Collection holding one document per workflow run
         nodes_collection: Collection holding one document per node execution
+        tool_calls_collection: Collection holding one document per MCP tool call
     """
 
     def __init__(
@@ -92,11 +97,13 @@ class WorkflowStatusLogger:
         logger: Optional[logging.Logger] = None,
         runs_collection: str = "workflow_runs",
         nodes_collection: str = "workflow_node_runs",
+        tool_calls_collection: str = "workflow_tool_calls",
     ):
         self.store = store if store is not None else TinyDBEngine(":memory:")
         self.logger = logger or logging.getLogger(STATUS_LOGGER_NAME)
         self.runs_collection = runs_collection
         self.nodes_collection = nodes_collection
+        self.tool_calls_collection = tool_calls_collection
 
     # ------------------------------------------------------------------ events
 
@@ -201,6 +208,7 @@ class WorkflowStatusLogger:
                     "error_type": metadata.get("error_type"),
                     "model": metadata.get("model"),
                     "total_tokens": metadata.get("total_tokens"),
+                    "tool_calls": metadata.get("tool_calls"),
                 }
             )
         self.store.update(self.nodes_collection, query, update)
@@ -208,6 +216,25 @@ class WorkflowStatusLogger:
             update["status"], logging.ERROR
         )
         self._emit(level, "Node %s (run %s) " + update["status"], {**node, **update}, key="node_id")
+
+    def tool_called(self, run_id: str, call: Dict[str, Any]) -> None:
+        """Record one MCP tool call of the running node.
+
+        Args:
+            run_id: The workflow run
+            call: Metadata of the call (workflow_id, node_id, server, tool, status,
+                error_type, duration_ms, argument_chars, result_chars)
+        """
+        record = {
+            **call,
+            "tool_call_id": uuid.uuid4().hex,
+            "run_id": run_id,
+            "node_run_id": current_node_run_id.get(),
+            "called_at": _now(),
+        }
+        self.store.insert(self.tool_calls_collection, record)
+        level = logging.DEBUG if record.get("status") == SUCCEEDED else logging.WARNING
+        self._emit(level, "Tool %s (run %s) " + str(record.get("status")), record, key="tool")
 
     # ------------------------------------------------------------------ queries
 
@@ -225,6 +252,16 @@ class WorkflowStatusLogger:
         """Node execution records of a run, in start order."""
         nodes = self.store.find(self.nodes_collection, {"run_id": run_id})
         return sorted((_public(n) for n in nodes), key=lambda n: n["started_at"])
+
+    def get_tool_calls(
+        self, run_id: str, node_run_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Tool call records of a run (or of one node execution), in call order."""
+        filters = {"run_id": run_id}
+        if node_run_id is not None:
+            filters["node_run_id"] = node_run_id
+        calls = self.store.find(self.tool_calls_collection, filters)
+        return sorted((_public(c) for c in calls), key=lambda c: c["called_at"])
 
     def query(
         self,

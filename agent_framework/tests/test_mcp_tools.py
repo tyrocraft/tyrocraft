@@ -1,0 +1,726 @@
+"""Tests for MCP tools: configuration, connections, the tool-calling loop and the engine."""
+
+import json
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from unittest.mock import Mock
+
+import pytest
+from openai import OpenAI
+
+from agent_framework.core import (
+    AgentComponent,
+    MCPConfigError,
+    MCPToolManager,
+    ModelRegistry,
+    SchemaLoader,
+    ToolConnectionError,
+    WorkflowEngine,
+    WorkflowStatusLogger,
+    load_mcp_config,
+)
+from agent_framework.core.agent_component import TOOL_BUDGET_EXHAUSTED
+from agent_framework.core.mcp_tools import (
+    MAX_TOOL_RESULT_CHARS,
+    NodeToolbox,
+    ToolSpec,
+    resolve_approval_handler,
+)
+from agent_framework.tests.mcp_test_server import build_server
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TEST_SERVER = [sys.executable, "-m", "agent_framework.tests.mcp_test_server"]
+
+ToolCall = Tuple[str, Union[str, Dict[str, Any]]]
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def _message(content: Optional[str] = None, calls: Sequence[ToolCall] = ()) -> Any:
+    """An assistant message: a final answer, or tool calls (function name, arguments)."""
+    tool_calls = [
+        SimpleNamespace(
+            id=f"call_{index}_{name}",
+            function=SimpleNamespace(
+                name=name, arguments=args if isinstance(args, str) else json.dumps(args)
+            ),
+        )
+        for index, (name, args) in enumerate(calls)
+    ]
+    return SimpleNamespace(content=content, tool_calls=tool_calls or None)
+
+
+def _answer(**fields: Any) -> Any:
+    return _message(json.dumps(fields))
+
+
+class ScriptedLLM:
+    """Mock OpenAI client answering with scripted messages; records every request."""
+
+    def __init__(self, *steps: Union[Any, Callable[[Dict[str, Any]], Any]]) -> None:
+        self.steps = list(steps)
+        self.requests: List[Dict[str, Any]] = []
+        self.client = Mock(spec=OpenAI)
+        self.client.chat.completions.create.side_effect = self._create
+
+    def _create(self, **kwargs: Any) -> Any:
+        self.requests.append(json.loads(json.dumps(kwargs, default=str)))
+        if not self.steps:
+            raise AssertionError("unexpected LLM call")
+        step = self.steps.pop(0)
+        message = step(kwargs) if callable(step) else step
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message)], usage=SimpleNamespace(total_tokens=5)
+        )
+
+    def tool_results(self, request: int) -> List[str]:
+        """The tool results the model had seen in a request."""
+        return [m["content"] for m in self.requests[request]["messages"] if m["role"] == "tool"]
+
+
+OUTPUT_SCHEMA = {
+    "type": "object",
+    "required": ["answer"],
+    "properties": {"answer": {"type": "string"}},
+}
+
+
+def _component(llm: ScriptedLLM, toolbox: Any) -> AgentComponent:
+    return AgentComponent(
+        input_schema={"type": "object"},
+        output_schema=OUTPUT_SCHEMA,
+        system_prompt="Answer with the requested JSON object.",
+        llm_client=llm.client,
+        toolbox=toolbox,
+    )
+
+
+def _task(node_id: str, tools: List[Dict[str, str]], **component: Any) -> Dict[str, Any]:
+    return {
+        "node_id": node_id,
+        "node_type": "task",
+        "dependencies": [],
+        "agent_component": {
+            "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "output_schema": {"source_type": "inline", "inline": OUTPUT_SCHEMA},
+            "system_prompt": {
+                "source_type": "inline",
+                "inline": f"You are the {node_id} step. Use the tools, then answer in JSON.",
+            },
+            "model_requirements": {
+                "required_capabilities": ["json_output"],
+                "reasoning_depth": "basic",
+                **component.pop("model_requirements", {"selected_model": "test-model"}),
+            },
+            "tools": tools,
+            **component,
+        },
+        "input_mapping": {},
+        "output_mapping": {"is_workflow_output": True, "consumed_by": []},
+    }
+
+
+def _workflow(*nodes: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "workflow_id": "tool_workflow",
+        "workflow_name": "Tool Workflow",
+        "version": "1.0.0",
+        "execution_strategy": "sequential",
+        "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+        "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+        "nodes": list(nodes),
+    }
+
+
+ADD = {"server": "calc", "tool": "add"}
+LOOKUP = {"server": "calc", "tool": "lookup"}
+WRITE_NOTE = {"server": "calc", "tool": "write_note"}
+
+APPROVALS: List[Dict[str, Any]] = []
+
+
+def approve_all(context: Dict[str, Any]) -> bool:
+    """Approval handler referenced by module path."""
+    APPROVALS.append(context)
+    return True
+
+
+@pytest.fixture
+def notes() -> List[str]:
+    return []
+
+
+@pytest.fixture
+def manager(notes: List[str]) -> Iterator[MCPToolManager]:
+    servers = load_mcp_config(
+        {
+            "calc": build_server(notes),
+            "careful": build_server(notes),
+        }
+    )
+    # Mark write_note as side-effecting on both in-process servers
+    servers = {
+        name: type(config)(
+            name=name, server=config.server, side_effect_tools=frozenset({"write_note"})
+        )
+        for name, config in servers.items()
+    }
+    with MCPToolManager(servers) as manager:
+        yield manager
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def http_server() -> Iterator[str]:
+    port = _free_port()
+    process = subprocess.Popen(
+        [*TEST_SERVER, "--http", str(port)],
+        cwd=REPO_ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.2).close()
+                break
+            except OSError:
+                if time.monotonic() > deadline or process.poll() is not None:
+                    raise RuntimeError("test MCP HTTP server did not start") from None
+                time.sleep(0.1)
+        yield f"http://127.0.0.1:{port}/mcp"
+    finally:
+        process.terminate()
+        process.wait(10)
+
+
+# ------------------------------------------------------------------ configuration
+
+
+class TestConfig:
+    def test_mcp_json_layout(self, tmp_path: Path) -> None:
+        path = tmp_path / "mcp.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "files": {"command": "npx", "args": ["server-filesystem", "/data"]},
+                        "search": {
+                            "url": "https://tools.example.com/mcp",
+                            "headers": {"Authorization": "Bearer ${TOKEN}"},
+                            "side_effects": ["index"],
+                            "timeout_seconds": 5,
+                        },
+                        "python": {"command": "sandbox", "side_effects": True},
+                    }
+                }
+            )
+        )
+        servers = load_mcp_config(path)
+        assert servers["files"].args == ["server-filesystem", "/data"]
+        assert servers["search"].timeout_seconds == 5
+        assert servers["search"].has_side_effects("index")
+        assert not servers["search"].has_side_effects("query")
+        assert servers["python"].has_side_effects("anything")
+
+    def test_plain_mapping(self) -> None:
+        assert set(load_mcp_config({"a": {"command": "x"}, "b": {"url": "http://h/mcp"}})) == {
+            "a",
+            "b",
+        }
+
+    @pytest.mark.parametrize(
+        "entry,message",
+        [
+            ({}, "either 'command'"),
+            ({"command": "x", "url": "http://h"}, "either 'command'"),
+            ({"command": "x", "port": 1}, "unknown keys"),
+            ({"command": "x", "side_effects": "yes"}, "side_effects"),
+            ({"command": "x", "timeout_seconds": 0}, "timeout_seconds"),
+            ({"command": "x", "args": "--flag"}, "args"),
+            ({"url": "http://h", "headers": {"X": 1}}, "headers"),
+        ],
+    )
+    def test_invalid_entries(self, entry: Dict[str, Any], message: str) -> None:
+        with pytest.raises(MCPConfigError, match=message):
+            load_mcp_config({"server": entry})
+
+    @pytest.mark.parametrize("name", ["has space", "double__underscore", "", "dot.name"])
+    def test_invalid_server_names(self, name: str) -> None:
+        with pytest.raises(MCPConfigError, match="Invalid MCP server name"):
+            load_mcp_config({name: {"command": "x"}})
+
+    def test_unreadable_file(self, tmp_path: Path) -> None:
+        with pytest.raises(MCPConfigError, match="Cannot read"):
+            load_mcp_config(tmp_path / "missing.json")
+
+    def test_function_names_are_unique_and_short(self) -> None:
+        spec = ToolSpec("files", "read.file", "", {}, False)
+        assert spec.function_name == "files__read_file"
+        long_a = ToolSpec("s", "a" * 80, "", {}, False).function_name
+        long_b = ToolSpec("s", "a" * 79 + "b", "", {}, False).function_name
+        assert len(long_a) == 64 and long_a != long_b
+
+    def test_approval_handler_from_module_path(self) -> None:
+        assert resolve_approval_handler(f"{__name__}.approve_all") is approve_all
+        assert resolve_approval_handler(None) is None
+        with pytest.raises(MCPConfigError, match="Cannot load"):
+            resolve_approval_handler("agent_framework.nowhere.approve")
+        with pytest.raises(MCPConfigError, match="Invalid"):
+            resolve_approval_handler("approve")
+
+    def test_missing_environment_variable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("AF_MISSING_TOKEN", raising=False)
+        servers = load_mcp_config(
+            {"remote": {"url": "http://127.0.0.1:9/mcp", "headers": {"X": "${AF_MISSING_TOKEN}"}}}
+        )
+        with MCPToolManager(servers) as manager:
+            with pytest.raises(MCPConfigError, match="AF_MISSING_TOKEN"):
+                manager.list_tools("remote")
+
+
+# ------------------------------------------------------------------ connections
+
+
+class TestManager:
+    def test_discovers_and_calls_tools(self, manager: MCPToolManager) -> None:
+        tools = {spec.name: spec for spec in manager.list_tools("calc")}
+        assert {"add", "lookup", "write_note"} <= set(tools)
+        assert tools["add"].description == "Add two integers."
+        assert tools["add"].input_schema["required"] == ["a", "b"]
+        result = manager.call(tools["add"], {"a": 2, "b": 40})
+        assert (result.text, result.is_error) == ("42", False)
+
+    def test_tool_errors_are_results(self, manager: MCPToolManager) -> None:
+        lookup = manager.resolve([LOOKUP])[0]
+        result = manager.call(lookup, {"key": "initech"})
+        assert result.is_error
+
+    def test_long_results_are_truncated(self, manager: MCPToolManager) -> None:
+        long_text = manager.resolve([{"server": "calc", "tool": "long_text"}])[0]
+        result = manager.call(long_text, {"chars": MAX_TOOL_RESULT_CHARS + 500})
+        assert result.text.endswith("[... 500 characters truncated]")
+
+    def test_unknown_server_and_tool(self, manager: MCPToolManager) -> None:
+        with pytest.raises(MCPConfigError, match="Unknown MCP server 'nope'"):
+            manager.resolve([{"server": "nope", "tool": "add"}])
+        with pytest.raises(MCPConfigError, match="has no tool 'subtract'"):
+            manager.resolve([{"server": "calc", "tool": "subtract"}])
+
+    def test_parallel_calls(self, manager: MCPToolManager) -> None:
+        add = manager.resolve([ADD])[0]
+        results: List[str] = []
+        threads = [
+            threading.Thread(
+                target=lambda i=i: results.append(manager.call(add, {"a": i, "b": 0}).text)
+            )
+            for i in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(results, key=int) == [str(i) for i in range(8)]
+
+    def test_close_stops_the_loop(self, notes: List[str]) -> None:
+        manager = MCPToolManager(load_mcp_config({"calc": build_server(notes)}))
+        manager.resolve([ADD])
+        manager.close()
+        manager.close()  # idempotent
+        assert not any(t.name == "mcp-tools" for t in threading.enumerate())
+        with pytest.raises(ToolConnectionError, match="closed"):
+            manager.resolve([ADD])
+
+    def test_unused_manager_starts_nothing(self) -> None:
+        with MCPToolManager(load_mcp_config({"x": {"command": "does-not-exist"}})):
+            pass
+        assert not any(t.name == "mcp-tools" for t in threading.enumerate())
+
+
+class TestTransports:
+    def test_stdio(self) -> None:
+        servers = load_mcp_config(
+            {"local": {"command": TEST_SERVER[0], "args": TEST_SERVER[1:], "cwd": str(REPO_ROOT)}}
+        )
+        with MCPToolManager(servers) as manager:
+            add = manager.resolve([{"server": "local", "tool": "add"}])[0]
+            assert manager.call(add, {"a": 1, "b": 2}).text == "3"
+
+    def test_stdio_environment_with_variables(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("AF_TEST_SECRET", "s3cret")
+        servers = load_mcp_config(
+            {
+                "local": {
+                    "command": TEST_SERVER[0],
+                    "args": TEST_SERVER[1:],
+                    "cwd": str(REPO_ROOT),
+                    "env": {"PASSED": "value=${AF_TEST_SECRET}"},
+                }
+            }
+        )
+        with MCPToolManager(servers) as manager:
+            env_value = manager.resolve([{"server": "local", "tool": "env_value"}])[0]
+            assert manager.call(env_value, {"name": "PASSED"}).text == "value=s3cret"
+
+    def test_streamable_http_with_headers(
+        self, http_server: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("AF_TEST_TOKEN", "t0ken")
+        servers = load_mcp_config(
+            {
+                "remote": {
+                    "url": http_server,
+                    "headers": {"Authorization": "Bearer ${AF_TEST_TOKEN}"},
+                }
+            }
+        )
+        with MCPToolManager(servers) as manager:
+            lookup = manager.resolve([{"server": "remote", "tool": "lookup"}])[0]
+            assert json.loads(manager.call(lookup, {"key": "acme"}).text)["plan"] == "enterprise"
+
+    def test_server_that_cannot_start(self) -> None:
+        servers = load_mcp_config({"broken": {"command": "af-no-such-mcp-server"}})
+        with MCPToolManager(servers) as manager:
+            with pytest.raises(ToolConnectionError, match="Cannot connect to MCP server 'broken'"):
+                manager.list_tools("broken")
+
+    def test_lost_connection_fails_and_reconnects(self) -> None:
+        servers = load_mcp_config(
+            {"local": {"command": TEST_SERVER[0], "args": TEST_SERVER[1:], "cwd": str(REPO_ROOT)}}
+        )
+        with MCPToolManager(servers) as manager:
+            crash, add = manager.resolve(
+                [{"server": "local", "tool": "crash"}, {"server": "local", "tool": "add"}]
+            )
+            with pytest.raises(ToolConnectionError, match="Lost the connection"):
+                manager.call(crash, {})
+            # The dead connection was dropped: the next call starts the server again
+            assert manager.call(add, {"a": 1, "b": 1}).text == "2"
+
+
+# ------------------------------------------------------------------ toolbox
+
+
+class TestNodeToolbox:
+    def test_errors_go_back_to_the_model(self, manager: MCPToolManager) -> None:
+        records: List[Dict[str, Any]] = []
+        toolbox = NodeToolbox(manager, [ADD, LOOKUP], max_tool_calls=5, listener=records.append)
+        assert toolbox.call("calc__add", '{"a": 1, "b": 2}') == "3"
+        assert toolbox.call("calc__lookup", '{"key": "nope"}').startswith("Error: ")
+        assert toolbox.call("calc__add", "not json").startswith("Error: invalid arguments")
+        assert toolbox.call("calc__add", "[1, 2]").startswith("Error: invalid arguments")
+        assert toolbox.call("calc__subtract", "{}").startswith("Error: unknown tool")
+        assert toolbox.calls_used == 5 and toolbox.remaining == 0
+        assert [(r["tool"], r["status"], r["error_type"]) for r in records] == [
+            ("add", "succeeded", None),
+            ("lookup", "failed", "tool_error"),
+            ("add", "failed", "invalid_arguments"),
+            ("add", "failed", "invalid_arguments"),
+        ]
+        # Metadata only: sizes, never arguments or results
+        assert records[0]["argument_chars"] == len('{"a": 1, "b": 2}')
+        assert records[0]["result_chars"] == 1
+        assert not {"arguments", "result"} & set(records[0])
+
+    def test_side_effects_need_an_approval_handler(self, manager: MCPToolManager) -> None:
+        with pytest.raises(MCPConfigError, match="no tool_approval_handler"):
+            NodeToolbox(manager, [WRITE_NOTE], node_id="writer")
+
+    def test_approved_and_denied_calls(self, manager: MCPToolManager, notes: List[str]) -> None:
+        decisions = iter([True, False])
+        seen: List[Dict[str, Any]] = []
+
+        def approve(context: Dict[str, Any]) -> bool:
+            seen.append(context)
+            return next(decisions)
+
+        records: List[Dict[str, Any]] = []
+        toolbox = NodeToolbox(
+            manager,
+            [WRITE_NOTE],
+            approval_handler=approve,
+            workflow_id="wf",
+            node_id="writer",
+            listener=records.append,
+        )
+        assert toolbox.call("calc__write_note", '{"text": "first"}') == "stored note 1"
+        assert "not approved" in toolbox.call("calc__write_note", '{"text": "second"}')
+        assert notes == ["first"]
+        assert seen[0] == {
+            "workflow_id": "wf",
+            "node_id": "writer",
+            "server": "calc",
+            "tool": "write_note",
+            "arguments": {"text": "first"},
+        }
+        assert [r["status"] for r in records] == ["succeeded", "denied"]
+
+    def test_failing_approval_handler_denies(
+        self, manager: MCPToolManager, notes: List[str]
+    ) -> None:
+        def broken(context: Dict[str, Any]) -> bool:
+            raise RuntimeError("approval service down")
+
+        toolbox = NodeToolbox(manager, [WRITE_NOTE], approval_handler=broken)
+        assert "not approved" in toolbox.call("calc__write_note", '{"text": "x"}')
+        assert notes == []
+
+    def test_read_only_tools_skip_approval(self, manager: MCPToolManager) -> None:
+        handler = Mock(return_value=False)
+        toolbox = NodeToolbox(manager, [ADD], approval_handler=handler)
+        assert toolbox.call("calc__add", '{"a": 1, "b": 1}') == "2"
+        handler.assert_not_called()
+
+
+# ------------------------------------------------------------------ tool-calling loop
+
+
+class TestToolLoop:
+    def test_tools_then_answer(self, manager: MCPToolManager) -> None:
+        llm = ScriptedLLM(
+            _message(calls=[("calc__lookup", {"key": "acme"}), ("calc__add", {"a": 3, "b": 4})]),
+            _answer(answer="ACME has 3 open tickets"),
+        )
+        toolbox = NodeToolbox(manager, [ADD, LOOKUP])
+        component = _component(llm, toolbox)
+        assert component.execute({}) == {"answer": "ACME has 3 open tickets"}
+        assert component.get_execution_metadata().tool_calls == 2
+
+        first, second = llm.requests
+        assert {t["function"]["name"] for t in first["tools"]} == {"calc__add", "calc__lookup"}
+        assert first["tool_choice"] == "auto"
+        assert "response_format" not in first  # structured output would block tool calls
+        assert "at most 10 tool calls" in first["messages"][0]["content"]
+        results = llm.tool_results(1)
+        assert json.loads(results[0])["customer"] == "ACME Corp"
+        assert results[1] == "7"
+        assistant = second["messages"][1]
+        assert [c["function"]["name"] for c in assistant["tool_calls"]] == [
+            "calc__lookup",
+            "calc__add",
+        ]
+
+    def test_tool_error_reaches_the_model(self, manager: MCPToolManager) -> None:
+        llm = ScriptedLLM(
+            _message(calls=[("calc__lookup", {"key": "initech"})]),
+            _message(calls=[("calc__lookup", {"key": "globex"})]),
+            _answer(answer="Globex has no open tickets"),
+        )
+        component = _component(llm, NodeToolbox(manager, [LOOKUP]))
+        assert component.execute({})["answer"] == "Globex has no open tickets"
+        assert llm.tool_results(1)[0].startswith("Error: ")
+
+    def test_budget_then_final_answer(self, manager: MCPToolManager) -> None:
+        llm = ScriptedLLM(
+            _message(calls=[("calc__add", {"a": 1, "b": 1})]),
+            # Asks for two more calls with one left: the second is not run
+            _message(calls=[("calc__add", {"a": 2, "b": 2}), ("calc__add", {"a": 3, "b": 3})]),
+            _answer(answer="done"),
+        )
+        toolbox = NodeToolbox(manager, [ADD], max_tool_calls=2)
+        component = _component(llm, toolbox)
+        assert component.execute({}) == {"answer": "done"}
+        assert toolbox.calls_used == 2
+        assert llm.tool_results(2) == [
+            "2",
+            "4",
+            "Error: the tool budget is used up; this call was not run.",
+        ]
+        final = llm.requests[2]
+        assert final["tool_choice"] == "none"
+        assert final["response_format"]["type"] == "json_schema"
+        assert final["messages"][-1] == {"role": "user", "content": TOOL_BUDGET_EXHAUSTED}
+
+    def test_invalid_final_answer_is_corrected(self, manager: MCPToolManager) -> None:
+        llm = ScriptedLLM(
+            _message(calls=[("calc__add", {"a": 1, "b": 1})]),
+            _message("not json at all"),
+            _answer(answer="2"),
+        )
+        toolbox = NodeToolbox(manager, [ADD])
+        component = _component(llm, toolbox)
+        assert component.execute({}) == {"answer": "2"}
+        assert component.get_execution_metadata().attempts == 2
+        # The retry still has the rest of the budget and the tools
+        assert llm.requests[2]["tool_choice"] == "auto"
+        assert toolbox.calls_used == 1
+
+    def test_lost_connection_fails_the_component(self) -> None:
+        servers = load_mcp_config(
+            {"local": {"command": TEST_SERVER[0], "args": TEST_SERVER[1:], "cwd": str(REPO_ROOT)}}
+        )
+        llm = ScriptedLLM(_message(calls=[("local__crash", {})]))
+        with MCPToolManager(servers) as manager:
+            component = _component(
+                llm, NodeToolbox(manager, [{"server": "local", "tool": "crash"}])
+            )
+            with pytest.raises(ToolConnectionError):
+                component.execute({})
+
+
+# ------------------------------------------------------------------ engine
+
+
+class TestEngine:
+    def test_node_uses_tools_and_calls_are_logged(self, notes: List[str]) -> None:
+        status = WorkflowStatusLogger()
+        llm = ScriptedLLM(
+            _message(calls=[("calc__lookup", {"key": "acme"})]),
+            _message(calls=[("calc__write_note", {"text": "call ACME"})]),
+            _answer(answer="noted"),
+        )
+        engine = WorkflowEngine(
+            llm_client=llm.client,
+            mcp_servers={"calc": {"command": "unused"}},  # replaced below
+            status_logger=status,
+            tool_approval_handler=f"{__name__}.approve_all",
+        )
+        engine._mcp_servers = {
+            "calc": type(engine._mcp_servers["calc"])(
+                name="calc", server=build_server(notes), side_effect_tools=frozenset({"write_note"})
+            )
+        }
+        APPROVALS.clear()
+        result = engine.execute(_workflow(_task("research", [LOOKUP, WRITE_NOTE])), {})
+
+        assert result.success, result.error
+        assert result.output == {"answer": "noted"}
+        assert notes == ["call ACME"]
+        assert APPROVALS[0]["node_id"] == "research"
+        assert result.node_results["research"].metadata["tool_calls"] == 2
+
+        run_id = result.metadata["run_id"]
+        [node_run] = status.get_node_runs(run_id)
+        assert node_run["tool_calls"] == 2
+        calls = status.get_tool_calls(run_id)
+        assert [(c["tool"], c["status"]) for c in calls] == [
+            ("lookup", "succeeded"),
+            ("write_note", "succeeded"),
+        ]
+        assert {c["node_run_id"] for c in calls} == {node_run["node_run_id"]}
+        assert status.get_tool_calls(run_id, node_run_id=node_run["node_run_id"]) == calls
+        assert "call ACME" not in json.dumps(calls)  # metadata only
+        # The run's connections are closed
+        assert engine._mcp_tools is None
+        assert not any(t.name == "mcp-tools" for t in threading.enumerate())
+
+    def test_stdio_server_from_config(self) -> None:
+        llm = ScriptedLLM(
+            _message(calls=[("local__add", {"a": 20, "b": 22})]), _answer(answer="42")
+        )
+        engine = WorkflowEngine(
+            llm_client=llm.client,
+            mcp_servers={
+                "mcpServers": {
+                    "local": {
+                        "command": TEST_SERVER[0],
+                        "args": TEST_SERVER[1:],
+                        "cwd": str(REPO_ROOT),
+                    }
+                }
+            },
+        )
+        result = engine.execute(_workflow(_task("calc", [{"server": "local", "tool": "add"}])), {})
+        assert result.success, result.error
+        assert llm.tool_results(1) == ["42"]
+
+    def test_unconfigured_server_fails_before_any_llm_call(self) -> None:
+        llm = ScriptedLLM()
+        engine = WorkflowEngine(llm_client=llm.client, mcp_servers={"other": {"command": "x"}})
+        result = engine.execute(_workflow(_task("research", [LOOKUP])), {})
+        assert not result.success
+        assert "MCP server 'calc', which is not configured" in result.error
+        assert llm.requests == []
+
+    def test_engine_without_mcp_servers(self) -> None:
+        result = WorkflowEngine(llm_client=ScriptedLLM().client).execute(
+            _workflow(_task("research", [LOOKUP])), {}
+        )
+        assert not result.success
+        assert "configured: none" in result.error
+
+    def test_unknown_tool_fails_the_node(self, notes: List[str]) -> None:
+        engine = WorkflowEngine(
+            llm_client=ScriptedLLM().client, mcp_servers={"calc": build_server(notes)}
+        )
+        result = engine.execute(
+            _workflow(_task("research", [{"server": "calc", "tool": "nope"}])), {}
+        )
+        assert not result.success
+        assert "has no tool 'nope'" in result.error
+
+    def test_side_effect_tool_without_handler_fails_the_node(self, notes: List[str]) -> None:
+        engine = WorkflowEngine(
+            llm_client=ScriptedLLM().client,
+            mcp_servers={"calc": {"command": "unused", "side_effects": ["write_note"]}},
+        )
+        engine._mcp_servers["calc"] = type(engine._mcp_servers["calc"])(
+            name="calc", server=build_server(notes), side_effect_tools=frozenset({"write_note"})
+        )
+        result = engine.execute(_workflow(_task("writer", [WRITE_NOTE])), {})
+        assert not result.success
+        assert "no tool_approval_handler" in result.error
+
+    def test_invalid_engine_configuration(self) -> None:
+        with pytest.raises(MCPConfigError):
+            WorkflowEngine(
+                llm_client=ScriptedLLM().client, mcp_servers={"bad name": {"command": "x"}}
+            )
+        with pytest.raises(MCPConfigError):
+            WorkflowEngine(llm_client=ScriptedLLM().client, tool_approval_handler="nowhere.approve")
+
+    def test_tools_require_a_function_calling_model(self, tmp_path: Path, notes: List[str]) -> None:
+        capabilities = SchemaLoader().load_schema("common/enums")["$defs"]["model_capability"][
+            "enum"
+        ]
+
+        def model(model_id: str, function_calling: float) -> Dict[str, Any]:
+            scores = {c: 0.95 for c in capabilities}
+            scores["function_calling"] = function_calling
+            return {
+                "model_id": model_id,
+                "basic_info": {"context_window": 128000},
+                "capability_scores": scores,
+                "domain_tags": ["general"],
+                "performance_characteristics": {},
+                "constraints": {"max_tokens_limit": 8000},
+            }
+
+        db_path = str(tmp_path / "models.db")
+        with ModelRegistry(db_path=db_path) as registry:
+            registry.add_models([model("no-tools", 0.0), model("tool-caller", 0.95)])
+
+        llm = ScriptedLLM(_answer(answer="ok"))
+        engine = WorkflowEngine(
+            llm_client=llm.client,
+            model_registry_path=db_path,
+            mcp_servers={"calc": build_server(notes)},
+        )
+        node = _task("research", [ADD], model_requirements={})
+        result = engine.execute(_workflow(node), {})
+        assert result.success, result.error
+        assert llm.requests[0]["model"] == "tool-caller"
+
+    def test_schema_rejects_malformed_tool_references(self) -> None:
+        engine = WorkflowEngine(llm_client=ScriptedLLM().client)
+        for tools, extra in [
+            ([{"server": "calc"}], {}),
+            ([{"server": "calc", "tool": "add", "version": 2}], {}),
+            ([ADD], {"max_tool_calls": 0}),
+            ([ADD], {"max_tool_calls": 101}),
+        ]:
+            is_valid, errors = engine.validate(_workflow(_task("n", tools, **extra)))
+            assert not is_valid, (tools, extra)

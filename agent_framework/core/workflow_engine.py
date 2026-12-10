@@ -8,14 +8,23 @@ import copy
 import importlib
 import time
 import uuid
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Union
 
 from openai import OpenAI
 
 from .data_router import DataRouter
 from .dependency_graph import DependencyGraph
+from .mcp_tools import (
+    ApprovalHandler,
+    MCPServerConfig,
+    MCPToolManager,
+    load_mcp_config,
+    resolve_approval_handler,
+)
 from .model_registry import ModelRegistry
 from .node_executor import NodeExecutionResult, NodeExecutor
 from .prompt_loader import PromptLoader
@@ -104,6 +113,8 @@ class WorkflowEngine:
         default_timeout_seconds: int = 300,
         model_registry_path: Optional[str] = None,
         status_logger: Optional[WorkflowStatusLogger] = None,
+        mcp_servers: Optional[Union[str, Path, Mapping[str, Any]]] = None,
+        tool_approval_handler: Optional[Union[str, ApprovalHandler]] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -116,6 +127,15 @@ class WorkflowEngine:
             model_registry_path: Optional path to model registry database
             status_logger: Optional WorkflowStatusLogger recording the status of
                 every run and node execution
+            mcp_servers: MCP servers whose tools nodes may call: a mapping or the
+                path of an mcp.json-style file (see agent_framework.core.mcp_tools).
+                Needs the optional MCP SDK (pip install agent-framework[mcp]).
+            tool_approval_handler: Callable (or ``module.function`` path) that
+                approves each call to a side-effecting tool; receives
+                ``{workflow_id, node_id, server, tool, arguments}``, returns a bool
+
+        Raises:
+            MCPConfigError: If mcp_servers or tool_approval_handler is invalid
         """
         if not isinstance(llm_client, OpenAI):
             raise AssertionError(
@@ -162,6 +182,11 @@ class WorkflowEngine:
         self._max_parallel = max_parallel
         self._default_timeout_seconds = default_timeout_seconds
         self._model_registry_path = model_registry_path
+        self._mcp_servers: Dict[str, MCPServerConfig] = (
+            load_mcp_config(mcp_servers) if mcp_servers is not None else {}
+        )
+        self._tool_approval_handler = resolve_approval_handler(tool_approval_handler)
+        self._mcp_tools: Optional[MCPToolManager] = None
         # Initialize validators and resolvers
         self._validator = WorkflowValidator(self._schema_loader)
         self._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
@@ -420,6 +445,7 @@ class WorkflowEngine:
         try:
             # Step 1: Validate workflow definition
             self._validate_workflow(workflow_definition)
+            self._validate_tool_servers(workflow_definition)
             # Step 2: Validate workflow input
             self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
@@ -574,6 +600,26 @@ class WorkflowEngine:
         """
         self._validator.validate_and_raise(workflow_definition)
 
+    def _validate_tool_servers(self, workflow_definition: Dict[str, Any]) -> None:
+        """Check that every MCP server the nodes' tools name is configured.
+
+        Raises:
+            WorkflowValidationError: If a node names an unconfigured server
+        """
+        errors = []
+        for node in workflow_definition.get("nodes", []):
+            for tool in node.get("agent_component", {}).get("tools", []):
+                if tool.get("server") not in self._mcp_servers:
+                    errors.append(
+                        f"Node '{node.get('node_id')}' uses tool '{tool.get('tool')}' of MCP "
+                        f"server '{tool.get('server')}', which is not configured on the engine "
+                        f"(configured: {sorted(self._mcp_servers) or 'none'})"
+                    )
+        if errors:
+            raise WorkflowValidationError(
+                errors, workflow_definition.get("workflow_id"), workflow_definition
+            )
+
     def _validate_workflow_input(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
     ) -> None:
@@ -651,6 +697,8 @@ class WorkflowEngine:
         self._child_node_ids = self._collect_child_node_ids(workflow_definition)
         # Initialize data router
         self._data_router = DataRouter(workflow_input, workflow_id)
+        # MCP connections of this run: opened on first use, closed at the end
+        self._mcp_tools = MCPToolManager(self._mcp_servers) if self._mcp_servers else None
         # Initialize node executor
         self._node_executor = NodeExecutor(
             schema_resolver=self._schema_resolver,
@@ -664,6 +712,8 @@ class WorkflowEngine:
             model_registry_path=self._model_registry_path,
             status_logger=self._status_logger,
             run_id=self._run_id,
+            mcp_tools=self._mcp_tools,
+            tool_approval_handler=self._tool_approval_handler,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -671,6 +721,9 @@ class WorkflowEngine:
 
     def _cleanup_execution(self) -> None:
         """Clean up execution state."""
+        if self._mcp_tools is not None:
+            self._mcp_tools.close()
+            self._mcp_tools = None
         self._current_workflow = None
         self._dependency_graph = None
         self._data_router = None
