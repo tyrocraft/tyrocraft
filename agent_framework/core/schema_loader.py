@@ -6,13 +6,25 @@ This module provides schema loading and reference resolution functionality.
 import json
 from pathlib import Path
 from threading import Lock
-from typing import Any, Dict, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union, cast
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
-from jsonschema import Draft7Validator, RefResolver
-from jsonschema.exceptions import RefResolutionError, SchemaError
+from jsonschema import Draft7Validator
+from jsonschema.exceptions import SchemaError
+from referencing import Registry, Resource
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT7
+
+if TYPE_CHECKING:
+    from referencing._core import Resolver  # not re-exported by referencing
 
 #: Directory holding the schemas shipped with the package.
 DEFAULT_SCHEMA_DIRECTORY = Path(__file__).resolve().parent.parent / "schemas"
+
+
+class SchemaReferenceError(Exception):
+    """A ``$ref`` in a schema cannot be resolved."""
 
 
 class SchemaLoader:
@@ -136,7 +148,7 @@ class SchemaLoader:
 
         Raises:
             FileNotFoundError: If schema file doesn't exist
-            RefResolutionError: If a $ref cannot be resolved
+            SchemaReferenceError: If a $ref cannot be resolved
             SchemaError: If the schema itself is invalid
 
         Example:
@@ -156,19 +168,18 @@ class SchemaLoader:
         schema_path = self.schema_directory / f"{normalized_name}.json"
         schema_uri = schema_path.as_uri()
 
-        # Create a custom resolver that can handle relative paths
-        resolver = RefResolver(
-            base_uri=schema_uri,
-            referrer=schema,
-            store={},
-            handlers={"file": self._file_uri_handler},
-        )
+        # Relative $refs resolve against the file that contains them; other
+        # files are loaded on demand. (`retrieve` is the documented attrs alias
+        # of Registry._retrieve, which mypy does not see.)
+        registry: Registry[Any] = Registry(
+            retrieve=_retrieve_file,  # type: ignore[call-arg]
+        ).with_resource(schema_uri, Resource.from_contents(schema, default_specification=DRAFT7))
 
         # Resolve all references
         try:
-            resolved_schema = self._resolve_refs(schema, resolver)
-        except RefResolutionError as e:
-            raise RefResolutionError(
+            resolved_schema = self._resolve_refs(schema, registry.resolver(base_uri=schema_uri))
+        except Unresolvable as e:
+            raise SchemaReferenceError(
                 f"Failed to resolve $ref in schema '{normalized_name}': {e}"
             ) from e
 
@@ -198,7 +209,7 @@ class SchemaLoader:
 
         Raises:
             FileNotFoundError: If any schema file doesn't exist
-            RefResolutionError: If any $ref cannot be resolved
+            SchemaReferenceError: If any $ref cannot be resolved
             SchemaError: If any schema is invalid
 
         Example:
@@ -223,12 +234,12 @@ class SchemaLoader:
             self._schema_cache.clear()
             self._resolved_cache.clear()
 
-    def _resolve_refs(self, schema: Any, resolver: RefResolver) -> Any:
+    def _resolve_refs(self, schema: Any, resolver: "Resolver[Any]") -> Any:
         """Recursively resolve all $ref pointers in a schema.
 
         Args:
             schema: Schema or sub-schema to resolve
-            resolver: RefResolver instance for resolving references
+            resolver: Resolver whose base URI is the file the schema came from
 
         Returns:
             Resolved schema with all $ref expanded
@@ -236,10 +247,9 @@ class SchemaLoader:
         if isinstance(schema, dict):
             if "$ref" in schema:
                 # Resolve the reference
-                ref_url = schema["$ref"]
-                with resolver.resolving(ref_url) as resolved:
-                    # Recursively resolve the referenced schema
-                    return self._resolve_refs(resolved, resolver)
+                resolved = resolver.lookup(schema["$ref"])
+                # Recursively resolve the referenced schema relative to its own file
+                return self._resolve_refs(resolved.contents, resolved.resolver)
             else:
                 # Recursively resolve nested objects
                 return {key: self._resolve_refs(value, resolver) for key, value in schema.items()}
@@ -250,24 +260,14 @@ class SchemaLoader:
             # Return primitive values as-is
             return schema
 
-    def _file_uri_handler(self, uri: str) -> Dict[str, Any]:
-        """Handle file:// URI references.
 
-        Args:
-            uri: File URI to load
-
-        Returns:
-            Loaded schema from file
-        """
-        # Convert file:// URI to path
-        if uri.startswith("file://"):
-            path = Path(uri[7:])  # Remove 'file://'
-        else:
-            path = Path(uri)
-
-        # Load and return schema
-        with open(path, encoding="utf-8") as f:
-            return cast("Dict[str, Any]", json.load(f))
+def _retrieve_file(uri: str) -> Resource[Any]:
+    """Load the schema behind a ``file://`` URI for the reference registry."""
+    parsed = urlparse(uri)
+    if parsed.scheme != "file":
+        raise ValueError(f"Only file references are supported, got {uri!r}")
+    with open(url2pathname(parsed.path), encoding="utf-8") as f:
+        return Resource.from_contents(json.load(f), default_specification=DRAFT7)
 
 
 #: Keywords an allOf branch may contain to be merged into a single object schema.

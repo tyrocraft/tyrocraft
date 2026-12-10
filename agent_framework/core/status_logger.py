@@ -26,7 +26,7 @@ Example:
 import logging
 import uuid
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 
 from .nosql_engine import NoSQLEngine, TinyDBEngine
@@ -54,14 +54,14 @@ _internal_log = logging.getLogger(__name__)
 
 def _now() -> str:
     """Current UTC time as an ISO 8601 string (sortable as text)."""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _iso(value: Union[str, datetime]) -> str:
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc).isoformat()
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC).isoformat()
     return value
 
 

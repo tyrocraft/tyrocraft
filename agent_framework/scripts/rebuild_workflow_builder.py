@@ -35,7 +35,7 @@ Options:
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -479,7 +479,7 @@ class WorkflowBuilder:
                 "workflow_name": "Workflow Builder",
                 "version": "3.0.0",
                 "environment": "production",
-                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",
                 "tags": [
                     "meta-workflow",

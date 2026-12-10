@@ -33,7 +33,7 @@ from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
-from .schema_loader import SchemaLoader
+from .schema_loader import SchemaLoader, SchemaReferenceError
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
 from .status_logger import WorkflowStatusLogger
@@ -100,6 +100,7 @@ WORKFLOW_BUILDER_DEFINITION = _load_workflow_builder_definition()
 __all__ = [
     # Schema management
     "SchemaLoader",
+    "SchemaReferenceError",
     "SchemaValidator",
     "SchemaComparator",
     "SchemaGuidance",

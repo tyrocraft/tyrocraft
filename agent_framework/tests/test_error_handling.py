@@ -294,3 +294,26 @@ class TestDefinitionValidation:
         )
         errors = self._errors(validator, workflow)
         assert any("'nope'" in e for e in errors)
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"default_error_handling": {"strategy": "retry"}},  # belongs in global_config
+            {"global_config": {"error_handling": {"strategy": "retry"}}},
+            {"bogus": 1},
+        ],
+        ids=["default_error_handling_at_top_level", "misnamed_global_key", "unknown_key"],
+    )
+    def test_misplaced_or_unknown_keys_are_rejected(
+        self, validator: WorkflowValidator, extra: Dict[str, Any]
+    ) -> None:
+        errors = self._errors(validator, _workflow(_task("step", []), **extra))
+        assert any("Additional properties are not allowed" in e for e in errors)
+
+    def test_misplaced_default_error_handling_never_runs(self) -> None:
+        llm = ScriptedClient()
+        workflow = _workflow(_task("step", []), default_error_handling={"strategy": "retry"})
+        result = _run(workflow, llm)
+        assert not result.success
+        assert "default_error_handling" in result.error
+        assert llm.calls == Counter()

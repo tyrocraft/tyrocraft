@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_framework.core import SchemaLoader
+from agent_framework.core import SchemaLoader, SchemaReferenceError
 
 
 class TestSchemaLoader:
@@ -195,6 +195,64 @@ class TestSchemaLoader:
         # Check results
         assert len(errors) == 0, f"Errors occurred: {errors}"
         assert len(results) == 10
+
+
+class TestReferenceResolution:
+    """$ref resolution across files, folders and JSON pointers."""
+
+    @staticmethod
+    def _write(path: Path, schema: dict) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(schema), encoding="utf-8")
+
+    @pytest.fixture
+    def schema_dir(self, tmp_path: Path) -> Path:
+        # A space in the path checks that file URIs are decoded
+        root = tmp_path / "my schemas"
+        self._write(
+            root / "common" / "fields.json",
+            {"$defs": {"name": {"type": "string", "minLength": 1}}},
+        )
+        # Relative to common/, not to the schema that references this file
+        self._write(
+            root / "common" / "person.json",
+            {
+                "type": "object",
+                "properties": {"name": {"$ref": "fields.json#/$defs/name"}},
+            },
+        )
+        self._write(
+            root / "team.json",
+            {
+                "type": "object",
+                "properties": {
+                    "lead": {"$ref": "common/person.json"},
+                    "members": {"type": "array", "items": {"$ref": "#/$defs/member"}},
+                },
+                "$defs": {"member": {"$ref": "common/person.json"}},
+            },
+        )
+        return root
+
+    def test_nested_relative_and_local_refs(self, schema_dir: Path) -> None:
+        resolved = SchemaLoader(schema_dir).get_resolved_schema("team")
+        name = {"type": "string", "minLength": 1}
+        assert resolved["properties"]["lead"]["properties"]["name"] == name
+        assert resolved["properties"]["members"]["items"]["properties"]["name"] == name
+        assert "$ref" not in json.dumps(resolved)
+
+    def test_missing_file_raises_reference_error(self, schema_dir: Path) -> None:
+        self._write(schema_dir / "broken.json", {"properties": {"x": {"$ref": "nope.json"}}})
+        with pytest.raises(SchemaReferenceError, match="broken"):
+            SchemaLoader(schema_dir).get_resolved_schema("broken")
+
+    def test_missing_pointer_raises_reference_error(self, schema_dir: Path) -> None:
+        self._write(
+            schema_dir / "broken.json",
+            {"properties": {"x": {"$ref": "common/fields.json#/$defs/missing"}}},
+        )
+        with pytest.raises(SchemaReferenceError, match="broken"):
+            SchemaLoader(schema_dir).get_resolved_schema("broken")
 
 
 class TestSchemaLoaderEdgeCases:
