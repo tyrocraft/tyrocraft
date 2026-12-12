@@ -42,6 +42,18 @@ EXPECTED_OUTPUT = {
         '"llm": "stand-in (minimal valid outputs)"',
         "error: Error executing tool execute_workflow: no bundled workflow 'no_such_workflow'",
     ],
+    "run_workflow_offline.py": [
+        "Workflow: Support Ticket Triage (dag)",
+        "  route_by_category (switch): succeeded\n    handle_billing (task): succeeded\n",
+        "    summarize_message (task): succeeded [iteration 1]",
+        "Not run: handle_technical, handle_general, escalate",
+        "Success: True",
+    ],
+    "run_workflow_offline.py simple_sequential_workflow": [
+        "  extract_insights (task): succeeded\n  analyze_patterns (task): succeeded\n"
+        "  generate_report (task): succeeded\nNot run: none",
+        "Success: True",
+    ],
 }
 
 

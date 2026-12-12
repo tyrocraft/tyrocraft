@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Run any workflow definition without a model, to see its control flow.
+
+Each task node is answered by a stand-in (``fake_llm.schema_llm``) with the
+smallest output its schema allows, so the real engine runs: validation, data
+routing, branches, groups, loops and aggregation. The script prints the plan,
+then a trace of the nodes that ran, which container ran them, and the ones that
+did not run (e.g. branches that were not taken).
+
+    python examples/run_workflow_offline.py                        # support_ticket_triage
+    python examples/run_workflow_offline.py parallel_analysis_workflow
+    python examples/run_workflow_offline.py my_workflow.json --input input.json
+
+Without ``--input``, the workflow's first example input (``workflow_input.examples``)
+is used. Outputs are placeholders ("x", 0, ...): use a real model for real results.
+"""
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Dict, List
+
+from fake_llm import schema_llm
+
+from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+
+WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
+
+
+def load_workflow(name_or_path: str) -> Dict[str, Any]:
+    path = Path(name_or_path)
+    if not path.exists():
+        path = WORKFLOWS_DIR / f"{name_or_path.removesuffix('.json')}.json"
+    if not path.exists():
+        bundled = ", ".join(p.stem for p in sorted(WORKFLOWS_DIR.glob("*.json")))
+        raise SystemExit(f"No workflow file '{name_or_path}'. Bundled: {bundled}")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)  # type: ignore[no-any-return]
+
+
+def print_trace(nodes: List[Dict[str, Any]]) -> None:
+    """The node executions, indented under the container that ran them."""
+    depth: Dict[str, int] = {}
+    for node in nodes:
+        level = depth.get(node["parent_node_id"], -1) + 1 if node["parent_node_id"] else 0
+        depth[node["node_id"]] = level
+        iteration = node.get("loop_iteration")
+        where = f" [iteration {iteration}]" if iteration is not None else ""
+        print(f"  {'  ' * level}{node['node_id']} ({node['node_type']}): {node['status']}{where}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("workflow", nargs="?", default="support_ticket_triage")
+    parser.add_argument("--input", help="JSON file with the workflow input")
+    args = parser.parse_args()
+
+    workflow = load_workflow(args.workflow)
+    if args.input:
+        with open(args.input, encoding="utf-8") as f:
+            workflow_input = json.load(f)
+    else:
+        examples = workflow["workflow_input"].get("examples") or []
+        if not examples:
+            raise SystemExit("This workflow has no example input: pass --input")
+        workflow_input = examples[0]
+
+    status = WorkflowStatusLogger()  # in-memory: records each node execution
+    engine = WorkflowEngine(llm_client=schema_llm(), status_logger=status)
+
+    print(f"Workflow: {workflow['workflow_name']} ({workflow['execution_strategy']})")
+    print(f"Input: {json.dumps(workflow_input)}")
+    plan = engine.get_execution_plan(workflow)
+    if not plan["valid"]:
+        raise SystemExit(f"Invalid workflow: {plan.get('errors')}")
+    print("Parallel groups of the plan (containers run their child nodes themselves):")
+    for index, group in enumerate(plan["parallel_groups"], 1):
+        print(f"  {index}. {', '.join(group)}")
+
+    result = engine.execute(workflow, workflow_input)
+
+    run = status.get_run(result.metadata["run_id"])
+    assert run is not None
+    print("\nWhat ran:")
+    print_trace(run["nodes"])
+    ran = {node["node_id"] for node in run["nodes"]}
+    skipped = [node["node_id"] for node in workflow["nodes"] if node["node_id"] not in ran]
+    print(f"Not run: {', '.join(skipped) or 'none'}")
+
+    print(f"\nSuccess: {result.success}")
+    if result.error:
+        print(f"Error: {result.error}")
+    print(f"Output (placeholders from the stand-in): {json.dumps(result.output)}")
+    if not result.success:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
