@@ -150,6 +150,8 @@ To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, sc
 
 All examples are validated in CI, and the runnable ones are executed against a mock LLM (`agent_framework/tests/test_example_workflows.py`).
 
+**Example scripts** in [`examples/`](./examples/README.md) run end to end without an LLM server, using a scripted stand-in for the model. Start with `python examples/mcp_offline_agent.py`, a node that calls MCP tools.
+
 ## Serving LLMs with vLLM and SGlang
 
 The framework integrates with LLM serving engines through OpenAI-compatible APIs. Here's how to set up your models:
