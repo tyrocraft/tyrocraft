@@ -13,12 +13,13 @@ python examples/mcp_offline_agent.py
 |--------|-------|-------|
 | `mcp_offline_agent.py` | A task node calling MCP tools: a tool error goes back to the model, a side-effecting tool goes through the approval handler, and every call is logged | nothing |
 | `mcp_stdio_agent.py` | The same workflow with its server started from `mcp.json` over stdio, with a secret passed as `${SHOP_API_TOKEN}` | nothing |
+| `mcp_http_agent.py` | The same workflow against the server over HTTP, with a bearer token sent from `${SHOP_API_TOKEN}`; a wrong token fails the node | nothing |
 | `build_workflow.py` | `engine.build()` turning a task description into a workflow | an OpenAI-compatible LLM server |
 
 Shared modules:
 
 - `fake_llm.py`: the scripted stand-in for an OpenAI-compatible client.
-- `shop_server.py`: a small MCP server (`get_order`, `open_ticket`) used by the MCP examples, in-process or standalone over stdio.
+- `shop_server.py`: a small MCP server (`get_order`, `open_ticket`) used by the MCP examples, in-process or standalone over stdio or HTTP.
 - `mcp.json`: the MCP server configuration of `mcp_stdio_agent.py`.
 
 The offline scripts are run by the test suite (`agent_framework/tests/test_example_scripts.py`).
