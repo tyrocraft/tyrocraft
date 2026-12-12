@@ -5,6 +5,10 @@
 A reply is either a message (``tool_call(...)`` or ``answer(...)``) or a function
 that receives the request and returns one, to react to what the "model" was sent.
 
+``schema_llm()`` needs no script: it answers every request with the smallest
+value that satisfies the output schema sent with it. That runs any workflow whose
+nodes don't call tools, to see the control flow without a model.
+
 To use a real model instead, replace ``scripted_llm(...)`` with
 ``OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")``.
 """
@@ -74,3 +78,69 @@ def scripted_llm(*replies: Reply, verbose: bool = True) -> OpenAI:
 def _short(text: str, limit: int = 100) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def schema_llm() -> OpenAI:
+    """An OpenAI client stand-in answering with a minimal instance of the output schema.
+
+    Task nodes send their output schema as ``response_format``; requests without
+    one (a node in its tool-calling loop) are not supported.
+    """
+
+    def create(**request: Any) -> SimpleNamespace:
+        response_format = request.get("response_format") or {}
+        schema = response_format.get("json_schema", {}).get("schema")
+        if schema is None:
+            raise RuntimeError("schema_llm needs an output schema (response_format) in the request")
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=answer(minimal_instance(schema, schema)))],
+            usage=SimpleNamespace(total_tokens=0),
+        )
+
+    client = Mock(spec=OpenAI)
+    client.chat.completions.create.side_effect = create
+    return client  # type: ignore[no-any-return]
+
+
+def minimal_instance(schema: Any, root: Dict[str, Any]) -> Any:
+    """The smallest value satisfying the JSON Schema keywords the bundled workflows use."""
+    if not isinstance(schema, dict):
+        return None
+    if "$ref" in schema and schema["$ref"].startswith("#/"):
+        target: Any = root
+        for part in schema["$ref"][2:].split("/"):
+            target = target[part]
+        return minimal_instance(target, root)
+    if "const" in schema:
+        return schema["const"]
+    if "enum" in schema:
+        return schema["enum"][0]
+    if "allOf" in schema:
+        merged: Dict[str, Any] = {}
+        for part in schema["allOf"]:
+            value = minimal_instance(part, root)
+            if isinstance(value, dict):
+                merged.update(value)
+        return merged
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            return minimal_instance(schema[key][0], root)
+    schema_type = schema.get("type")
+    if isinstance(schema_type, list):
+        schema_type = next((t for t in schema_type if t != "null"), "null")
+    if schema_type == "object" or (schema_type is None and "properties" in schema):
+        properties = schema.get("properties", {})
+        return {
+            name: minimal_instance(properties.get(name, {}), root)
+            for name in schema.get("required", [])
+        }
+    if schema_type == "array":
+        item = schema.get("items", {})
+        return [minimal_instance(item, root) for _ in range(schema.get("minItems", 0))]
+    if schema_type == "string":
+        return "x" * max(schema.get("minLength", 1), 1)
+    if schema_type in ("integer", "number"):
+        return schema.get("minimum", 0)
+    if schema_type == "boolean":
+        return False
+    return None
