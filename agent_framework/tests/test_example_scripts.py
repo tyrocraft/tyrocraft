@@ -63,6 +63,17 @@ EXPECTED_OUTPUT = {
         'classified as {"category": "general", "urgency": 3}\n'
         "  route_by_category ran handle_general\n  check_urgency ran standard_sla",
     ],
+    "build_with_tools_offline.py": [
+        "Builder steps called: Task Decomposer, Data Contract Designer, "
+        "Prompt Method Recommender, Tool Selector,",
+        "(valid: {'is_valid': True, 'errors': []})",
+        "  look_up_order (after workflow input)\n    model: local-tool-caller\n"
+        "    tools: ['shop/get_order'], max_tool_calls: 3\n    requires function_calling: True",
+        "    model: local-small\n    tools: none, max_tool_calls: None\n"
+        "    requires function_calling: False",
+        "  model  -> calls shop__get_order",
+        'look_up_order output: {"order_id": "A-100", "status": "shipped"',
+    ],
 }
 
 
