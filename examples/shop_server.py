@@ -7,19 +7,25 @@ Failing tools raise ``ToolError``: only its message reaches the model, which can
 then correct the call. Any other exception reaches the model as a bare
 "Error executing tool <name>".
 
-Use it in-process (``build_server``) or run it as a standalone server over stdio,
-which is how ``mcp.json`` starts it:
+Use it in-process (``build_server``) or run it as a standalone server:
 
-    SHOP_API_TOKEN=demo-token python examples/shop_server.py
+    SHOP_API_TOKEN=demo-token python examples/shop_server.py              # stdio
+    SHOP_API_TOKEN=demo-token python examples/shop_server.py --http 8765  # HTTP
 
-Standalone, it needs ``SHOP_API_TOKEN`` (a stand-in for the credentials a real
-server would use to reach its backend), so the configuration has to pass it on.
+Standalone, it needs ``SHOP_API_TOKEN``. Over stdio it stands in for the
+credentials a real server would use to reach its backend, so the configuration
+has to pass it on (``env``). Over HTTP, clients must send it as a bearer token
+(``headers``); other requests are refused with 401.
 """
 
+import argparse
+import hmac
 import os
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -29,11 +35,32 @@ ORDERS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def build_server(tickets: List[str]) -> MCPServer:
-    """The shop server; ``open_ticket`` appends to ``tickets``."""
+class StaticTokenVerifier:
+    """Accepts one bearer token (a real server would ask its identity provider)."""
+
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    async def verify_token(self, token: str) -> Optional[AccessToken]:
+        if hmac.compare_digest(token.encode(), self._token.encode()):
+            return AccessToken(token=token, client_id="shop-example", scopes=[])
+        return None
+
+
+def build_server(tickets: List[str], bearer_token: Optional[str] = None) -> MCPServer:
+    """The shop server; ``open_ticket`` appends to ``tickets``.
+
+    With ``bearer_token``, HTTP requests must carry it (no effect over stdio or in-process).
+    """
+    auth: Dict[str, Any] = {}
+    if bearer_token:
+        auth = {
+            "token_verifier": StaticTokenVerifier(bearer_token),
+            "auth": AuthSettings(issuer_url="http://127.0.0.1", resource_server_url=None),
+        }
     # MCPServer configures the root logger; at its default level (INFO) every
     # status event of the workflow engine would be printed too
-    server = MCPServer("shop", log_level="WARNING")
+    server = MCPServer("shop", log_level="WARNING", **auth)
 
     @server.tool()
     def get_order(order_id: str) -> Dict[str, Any]:
@@ -52,9 +79,19 @@ def build_server(tickets: List[str]) -> MCPServer:
 
 
 def main() -> None:
-    if not os.environ.get("SHOP_API_TOKEN"):
+    parser = argparse.ArgumentParser(description="The examples' shop MCP server")
+    parser.add_argument("--http", type=int, metavar="PORT", help="serve HTTP on 127.0.0.1:PORT")
+    args = parser.parse_args()
+    token = os.environ.get("SHOP_API_TOKEN")
+    if not token:
         sys.exit("shop_server: SHOP_API_TOKEN is not set")
-    build_server([]).run()  # stdio
+    if args.http:
+        # Streamable HTTP at http://127.0.0.1:PORT/mcp
+        build_server([], bearer_token=token).run(
+            "streamable-http", host="127.0.0.1", port=args.http
+        )
+    else:
+        build_server([]).run()  # stdio
 
 
 if __name__ == "__main__":

@@ -26,6 +26,14 @@ EXPECTED_OUTPUT = {
         "approve? shop.open_ticket",
         "Success: True",
     ],
+    "mcp_http_agent.py": [
+        '"Authorization": "Bearer ${SHOP_API_TOKEN}"',
+        "Run 1, with the right token:\n  model  -> calls shop__get_order",
+        "  tool   -> T-1",
+        "Run 2, with a wrong token (the server answers 401):\nSuccess: False\n"
+        "Error: Node 'answer_customer' failed",
+        "Cannot connect to MCP server 'shop'",
+    ],
 }
 
 
