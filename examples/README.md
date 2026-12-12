@@ -15,11 +15,12 @@ python examples/mcp_offline_agent.py
 | `mcp_stdio_agent.py` | The same workflow with its server started from `mcp.json` over stdio, with a secret passed as `${SHOP_API_TOKEN}` | nothing |
 | `mcp_http_agent.py` | The same workflow against the server over HTTP, with a bearer token sent from `${SHOP_API_TOKEN}`; a wrong token fails the node | nothing |
 | `agent_framework_mcp_server.py` | The framework as an MCP server (list, validate, plan and run workflows) for MCP clients such as Claude Code; `--demo` calls each tool once | nothing (`OPENAI_BASE_URL` for real model output) |
+| `run_workflow_offline.py` | Runs any workflow (bundled name or JSON file) with placeholder answers and prints the plan, a trace of what ran (branches, groups, loop iterations) and what didn't | nothing |
 | `build_workflow.py` | `engine.build()` turning a task description into a workflow | an OpenAI-compatible LLM server |
 
 Shared modules:
 
-- `fake_llm.py`: the scripted stand-in for an OpenAI-compatible client.
+- `fake_llm.py`: stand-ins for an OpenAI-compatible client: `scripted_llm` replays fixed replies, `schema_llm` answers any node with a minimal valid output.
 - `shop_server.py`: a small MCP server (`get_order`, `open_ticket`) used by the MCP examples, in-process or standalone over stdio or HTTP.
 - `mcp.json`: the MCP server configuration of `mcp_stdio_agent.py`.
 
