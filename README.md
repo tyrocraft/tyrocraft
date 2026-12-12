@@ -546,6 +546,22 @@ Nodes in `loop_body` run sequentially in each iteration and can reference:
 - `{loop_node_id}_current_item` - The current iteration's item (e.g. `{"from": "process_items_current_item.output"}`)
 - Sibling nodes in the same loop - Without explicit dependencies
 
+A `for_each` loop can skip items with a `filter_condition`, evaluated for each item with the item available as `item`. It uses the same expressions as conditional nodes:
+
+```json
+"loop_config": {
+  "condition_type": "for_each",
+  "iterate_over": "method_recommendations.output.items",
+  "filter_condition": "item.method == 'RICE'",
+  "loop_body": ["build_rice_prompt"]
+}
+```
+
+- **Forms.** Comparisons such as `item.score >= workflow_input.min_score`, JSONPath such as `$.item.tags[0] == 'urgent'`, and truthy checks such as `item.method`. A missing field counts as `null`.
+- **Limit.** `max_iterations` counts the processed items, not the skipped ones. The loop's metadata reports `items_total` and `items_filtered_out`.
+- **Errors.** A condition that can't be evaluated for an item fails the loop.
+- **Scope.** `filter_condition` is only valid with `for_each`.
+
 Other condition types: `count` (with `count`), `until_success`, and `until_condition` (with `success_condition`).
 
 **Conditional Node** - Runs one of two branches:
