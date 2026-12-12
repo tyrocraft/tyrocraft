@@ -16,6 +16,7 @@ python examples/mcp_offline_agent.py
 | `mcp_http_agent.py` | The same workflow against the server over HTTP, with a bearer token sent from `${SHOP_API_TOKEN}`; a wrong token fails the node | nothing |
 | `agent_framework_mcp_server.py` | The framework as an MCP server (list, validate, plan and run workflows) for MCP clients such as Claude Code; `--demo` calls each tool once | nothing (`OPENAI_BASE_URL` for real model output) |
 | `run_workflow_offline.py` | Runs any workflow (bundled name or JSON file) with placeholder answers and prints the plan, a trace of what ran (branches, groups, loop iterations) and what didn't | nothing |
+| `triage_branches.py` | Three tickets through `support_ticket_triage`: the switch and the conditional run a different branch for each, and the others never run | nothing |
 | `build_workflow.py` | `engine.build()` turning a task description into a workflow | an OpenAI-compatible LLM server |
 
 Shared modules:
