@@ -29,6 +29,11 @@ variable, so secrets stay out of the file. In Python, an entry can also be an
 in-process ``mcp.server.mcpserver.MCPServer``, alone or as ``{"server": obj, ...}``
 with the options above.
 
+A failing tool call goes back to the model as the tool result. Servers built with
+the Python SDK only send the message of a ``ToolError``; any other exception reaches
+the model as a bare ``Error executing tool <name>``, so tools should raise
+``ToolError`` with a message the model can act on.
+
 Connections are per workflow run: a server is started or connected the first time
 a node of the run uses one of its tools and closed when the run ends. The MCP SDK
 is asynchronous; the manager runs it on a private event loop thread behind a
