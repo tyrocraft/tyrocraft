@@ -74,6 +74,12 @@ EXPECTED_OUTPUT = {
         "  model  -> calls shop__get_order",
         'look_up_order output: {"order_id": "A-100", "status": "shipped"',
     ],
+    "model_selection_offline.py": [
+        "  look_up_order: tool-caller (0.84); rejected: small-fast, deep-reasoner",
+        "  review_policy: deep-reasoner (0.84); rejected: small-fast, tool-caller",
+        "  classify: small-fast\n  look_up_order: tool-caller\n  review_policy: deep-reasoner",
+        "Success: True",
+    ],
 }
 
 
