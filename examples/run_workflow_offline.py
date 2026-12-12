@@ -38,7 +38,7 @@ def load_workflow(name_or_path: str) -> Dict[str, Any]:
         return json.load(f)  # type: ignore[no-any-return]
 
 
-def print_trace(nodes: List[Dict[str, Any]]) -> None:
+def print_trace(nodes: List[Dict[str, Any]], indent: str = "  ") -> None:
     """The node executions, indented under the container that ran them."""
     depth: Dict[str, int] = {}
     for node in nodes:
@@ -46,7 +46,9 @@ def print_trace(nodes: List[Dict[str, Any]]) -> None:
         depth[node["node_id"]] = level
         iteration = node.get("loop_iteration")
         where = f" [iteration {iteration}]" if iteration is not None else ""
-        print(f"  {'  ' * level}{node['node_id']} ({node['node_type']}): {node['status']}{where}")
+        print(
+            f"{indent}{'  ' * level}{node['node_id']} ({node['node_type']}): {node['status']}{where}"
+        )
 
 
 def main() -> None:

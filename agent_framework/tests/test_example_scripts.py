@@ -54,6 +54,15 @@ EXPECTED_OUTPUT = {
         "  generate_report (task): succeeded\nNot run: none",
         "Success: True",
     ],
+    "triage_branches.py": [
+        'classified as {"category": "billing", "urgency": 3}\n'
+        "  route_by_category ran handle_billing\n  check_urgency ran standard_sla",
+        'classified as {"category": "technical", "urgency": 9}\n'
+        "  route_by_category ran handle_technical\n  check_urgency ran escalate",
+        "      summarize_message (task): succeeded [iteration 1]",
+        'classified as {"category": "general", "urgency": 3}\n'
+        "  route_by_category ran handle_general\n  check_urgency ran standard_sla",
+    ],
 }
 
 

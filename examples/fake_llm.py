@@ -14,6 +14,7 @@ To use a real model instead, replace ``scripted_llm(...)`` with
 """
 
 import json
+import re
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Union
 from unittest.mock import Mock
@@ -36,6 +37,23 @@ def tool_call(function: str, **arguments: Any) -> SimpleNamespace:
 def answer(output: Dict[str, Any]) -> SimpleNamespace:
     """An assistant message with the final JSON answer."""
     return SimpleNamespace(content=json.dumps(output), tool_calls=None)
+
+
+def completion(message: SimpleNamespace) -> SimpleNamespace:
+    """A chat completion response carrying ``message``."""
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message)], usage=SimpleNamespace(total_tokens=0)
+    )
+
+
+def request_input(request: Request) -> Dict[str, Any]:
+    """The node input in a request (the JSON block after "## Input Data")."""
+    match = re.search(
+        r"## Input Data\s*```json\n(.*?)\n```", request["messages"][0]["content"], re.S
+    )
+    if match is None:
+        raise ValueError("No input data block in the request")
+    return json.loads(match.group(1))  # type: ignore[no-any-return]
 
 
 def tool_results(request: Request) -> List[str]:
@@ -65,10 +83,7 @@ def scripted_llm(*replies: Reply, verbose: bool = True) -> OpenAI:
                     print(f"  model  -> calls {call.function.name}({call.function.arguments})")
             else:
                 print(f"  model  -> answers {_short(message.content)}")
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=message)],
-            usage=SimpleNamespace(total_tokens=0),
-        )
+        return completion(message)
 
     client = Mock(spec=OpenAI)
     client.chat.completions.create.side_effect = create
@@ -92,10 +107,7 @@ def schema_llm() -> OpenAI:
         schema = response_format.get("json_schema", {}).get("schema")
         if schema is None:
             raise RuntimeError("schema_llm needs an output schema (response_format) in the request")
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=answer(minimal_instance(schema, schema)))],
-            usage=SimpleNamespace(total_tokens=0),
-        )
+        return completion(answer(minimal_instance(schema, schema)))
 
     client = Mock(spec=OpenAI)
     client.chat.completions.create.side_effect = create
