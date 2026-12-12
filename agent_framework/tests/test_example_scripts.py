@@ -1,5 +1,6 @@
 """Run the offline example scripts in examples/ and check what they print."""
 
+import json
 import os
 import subprocess
 import sys
@@ -34,6 +35,13 @@ EXPECTED_OUTPUT = {
         "Error: Node 'answer_customer' failed",
         "Cannot connect to MCP server 'shop'",
     ],
+    "agent_framework_mcp_server.py --demo": [
+        "Tools: list_workflows, validate_workflow, get_execution_plan, execute_workflow",
+        'validate_workflow({"workflow": "support_ticket_triage"}):\n  {\n    "valid": true',
+        "'execution_strategy' is a required property",
+        '"llm": "stand-in (minimal valid outputs)"',
+        "error: Error executing tool execute_workflow: no bundled workflow 'no_such_workflow'",
+    ],
 }
 
 
@@ -54,8 +62,66 @@ def _run(script: str, *args: str) -> str:
     return completed.stdout
 
 
-@pytest.mark.parametrize("script", sorted(EXPECTED_OUTPUT))
-def test_example_script(script: str) -> None:
-    output = _run(script)
-    missing: List[str] = [line for line in EXPECTED_OUTPUT[script] if line not in output]
+@pytest.mark.parametrize("command", sorted(EXPECTED_OUTPUT))
+def test_example_script(command: str) -> None:
+    output = _run(*command.split())
+    missing: List[str] = [line for line in EXPECTED_OUTPUT[command] if line not in output]
     assert not missing, f"missing {missing} in:\n{output}"
+
+
+def test_framework_mcp_server_keeps_stdout_for_the_protocol() -> None:
+    """Over stdio, every line the server writes must be a JSON-RPC message.
+
+    The engine prints warnings (here: hooks of the workflow that cannot be imported);
+    the MCP SDK's stdio transport diverts them to stderr.
+    """
+    pytest.importorskip("mcp")
+    requests = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "execute_workflow",
+                "arguments": {"workflow": "parallel_analysis_workflow"},
+            },
+        },
+    ]
+    process = subprocess.Popen(
+        [sys.executable, str(EXAMPLES / "agent_framework_mcp_server.py")],
+        cwd=EXAMPLES.parent,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    try:
+        process.stdin.write("".join(json.dumps(r) + "\n" for r in requests))
+        process.stdin.flush()
+        messages = []
+        while not any(m.get("id") == 2 for m in messages):
+            line = process.stdout.readline()
+            assert line, "the server closed stdout before answering"
+            messages.append(json.loads(line))  # fails on anything but JSON
+    finally:
+        process.kill()
+        _, stderr = process.communicate(timeout=10)
+
+    assert all(m.get("jsonrpc") == "2.0" for m in messages)
+    [answer] = [m for m in messages if m.get("id") == 2]
+    run = answer["result"]["structuredContent"]["result"]
+    assert run["success"], run["error"]
+    assert len(run["nodes"]) == 6
+    assert "Warning: Hook" in stderr  # the printed warnings went to stderr
