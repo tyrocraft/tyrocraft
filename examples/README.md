@@ -1,0 +1,22 @@
+# Examples
+
+Runnable scripts. Unless a script says otherwise, it needs no LLM server, GPU or network: the model is a scripted stand-in (`fake_llm.py`) that replays fixed replies, so each step is visible and repeatable. To use a real model, replace `scripted_llm(...)` with an `OpenAI(base_url=..., api_key=...)` client.
+
+Run them from the repository root after installing the MCP extra:
+
+```bash
+uv pip install -e ".[mcp]"
+python examples/mcp_offline_agent.py
+```
+
+| Script | Shows | Needs |
+|--------|-------|-------|
+| `mcp_offline_agent.py` | A task node calling MCP tools: a tool error goes back to the model, a side-effecting tool goes through the approval handler, and every call is logged | nothing |
+| `build_workflow.py` | `engine.build()` turning a task description into a workflow | an OpenAI-compatible LLM server |
+
+Shared modules:
+
+- `fake_llm.py`: the scripted stand-in for an OpenAI-compatible client.
+- `shop_server.py`: a small MCP server (`get_order`, `open_ticket`) used by the MCP examples.
+
+The offline scripts are run by the test suite (`agent_framework/tests/test_example_scripts.py`).

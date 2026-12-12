@@ -1,0 +1,41 @@
+"""Run the offline example scripts in examples/ and check what they print."""
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import List
+
+import pytest
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+
+#: Script -> lines its output must contain
+EXPECTED_OUTPUT = {
+    "mcp_offline_agent.py": [
+        "tool   -> Error: Error executing tool get_order: no order 'A-1OO'",
+        "approve? shop.open_ticket",
+        "Success: True",
+        "Tickets opened on the server: ['A-100: Customer asked for status']",
+        "shop.get_order: failed (tool_error)",
+        "shop.open_ticket: succeeded",
+    ],
+}
+
+
+def _run(script: str, *args: str) -> str:
+    completed = subprocess.run(
+        [sys.executable, str(EXAMPLES / script), *args],
+        cwd=EXAMPLES.parent,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    return completed.stdout
+
+
+@pytest.mark.parametrize("script", sorted(EXPECTED_OUTPUT))
+def test_example_script(script: str) -> None:
+    output = _run(script)
+    missing: List[str] = [line for line in EXPECTED_OUTPUT[script] if line not in output]
+    assert not missing, f"missing {missing} in:\n{output}"
