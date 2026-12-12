@@ -291,6 +291,11 @@
           "type": "string",
           "description": "Input field path to iterate over when condition_type is 'for_each'"
         },
+        "filter_condition": {
+          "type": "string",
+          "description": "Only for 'for_each': condition each item must meet to be processed, with the item as 'item' (e.g. \"item.method == 'RICE'\", \"item.score >= workflow_input.min_score\", \"$.item.tags[0] == 'urgent'\"). Items that fail it are skipped; max_iterations counts processed items.",
+          "minLength": 1
+        },
         "loop_body": {
           "type": "array",
           "items": {

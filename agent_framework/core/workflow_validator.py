@@ -111,6 +111,10 @@ class WorkflowValidator:
         switch_valid, switch_errors = self.validate_switch_nodes(workflow_definition)
         if not switch_valid:
             all_errors.extend(switch_errors)
+        # Step 7: Loop node validation
+        loop_valid, loop_errors = self.validate_loop_nodes(workflow_definition)
+        if not loop_valid:
+            all_errors.extend(loop_errors)
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
 
@@ -534,6 +538,34 @@ class WorkflowValidator:
             Workflow ID or "unknown" if not present
         """
         return cast("str", workflow_definition.get("workflow_id", "unknown"))
+
+    def validate_loop_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
+        """Validate loop node configuration.
+
+        Checks:
+        - a filter_condition is only used with condition_type 'for_each'
+        - a 'for_each' loop names what to iterate over (iterate_over)
+
+        Args:
+            workflow_definition: The workflow definition to validate
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        errors: List[str] = []
+        for node in workflow_definition.get("nodes", []):
+            if node.get("node_type") != "loop":
+                continue
+            node_id = node.get("node_id", "unknown")
+            loop_config = node.get("loop_config", {})
+            condition_type = loop_config.get("condition_type")
+            if "filter_condition" in loop_config and condition_type != "for_each":
+                errors.append(
+                    f"Loop node '{node_id}' has a filter_condition, which only applies to "
+                    f"condition_type 'for_each' (got '{condition_type}')"
+                )
+            if condition_type == "for_each" and not loop_config.get("iterate_over"):
+                errors.append(f"Loop node '{node_id}' (for_each) has no iterate_over")
+        return len(errors) == 0, errors
 
     def validate_and_raise(self, workflow_definition: Dict[str, Any]) -> None:
         """Validate workflow and raise exception if invalid.

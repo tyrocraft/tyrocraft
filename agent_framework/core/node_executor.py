@@ -1093,7 +1093,9 @@ class NodeExecutor:
             metadata={"evaluated_condition": condition},
         )
 
-    def _evaluate_condition(self, condition: str, node_id: str) -> bool:
+    def _evaluate_condition(
+        self, condition: str, node_id: str, extra_context: Optional[Dict[str, Any]] = None
+    ) -> bool:
         """Evaluate a condition expression.
 
         Supports both JSONPath and simple expressions:
@@ -1106,6 +1108,8 @@ class NodeExecutor:
         Args:
             condition: Condition expression
             node_id: Node ID for error messages
+            extra_context: Additional names for the expression (e.g. ``item`` in a
+                loop filter); they take precedence over node outputs of the same name
         Returns:
             Boolean result of condition evaluation
         Raises:
@@ -1116,6 +1120,8 @@ class NodeExecutor:
         try:
             # Build evaluation context
             context = self._build_condition_context()
+            if extra_context:
+                context.update(extra_context)
 
             # Try JSONPath first if condition starts with $
             if condition.strip().startswith("$"):
@@ -1299,11 +1305,19 @@ class NodeExecutor:
                 items = self._resolve_condition_path(iterate_over, self._build_condition_context())
                 if not items:
                     items = []
+                filter_condition = loop_config.get("filter_condition")
+                filtered_out = 0
 
                 # Iterate over each item
-                for iteration, item in enumerate(items):
-                    if iteration >= max_iterations:
+                for iteration, item in enumerate(items):  # noqa: B007 - for LoopExecutionError
+                    # max_iterations counts processed items, not skipped ones
+                    if len(iteration_results) >= max_iterations:
                         break
+                    if filter_condition and not self._evaluate_condition(
+                        filter_condition, node_id, {"item": item}
+                    ):
+                        filtered_out += 1
+                        continue
 
                     # Inject current item into data router
                     self._data_router.store_output(f"{node_id}_current_item", item)
@@ -1331,6 +1345,8 @@ class NodeExecutor:
                         "condition_type": condition_type,
                         "max_iterations": max_iterations,
                         "actual_iterations": actual_iterations,
+                        "items_total": len(items),
+                        "items_filtered_out": filtered_out,
                     },
                 )
 
