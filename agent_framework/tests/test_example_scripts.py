@@ -1,5 +1,6 @@
 """Run the offline example scripts in examples/ and check what they print."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,13 +20,24 @@ EXPECTED_OUTPUT = {
         "shop.get_order: failed (tool_error)",
         "shop.open_ticket: succeeded",
     ],
+    "mcp_stdio_agent.py": [
+        "Running the workflow with the servers in mcp.json:",
+        "tool   -> Error: Error executing tool get_order: no order 'A-1OO'",
+        "approve? shop.open_ticket",
+        "Success: True",
+    ],
 }
 
 
 def _run(script: str, *args: str) -> str:
+    env = dict(os.environ)
+    # As in an activated virtual environment: mcp.json starts servers with "python"
+    env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
+    env.pop("SHOP_API_TOKEN", None)
     completed = subprocess.run(
         [sys.executable, str(EXAMPLES / script), *args],
         cwd=EXAMPLES.parent,
+        env=env,
         capture_output=True,
         text=True,
         timeout=120,

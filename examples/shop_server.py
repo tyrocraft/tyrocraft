@@ -6,8 +6,18 @@ engine asks its approval handler before every call to it.
 Failing tools raise ``ToolError``: only its message reaches the model, which can
 then correct the call. Any other exception reaches the model as a bare
 "Error executing tool <name>".
+
+Use it in-process (``build_server``) or run it as a standalone server over stdio,
+which is how ``mcp.json`` starts it:
+
+    SHOP_API_TOKEN=demo-token python examples/shop_server.py
+
+Standalone, it needs ``SHOP_API_TOKEN`` (a stand-in for the credentials a real
+server would use to reach its backend), so the configuration has to pass it on.
 """
 
+import os
+import sys
 from typing import Any, Dict, List
 
 from mcp.server.mcpserver import MCPServer
@@ -39,3 +49,13 @@ def build_server(tickets: List[str]) -> MCPServer:
         return f"T-{len(tickets)}"
 
     return server
+
+
+def main() -> None:
+    if not os.environ.get("SHOP_API_TOKEN"):
+        sys.exit("shop_server: SHOP_API_TOKEN is not set")
+    build_server([]).run()  # stdio
+
+
+if __name__ == "__main__":
+    main()

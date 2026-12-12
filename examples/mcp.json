@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "shop": {
+      "command": "python",
+      "args": ["examples/shop_server.py"],
+      "env": {"SHOP_API_TOKEN": "${SHOP_API_TOKEN}"},
+      "side_effects": ["open_ticket"],
+      "timeout_seconds": 30
+    }
+  }
+}
