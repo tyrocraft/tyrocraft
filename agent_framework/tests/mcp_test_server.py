@@ -9,6 +9,7 @@ import os
 from typing import Any, Dict, List
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 #: Data the ``lookup`` tool retrieves
 RECORDS: Dict[str, Dict[str, Any]] = {
@@ -30,8 +31,14 @@ def build_server(notes: List[str]) -> MCPServer:
     def lookup(key: str) -> Dict[str, Any]:
         """Look up a customer record by key (data retrieval)."""
         if key not in RECORDS:
-            raise ValueError(f"no record '{key}'")
+            # ToolError: the message reaches the model, so it can correct the key
+            raise ToolError(f"no record '{key}' (known keys: {', '.join(sorted(RECORDS))})")
         return RECORDS[key]
+
+    @server.tool()
+    def divide(a: int, b: int) -> float:
+        """Divide a by b (b = 0 crashes the tool with an unexpected error)."""
+        return a / b
 
     @server.tool()
     def write_note(text: str) -> str:

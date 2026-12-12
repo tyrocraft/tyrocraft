@@ -308,6 +308,15 @@ class TestManager:
         lookup = manager.resolve([LOOKUP])[0]
         result = manager.call(lookup, {"key": "initech"})
         assert result.is_error
+        # A ToolError's message reaches the model, so it can correct the call
+        assert "no record 'initech' (known keys: acme, globex)" in result.text
+
+    def test_unexpected_tool_errors_stay_on_the_server(self, manager: MCPToolManager) -> None:
+        # The MCP SDK reports any other exception without its message
+        divide = manager.resolve([{"server": "calc", "tool": "divide"}])[0]
+        result = manager.call(divide, {"a": 1, "b": 0})
+        assert result.is_error
+        assert result.text == "Error executing tool divide"
 
     def test_long_results_are_truncated(self, manager: MCPToolManager) -> None:
         long_text = manager.resolve([{"server": "calc", "tool": "long_text"}])[0]
@@ -522,6 +531,7 @@ class TestToolLoop:
         component = _component(llm, NodeToolbox(manager, [LOOKUP]))
         assert component.execute({})["answer"] == "Globex has no open tickets"
         assert llm.tool_results(1)[0].startswith("Error: ")
+        assert "no record 'initech' (known keys: acme, globex)" in llm.tool_results(1)[0]
 
     def test_budget_then_final_answer(self, manager: MCPToolManager) -> None:
         llm = ScriptedLLM(
