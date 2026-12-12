@@ -8,6 +8,8 @@ that receives the request and returns one, to react to what the "model" was sent
 ``schema_llm()`` needs no script: it answers every request with the smallest
 value that satisfies the output schema sent with it. That runs any workflow whose
 nodes don't call tools, to see the control flow without a model.
+``full_instance()`` fills every property of a schema instead, for stand-ins that
+patch a few fields of an otherwise valid answer.
 
 To use a real model instead, replace ``scripted_llm(...)`` with
 ``OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")``.
@@ -151,6 +153,53 @@ def minimal_instance(schema: Any, root: Dict[str, Any]) -> Any:
         return [minimal_instance(item, root) for _ in range(schema.get("minItems", 0))]
     if schema_type == "string":
         return "x" * max(schema.get("minLength", 1), 1)
+    if schema_type in ("integer", "number"):
+        return schema.get("minimum", 0)
+    if schema_type == "boolean":
+        return False
+    return None
+
+
+#: Values tried for string patterns (versions, ids, timestamps, dotted paths)
+_PATTERN_CANDIDATES = ["1.0.0", "subtask_1", "2026-01-01T00:00:00Z", "module.function", "x"]
+
+
+def full_instance(schema: Any) -> Any:
+    """A value with every property of a (resolved) schema, honouring common keywords."""
+    if not isinstance(schema, dict):
+        return None
+    if "const" in schema:
+        return schema["const"]
+    if "enum" in schema:
+        return schema["enum"][0]
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            return full_instance(schema[key][0])
+    if "allOf" in schema:
+        merged: Dict[str, Any] = {}
+        for part in schema["allOf"]:
+            value = full_instance(part)
+            if isinstance(value, dict):
+                merged.update(value)
+        return merged
+    schema_type = schema.get("type")
+    if isinstance(schema_type, list):
+        schema_type = schema_type[0]
+    if schema_type == "object" or (schema_type is None and "properties" in schema):
+        value = {name: full_instance(sub) for name, sub in schema.get("properties", {}).items()}
+        if len(value) < schema.get("minProperties", 0):
+            extra = schema.get("additionalProperties")
+            value["field_1"] = full_instance(extra) if isinstance(extra, dict) else "x"
+        return value
+    if schema_type == "array":
+        count = max(schema.get("minItems", 0), 1)
+        return [full_instance(schema.get("items", {})) for _ in range(count)]
+    if schema_type == "string":
+        min_length = schema.get("minLength", 1)
+        for candidate in _PATTERN_CANDIDATES if "pattern" in schema else []:
+            if re.search(schema["pattern"], candidate) and len(candidate) >= min_length:
+                return candidate
+        return "x" * max(min_length, 1)
     if schema_type in ("integer", "number"):
         return schema.get("minimum", 0)
     if schema_type == "boolean":
