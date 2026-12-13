@@ -148,8 +148,13 @@ async function fetchJson(url) {
   return body;
 }
 
+// Replace target's content; arrays are flattened, null and undefined skipped (as in el)
+function fill(target, ...children) {
+  target.replaceChildren(...children.flat(Infinity).filter((child) => child !== null && child !== undefined));
+}
+
 function show(...children) {
-  view.replaceChildren(...children.flat(Infinity).filter((child) => child !== null && child !== undefined));
+  fill(view, ...children);
 }
 
 function setLive(state) {
@@ -395,19 +400,28 @@ function requirements(node) {
 }
 
 async function renderWorkflow(detail) {
+  show(
+    el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
+    el("h2", {}, (detail.definition || {}).workflow_name || detail.file),
+    await workflowSections(detail));
+}
+
+// The sections of a workflow page for a describe() response (GET /api/workflows/{file},
+// POST /api/validate): summary, errors, names left to the engine, graph, plan, nodes
+async function workflowSections(detail) {
   const definition = detail.definition || {};
   const nodes = Array.isArray(definition.nodes) ? definition.nodes.filter((n) => n && typeof n === "object") : [];
   const plan = detail.plan;
 
   const summary = el("dl", { class: "summary" },
     [
-      ["File", el("span", { class: "mono" }, detail.file)],
+      detail.file ? ["File", el("span", { class: "mono" }, detail.file)] : null,
       ["Workflow ID", definition.workflow_id ?? ""],
       ["Version", definition.version ?? ""],
       ["Strategy", definition.execution_strategy ?? ""],
       ["Description", definition.description ?? ""],
       ["Validation", validity(detail.valid, detail.errors.length)],
-    ].map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
+    ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
 
   const graph = await diagramElement(detail.diagram, "This file can't be drawn as a workflow graph.");
 
@@ -431,9 +445,7 @@ async function renderWorkflow(detail) {
       el("td", {}, Array.isArray(node.dependencies) ? node.dependencies.join(", ") : ""),
       el("td", {}, requirements(node))));
 
-  show(
-    el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
-    el("h2", {}, definition.workflow_name || detail.file),
+  return [
     summary,
     detail.errors.length
       ? [el("h3", {}, "Validation errors"), el("ul", { class: "errors" }, detail.errors.map((e) => el("li", {}, e)))]
@@ -465,10 +477,115 @@ async function renderWorkflow(detail) {
           el("tbody", {}, nodeRows)),
       ]
       : null,
-    definition.workflow_id
+    detail.file && definition.workflow_id
       ? el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` },
         "Runs of this workflow →"))
-      : null);
+      : null,
+  ];
+}
+
+// The Create page's draft, kept when you navigate away and back
+const draft = { text: "", name: "" };
+
+// Create: paste, open or drop a workflow JSON, check it with the engine's validation, save it
+function renderCreate(data) {
+  const result = el("div", { class: "create-result" });
+  const textarea = el("textarea", {
+    class: "draft",
+    rows: "16",
+    spellcheck: "false",
+    "aria-label": "Workflow definition (JSON)",
+    placeholder: "Paste a workflow definition (JSON) here, open a file, or drop a .json file on this box.",
+  });
+  textarea.value = draft.text;
+  textarea.addEventListener("input", () => { draft.text = textarea.value; });
+  textarea.addEventListener("paste", () => setTimeout(check, 0)); // after the pasted text is in
+
+  const load = async (file) => {
+    textarea.value = draft.text = await file.text();
+    await check();
+  };
+  const fileInput = el("input", {
+    type: "file",
+    accept: ".json,application/json",
+    hidden: "",
+    onchange: (event) => { if (event.target.files[0]) load(event.target.files[0]); },
+  });
+  textarea.addEventListener("dragover", (event) => { event.preventDefault(); textarea.classList.add("dragging"); });
+  textarea.addEventListener("dragleave", () => textarea.classList.remove("dragging"));
+  textarea.addEventListener("drop", (event) => {
+    event.preventDefault();
+    textarea.classList.remove("dragging");
+    if (event.dataTransfer.files[0]) load(event.dataTransfer.files[0]);
+  });
+
+  async function post(url) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: textarea.value,
+    });
+    return { response, body: await response.json() };
+  }
+
+  async function check() {
+    draft.text = textarea.value;
+    if (!textarea.value.trim()) {
+      fill(result);
+      return;
+    }
+    const { response, body } = await post("api/validate");
+    if (!response.ok) {
+      fill(result, el("p", { class: "error" }, body.error));
+      return;
+    }
+    const workflowId = body.definition?.workflow_id;
+    if (body.valid && !draft.name && workflowId) draft.name = `${workflowId}.json`;
+    fill(result,
+      el("h3", {}, body.definition?.workflow_name || workflowId || "Result"),
+      body.valid ? saveForm() : null,
+      await workflowSections(body));
+  }
+
+  function saveForm() {
+    if (!data.directory) {
+      return el("p", { class: "muted" },
+        "Start the studio with --workflows DIR to save workflows into a folder.");
+    }
+    const name = el("input", { class: "mono", type: "text", size: "40", "aria-label": "File name" });
+    name.value = draft.name;
+    name.addEventListener("input", () => { draft.name = name.value; });
+    const message = el("div", {});
+    const save = async () => {
+      const { response, body } = await post(`api/workflows/${workflowPath(name.value.trim())}`);
+      if (response.status === 201) {
+        fill(message, el("p", {}, "Saved as ",
+          el("a", { href: `#/workflows/${workflowPath(body.file)}` }, body.file), "."));
+        draft.name = "";
+      } else {
+        fill(message, el("p", { class: "error" }, body.error),
+          body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);
+      }
+    };
+    return el("div", { class: "save" },
+      el("label", {}, `Save into ${data.directory} as `, name),
+      " ",
+      el("button", { onclick: save }, "Save"),
+      el("p", { class: "muted" }, "Saves only a valid workflow, as a new file; existing files are never overwritten."),
+      message);
+  }
+
+  show(
+    el("h2", {}, "Create"),
+    el("p", { class: "muted" },
+      "Check a workflow definition with the engine's validation and save it into the workflows folder."),
+    textarea,
+    el("div", { class: "create-actions" },
+      el("button", { onclick: check }, "Check"),
+      el("button", { onclick: () => fileInput.click() }, "Open file…"),
+      fileInput),
+    result);
+  if (draft.text.trim()) check();
 }
 
 // Shows the page for the current hash and keeps it up to date: refetches its
@@ -479,7 +596,7 @@ async function route() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const match = hash.match(/^\/runs\/(.+)$/);
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
-  const section = hash.startsWith("/workflows") ? "workflows" : "runs";
+  const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create" : "runs";
   for (const link of document.querySelectorAll("nav a")) {
     link.classList.toggle("active", link.dataset.section === section);
   }
@@ -491,6 +608,9 @@ async function route() {
       render: renderWorkflow,
       interval: () => LIST_REFRESH_MS,
     };
+  } else if (hash === "/create") {
+    // Rendered once (the draft is the user's); the workflows list says where saves go
+    page = { url: "api/workflows", render: renderCreate, interval: () => null };
   } else if (hash === "/workflows") {
     page = { url: "api/workflows", render: renderWorkflows, interval: () => LIST_REFRESH_MS };
   } else if (match) {

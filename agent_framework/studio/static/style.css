@@ -99,3 +99,14 @@ div.json {
 .json-null { color: var(--muted); }
 .json-redacted { color: #c92a2a; font-style: italic; }
 .json-string button.link { margin-left: 6px; font-family: system-ui, sans-serif; font-size: 11px; }
+
+textarea.draft {
+  width: 100%; box-sizing: border-box; padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  border: 1px solid var(--border); border-radius: 4px; resize: vertical;
+}
+textarea.draft.dragging { border: 2px dashed var(--accent); background: #f3f8fd; }
+.create-actions { display: flex; gap: 8px; margin: 8px 0 16px; }
+button:not(.link) { font: inherit; padding: 4px 12px; cursor: pointer; }
+.save { margin: 8px 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.save input { font-size: 13px; padding: 3px 6px; }
