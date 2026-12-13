@@ -26,7 +26,9 @@ JSON API (``GET`` unless noted):
 - ``/api/workflows/{file}``: one of those files with its ``definition``,
   ``valid``/``errors``, ``unchecked_references`` (hook and escalation handler
   names, which only the engine that runs the workflow can check), ``diagram``
-  and ``plan`` (the execution plan, for a valid definition)
+  and ``plan`` (the execution plan, for a valid definition), and ``prompts``:
+  each task node's prompt template (``template``, with a placeholder for its
+  input) or why it can't be built (``error``)
 - ``POST /api/validate``: the same for a workflow definition sent as the
   request body (``application/json``, at most 2 MiB); stores nothing
 - ``POST /api/workflows/{file}``: saves a workflow definition sent as the
@@ -58,8 +60,11 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from ..core.dependency_graph import execution_plan
+from ..core.node_executor import task_prompt_template
 from ..core.nosql_engine import TinyDBEngine
+from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
+from ..core.schema_resolver import SchemaResolver
 from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_validator import WorkflowValidator
 from ..visualization import node_status, to_mermaid
@@ -224,6 +229,7 @@ def create_app(
     store_path: Path,
     workflows_dir: Optional[Path] = None,
     schema_dirs: Optional[Sequence[Path]] = None,
+    prompt_dirs: Optional[Sequence[Path]] = None,
 ) -> Starlette:
     """The studio as an ASGI app.
 
@@ -234,6 +240,8 @@ def create_app(
             ``version``)
         schema_dirs: Your schema directories, searched before the bundled
             schemas, as your engine's ``schema_dirs``
+        prompt_dirs: Your prompt directories, searched before the bundled
+            prompts, as your engine's ``prompt_dirs``
     """
     validator = WorkflowValidator(SchemaLoader(schema_dirs))
 
@@ -306,7 +314,32 @@ def create_app(
             "unchecked_references": unchecked_references(definition) if definition else [],
             "diagram": _diagram(definition) if definition else None,
             "plan": execution_plan(definition) if valid else None,
+            "prompts": prompt_templates(definition) if definition else {},
         }
+
+    def prompt_templates(definition: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
+        """Each task node's prompt template, or why it can't be built.
+
+        Fresh loaders per request, so edits to prompt and schema files show up.
+        """
+        resolver = SchemaResolver(SchemaLoader(schema_dirs), PromptLoader(prompt_dirs))
+        templates: Dict[str, Dict[str, str]] = {}
+        nodes = definition.get("nodes")
+        for node in nodes if isinstance(nodes, list) else []:
+            if not (
+                isinstance(node, dict)
+                and node.get("node_type", "task") == "task"
+                and isinstance(node.get("node_id"), str)
+                and isinstance(node.get("agent_component"), dict)
+            ):
+                continue
+            try:
+                templates[node["node_id"]] = {
+                    "template": task_prompt_template(node, definition, resolver)
+                }
+            except Exception as e:  # shown on the page instead of the template
+                templates[node["node_id"]] = {"error": str(e)}
+        return templates
 
     def get_workflow(request: Request) -> JSONResponse:
         file = request.path_params["file"]
