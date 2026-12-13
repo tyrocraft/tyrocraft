@@ -24,6 +24,7 @@ A production-ready framework for building, validating, and executing LLM-powered
   - [Failure Semantics](#failure-semantics)
   - [Intermediate Outputs](#intermediate-outputs)
   - [Workflow Status Logging](#workflow-status-logging)
+  - [Workflow Visualization](#workflow-visualization)
   - [Agent Memory](#agent-memory)
   - [MCP Tools](#mcp-tools)
 - [Architecture](#architecture)
@@ -54,6 +55,7 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
 - **Run History**: Optional status logging of every run, node execution and tool call
+- **Visualization**: Workflows and runs as Mermaid flowcharts
 - **Multi-Engine Support**: vLLM, SGlang, LM Studio, TGI, and OpenAI-compatible APIs
 
 ## Installation
@@ -860,6 +862,26 @@ failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2
 - **Metadata only.** Records never contain workflow input, node inputs or node outputs.
 - **Never breaks a workflow.** A failing store or logger is reported as a warning; the workflow still runs. `result.metadata["run_id"]` is set for every run, with or without a status logger.
 
+### Workflow Visualization
+
+`to_mermaid` renders a workflow definition as a [Mermaid](https://mermaid.js.org) flowchart, which GitHub, many editors and the browser render without extra dependencies. Pass the statuses of a recorded run to colour its nodes:
+
+```python
+from agent_framework.visualization import node_status, to_mermaid
+
+print(to_mermaid(workflow))  # the definition
+
+result = engine.execute(workflow, workflow_input)  # engine with a status_logger
+runs = status.get_node_runs(result.metadata["run_id"])
+print(to_mermaid(workflow, node_status(runs)))  # the run
+```
+
+- **Shapes**: task `[ ]`, conditional `{ }`, switch `{{ }}`, aggregator `[/ \]`. Group and loop nodes are subgraphs holding the nodes they run.
+- **Edges**: `dependencies` are solid arrows; conditional branches (`true`/`false`) and switch cases (and `default`) are labelled; `fallback_node` is a dotted `fallback` edge. Workflow output nodes have a thick border.
+- **Run status**: `node_status` takes the status logger's node runs (nested nodes and loop iterations included) and gives one status per node: a node that ran several times takes the first of `failed`, `running`, `skipped`, `succeeded` that any run has. Nodes without a status are shown as not run (e.g. branches not taken).
+
+`python examples/run_workflow_offline.py --mermaid` prints the diagram of an offline run.
+
 ### Agent Memory
 
 Pass a `NodeMemory` so task nodes learn from their earlier runs. After each run of a task node, lessons about the execution process are recorded, for example an output rejected by validation (even when a retry fixed it) or an output flagged for human review. On the node's next run, its most relevant lessons are appended to its system prompt under "Lessons from previous runs".
@@ -1112,22 +1134,9 @@ if __name__ == "__main__":
 
 The following features are planned for future releases:
 
-### Workflow Visualization
+### Workflow Studio
 
-Interactive workflow visualization and debugging tools:
-
-```python
-# Planned API
-from agent_framework.visualization import WorkflowVisualizer
-
-viz = WorkflowVisualizer()
-
-# Generate static diagram
-viz.render_dag(workflow, output="workflow_diagram.png")
-
-# Interactive web viewer
-viz.serve(workflow, port=8080)  # Opens browser with interactive DAG
-```
+A browser UI served by the package, built in steps on the status logger and [Workflow Visualization](#workflow-visualization): first a local, read-only run inspector, then live updates, workflow editing and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
