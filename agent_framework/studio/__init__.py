@@ -12,7 +12,7 @@ Needs the ``studio`` extra (``pip install "agent-framework[studio]"``)::
 
 or, in Python, ``create_app(store_path, workflows_dir)`` for any ASGI server.
 
-JSON API (all ``GET``):
+JSON API (``GET`` unless noted):
 
 - ``/api/runs?workflow_id=&status=&limit=``: runs, most recent first, and the
   workflow IDs of all runs (for filters)
@@ -25,6 +25,13 @@ JSON API (all ``GET``):
   ``valid``/``errors``, ``unchecked_references`` (hook and escalation handler
   names, which only the engine that runs the workflow can check), ``diagram``
   and ``plan`` (the execution plan, for a valid definition)
+- ``POST /api/validate``: the same for a workflow definition sent as the
+  request body (``application/json``, at most 2 MiB); stores nothing
+
+Validation is :class:`~agent_framework.core.WorkflowValidator`'s, which
+``WorkflowEngine`` uses for ``validate()`` and before ``execute()``; only
+hook and escalation handler names are left to the engine that runs the
+workflow (``unchecked_references``).
 
 The store and the workflows directory are read afresh for every request, so
 runs that another process is recording and files added or changed meanwhile
@@ -37,6 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
@@ -49,6 +57,9 @@ from ..core.workflow_validator import WorkflowValidator
 from ..visualization import node_status, to_mermaid
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+#: Largest workflow definition POST /api/validate accepts
+MAX_VALIDATE_BYTES = 2 * 1024 * 1024
 
 __all__ = ["create_app", "load_workflows", "scan_workflows"]
 
@@ -67,18 +78,27 @@ def scan_workflows(workflows_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
     root = Path(workflows_dir)
     for path in sorted(root.rglob("*.json")):
         file = path.relative_to(root).as_posix()
-        definition: Any = None
-        error: Optional[str] = None
         try:
-            definition = json.loads(path.read_text(encoding="utf-8"))
+            entries[file] = {
+                "file": file,
+                **_classify(json.loads(path.read_text(encoding="utf-8"))),
+            }
         except (OSError, ValueError) as e:
-            error = f"Not readable as JSON: {e}"
-        if error is None and not isinstance(definition, dict):
-            error, definition = "Not a JSON object", None
-        elif error is None and not isinstance(definition.get("workflow_id"), str):
-            error = "No workflow_id"
-        entries[file] = {"file": file, "definition": definition, "error": error}
+            entries[file] = {
+                "file": file,
+                "definition": None,
+                "error": f"Not readable as JSON: {e}",
+            }
     return entries
+
+
+def _classify(document: Any) -> Dict[str, Any]:
+    """``definition`` and ``error`` (why it is not a workflow definition) of a JSON document."""
+    if not isinstance(document, dict):
+        return {"definition": None, "error": "Not a JSON object"}
+    if not isinstance(document.get("workflow_id"), str):
+        return {"definition": document, "error": "No workflow_id"}
+    return {"definition": document, "error": None}
 
 
 def load_workflows(workflows_dir: Optional[Path]) -> Dict[Tuple[str, str], Dict[str, Any]]:
@@ -210,30 +230,53 @@ def create_app(store_path: Path, workflows_dir: Optional[Path] = None) -> Starle
         directory = str(workflows_dir) if workflows_dir is not None else None
         return JSONResponse({"directory": directory, "workflows": workflows})
 
+    def describe(entry: Dict[str, Any]) -> Dict[str, Any]:
+        definition = entry["definition"]
+        valid, errors = validate(entry)
+        return {
+            "definition": definition,
+            "valid": valid,
+            "errors": errors,
+            "unchecked_references": unchecked_references(definition) if definition else [],
+            "diagram": _diagram(definition) if definition else None,
+            "plan": execution_plan(definition) if valid else None,
+        }
+
     def get_workflow(request: Request) -> JSONResponse:
         file = request.path_params["file"]
         entry = scan_workflows(workflows_dir).get(file)  # only files in the directory
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
-        definition = entry["definition"]
-        valid, errors = validate(entry)
-        return JSONResponse(
-            {
-                "file": file,
-                "definition": definition,
-                "valid": valid,
-                "errors": errors,
-                "unchecked_references": unchecked_references(definition) if definition else [],
-                "diagram": _diagram(definition) if definition else None,
-                "plan": execution_plan(definition) if valid else None,
-            }
-        )
+        return JSONResponse({"file": file, **describe(entry)})
+
+    async def post_validate(request: Request) -> JSONResponse:
+        # JSON only: a cross-site page can't send it without a CORS preflight,
+        # which this server doesn't answer
+        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            return JSONResponse(
+                {"error": "Send the workflow definition as application/json"}, status_code=415
+            )
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > MAX_VALIDATE_BYTES:
+                return JSONResponse(
+                    {"error": f"Larger than {MAX_VALIDATE_BYTES} bytes"}, status_code=413
+                )
+        try:
+            document = json.loads(bytes(body))
+        except ValueError as e:
+            return JSONResponse({"error": f"Not valid JSON: {e}"}, status_code=400)
+        # Validation is CPU work: keep it off the event loop
+        return JSONResponse(await run_in_threadpool(describe, _classify(document)))
 
     return Starlette(
         routes=[
             Route("/api/runs", list_runs),
             Route("/api/runs/{run_id}", get_run),
             Route("/api/workflows", list_workflows),
+            Route("/api/validate", post_validate, methods=["POST"]),
             Route("/api/workflows/{file:path}", get_workflow),
             Mount("/", StaticFiles(directory=STATIC_DIR, html=True)),
         ]
