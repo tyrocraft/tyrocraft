@@ -30,6 +30,8 @@ flowchart TB
     executor --> agent[AgentComponent]
     engine -.->|"optional"| status[(WorkflowStatusLogger<br/>NoSQLEngine + logging)]
     executor -.-> status
+    engine -.->|"optional"| memory[(NodeMemory<br/>NoSQLEngine)]
+    executor -.->|"lessons"| memory
     agent --> llm[[OpenAI-compatible LLM]]
     engine -.->|"optional, per run"| mcp[MCPToolManager]
     executor -.->|"NodeToolbox"| agent
@@ -54,6 +56,7 @@ flowchart TB
 | `ModelRegistry` | Model metadata and capability scores used to pick a model that meets a node's `model_requirements`. |
 | `ResultAggregator` | Aggregation strategies for aggregator nodes (`merge`, `concat`, `best_score`, ...). |
 | `WorkflowStatusLogger` | Optional. Records each run (engine), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `agent_framework.status` log records; metadata only. |
+| `NodeMemory` | Optional agent memory. The executor records lessons from each task node's LLM run (validation rejections, human review) per `workflow_id`, `version` and node, and appends the most relevant ones to the node's next system prompt. |
 
 ## Executing a workflow
 
