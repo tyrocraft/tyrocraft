@@ -460,3 +460,116 @@ def test_run_detail_has_captured_payloads(store_path: Path) -> None:
     assert payloads[(None, "input")]["data"] == workflow_input
     assert payloads[(node["node_run_id"], "input")]["data"]["text"] == workflow_input["text"]
     assert payloads[(None, "output")]["data"] == payloads[(node["node_run_id"], "output")]["data"]
+
+
+# ------------------------------------------------------- POST /api/workflows/{file}
+
+
+@pytest.fixture
+def workflows_dir(tmp_path: Path) -> Path:
+    directory = tmp_path / "workflows"
+    directory.mkdir()
+    return directory
+
+
+@pytest.fixture
+def save_client(store_path: Path, workflows_dir: Path) -> Iterator[TestClient]:
+    with _workflows_client(store_path, workflows_dir) as client:
+        yield client
+
+
+def _save(
+    client: TestClient, file: str, body: bytes, content_type: str = "application/json"
+) -> Any:
+    return client.post(
+        f"/api/workflows/{file}", content=body, headers={"content-type": content_type}
+    )
+
+
+def test_save_writes_a_valid_new_file_as_sent(save_client: TestClient, workflows_dir: Path) -> None:
+    body = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
+
+    response = _save(save_client, "drafts/summary.json", body)
+
+    assert response.status_code == 201
+    assert response.json()["file"] == "drafts/summary.json"
+    assert response.json()["valid"] is True
+    assert (workflows_dir / "drafts" / "summary.json").read_bytes() == body
+    listed = [w["file"] for w in save_client.get("/api/workflows").json()["workflows"]]
+    assert listed == ["drafts/summary.json"]
+    assert save_client.get("/api/workflows/drafts/summary.json").json()["valid"]
+
+
+def test_save_refuses_an_invalid_workflow(save_client: TestClient, workflows_dir: Path) -> None:
+    from agent_framework.tests.test_workflow_validator import TestRunCycles
+
+    cyclic = json.dumps(TestRunCycles()._cases()["mutual_fallback"]).encode()
+    for body in (cyclic, b"[]", b'{"nodes": []}'):
+        response = _save(save_client, "bad.json", body)
+        assert response.status_code == 422, body
+        assert response.json()["errors"], body
+    assert list(workflows_dir.iterdir()) == []
+
+
+def test_save_never_overwrites(save_client: TestClient, workflows_dir: Path) -> None:
+    existing = workflows_dir / "summary.json"
+    existing.write_text("keep me")
+    body = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
+
+    response = _save(save_client, "summary.json", body)
+
+    assert response.status_code == 409
+    assert existing.read_text() == "keep me"
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        "%2e%2e%2fescape.json",  # ../escape.json
+        "drafts/%2e%2e/%2e%2e/escape.json",
+        "%2fabs.json",  # /abs.json
+        "notes.txt",
+        "noext",
+        ".hidden.json",
+        "drafts/.git/x.json",
+        "back%5cslash.json",
+        ".json",
+    ],
+)
+def test_save_refuses_names_outside_the_folder(
+    save_client: TestClient, workflows_dir: Path, file: str
+) -> None:
+    body = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
+
+    response = _save(save_client, file, body)
+
+    assert response.status_code == 400, response.json()
+    assert list(workflows_dir.rglob("*")) == []
+    assert not (workflows_dir.parent / "escape.json").exists()
+
+
+def test_save_refuses_a_symlinked_folder_leading_outside(
+    save_client: TestClient, workflows_dir: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (workflows_dir / "linked").symlink_to(outside, target_is_directory=True)
+    body = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
+
+    assert _save(save_client, "linked/escape.json", body).status_code == 400
+    assert list(outside.iterdir()) == []
+
+
+def test_save_needs_json_a_size_limit_and_a_folder(
+    save_client: TestClient, store_path: Path, workflows_dir: Path
+) -> None:
+    from agent_framework.studio import MAX_VALIDATE_BYTES
+
+    body = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
+    assert _save(save_client, "a.json", body, content_type="text/plain").status_code == 415
+    too_big = b'{"x": "' + b"a" * MAX_VALIDATE_BYTES + b'"}'
+    assert _save(save_client, "a.json", too_big).status_code == 413
+    assert _save(save_client, "a.json", b"{").status_code == 400
+    assert list(workflows_dir.iterdir()) == []
+    with TestClient(create_app(store_path, None)) as client:
+        assert _save(client, "a.json", body).status_code == 404
