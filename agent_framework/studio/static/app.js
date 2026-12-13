@@ -1,10 +1,16 @@
-// Workflow Studio: read-only views of recorded runs.
+// Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 "use strict";
 
 const view = document.getElementById("view");
+const liveIndicator = document.getElementById("live");
 const RUN_STATUSES = ["running", "succeeded", "failed"];
+const LIST_REFRESH_MS = 5000; // the run list, always
+const RUN_REFRESH_MS = 2000; // a run's detail, while it is running
 let diagramCount = 0;
+let generation = 0; // bumped on navigation: stops the previous page's refreshes
+let timer = null;
+let resume = null; // refreshes the current page (when the tab becomes visible again)
 
 mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
 
@@ -46,11 +52,12 @@ function show(...children) {
   view.replaceChildren(...children.flat(Infinity).filter((child) => child !== null && child !== undefined));
 }
 
-async function runList(params) {
-  const query = new URLSearchParams();
-  for (const key of ["workflow_id", "status"]) if (params.get(key)) query.set(key, params.get(key));
-  const data = await fetchJson(`api/runs?${query}`);
+function setLive(state) {
+  liveIndicator.className = state ? `live ${state}` : "live";
+  liveIndicator.textContent = { on: "● Live", offline: "Reconnecting…" }[state] || "";
+}
 
+function renderList(data, params) {
   const filter = (name, label, options) =>
     el("label", {}, label,
       el("select", {
@@ -100,9 +107,7 @@ async function runList(params) {
       : el("p", { class: "empty" }, "No runs recorded yet."));
 }
 
-async function runDetail(runId) {
-  const run = await fetchJson(`api/runs/${encodeURIComponent(runId)}`);
-
+async function renderRun(run) {
   const summary = el("dl", { class: "summary" },
     [
       ["Workflow", `${run.workflow_name || run.workflow_id} (${run.workflow_id})`],
@@ -112,7 +117,9 @@ async function runDetail(runId) {
       ["Started", time(run.started_at)],
       ["Finished", time(run.finished_at)],
       ["Duration", duration(run.duration_ms)],
-      ["Nodes", `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
+      ["Nodes", run.status === "running"
+        ? `${run.nodes.length} node executions so far`
+        : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
     ].map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
 
   const graph = el("div", { class: "diagram" });
@@ -201,16 +208,64 @@ async function runDetail(runId) {
       : null);
 }
 
+// Shows the page for the current hash and keeps it up to date: refetches its
+// data at the page's interval and redraws only when the data changed.
 async function route() {
+  const current = ++generation;
+  clearTimeout(timer);
   const hash = location.hash.replace(/^#/, "") || "/";
-  try {
-    const match = hash.match(/^\/runs\/(.+)$/);
-    if (match) await runDetail(decodeURIComponent(match[1]));
-    else await runList(new URLSearchParams(hash.split("?")[1] || ""));
-  } catch (error) {
-    show(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("p", { class: "error" }, error.message));
+  const match = hash.match(/^\/runs\/(.+)$/);
+  let page;
+  if (match) {
+    page = {
+      url: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
+      render: renderRun,
+      interval: (run) => (run.status === "running" ? RUN_REFRESH_MS : null),
+    };
+  } else {
+    const params = new URLSearchParams(hash.split("?")[1] || "");
+    const query = new URLSearchParams();
+    for (const key of ["workflow_id", "status"]) if (params.get(key)) query.set(key, params.get(key));
+    page = {
+      url: `api/runs?${query}`,
+      render: (data) => renderList(data, params),
+      interval: () => LIST_REFRESH_MS,
+    };
   }
+
+  let shown = null; // the JSON on screen
+  const refresh = async () => {
+    clearTimeout(timer);
+    if (current !== generation || document.hidden) return; // resumed on visibilitychange
+    let interval;
+    try {
+      const data = await fetchJson(page.url);
+      if (current !== generation) return;
+      const text = JSON.stringify(data);
+      if (text !== shown) {
+        await page.render(data);
+        shown = text;
+      }
+      interval = page.interval(data);
+      setLive(interval === null ? null : "on");
+    } catch (error) {
+      if (current !== generation) return;
+      if (shown === null) {
+        setLive(null);
+        show(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("p", { class: "error" }, error.message));
+        return;
+      }
+      interval = LIST_REFRESH_MS; // keep what is shown, retry (e.g. the server restarts)
+      setLive("offline");
+    }
+    if (interval !== null) timer = setTimeout(refresh, interval);
+  };
+  resume = refresh;
+  await refresh();
 }
 
 window.addEventListener("hashchange", route);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && resume) resume();
+});
 route();

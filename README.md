@@ -899,7 +899,7 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 - **Run list**: workflow, version, status, start, duration and node counts, most recent first, filtered by workflow and status.
 - **Run detail**: the run summary and error; the workflow graph coloured by node status ([Workflow Visualization](#workflow-visualization)); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; and the run's MCP tool calls.
 - **Graphs need the definition.** Runs store `workflow_id` and `version`, not the definition: the studio draws a run's graph from the file in `--workflows` (searched recursively) with the same `workflow_id` and `version`. Without one, it shows the node executions only.
-- **Live data, no restart.** The store is read on every request, so runs another process records show up when you reload.
+- **Live updates.** The store is read on every request, so runs that another process is recording show up while they run: the run list refreshes every 5 seconds, and a running run's page every 2 seconds, with running nodes in blue, until the run finishes. Pages redraw only when their data changed, polling pauses while the browser tab is hidden, and the header shows "Live" (or "Reconnecting…" while the server can't be reached).
 - **Local and read-only.** It binds to `127.0.0.1` by default (`--host`, `--port` to change), has no login and changes nothing. Like the status logger, it shows metadata only, never inputs or outputs.
 - **Self-contained.** The UI is plain HTML and JavaScript with a bundled [Mermaid](https://mermaid.js.org) (MIT), served by the package: no Node.js and no internet access needed.
 
@@ -1159,7 +1159,7 @@ The following features are planned for future releases:
 
 ### Workflow Studio: Next Steps
 
-The [Workflow Studio](#workflow-studio) is a read-only run inspector today. Planned next, in steps: live updates of running runs, node inputs and outputs (opt-in), workflow editing and starting runs, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a read-only run inspector with live updates today. Planned next, in steps: a workflow viewer with validation, node inputs and outputs (opt-in), workflow editing and starting runs, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
