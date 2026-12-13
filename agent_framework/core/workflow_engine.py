@@ -593,8 +593,11 @@ class WorkflowEngine:
         run_id = uuid.uuid4().hex
         self._run_id = run_id
         status = self._status_logger
+        capture = bool(status and status.capture_payloads)
         if status:
             report_status(status.workflow_started, run_id, workflow_definition)
+            if capture:
+                report_status(status.record_payload, run_id, "input", workflow_input)
         try:
             result = self._execute(workflow_definition, workflow_input, timeout_seconds)
         except BaseException as e:
@@ -608,6 +611,8 @@ class WorkflowEngine:
             raise
         result.metadata["run_id"] = run_id
         if status:
+            if capture:
+                report_status(status.record_payload, run_id, "output", result.output)
             report_status(
                 status.workflow_finished,
                 run_id,
