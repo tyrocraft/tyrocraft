@@ -141,6 +141,11 @@
           "minimum": 1,
           "maximum": 100,
           "default": 10
+        },
+        "memory": {
+          "type": "boolean",
+          "description": "Whether the node records lessons from its runs and gets the most relevant ones in its system prompt; needs WorkflowEngine(memory=...) and global_config.memory.enabled (default: true)",
+          "default": true
         }
       },
       "additionalProperties": false
@@ -543,6 +548,30 @@
           "type": "boolean",
           "default": true,
           "description": "Whether to keep outputs from intermediate nodes"
+        },
+        "memory": {
+          "type": "object",
+          "description": "Agent memory: lessons about the execution process of earlier runs, injected into task node prompts. Needs WorkflowEngine(memory=...). Lessons are kept per workflow_id, version and node; a new version starts with none.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether task nodes record and get lessons"
+            },
+            "max_injected": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50,
+              "default": 5,
+              "description": "Most lessons a node gets from its own runs (and, with workflow_scope, from the other nodes)"
+            },
+            "workflow_scope": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether nodes also get the lessons of the other nodes of this workflow version"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

@@ -1,7 +1,10 @@
 """Tests for agent memory: lesson extraction, storage, ranking and isolation."""
 
+import json
 import threading
+from pathlib import Path
 
+from agent_framework.core import WorkflowValidator
 from agent_framework.core.agent_component import ExecutionMetadata
 from agent_framework.core.agent_memory import MAX_LESSON_LENGTH, NodeMemory, extract_lessons
 from agent_framework.core.nosql_engine import TinyDBEngine
@@ -131,3 +134,27 @@ class TestNodeMemory:
             thread.join()
         (lesson,) = memory.recall("wf", "1", "a")
         assert lesson["count"] == 20
+
+
+class TestMemorySchema:
+    @staticmethod
+    def _workflow():
+        path = (
+            Path(__file__).resolve().parent.parent / "examples/workflows/single_task_summary.json"
+        )
+        return json.loads(path.read_text())
+
+    def test_memory_settings_validate(self):
+        workflow = self._workflow()
+        workflow["global_config"] = {
+            "memory": {"enabled": True, "max_injected": 3, "workflow_scope": True}
+        }
+        workflow["nodes"][0]["agent_component"]["memory"] = False
+        valid, errors = WorkflowValidator().validate(workflow)
+        assert valid, errors
+
+    def test_unknown_memory_setting_is_rejected(self):
+        workflow = self._workflow()
+        workflow["global_config"] = {"memory": {"scope": "global"}}
+        valid, _ = WorkflowValidator().validate(workflow)
+        assert not valid
