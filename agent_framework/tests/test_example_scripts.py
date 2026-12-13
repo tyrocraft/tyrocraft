@@ -108,11 +108,7 @@ def test_example_script(command: str) -> None:
 
 
 def test_framework_mcp_server_keeps_stdout_for_the_protocol() -> None:
-    """Over stdio, every line the server writes must be a JSON-RPC message.
-
-    The engine prints warnings (here: hooks of the workflow that cannot be imported);
-    the MCP SDK's stdio transport diverts them to stderr.
-    """
+    """Over stdio, every line the server writes must be a JSON-RPC message."""
     pytest.importorskip("mcp")
     requests = [
         {
@@ -155,11 +151,10 @@ def test_framework_mcp_server_keeps_stdout_for_the_protocol() -> None:
             messages.append(json.loads(line))  # fails on anything but JSON
     finally:
         process.kill()
-        _, stderr = process.communicate(timeout=10)
+        process.communicate(timeout=10)
 
     assert all(m.get("jsonrpc") == "2.0" for m in messages)
     [answer] = [m for m in messages if m.get("id") == 2]
     run = answer["result"]["structuredContent"]["result"]
     assert run["success"], run["error"]
     assert len(run["nodes"]) == 6
-    assert "Warning: Hook" in stderr  # the printed warnings went to stderr

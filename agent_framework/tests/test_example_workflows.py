@@ -5,6 +5,7 @@ with a minimal instance of the calling node's output schema, so the test
 exercises the real engine, routing and validation without network access.
 """
 
+import importlib
 import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List
@@ -119,6 +120,13 @@ def test_example_sources_resolve(path: Path) -> None:
     for node in _load(path)["nodes"]:
         if "agent_component" in node:
             resolver.resolve_agent_component_config(node["agent_component"], node["node_id"])
+
+
+@pytest.mark.parametrize("path", ALL_WORKFLOWS, ids=lambda p: p.name)
+def test_example_hooks_are_importable(path: Path) -> None:
+    for hook_name, hook_ref in _load(path).get("hooks", {}).items():
+        module_path, func_name = hook_ref.rsplit(".", 1)
+        assert callable(getattr(importlib.import_module(module_path), func_name)), hook_name
 
 
 def test_runnable_list_matches_files() -> None:
