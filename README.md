@@ -486,7 +486,7 @@ The workflow output is built from the nodes whose `output_mapping.is_workflow_ou
 | `sequential` | Nodes execute one at a time in dependency order | Simple pipelines, ordered processing |
 | `parallel` | Independent nodes execute concurrently (up to `max_parallel`) | Fan-out processing, multi-perspective analysis |
 | `dag` | Respects full dependency graph | Complex workflows with mixed dependencies |
-| `single_task` | Executes a single node | Testing, simple transformations |
+| `single_task` | Executes the only top-level node (validation rejects more) | Testing, simple transformations |
 
 Nodes listed as children of a container (`group_nodes`, `loop_config.loop_body`, conditional branches, switch cases) are executed by that container only, never on their own, so only the selected branch of a conditional or switch runs.
 

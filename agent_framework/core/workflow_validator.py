@@ -5,6 +5,7 @@ This module provides validation functionality for workflow definitions.
 
 from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
+from .dependency_graph import collect_child_node_ids
 from .schema_loader import SchemaLoader
 from .schema_validator import SchemaValidator
 from .workflow_exceptions import (
@@ -73,6 +74,8 @@ class WorkflowValidator:
         3. Circular dependency detection
         4. Data flow validation (input sources exist)
         5. Aggregation source validation
+        6. Switch and loop node validation
+        7. A single_task workflow has exactly one top-level node
 
         Args:
             workflow_definition: The workflow definition to validate
@@ -115,6 +118,10 @@ class WorkflowValidator:
         loop_valid, loop_errors = self.validate_loop_nodes(workflow_definition)
         if not loop_valid:
             all_errors.extend(loop_errors)
+        # Step 8: single_task runs only one top-level node
+        single_valid, single_errors = self.validate_single_task(workflow_definition)
+        if not single_valid:
+            all_errors.extend(single_errors)
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
 
@@ -415,6 +422,34 @@ class WorkflowValidator:
                     errors.append(f"Task node '{node_id}' agent_component is missing '{field}'")
         is_valid = len(errors) == 0
         return is_valid, errors
+
+    def validate_single_task(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
+        """Validate that a single_task workflow has at most one top-level node.
+
+        The single_task strategy runs only the first top-level node (one that no
+        group, loop, conditional, switch or fallback runs), so any other
+        top-level node would silently never run.
+
+        Args:
+            workflow_definition: The workflow definition
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        if workflow_definition.get("execution_strategy") != "single_task":
+            return True, []
+        child_ids = collect_child_node_ids(workflow_definition)
+        top_level = [
+            node["node_id"]
+            for node in workflow_definition.get("nodes", [])
+            if node["node_id"] not in child_ids
+        ]
+        if len(top_level) <= 1:
+            return True, []
+        return False, [
+            f"execution_strategy 'single_task' runs only one top-level node, but the "
+            f"workflow has {len(top_level)}: {', '.join(top_level)} (extra: "
+            f"{', '.join(top_level[1:])}); use 'sequential', 'parallel' or 'dag' instead"
+        ]
 
     def validate_switch_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate that switch nodes have required switch_config configuration.

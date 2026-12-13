@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Union
 from openai import OpenAI
 
 from .data_router import DataRouter
-from .dependency_graph import DependencyGraph
+from .dependency_graph import DependencyGraph, collect_child_node_ids, get_child_node_ids
 from .mcp_tools import (
     ApprovalHandler,
     MCPConfigError,
@@ -793,7 +793,7 @@ class WorkflowEngine:
         self._current_workflow = workflow_definition
         # Build dependency graph
         self._dependency_graph = DependencyGraph(workflow_definition)
-        self._child_node_ids = self._collect_child_node_ids(workflow_definition)
+        self._child_node_ids = collect_child_node_ids(workflow_definition)
         # Initialize data router
         self._data_router = DataRouter(workflow_input, workflow_id)
         # MCP connections of this run: opened on first use, closed at the end
@@ -833,7 +833,7 @@ class WorkflowEngine:
         nodes = {n["node_id"]: n for n in self._current_workflow.get("nodes", [])}
         containers: Dict[str, List[str]] = {}
         for container in nodes.values():
-            for child in self._get_child_node_ids(container):
+            for child in get_child_node_ids(container):
                 if child:
                     containers.setdefault(child, []).append(container["node_id"])
 
@@ -868,59 +868,6 @@ class WorkflowEngine:
         self._hooks = {}
         self._child_node_ids = set()
 
-    @staticmethod
-    def _get_child_node_ids(node: Dict[str, Any]) -> List[str]:
-        """Get the IDs of the nodes that a container node executes itself.
-
-        Group, loop, conditional and switch nodes run their child nodes through
-        the engine callbacks. Those children must not also be scheduled as
-        independent top-level nodes, otherwise they would run twice (and every
-        branch of a conditional/switch would run regardless of the condition).
-        Likewise, a node's error_handling.fallback_node only runs in its place.
-
-        Args:
-            node: Node definition
-        Returns:
-            List of child node IDs (may be empty)
-        """
-        node_type = node.get("node_type")
-        children: List[str] = []
-        if node_type == "group":
-            children.extend(node.get("group_nodes", []))
-        elif node_type == "loop":
-            children.extend(node.get("loop_config", {}).get("loop_body", []))
-        elif node_type == "conditional":
-            config = node.get("conditional_config", {})
-            children.extend(
-                target for target in (config.get("if_true"), config.get("if_false")) if target
-            )
-        elif node_type == "switch":
-            config = node.get("switch_config", {})
-            children.extend(config.get("cases", {}).values())
-            if config.get("default"):
-                children.append(config["default"])
-        children.append(node.get("error_handling", {}).get("fallback_node"))
-        return [child for child in children if isinstance(child, str)]
-
-    @classmethod
-    def _collect_child_node_ids(cls, workflow_definition: Dict[str, Any]) -> Set[str]:
-        """Collect all node IDs that are executed by a container node.
-
-        Args:
-            workflow_definition: The workflow definition
-        Returns:
-            Set of child node IDs
-        """
-        child_ids: Set[str] = set()
-        default_error_handling = workflow_definition.get("global_config", {}).get(
-            "default_error_handling", {}
-        )
-        if isinstance(default_error_handling.get("fallback_node"), str):
-            child_ids.add(default_error_handling["fallback_node"])
-        for node in workflow_definition.get("nodes", []):
-            child_ids.update(cls._get_child_node_ids(node))
-        return child_ids
-
     def _get_descendant_node_ids(self, node_id: str) -> Set[str]:
         """Get all nodes (transitively) executed by a container node.
 
@@ -935,7 +882,7 @@ class WorkflowEngine:
             current = pending.pop()
             if current not in self._graph:
                 continue
-            for child in self._get_child_node_ids(self._graph.get_node(current)):
+            for child in get_child_node_ids(self._graph.get_node(current)):
                 if child not in descendants:
                     descendants.add(child)
                     pending.append(child)
@@ -1100,7 +1047,7 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute a single task node.
 
-        Used for workflows with only one node.
+        Used for workflows with only one top-level node (the validator rejects more).
 
         Args:
             timeout: Timeout in seconds

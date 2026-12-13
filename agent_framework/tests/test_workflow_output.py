@@ -4,7 +4,7 @@ import json
 from typing import Any, Dict
 
 from agent_framework.core import WorkflowEngine
-from agent_framework.core.dependency_graph import DependencyGraph
+from agent_framework.core.dependency_graph import DependencyGraph, collect_child_node_ids
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR, schema_driven_llm
 from agent_framework.tests.test_status_logger import _client, _task
 
@@ -50,7 +50,7 @@ class TestUnmarkedWorkflows:
         assert result.success, result.error
 
         leaves = DependencyGraph(workflow).get_leaf_nodes()
-        children = WorkflowEngine._collect_child_node_ids(workflow)
+        children = collect_child_node_ids(workflow)
         top_level_leaves = [n for n in leaves if n not in children]
         assert top_level_leaves, "the example should have a top-level leaf node"
         assert any(n in children for n in leaves), "the example should have child leaves"

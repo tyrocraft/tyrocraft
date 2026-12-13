@@ -34,14 +34,6 @@ Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details ne
 
 **Decide:** honor the flags in `WorkflowValidator.validate()` (never skipping the JSON Schema check, which later steps rely on), or remove the block from the schema and the examples. The documentation currently says the flags are ignored.
 
-### 5. `single_task` runs only the first node
-
-**Issue:** [#117](https://github.com/mn567250/agent-framework/issues/117)
-
-With `execution_strategy: "single_task"`, the engine runs the first top-level node in execution order; other top-level nodes are neither run nor reported, and validation doesn't warn.
-
-**To do:** reject `single_task` workflows with more than one top-level node in `WorkflowValidator`.
-
 ### 6. `orchestration_hints.critical_for_success` has no effect
 
 **Issue:** [#118](https://github.com/mn567250/agent-framework/issues/118)

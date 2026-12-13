@@ -9,6 +9,59 @@ from typing import Any, Dict, Iterator, List, Optional, Set, cast
 from .workflow_exceptions import DependencyCycleError, NodeNotFoundError
 
 
+def get_child_node_ids(node: Dict[str, Any]) -> List[str]:
+    """Get the IDs of the nodes that a container node executes itself.
+
+    Group, loop, conditional and switch nodes run their child nodes through
+    the engine callbacks. Those children must not also be scheduled as
+    independent top-level nodes, otherwise they would run twice (and every
+    branch of a conditional/switch would run regardless of the condition).
+    Likewise, a node's error_handling.fallback_node only runs in its place.
+
+    Args:
+        node: Node definition
+    Returns:
+        List of child node IDs (may be empty)
+    """
+    node_type = node.get("node_type")
+    children: List[str] = []
+    if node_type == "group":
+        children.extend(node.get("group_nodes", []))
+    elif node_type == "loop":
+        children.extend(node.get("loop_config", {}).get("loop_body", []))
+    elif node_type == "conditional":
+        config = node.get("conditional_config", {})
+        children.extend(
+            target for target in (config.get("if_true"), config.get("if_false")) if target
+        )
+    elif node_type == "switch":
+        config = node.get("switch_config", {})
+        children.extend(config.get("cases", {}).values())
+        if config.get("default"):
+            children.append(config["default"])
+    children.append(node.get("error_handling", {}).get("fallback_node"))
+    return [child for child in children if isinstance(child, str)]
+
+
+def collect_child_node_ids(workflow_definition: Dict[str, Any]) -> Set[str]:
+    """Collect all node IDs that are executed by a container node.
+
+    Args:
+        workflow_definition: The workflow definition
+    Returns:
+        Set of child node IDs
+    """
+    child_ids: Set[str] = set()
+    default_error_handling = workflow_definition.get("global_config", {}).get(
+        "default_error_handling", {}
+    )
+    if isinstance(default_error_handling.get("fallback_node"), str):
+        child_ids.add(default_error_handling["fallback_node"])
+    for node in workflow_definition.get("nodes", []):
+        child_ids.update(get_child_node_ids(node))
+    return child_ids
+
+
 class DependencyGraph:
     """Builds and manages the dependency graph for workflow execution.
 

@@ -470,7 +470,7 @@ Complex dependency patterns:
 
 ### Single Task
 
-For one-step workflows and testing: runs the first top-level node in execution order. Any other top-level nodes are not run (and not reported), so give such workflows one top-level node.
+For one-step workflows and testing: runs the workflow's only top-level node (one that no group, loop, conditional, switch or fallback runs; its children run as usual). Validation rejects a `single_task` workflow with more than one top-level node and names the extra nodes; use `sequential`, `parallel` or `dag` for those.
 
 ## Schema References
 
@@ -548,6 +548,7 @@ It validates but is not the builder that `engine.build()` runs; that one is `age
   - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
   - Nodes outside the loop may not use these loop-only references
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
+- **`single_task`**: the workflow has at most one top-level node
 - **MCP tools**: nodes only name servers the engine has (checked by the engine)
 
 Not checked before running: whether `${...}` templates point to existing upstream nodes (a bad path fails the node at run time).
