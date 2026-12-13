@@ -12,8 +12,9 @@ A ``workflow`` argument is either the name of a bundled example (e.g.
 ``support_ticket_triage``) or a complete workflow definition (a JSON object).
 
 Listing, validating and planning need no LLM. Running needs one: with
-``OPENAI_BASE_URL`` set, nodes call that OpenAI-compatible server (optionally with
-``OPENAI_API_KEY`` and a model registry at ``MODEL_REGISTRY_DB``); without it, a
+``OPENAI_BASE_URL`` set, nodes call that OpenAI-compatible server, on the model
+``OPENAI_MODEL`` unless a node chooses one (optionally with ``OPENAI_API_KEY`` and a
+model registry at ``MODEL_REGISTRY_DB``); without it, a
 stand-in answers each node with a minimal valid output (``fake_llm.schema_llm``),
 which shows the control flow but not real results.
 
@@ -65,10 +66,12 @@ def load_workflow(workflow: Workflow) -> Dict[str, Any]:
 def create_engine() -> WorkflowEngine:
     base_url = os.environ.get("OPENAI_BASE_URL")
     if not base_url:
-        return WorkflowEngine(llm_client=schema_llm())
+        return WorkflowEngine(llm_client=schema_llm(), default_model="local-model")
     client = OpenAI(base_url=base_url, api_key=os.environ.get("OPENAI_API_KEY", "not-needed"))
     return WorkflowEngine(
-        llm_client=client, model_registry_path=os.environ.get("MODEL_REGISTRY_DB")
+        llm_client=client,
+        model_registry_path=os.environ.get("MODEL_REGISTRY_DB"),
+        default_model=os.environ.get("OPENAI_MODEL"),
     )
 
 

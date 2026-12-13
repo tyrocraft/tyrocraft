@@ -34,7 +34,7 @@ class TestBasicWorkflowIntegration:
     @pytest.fixture
     def engine(self, mock_llm_client):
         """Create a workflow engine instance."""
-        return WorkflowEngine(llm_client=mock_llm_client)
+        return WorkflowEngine(default_model="gpt-4", llm_client=mock_llm_client)
 
     def test_single_task_workflow(self, engine):
         """Test simplest workflow with a single task node."""
@@ -255,7 +255,7 @@ class TestDAGWorkflowIntegration:
     @pytest.fixture
     def engine(self, mock_llm_client):
         """Create workflow engine."""
-        return WorkflowEngine(llm_client=mock_llm_client)
+        return WorkflowEngine(default_model="gpt-4", llm_client=mock_llm_client)
 
     def test_dag_with_dependencies(self, engine):
         """Test DAG execution with complex dependencies."""
@@ -377,7 +377,7 @@ class TestConditionalWorkflowIntegration:
     @pytest.fixture
     def engine(self, mock_llm_client):
         """Create workflow engine."""
-        return WorkflowEngine(llm_client=mock_llm_client)
+        return WorkflowEngine(default_model="gpt-4", llm_client=mock_llm_client)
 
     def test_conditional_workflow(self, engine, mock_llm_client):
         """Test workflow with conditional branching."""
@@ -493,7 +493,7 @@ class TestLoopWorkflowIntegration:
     @pytest.fixture
     def engine(self, mock_llm_client):
         """Create workflow engine."""
-        return WorkflowEngine(llm_client=mock_llm_client)
+        return WorkflowEngine(default_model="gpt-4", llm_client=mock_llm_client)
 
     def test_for_each_loop_workflow(self, engine, mock_llm_client):
         """Test workflow with for_each loop."""
@@ -572,7 +572,7 @@ class TestAggregatorWorkflowIntegration:
     @pytest.fixture
     def engine(self, mock_llm_client):
         """Create workflow engine."""
-        return WorkflowEngine(llm_client=mock_llm_client)
+        return WorkflowEngine(default_model="gpt-4", llm_client=mock_llm_client)
 
     def test_aggregator_workflow(self, engine):
         """Test workflow with result aggregation."""
@@ -649,7 +649,7 @@ class TestErrorHandlingIntegration:
     @pytest.fixture
     def engine_with_failing_llm(self, failing_llm_client):
         """Create engine with failing LLM."""
-        return WorkflowEngine(llm_client=failing_llm_client)
+        return WorkflowEngine(default_model="gpt-4", llm_client=failing_llm_client)
 
     def test_workflow_handles_node_failure(self, engine_with_failing_llm):
         """Test that workflow handles node failures gracefully."""
@@ -698,7 +698,7 @@ class TestWorkflowValidation:
     @pytest.fixture
     def engine(self):
         """Create workflow engine."""
-        return WorkflowEngine(llm_client=Mock(spec=OpenAI))
+        return WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
 
     def test_invalid_workflow_detected(self, engine):
         """Test that invalid workflows are detected."""
@@ -782,7 +782,7 @@ class TestIntermediateOutputs:
     @pytest.fixture
     def engine(self, mock_llm_client):
         """Create workflow engine."""
-        return WorkflowEngine(llm_client=mock_llm_client)
+        return WorkflowEngine(default_model="gpt-4", llm_client=mock_llm_client)
 
     @staticmethod
     def _task(node_id, dependencies, input_mapping, is_output=False):
@@ -903,7 +903,7 @@ class TestRecommenderParameters:
 
     @pytest.fixture
     def engine(self, mock_llm_client):
-        return WorkflowEngine(llm_client=mock_llm_client)
+        return WorkflowEngine(default_model="gpt-4", llm_client=mock_llm_client)
 
     @staticmethod
     def _workflow(task_agent_overrides=None, global_config=None):
@@ -1137,7 +1137,7 @@ class TestNestedContainersInBodies:
                 self._task("after", "After routing"),
             ],
         }
-        engine = WorkflowEngine(llm_client=mock_llm_client)
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=mock_llm_client)
         assert engine.validate(workflow) == (True, [])
 
         result = engine.execute(workflow, {"items": [1, 2]})

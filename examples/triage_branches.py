@@ -63,7 +63,9 @@ def triage_llm() -> Any:
 def main() -> None:
     workflow = load_workflow("support_ticket_triage")
     status = WorkflowStatusLogger()
-    engine = WorkflowEngine(llm_client=triage_llm(), status_logger=status)
+    engine = WorkflowEngine(
+        llm_client=triage_llm(), status_logger=status, default_model="local-model"
+    )
 
     for number, workflow_input in enumerate(TICKETS, 1):
         result = engine.execute(workflow, workflow_input)

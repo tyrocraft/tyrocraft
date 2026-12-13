@@ -209,6 +209,7 @@ class TestPrebuiltLLMComponent:
         component = PrebuiltAgentComponent(
             component_name="task_decomposer",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             schema_loader=SchemaLoader(test_component_files["schemas"]),
             prompt_loader=PromptLoader(test_component_files["prompts"]),
         )
@@ -249,6 +250,7 @@ class TestPrebuiltLLMComponent:
         component = PrebuiltAgentComponent(
             component_name="task_decomposer",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             schema_loader=SchemaLoader(test_component_files["schemas"]),
             prompt_loader=PromptLoader(test_component_files["prompts"]),
             max_retries=1,
@@ -266,7 +268,7 @@ class TestPrebuiltLLMComponent:
             llm_client=mock_llm_client,
             schema_loader=SchemaLoader(test_component_files["schemas"]),
             prompt_loader=PromptLoader(test_component_files["prompts"]),
-            llm_parameters={"temperature": 0.5, "max_tokens": 500},
+            llm_parameters={"model": "gpt-4", "temperature": 0.5, "max_tokens": 500},
         )
 
         input_data = {"task": "test"}
@@ -291,6 +293,7 @@ class TestPrebuiltLLMComponent:
         component = PrebuiltAgentComponent(
             component_name="task_decomposer",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             schema_loader=SchemaLoader(test_component_files["schemas"]),
             prompt_loader=PromptLoader(test_component_files["prompts"]),
             max_retries=5,
@@ -366,6 +369,7 @@ class TestPrebuiltLLMComponent:
         component = PrebuiltAgentComponent(
             component_name="task_decomposer",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             schema_loader=SchemaLoader(test_component_files["schemas"]),
             prompt_loader=PromptLoader(test_component_files["prompts"]),
         )
@@ -451,6 +455,7 @@ class TestPrebuiltLLMComponent:
         component = PrebuiltAgentComponent(
             component_name="task_decomposer",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             schema_loader=SchemaLoader(test_component_files["schemas"]),
             prompt_loader=PromptLoader(test_component_files["prompts"]),
         )

@@ -105,7 +105,8 @@ class WorkflowEngine:
         >>> engine = WorkflowEngine(
         ...     llm_client=llm_client,
         ...     schema_loader=schema_loader,
-        ...     prompt_loader=prompt_loader
+        ...     prompt_loader=prompt_loader,
+        ...     default_model="Qwen/Qwen2.5-7B-Instruct",
         ... )
         >>> result = engine.execute(workflow_definition, workflow_input)
     """
@@ -121,6 +122,7 @@ class WorkflowEngine:
         status_logger: Optional[WorkflowStatusLogger] = None,
         mcp_servers: Optional[Union[str, Path, Mapping[str, Any]]] = None,
         tool_approval_handler: Optional[Union[str, ApprovalHandler]] = None,
+        default_model: Optional[str] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -139,6 +141,10 @@ class WorkflowEngine:
             tool_approval_handler: Callable (or ``module.function`` path) that
                 approves each call to a side-effecting tool; receives
                 ``{workflow_id, node_id, server, tool, arguments}``, returns a bool
+            default_model: Model for task nodes for which nothing else chose one
+                (no ``selected_model``, model recommender or registry
+                selection), including the nodes of ``build()``. Without it such
+                a node fails.
 
         Raises:
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
@@ -175,6 +181,13 @@ class WorkflowEngine:
                 f"Invalid model_registry_path: {type(model_registry_path)}. Must be non-empty str-type."
             )
 
+        if default_model is not None and (
+            not isinstance(default_model, str) or not default_model.strip()
+        ):
+            raise AssertionError(
+                f"Invalid default_model: {type(default_model)}. Must be non-empty str-type."
+            )
+
         if status_logger is not None and not isinstance(status_logger, WorkflowStatusLogger):
             raise AssertionError(
                 f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
@@ -188,6 +201,7 @@ class WorkflowEngine:
         self._max_parallel = max_parallel
         self._default_timeout_seconds = default_timeout_seconds
         self._model_registry_path = model_registry_path
+        self._default_model = default_model
         self._mcp_servers: Dict[str, MCPServerConfig] = (
             load_mcp_config(mcp_servers) if mcp_servers is not None else {}
         )
@@ -264,7 +278,8 @@ class WorkflowEngine:
         ``available_models`` given here or, without them, every model in the
         engine's model registry (``model_registry_path``). Its output schema is
         restricted to those model ids, so any other choice fails validation and
-        is retried with a correction.
+        is retried with a correction. The builder's own nodes run on the
+        engine's ``default_model``.
 
         With MCP servers (``mcp_servers``), the tool selector chooses each
         subtask's tools from the tools those servers offer (discovered at build
@@ -292,7 +307,7 @@ class WorkflowEngine:
 
         Example:
             >>> from agent_framework.core import WorkflowEngine
-            >>> engine = WorkflowEngine()
+            >>> engine = WorkflowEngine(llm_client, default_model="Qwen/Qwen2.5-7B-Instruct")
             >>> result = engine.build(task_clarifier_output)
             >>> new_workflow = result.output["workflow_definition"]
             >>> engine.execute(new_workflow, workflow_input)
@@ -798,6 +813,7 @@ class WorkflowEngine:
             run_id=self._run_id,
             mcp_tools=self._mcp_tools,
             tool_approval_handler=self._tool_approval_handler,
+            default_model=self._default_model,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)

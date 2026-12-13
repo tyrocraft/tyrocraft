@@ -8,9 +8,10 @@ and, per subtask, recommends a prompt method, builds the prompt and recommends
 a model; the definition is then assembled from these results and validated.
 
 Point OPENAI_BASE_URL / OPENAI_API_KEY at an OpenAI-compatible server
-(vLLM, SGlang, ...) to run it. The model recommender only chooses from real,
-available models: set MODEL_REGISTRY_DB to a populated model registry, or
-OPENAI_MODEL to the model your server serves.
+(vLLM, SGlang, ...) and OPENAI_MODEL at the model it serves to run it: the
+builder's own steps run on that model (the engine's default_model). The model
+recommender only chooses from real, available models: those in the model
+registry at MODEL_REGISTRY_DB, if set, otherwise OPENAI_MODEL.
 """
 
 import json
@@ -78,13 +79,17 @@ def create_engine() -> WorkflowEngine:
 
     Configure the endpoint with environment variables, e.g. for a local vLLM server:
         OPENAI_BASE_URL=http://localhost:8000/v1 OPENAI_API_KEY=dummy
+        OPENAI_MODEL=Qwen/Qwen2.5-7B-Instruct
     """
     client = OpenAI(
         base_url=os.environ.get("OPENAI_BASE_URL", "http://localhost:8000/v1"),
         api_key=os.environ.get("OPENAI_API_KEY", "not-needed-for-local-servers"),
     )
     return WorkflowEngine(
-        llm_client=client, model_registry_path=os.environ.get("MODEL_REGISTRY_DB")
+        llm_client=client,
+        model_registry_path=os.environ.get("MODEL_REGISTRY_DB"),
+        # Nodes without a chosen model (here: the builder's own) run on this one
+        default_model=os.environ["OPENAI_MODEL"],
     )
 
 
@@ -96,7 +101,7 @@ def available_models() -> Optional[List[Dict[str, Any]]]:
     """
     if os.environ.get("MODEL_REGISTRY_DB"):
         return None
-    model_id = os.environ.get("OPENAI_MODEL", "gpt-4o")
+    model_id = os.environ["OPENAI_MODEL"]
     return [
         {
             "model_id": model_id,
@@ -143,6 +148,8 @@ def run_workflow(engine: WorkflowEngine, definition: Dict[str, Any]) -> None:
 
 
 if __name__ == "__main__":
+    if not os.environ.get("OPENAI_MODEL"):
+        raise SystemExit("Set OPENAI_MODEL to the model your server serves")
     engine = create_engine()
     try:
         workflow_definition = build_workflow(engine)

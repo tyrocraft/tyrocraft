@@ -88,9 +88,9 @@ def status() -> WorkflowStatusLogger:
 
 class TestRunRecords:
     def test_successful_run(self, status: WorkflowStatusLogger) -> None:
-        result = WorkflowEngine(llm_client=_client(), status_logger=status).execute(
-            _two_step_workflow(), {}
-        )
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(), status_logger=status
+        ).execute(_two_step_workflow(), {})
         assert result.success, result.error
 
         run = status.get_run(result.metadata["run_id"])
@@ -120,15 +120,17 @@ class TestRunRecords:
             assert node["duration_ms"] >= 0
 
     def test_records_hold_metadata_only(self, status: WorkflowStatusLogger) -> None:
-        result = WorkflowEngine(llm_client=_client(), status_logger=status).execute(
-            _two_step_workflow(), {"secret": "do-not-log"}
-        )
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(), status_logger=status
+        ).execute(_two_step_workflow(), {"secret": "do-not-log"})
         run = status.get_run(result.metadata["run_id"])
         assert "do-not-log" not in json.dumps(run)
         assert '"ok"' not in json.dumps(run)  # node output
 
     def test_failed_node_fails_the_run(self, status: WorkflowStatusLogger) -> None:
-        engine = WorkflowEngine(llm_client=_client(fail_on="second"), status_logger=status)
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(fail_on="second"), status_logger=status
+        )
         workflow = _two_step_workflow(error_handling={"strategy": "retry", "max_retries": 1})
         result = engine.execute(workflow, {})
         assert not result.success
@@ -164,7 +166,9 @@ class TestRunRecords:
     def test_invalid_workflow_is_recorded(self, status: WorkflowStatusLogger) -> None:
         workflow = _two_step_workflow()
         del workflow["nodes"]
-        result = WorkflowEngine(llm_client=_client(), status_logger=status).execute(workflow, {})
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(), status_logger=status
+        ).execute(workflow, {})
         assert not result.success
 
         run = status.get_run(result.metadata["run_id"])
@@ -173,12 +177,14 @@ class TestRunRecords:
         assert run["nodes"] == []
 
     def test_run_id_without_status_logger(self) -> None:
-        result = WorkflowEngine(llm_client=_client()).execute(_two_step_workflow(), {})
+        result = WorkflowEngine(default_model="gpt-4", llm_client=_client()).execute(
+            _two_step_workflow(), {}
+        )
         assert len(result.metadata["run_id"]) == 32
 
     def test_engine_rejects_other_status_logger_types(self) -> None:
         with pytest.raises(AssertionError, match="status_logger"):
-            WorkflowEngine(llm_client=_client(), status_logger=object())  # type: ignore[arg-type]
+            WorkflowEngine(default_model="gpt-4", llm_client=_client(), status_logger=object())  # type: ignore[arg-type]
 
 
 class TestNestedNodes:
@@ -187,7 +193,9 @@ class TestNestedNodes:
     @pytest.fixture
     def run(self, status: WorkflowStatusLogger) -> Dict[str, Any]:
         workflow = _load(TRIAGE)
-        engine = WorkflowEngine(llm_client=schema_driven_llm(workflow), status_logger=status)
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=schema_driven_llm(workflow), status_logger=status
+        )
         result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
         assert result.success, result.error
         run = status.get_run(result.metadata["run_id"])
@@ -233,9 +241,9 @@ class TestPythonLogging:
         self, status: WorkflowStatusLogger, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.DEBUG, logger="agent_framework.status"):
-            result = WorkflowEngine(llm_client=_client(), status_logger=status).execute(
-                _two_step_workflow(), {}
-            )
+            result = WorkflowEngine(
+                default_model="gpt-4", llm_client=_client(), status_logger=status
+            ).execute(_two_step_workflow(), {})
         records = [r for r in caplog.records if r.name == "agent_framework.status"]
         messages = [r.getMessage() for r in records]
         run_id = result.metadata["run_id"]
@@ -252,7 +260,9 @@ class TestPythonLogging:
         assert not any(k.startswith("_") for k in records[-1].status_event)  # type: ignore[attr-defined]
 
     def test_levels(self, status: WorkflowStatusLogger, caplog: pytest.LogCaptureFixture) -> None:
-        engine = WorkflowEngine(llm_client=_client(fail_on="second"), status_logger=status)
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(fail_on="second"), status_logger=status
+        )
         workflow = _two_step_workflow(error_handling={"strategy": "retry", "max_retries": 1})
         with caplog.at_level(logging.INFO, logger="agent_framework.status"):
             engine.execute(workflow, {})
@@ -274,17 +284,21 @@ class TestPythonLogging:
         logger = Mock(spec=logging.Logger)
         logger.isEnabledFor.return_value = True
         status = WorkflowStatusLogger(logger=logger)
-        WorkflowEngine(llm_client=_client(), status_logger=status).execute(_two_step_workflow(), {})
+        WorkflowEngine(default_model="gpt-4", llm_client=_client(), status_logger=status).execute(
+            _two_step_workflow(), {}
+        )
         assert logger.log.call_count == 6
 
 
 class TestQuery:
     @pytest.fixture
     def runs(self, status: WorkflowStatusLogger) -> List[str]:
-        engine = WorkflowEngine(llm_client=_client(fail_on="second"), status_logger=status)
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(fail_on="second"), status_logger=status
+        )
         failing = _two_step_workflow(error_handling={"strategy": "retry", "max_retries": 1})
         ids = [engine.execute(failing, {}).metadata["run_id"]]
-        engine = WorkflowEngine(llm_client=_client(), status_logger=status)
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=_client(), status_logger=status)
         ids.append(engine.execute(_two_step_workflow(), {}).metadata["run_id"])
         other = _two_step_workflow()
         other["workflow_id"] = "other"
@@ -317,9 +331,9 @@ class TestQuery:
         path = str(tmp_path / "status.json")
         with TinyDBEngine(path) as store:
             status = WorkflowStatusLogger(store=store)
-            result = WorkflowEngine(llm_client=_client(), status_logger=status).execute(
-                _two_step_workflow(), {}
-            )
+            result = WorkflowEngine(
+                default_model="gpt-4", llm_client=_client(), status_logger=status
+            ).execute(_two_step_workflow(), {})
         with TinyDBEngine(path) as store:
             run = WorkflowStatusLogger(store=store).get_run(result.metadata["run_id"])
         assert run is not None
@@ -334,7 +348,9 @@ class TestRobustness:
         store = Mock(spec=TinyDBEngine)
         store.insert.side_effect = OSError("disk full")
         store.find_one.side_effect = OSError("disk full")
-        engine = WorkflowEngine(llm_client=_client(), status_logger=WorkflowStatusLogger(store))
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(), status_logger=WorkflowStatusLogger(store)
+        )
         with caplog.at_level(logging.WARNING):
             result = engine.execute(_two_step_workflow(), {})
         assert result.success, result.error

@@ -141,7 +141,7 @@ def test_example_runs_with_mock_llm(name: str) -> None:
     if workflow_input is None:
         workflow_input = workflow["workflow_input"]["examples"][0]
 
-    engine = WorkflowEngine(llm_client=schema_driven_llm(workflow))
+    engine = WorkflowEngine(default_model="gpt-4", llm_client=schema_driven_llm(workflow))
     result = engine.execute(workflow, workflow_input)
 
     assert result.success, result.error
@@ -161,7 +161,7 @@ def _run_triage(classification: Dict[str, Any]) -> Any:
         return response
 
     client.chat.completions.create.side_effect = create
-    result = WorkflowEngine(llm_client=client).execute(
+    result = WorkflowEngine(default_model="gpt-4", llm_client=client).execute(
         workflow, workflow["workflow_input"]["examples"][0]
     )
     assert result.success, result.error

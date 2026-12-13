@@ -112,7 +112,7 @@ class Recorder:
 
 def _run(workflow: Dict[str, Any]) -> Recorder:
     recorder = Recorder()
-    result = WorkflowEngine(llm_client=recorder.client).execute(workflow, {})
+    result = WorkflowEngine(default_model="gpt-4", llm_client=recorder.client).execute(workflow, {})
     assert result.success, result.error
     return recorder
 
@@ -179,7 +179,9 @@ class TestBuilder:
         client = scripted_llm(
             get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
         )
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
+            CLARIFIER_OUTPUT, available_models=MODELS
+        )
         assert result.success, result.error
         recommended = "gpt-4o"  # what builder_responder's model recommender picks
         models = [call.kwargs["model"] for call in client.chat.completions.create.call_args_list]

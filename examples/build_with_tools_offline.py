@@ -295,7 +295,7 @@ def main() -> None:
     servers = {"shop": {"server": build_server(tickets), "side_effects": ["open_ticket"]}}
 
     llm = builder_llm()
-    builder = WorkflowEngine(llm_client=llm, mcp_servers=servers)
+    builder = WorkflowEngine(llm_client=llm, mcp_servers=servers, default_model="local-model")
     print("Building (the stand-in plays each builder step)...")
     result = builder.build(TASK, available_models=MODELS)
     print(f"Builder steps called: {', '.join(dict.fromkeys(llm.steps))}")

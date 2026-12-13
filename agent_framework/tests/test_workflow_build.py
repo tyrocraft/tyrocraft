@@ -253,7 +253,9 @@ def built() -> Any:
     client = scripted_llm(
         get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
     )
-    return WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+    return WorkflowEngine(default_model="gpt-4", llm_client=client).build(
+        CLARIFIER_OUTPUT, available_models=MODELS
+    )
 
 
 class TestBuild:
@@ -316,7 +318,7 @@ class TestBuild:
                 return {"pain_points": ["slow support", "pricing"]}
             return {"slides": ["Top pain points: slow support, pricing"]}
 
-        engine = WorkflowEngine(llm_client=scripted_llm(definition, respond))
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=scripted_llm(definition, respond))
         result = engine.execute(definition, {"comments": ["Support is slow", "Too pricey"]})
         assert result.success, result.error
         assert result.output == {"slides": ["Top pain points: slow support, pricing"]}
@@ -339,7 +341,9 @@ class TestBuild:
         client = scripted_llm(
             get_workflow_builder_definition(), builder_responder([method, method])
         )
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
+            CLARIFIER_OUTPUT, available_models=MODELS
+        )
         assert result.success, result.error
         results = result.metadata["builder_output"]["subtask_results"]["results"]
         assert results[0]["route_to_prompt_builder"]["branch_executed"] == builder
@@ -353,7 +357,9 @@ class TestBuild:
             )
 
         client = scripted_llm(get_workflow_builder_definition(), respond)
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
+            CLARIFIER_OUTPUT, available_models=MODELS
+        )
         assert not result.success
         assert "design_contracts" in result.error
         assert "workflow_definition" not in result.output
@@ -492,7 +498,7 @@ class TestBuilderDefinition:
 
     def test_workflow_builder_definition_is_valid(self) -> None:
         """build() executes this definition, so it must validate against the workflow schema."""
-        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI))
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
         is_valid, errors = engine.validate(get_workflow_builder_definition())
         assert is_valid, errors
 
@@ -501,7 +507,7 @@ class TestBuilderDefinition:
         client = Mock(spec=OpenAI)
         client.chat.completions.create.side_effect = Exception("LLM unavailable")
 
-        result = WorkflowEngine(llm_client=client).build(
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
             CLARIFIER_OUTPUT, timeout_seconds=30, available_models=MODELS
         )
 
@@ -550,12 +556,14 @@ class TestAvailableModels:
     def test_without_models_build_refuses_before_any_llm_call(self) -> None:
         client = Mock(spec=OpenAI)
         with pytest.raises(WorkflowError, match="No models available"):
-            WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
+            WorkflowEngine(default_model="gpt-4", llm_client=client).build(CLARIFIER_OUTPUT)
         client.chat.completions.create.assert_not_called()
 
     def test_an_empty_registry_is_no_models(self, tmp_path: Any) -> None:
         engine = WorkflowEngine(
-            llm_client=Mock(spec=OpenAI), model_registry_path=str(tmp_path / "models.db")
+            default_model="gpt-4",
+            llm_client=Mock(spec=OpenAI),
+            model_registry_path=str(tmp_path / "models.db"),
         )
         with pytest.raises(WorkflowError, match="No models available"):
             engine.build(CLARIFIER_OUTPUT)
@@ -564,7 +572,9 @@ class TestAvailableModels:
         client = scripted_llm(
             get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
         )
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
+            CLARIFIER_OUTPUT, available_models=MODELS
+        )
         assert result.success, result.error
         recommender_prompts = [
             str(call.kwargs["messages"])
@@ -581,9 +591,9 @@ class TestAvailableModels:
         client = scripted_llm(
             get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
         )
-        result = WorkflowEngine(llm_client=client, model_registry_path=db_path).build(
-            CLARIFIER_OUTPUT
-        )
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=client, model_registry_path=db_path
+        ).build(CLARIFIER_OUTPUT)
         assert result.success, result.error
         nodes = result.output["workflow_definition"]["nodes"]
         selected = {n["agent_component"]["model_requirements"]["selected_model"] for n in nodes}
@@ -595,7 +605,9 @@ class TestAvailableModels:
             get_workflow_builder_definition(),
             self._recommending("gpt-imaginary", "gpt-4o", "local/qwen-32b"),
         )
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
+            CLARIFIER_OUTPUT, available_models=MODELS
+        )
         assert result.success, result.error
         nodes = result.output["workflow_definition"]["nodes"]
         selected = [n["agent_component"]["model_requirements"]["selected_model"] for n in nodes]
@@ -605,13 +617,17 @@ class TestAvailableModels:
         client = scripted_llm(
             get_workflow_builder_definition(), self._recommending(*["gpt-imaginary"] * 50)
         )
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
+            CLARIFIER_OUTPUT, available_models=MODELS
+        )
         assert not result.success
         assert "model_recommender" in result.error
         assert "workflow_definition" not in result.output
 
     def test_bundled_definition_stays_unrestricted(self) -> None:
-        WorkflowEngine(llm_client=Mock(spec=OpenAI))._builder_definition(MODELS)
+        WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))._builder_definition(
+            MODELS
+        )
         recommender = next(
             n
             for n in get_workflow_builder_definition()["nodes"]

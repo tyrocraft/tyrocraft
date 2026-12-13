@@ -38,14 +38,14 @@ def _unmarked(workflow: Dict[str, Any]) -> Dict[str, Any]:
 
 class TestUnmarkedWorkflows:
     def test_leaf_node_output_is_the_workflow_output(self) -> None:
-        result = WorkflowEngine(llm_client=_client()).execute(_chain(), {})
+        result = WorkflowEngine(default_model="gpt-4", llm_client=_client()).execute(_chain(), {})
         assert result.success, result.error
         assert result.output == {"answer": "ok"}
 
     def test_container_children_are_not_output_nodes(self) -> None:
         with open(TRIAGE, encoding="utf-8") as f:
             workflow = _unmarked(json.load(f))
-        engine = WorkflowEngine(llm_client=schema_driven_llm(workflow))
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=schema_driven_llm(workflow))
         result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
         assert result.success, result.error
 
@@ -63,7 +63,7 @@ class TestUnmarkedWorkflows:
     def test_preserve_intermediate_outputs_off_keeps_leaf_outputs(self) -> None:
         workflow = _chain()
         workflow["global_config"] = {"preserve_intermediate_outputs": False}
-        result = WorkflowEngine(llm_client=_client()).execute(workflow, {})
+        result = WorkflowEngine(default_model="gpt-4", llm_client=_client()).execute(workflow, {})
         assert result.success, result.error
         assert result.node_results["first"].output == {}
         assert result.node_results["second"].output == {"answer": "ok"}
@@ -77,6 +77,6 @@ class TestMarkedWorkflows:
             "workflow_output_field": "first_answer",
             "consumed_by": ["second"],
         }
-        result = WorkflowEngine(llm_client=_client()).execute(workflow, {})
+        result = WorkflowEngine(default_model="gpt-4", llm_client=_client()).execute(workflow, {})
         assert result.success, result.error
         assert result.output == {"first_answer": {"answer": "ok"}}

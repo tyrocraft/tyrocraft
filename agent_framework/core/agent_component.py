@@ -310,10 +310,22 @@ Please provide your response in valid JSON format matching the output schema."""
         use_strict_schema: bool,
         **extra: Any,
     ) -> Any:
-        """Send one chat completion request and return the response message."""
+        """Send one chat completion request and return the response message.
+
+        Raises:
+            LLMError: If no model is set (``llm_parameters["model"]``) or the
+                request fails
+        """
+        model = self.llm_parameters.get("model")
+        if not model:
+            raise LLMError(
+                "No model chosen: set llm_parameters['model'] or, in a workflow, the "
+                "node's model_requirements.selected_model or "
+                "WorkflowEngine(default_model=...)"
+            )
         try:
             request_params = {
-                "model": self.llm_parameters.get("model", "gpt-4"),
+                "model": model,
                 "messages": messages,
                 **{k: v for k, v in self.llm_parameters.items() if k != "model"},
                 **extra,
