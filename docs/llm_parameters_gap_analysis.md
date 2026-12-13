@@ -14,14 +14,6 @@ Every node is sent to the engine's single `llm_client`. Deployment configs and r
 
 **To do:** route each node to the endpoint of its selected model (a client per `deployment_config.endpoint_url`, created lazily and cached per run), with the engine's client as the default.
 
-### 3. `suggested_model` is ignored without a model registry
-
-**Issue:** [#129](https://github.com/mn567250/agent-framework/issues/129)
-
-Registry selection (node `suggested_model`, then `global_config.default_model_requirements.suggested_model`, then the best-scoring registry model) only runs when the engine has a `model_registry_path`. Without one, both `suggested_model` values are ignored, so the node runs on the engine's `default_model` or fails without one.
-
-**To do:** without a registry, use the node's (else the global) `suggested_model` as the model, unvalidated, and log that it couldn't be checked against the requirements.
-
 ## Medium Priority
 
 ### 4. Bundled components can't be given a model

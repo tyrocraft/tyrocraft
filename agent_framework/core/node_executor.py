@@ -142,7 +142,8 @@ class NodeExecutor:
             mcp_tools: The run's MCP connections, for task nodes with tools
             tool_approval_handler: Approves calls to side-effecting tools
             default_model: Model for task nodes for which nothing else chose one
-                (no selected_model, recommender or registry selection)
+                (no selected_model, recommender, registry selection or, without a
+                registry, suggested_model)
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -922,6 +923,14 @@ class NodeExecutor:
             logger.info(
                 f"Node {node_id}: Model requirement enforcement complete. "
                 f"Selected model: {selected_model}"
+            )
+        elif model_reqs.get("suggested_model"):
+            # No registry: use the suggested model (node's, else global) as is
+            model_reqs["selected_model"] = model_reqs["suggested_model"]
+            logger.info(
+                f"Node {node_id}: Using suggested model {model_reqs['selected_model']}; "
+                "without a model registry it could not be checked against the "
+                "model requirements"
             )
         # Lowest precedence: the engine's default model
         if not model_reqs.get("selected_model") and self._default_model:

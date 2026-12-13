@@ -3765,3 +3765,49 @@ class TestDefaultModel:
     def test_invalid_default_model(self):
         with pytest.raises(AssertionError, match="default_model"):
             WorkflowEngine(llm_client=Mock(spec=OpenAI), default_model=" ")
+
+
+class TestSuggestedModelWithoutRegistry:
+    """Without a registry, suggested_model is used unvalidated (issue #129)."""
+
+    @staticmethod
+    def _run(node_suggested=None, global_suggested=None, selected=None, **engine_kwargs):
+        from agent_framework.tests.test_auto_injection_scope import Recorder, _node, _workflow
+
+        node = _node("single_answer", [])
+        reqs = node["agent_component"]["model_requirements"]
+        if node_suggested:
+            reqs["suggested_model"] = node_suggested
+        if selected:
+            reqs["selected_model"] = selected
+        workflow = _workflow(node)
+        if global_suggested:
+            workflow["global_config"] = {
+                "default_model_requirements": {
+                    "required_capabilities": ["json_output"],
+                    "reasoning_depth": "basic",
+                    "suggested_model": global_suggested,
+                }
+            }
+        recorder = Recorder()
+        result = WorkflowEngine(llm_client=recorder.client, **engine_kwargs).execute(workflow, {})
+        assert result.success, result.error
+        return recorder.models["single_answer"]
+
+    def test_node_suggested_model_is_used(self, caplog):
+        with caplog.at_level(logging.INFO, logger="agent_framework.core.node_executor"):
+            models = self._run(node_suggested="node-model", global_suggested="global-model")
+        assert models == ["node-model"]
+        assert "could not be checked against the model requirements" in caplog.text
+
+    def test_global_suggested_model_is_used(self):
+        assert self._run(global_suggested="global-model") == ["global-model"]
+
+    def test_selected_model_wins(self):
+        assert self._run(node_suggested="node-model", selected="explicit-model") == [
+            "explicit-model"
+        ]
+
+    def test_suggested_model_beats_default_model(self):
+        models = self._run(node_suggested="node-model", default_model="local-model")
+        assert models == ["node-model"]
