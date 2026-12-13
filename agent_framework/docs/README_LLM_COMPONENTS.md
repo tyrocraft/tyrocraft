@@ -378,7 +378,7 @@ pytest agent_framework/tests/test_prebuilt_agent_component.py
 
 ## Available Prebuilt Components
 
-Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framework.components`, constructed as `Component(llm_client, schema_loader=None, prompt_loader=None, max_retries=3)`. These classes don't take `llm_parameters`; to choose the model, use `PrebuiltAgentComponent("<component_name>", llm_client, llm_parameters={"model": ...})` instead.
+Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framework.components`, constructed as `Component(llm_client, schema_loader=None, prompt_loader=None, max_retries=3, llm_parameters=None)`. Choose the model with `llm_parameters`, for example `TaskDecomposer(llm_client, llm_parameters={"model": "my-served-model"})`; without a `"model"` the call raises `LLMError`. This is the same as `PrebuiltAgentComponent("<component_name>", llm_client, llm_parameters=...)`.
 
 | Component | `component_name` | Purpose |
 |-----------|------------------|---------|
@@ -420,7 +420,7 @@ See [Using the Workflow Builder](../../README.md#using-the-workflow-builder).
 ```python
 from agent_framework.components import WorkflowAssembler
 
-assembler = WorkflowAssembler(llm_client=client)
+assembler = WorkflowAssembler(llm_client=client, llm_parameters={"model": "my-served-model"})
 
 result = assembler.execute({
     "workflow_context": {...},      # see workflow_assembler_input_schema.json

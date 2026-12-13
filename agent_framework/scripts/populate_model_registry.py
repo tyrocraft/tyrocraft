@@ -14,7 +14,12 @@ Usage:
         --deployment-configs-dir ./data/deployment_configs \
         --registry-db ./data/model_registry.db \
         --llm-client openai \
+        --model MODEL_ID \
         --api-key YOUR_API_KEY
+
+    --model is the model that curates the metadata (default: $OPENAI_MODEL);
+    --base-url points the client at an OpenAI-compatible server such as
+    vLLM or SGLang (default: $OPENAI_BASE_URL, else the OpenAI API).
 
 Directory Structure Expected:
     model_cards/
@@ -33,6 +38,7 @@ Deployment configs should be named: {model_id}.json
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
@@ -68,6 +74,7 @@ class ModelRegistryPopulator:
         registry_db_path: Path,
         llm_client: Any,
         dry_run: bool = False,
+        llm_parameters: Optional[Dict[str, Any]] = None,
     ):
         """
         Initialize the populator.
@@ -78,6 +85,8 @@ class ModelRegistryPopulator:
             registry_db_path: Path to the model registry database
             llm_client: LLM client for ModelMetadataCurator
             dry_run: If True, don't actually write to registry
+            llm_parameters: LLM parameters for ModelMetadataCurator, including the
+                ``"model"`` that curates the metadata
         """
         self.model_cards_dir = model_cards_dir
         self.deployment_configs_dir = deployment_configs_dir
@@ -86,7 +95,7 @@ class ModelRegistryPopulator:
         self.dry_run = dry_run
 
         # Initialize components
-        self.curator = ModelMetadataCurator(llm_client=llm_client)
+        self.curator = ModelMetadataCurator(llm_client=llm_client, llm_parameters=llm_parameters)
 
         self.registry: Optional[ModelRegistry] = None
         if not dry_run:
@@ -317,13 +326,17 @@ class ModelRegistryPopulator:
             print(f"\nTotal models now in registry: {total_in_registry}")
 
 
-def create_llm_client(client_type: str, api_key: Optional[str] = None) -> Any:
+def create_llm_client(
+    client_type: str, api_key: Optional[str] = None, base_url: Optional[str] = None
+) -> Any:
     """
     Create LLM client based on type.
 
     Args:
         client_type: Type of client (openai, anthropic, etc.)
         api_key: API key for the client
+        base_url: URL of an OpenAI-compatible server (None: $OPENAI_BASE_URL,
+            else the OpenAI API)
 
     Returns:
         LLM client instance
@@ -332,7 +345,7 @@ def create_llm_client(client_type: str, api_key: Optional[str] = None) -> Any:
         try:
             from openai import OpenAI
 
-            return OpenAI(api_key=api_key)
+            return OpenAI(api_key=api_key, base_url=base_url)
         except ImportError:
             logger.error("OpenAI package not installed. Install with: pip install openai")
             sys.exit(1)
@@ -372,6 +385,18 @@ def main() -> None:
         help="LLM client to use for curation",
     )
     parser.add_argument(
+        "--model",
+        type=str,
+        default=os.environ.get("OPENAI_MODEL"),
+        help="Model that curates the metadata (default: $OPENAI_MODEL)",
+    )
+    parser.add_argument(
+        "--base-url",
+        type=str,
+        help="URL of an OpenAI-compatible server, e.g. http://localhost:8000/v1 "
+        "(default: $OPENAI_BASE_URL, else the OpenAI API)",
+    )
+    parser.add_argument(
         "--api-key", type=str, help="API key for LLM client (or set via environment variable)"
     )
     parser.add_argument(
@@ -380,6 +405,8 @@ def main() -> None:
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
 
     args = parser.parse_args()
+    if not args.model:
+        parser.error("no model chosen: pass --model or set OPENAI_MODEL")
 
     # Configure logging level
     if args.verbose:
@@ -395,7 +422,7 @@ def main() -> None:
         sys.exit(1)
 
     # Create LLM client
-    llm_client = create_llm_client(args.llm_client, args.api_key)
+    llm_client = create_llm_client(args.llm_client, args.api_key, args.base_url)
 
     # Create populator
     populator = ModelRegistryPopulator(
@@ -404,6 +431,7 @@ def main() -> None:
         registry_db_path=args.registry_db,
         llm_client=llm_client,
         dry_run=args.dry_run,
+        llm_parameters={"model": args.model},
     )
 
     # Populate registry

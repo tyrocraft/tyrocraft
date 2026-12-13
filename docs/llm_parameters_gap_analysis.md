@@ -16,16 +16,6 @@ Every node is sent to the engine's single `llm_client`. Deployment configs and r
 
 ## Medium Priority
 
-### 4. Bundled components can't be given a model
-
-**Issue:** [#130](https://github.com/mn567250/agent-framework/issues/130)
-
-The component classes (`TaskDecomposer(llm_client)`, `RicePromptBuilder(llm_client)`, ...) accept `llm_client`, loaders and `max_retries`, but not `llm_parameters`, so standalone use always fails with a "No model chosen" error (there is no implicit default model). The workaround is `PrebuiltAgentComponent("task_decomposer", llm_client, llm_parameters={"model": ...})`.
-
-The same applies to `scripts/populate_model_registry.py`: it has no `--model` (so curation fails with the same error) and no `--base-url` (only the `OPENAI_BASE_URL` environment variable points it at a local server).
-
-**To do:** add `llm_parameters` to every component class, and `--model` and `--base-url` options to the script.
-
 ### 5. Template references are not validated
 
 **Issue:** [#115](https://github.com/mn567250/agent-framework/issues/115)

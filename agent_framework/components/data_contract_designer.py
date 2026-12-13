@@ -4,7 +4,7 @@ This component designs comprehensive data contracts and schemas for
 agent inputs and outputs, ensuring clear data flow specifications.
 """
 
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from openai import OpenAI
 
@@ -44,6 +44,7 @@ class DataContractDesigner(PrebuiltAgentComponent):
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_retries: int = 3,
+        llm_parameters: Optional[Dict[str, Any]] = None,
     ):
         """Initialize the DataContractDesigner.
 
@@ -52,6 +53,8 @@ class DataContractDesigner(PrebuiltAgentComponent):
             schema_loader: SchemaLoader instance for loading pre-built schemas
             prompt_loader: PromptLoader instance for loading pre-built prompts
             max_retries: Maximum retry attempts (default: 3)
+            llm_parameters: LLM parameters for each request, including the
+                ``"model"`` to call (required to execute)
         """
         super().__init__(
             component_name="data_contract_designer",
@@ -59,4 +62,5 @@ class DataContractDesigner(PrebuiltAgentComponent):
             prompt_loader=prompt_loader,
             llm_client=llm_client,
             max_retries=max_retries,
+            llm_parameters=llm_parameters,
         )

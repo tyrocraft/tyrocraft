@@ -320,7 +320,7 @@ Create JSON files with serving parameters. Store in `examples/model_registry/dep
 
 ### Populating the Registry
 
-Use the population script to process model cards and deployment configs. It curates each model with an LLM through the `openai` client; for a local server, set `OPENAI_BASE_URL` (for example `http://localhost:8000/v1`) before running it:
+Use the population script to process model cards and deployment configs. It curates each model with an LLM through the `openai` client: `--model` names the curating model (default: `OPENAI_MODEL`; without either the script exits with an error) and `--base-url` points it at a local OpenAI-compatible server (default: `OPENAI_BASE_URL`, else the OpenAI API):
 
 ```bash
 python agent_framework/scripts/populate_model_registry.py \
@@ -328,12 +328,22 @@ python agent_framework/scripts/populate_model_registry.py \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \
     --llm-client openai \
+    --model gpt-4o-mini \
     --api-key $OPENAI_API_KEY
+
+# Local OpenAI-compatible server (vLLM, SGLang, ...)
+python agent_framework/scripts/populate_model_registry.py \
+    --model-cards-dir ./examples/model_registry/model_cards \
+    --deployment-configs-dir ./examples/model_registry/deployment_configs \
+    --base-url http://localhost:8000/v1 \
+    --model Qwen/Qwen2.5-7B-Instruct \
+    --api-key not-needed
 
 # Dry run to preview without writing
 python agent_framework/scripts/populate_model_registry.py \
     --model-cards-dir ./examples/model_registry/model_cards \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
+    --model gpt-4o-mini \
     --dry-run
 ```
 
@@ -348,7 +358,7 @@ from agent_framework.components import ModelMetadataCurator
 
 # Initialize components
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
-curator = ModelMetadataCurator(llm_client=llm_client)
+curator = ModelMetadataCurator(llm_client=llm_client, llm_parameters={"model": "my-served-model"})
 registry = ModelRegistry(db_path="./data/model_registry.db")
 
 # Load model card and deployment config
@@ -386,7 +396,7 @@ from openai import OpenAI
 from agent_framework.components.task_clarifier import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
-clarifier = TaskClarifier(llm_client=llm_client)
+clarifier = TaskClarifier(llm_client=llm_client, llm_parameters={"model": "my-served-model"})
 
 # Start interactive clarification session
 result = clarifier.execute_conversation(
@@ -673,7 +683,7 @@ from agent_framework.components.task_clarifier import TaskClarifier
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 
 # Step 1: Clarify the vague task
-clarifier = TaskClarifier(llm_client=llm_client)
+clarifier = TaskClarifier(llm_client=llm_client, llm_parameters={"model": "my-served-model"})
 clarified_task = clarifier.execute_conversation(
     conversation_starter="Build a pipeline that processes documents, extracts key information, and generates summaries",
     accuracy_requirements="high"
