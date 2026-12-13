@@ -318,14 +318,20 @@ class TestLLMComponent:
     @pytest.mark.parametrize(
         ("output_data", "missing"),
         [
-            ({"findings": [{"id": "1", "label": "a"}, {"id": "2"}]}, "findings.items.label"),
-            ({"findings": [], "summary": {}}, "summary.text"),
+            (
+                {"findings": [{"id": "1", "label": "a"}, {"id": "2"}]},
+                "At 'findings.1': 'label' is a required property",
+            ),
+            ({"findings": [], "summary": {}}, "At 'summary': 'text' is a required property"),
+            ({}, "At 'root': 'findings' is a required property"),
         ],
     )
     def test_validate_output_nested_required_missing(self, nested_component, output_data, missing):
+        """A missing required field is reported once, by schema validation."""
         is_valid, errors = nested_component._validate_output_data(output_data)
         assert is_valid is False
-        assert any(missing in err for err in errors)
+        assert len(errors) == 1
+        assert errors[0].startswith(missing)
 
     def test_execute_success_first_attempt(self, component, mock_llm_client):
         """Test successful execution on first attempt."""

@@ -20,6 +20,7 @@ from jsonschema import Draft7Validator
 from openai import OpenAI
 
 from .agent_component import AgentComponent, ChatCompletionsClient
+from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons
 from .data_router import DataRouter
 from .mcp_tools import (
     DEFAULT_MAX_TOOL_CALLS,
@@ -194,6 +195,8 @@ class NodeExecutor:
         tool_approval_handler: Optional[ApprovalHandler] = None,
         default_model: Optional[str] = None,
         model_endpoints: Optional[Mapping[str, ChatCompletionsClient]] = None,
+        memory: Optional[NodeMemory] = None,
+        workflow_version: Optional[str] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -221,6 +224,9 @@ class NodeExecutor:
                 registry, suggested_model)
             model_endpoints: Clients by model id; a task node whose model is listed
                 is sent to that client instead of llm_client (see _client_for_model)
+            memory: Optional agent memory: task nodes record lessons from their
+                runs and get the most relevant ones in their system prompt
+            workflow_version: Version of the workflow; memory is kept per version
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -253,6 +259,8 @@ class NodeExecutor:
         self._tool_approval_handler = tool_approval_handler
         self._default_model = default_model
         self._model_endpoints = dict(model_endpoints or {})
+        self._memory = memory
+        self._workflow_version = workflow_version
         # Clients derived from llm_client per registry endpoint_url, for this run
         self._endpoint_clients: Dict[str, ChatCompletionsClient] = {}
         self._endpoint_lock = threading.Lock()
@@ -763,6 +771,48 @@ class NodeExecutor:
         ]
         return "\n\n## Constraints\n" + "\n".join(lines) if lines else ""
 
+    def _memory_settings(self, agent_config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The global_config.memory settings if this task node uses memory, else None."""
+        if self._memory is None or not agent_config.get("memory", True):
+            return None
+        settings: Dict[str, Any] = self._global_config.get("memory") or {}
+        return settings if settings.get("enabled", True) else None
+
+    def _memory_prompt(self, node_id: str, settings: Optional[Dict[str, Any]]) -> str:
+        """The node's "Lessons from previous runs" section ("" without memory or lessons)."""
+        if self._memory is None or settings is None:
+            return ""
+        try:
+            return self._memory.prompt(
+                self._workflow_id or "unknown",
+                self._workflow_version,
+                node_id,
+                limit=settings.get("max_injected", DEFAULT_MAX_INJECTED),
+                workflow_scope=settings.get("workflow_scope", False),
+            )
+        except Exception:
+            logger.warning(f"Node {node_id}: recalling agent memory failed", exc_info=True)
+            return ""
+
+    def _remember(self, node_id: str, component: AgentComponent) -> None:
+        """Record the lessons of the node's run; a memory failure never fails the node."""
+        if self._memory is None:
+            return
+        lessons = extract_lessons(component.get_execution_metadata())
+        if not lessons:
+            return
+        try:
+            self._memory.record(
+                self._workflow_id or "unknown",
+                self._workflow_version,
+                node_id,
+                lessons,
+                run_id=self._run_id,
+                node_run_id=current_node_run_id.get(),
+            )
+        except Exception:
+            logger.warning(f"Node {node_id}: recording agent memory failed", exc_info=True)
+
     def _get_node_timeout_from_constraints(self) -> Optional[float]:
         """The inherited ``max_node_execution_time_seconds`` (None if not set).
 
@@ -1201,6 +1251,7 @@ class NodeExecutor:
                 remaining if max_tokens is None else min(max_tokens, remaining)
             )
 
+        memory = self._memory_settings(agent_config)
         toolbox = self._node_toolbox(node_id, tools, agent_config) if tools else None
         llm_client = self._client_for_model(model_reqs.get("selected_model"), node_id)
 
@@ -1209,7 +1260,9 @@ class NodeExecutor:
         component = AgentComponent(
             input_schema=resolved_config["input_schema"],
             output_schema=resolved_config["output_schema"],
-            system_prompt=resolved_config["system_prompt"] + self._constraints_prompt(),
+            system_prompt=resolved_config["system_prompt"]
+            + self._constraints_prompt()
+            + self._memory_prompt(node_id, memory),
             llm_client=llm_client,
             llm_parameters=llm_parameters,
             max_retries=max_retries,
@@ -1223,6 +1276,8 @@ class NodeExecutor:
         finally:
             if remaining is not None:
                 self._record_tokens(component.get_execution_metadata().total_tokens)
+            if memory is not None:
+                self._remember(node_id, component)
         exec_metadata = component.get_execution_metadata()
         # Convert ExecutionMetadata dataclass to dict for storage
         metadata_dict = {

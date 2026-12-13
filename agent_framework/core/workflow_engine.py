@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Union
 
 from .agent_component import ChatCompletionsClient, validate_llm_client
+from .agent_memory import NodeMemory
 from .data_router import DataRouter
 from .dependency_graph import (
     DependencyGraph,
@@ -134,6 +135,7 @@ class WorkflowEngine:
         default_model: Optional[str] = None,
         allow_import_hooks: bool = False,
         model_endpoints: Optional[Mapping[str, ChatCompletionsClient]] = None,
+        memory: Optional[NodeMemory] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -170,6 +172,9 @@ class WorkflowEngine:
                 timeout and retry settings; one per URL, created on first use in
                 each run. Every other node goes to ``llm_client``. The host of the
                 endpoint is recorded as ``endpoint_host`` in the node's metadata.
+            memory: Optional NodeMemory: task nodes record lessons about their
+                runs and get the most relevant ones in their system prompt,
+                per workflow_id, version and node (see ``global_config.memory``)
 
         Raises:
             TypeError: If llm_client or a model_endpoints client lacks a callable
@@ -228,6 +233,8 @@ class WorkflowEngine:
                 )
             validate_llm_client(client)
 
+        if memory is not None and not isinstance(memory, NodeMemory):
+            raise AssertionError(f"Invalid memory: {type(memory)}. Must be NodeMemory-instance.")
         if status_logger is not None and not isinstance(status_logger, WorkflowStatusLogger):
             raise AssertionError(
                 f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
@@ -235,6 +242,7 @@ class WorkflowEngine:
 
         self._llm_client = llm_client
         self._status_logger = status_logger
+        self._memory = memory
         self._run_id = ""
         self._schema_loader = schema_loader or SchemaLoader()
         self._prompt_loader = prompt_loader or PromptLoader()
@@ -933,6 +941,8 @@ class WorkflowEngine:
             tool_approval_handler=self._tool_approval_handler,
             default_model=self._default_model,
             model_endpoints=self._model_endpoints,
+            memory=self._memory,
+            workflow_version=workflow_definition.get("version"),
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)

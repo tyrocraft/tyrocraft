@@ -104,8 +104,7 @@ class AgentComponent:
     4. Build instruction prompt with schema guidance
     5. Send to LLM with strict response structure
     6. Validate LLM response:
-       - Validate against output schema
-       - Check all required fields are present
+       - Validate against output schema (includes missing required fields)
        - Check derived fields have correct values
 
     Retry Strategy:
@@ -495,9 +494,8 @@ Please provide your response in valid JSON format matching the output schema."""
         """Validate output data with multi-step validation.
 
         Validation steps:
-        1. Validate against output schema
-        2. Check all required fields are present
-        3. Check derived fields have correct values
+        1. Validate against output schema (this also reports missing required fields)
+        2. Check derived fields have correct values
 
         Args:
             output_data: Output data to validate
@@ -512,17 +510,7 @@ Please provide your response in valid JSON format matching the output schema."""
         if not is_valid:
             all_errors.extend(schema_errors)
 
-        # Step 2: Check all required fields are present
-        required_fields = self._validator.extract_required_fields(self.output_schema)
-        missing_fields = []
-        for field_path in sorted(required_fields):
-            if self._required_field_missing(output_data, field_path.split(".")):
-                missing_fields.append(field_path)
-
-        if missing_fields:
-            all_errors.append(f"Missing required fields: {', '.join(missing_fields)}")
-
-        # Step 3: Check derived fields (fields in output but not in input)
+        # Step 2: Check derived fields (fields in output but not in input)
         derived_fields = self._comparator.find_derived_fields(self.input_schema, self.output_schema)
 
         # Validate that derived fields have values (not just None/empty),
@@ -547,32 +535,6 @@ Please provide your response in valid JSON format matching the output schema."""
         if isinstance(field_type, list):
             return "null" in field_type
         return field_type == "null" or ("const" in field_schema and field_schema["const"] is None)
-
-    @classmethod
-    def _required_field_missing(cls, data: Any, parts: List[str]) -> bool:
-        """Check whether a required field (as returned by extract_required_fields) is missing.
-
-        A nested field is only missing when its parent is present: an absent
-        optional parent is not an error, and a required parent is reported via
-        its own path. The ``items`` segment stands for every element of an
-        array. Type mismatches are left to JSON Schema validation.
-
-        Args:
-            data: Data (sub)tree to check
-            parts: Remaining path segments
-        Returns:
-            True if the field is missing where it is required
-        """
-        if not parts:
-            return False
-        part, rest = parts[0], parts[1:]
-        if part == "items" and isinstance(data, list):
-            return any(cls._required_field_missing(item, rest) for item in data)
-        if not isinstance(data, dict):
-            return False
-        if part not in data:
-            return not rest
-        return cls._required_field_missing(data[part], rest)
 
     @staticmethod
     def _field_exists_in_data(data: Dict[str, Any], field_path: str) -> bool:

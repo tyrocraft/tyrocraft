@@ -13,6 +13,7 @@ This package provides the foundational components for building LLM-based agents:
 - ModelRegistry: Registry for storing and querying model metadata
 - WorkflowEngine: Workflow orchestration engine for agent workflows
   (e.g. ``WorkflowEngine(llm_client=client, default_model="my-served-model")``)
+- NodeMemory: Agent memory, lessons from earlier node runs injected into the next run
 - WORKFLOW_BUILDER_DEFINITION: Meta-workflow for building agent workflows from task_clarifier output
 
 """
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Optional, cast
 
 from .agent_component import AgentComponent, ChatCompletionsClient
+from .agent_memory import NodeMemory
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .data_router import DataRouter
 from .dependency_graph import DependencyGraph
@@ -128,6 +130,7 @@ __all__ = [
     "WorkflowEngine",
     "WorkflowExecutionResult",
     "WorkflowStatusLogger",
+    "NodeMemory",
     "WorkflowValidator",
     "DependencyGraph",
     "SchemaResolver",
