@@ -67,16 +67,16 @@ class TestAgentMemoryInRuns:
         first = _run(llm, memory, _two_step_workflow())
         assert not any(HEADER in p for p in llm.prompts)
 
-        lessons = memory.recall("two_steps", "1.0.0", "first")
-        assert LESSON in [m["lesson"] for m in lessons]
-        assert all(m["last_run_id"] == first.metadata["run_id"] for m in lessons)
+        (lesson,) = memory.recall("two_steps", "1.0.0", "first")
+        assert lesson["lesson"] == LESSON
+        assert lesson["last_run_id"] == first.metadata["run_id"]
 
         llm.prompts.clear()
         _run(llm, memory, _two_step_workflow())
         assert all(HEADER in p and LESSON in p for p in llm.prompts_of("first"))
         # Not leaked into the other node
         assert not any(HEADER in p for p in llm.prompts_of("second"))
-        assert all(m["count"] == 2 for m in memory.recall("two_steps", "1.0.0", "first"))
+        assert memory.recall("two_steps", "1.0.0", "first")[0]["count"] == 2
         assert memory.recall("two_steps", "1.0.0", "second") == []
 
     def test_new_version_starts_without_lessons(self) -> None:
