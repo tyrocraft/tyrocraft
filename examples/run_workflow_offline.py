@@ -10,6 +10,7 @@ did not run (e.g. branches that were not taken).
     python examples/run_workflow_offline.py                        # support_ticket_triage
     python examples/run_workflow_offline.py parallel_analysis_workflow
     python examples/run_workflow_offline.py my_workflow.json --input input.json
+    python examples/run_workflow_offline.py --mermaid                # plus a Mermaid diagram
 
 Without ``--input``, the workflow's first example input (``workflow_input.examples``)
 is used. Outputs are placeholders ("x", 0, ...): use a real model for real results.
@@ -23,6 +24,7 @@ from typing import Any, Dict, List
 from fake_llm import schema_llm
 
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from agent_framework.visualization import node_status, to_mermaid
 
 WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
 
@@ -55,6 +57,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("workflow", nargs="?", default="support_ticket_triage")
     parser.add_argument("--input", help="JSON file with the workflow input")
+    parser.add_argument(
+        "--mermaid", action="store_true", help="Also print the run as a Mermaid flowchart"
+    )
     args = parser.parse_args()
 
     workflow = load_workflow(args.workflow)
@@ -93,6 +98,9 @@ def main() -> None:
     ran = {node["node_id"] for node in run["nodes"]}
     skipped = [node["node_id"] for node in workflow["nodes"] if node["node_id"] not in ran]
     print(f"Not run: {', '.join(skipped) or 'none'}")
+    if args.mermaid:
+        print("\nMermaid diagram (paste into a ```mermaid block):")
+        print(to_mermaid(workflow, node_status(run["nodes"])), end="")
 
     print(f"\nSuccess: {result.success}")
     if result.error:

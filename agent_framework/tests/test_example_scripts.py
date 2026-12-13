@@ -49,9 +49,12 @@ EXPECTED_OUTPUT = {
         "Not run: handle_technical, handle_general, escalate",
         "Success: True",
     ],
-    "run_workflow_offline.py simple_sequential_workflow": [
+    "run_workflow_offline.py simple_sequential_workflow --mermaid": [
         "  extract_insights (task): succeeded\n  analyze_patterns (task): succeeded\n"
         "  generate_report (task): succeeded\nNot run: none",
+        "Mermaid diagram (paste into a ```mermaid block):\nflowchart TD\n",
+        "    extract_insights --> analyze_patterns\n",
+        "    class extract_insights,analyze_patterns,generate_report succeeded\n",
         "Success: True",
     ],
     "triage_branches.py": [
