@@ -91,6 +91,7 @@ def test_run_detail_has_nodes_tool_calls_and_coloured_diagram(
     run = client.get(f"/api/runs/{runs['triage']}").json()
 
     assert run["status"] == "succeeded"
+    assert run["workflow_file"] == "support_ticket_triage.json"
     iterations = [n["loop_iteration"] for n in run["nodes"] if n["node_id"] == "summarize_message"]
     assert sorted(iterations) == [0, 1]
     assert run["tool_calls"] == []
@@ -123,10 +124,14 @@ def test_no_diagram_without_a_matching_definition(
 
 def test_unknown_run_and_workflow_are_404(client: TestClient) -> None:
     assert client.get("/api/runs/nope").status_code == 404
-    assert client.get("/api/workflows/support_ticket_triage/9.9.9").status_code == 404
-    workflow = client.get("/api/workflows/support_ticket_triage/1.0.0")
-    assert workflow.status_code == 200
-    assert workflow.json() == _load("support_ticket_triage")
+    # Encoded, ".." and "/" reach the handler as a path outside the directory
+    for file in ("nope.json", "%2e%2e%2fREADME.md", "%2e%2e%2f%2e%2e%2fpyproject.toml"):
+        response = client.get(f"/api/workflows/{file}")
+        assert response.status_code == 404, file
+        assert response.json()["error"].startswith("No workflow file '"), file
+    assert client.get("/api/workflows/%2e%2e%2fREADME.md").json()["error"] == (
+        "No workflow file '../README.md'"
+    )
 
 
 def test_shows_runs_recorded_after_start(
@@ -236,3 +241,128 @@ def test_shows_a_run_in_progress_and_its_final_state(store_path: Path) -> None:
     assert {n["status"] for n in run["nodes"]} == {"succeeded"}
     assert {"classify_ticket", "compose_reply"} <= _classes(run["diagram"])["succeeded"]
     assert "running" not in _classes(run["diagram"])
+
+
+# ---------------------------------------------------------------- workflows
+
+
+def _workflows_client(store_path: Path, workflows_dir: Path) -> TestClient:
+    store_path.write_text("{}")
+    return TestClient(create_app(store_path, workflows_dir))
+
+
+def test_lists_every_bundled_example_as_valid(client: TestClient) -> None:
+    data = client.get("/api/workflows").json()
+
+    assert data["directory"] == str(EXAMPLES_DIR)
+    files = {w["file"]: w for w in data["workflows"]}
+    assert set(files) == {p.name for p in EXAMPLES_DIR.glob("*.json")}
+    triage = files["support_ticket_triage.json"]
+    assert triage == {
+        "file": "support_ticket_triage.json",
+        "workflow_id": "support_ticket_triage",
+        "workflow_name": "Support Ticket Triage",
+        "version": "1.0.0",
+        "node_count": 15,
+        "valid": True,
+        "error_count": 0,
+    }
+    assert all(w["valid"] for w in data["workflows"])
+
+
+@pytest.mark.parametrize("path", sorted(EXAMPLES_DIR.glob("*.json")), ids=lambda p: p.name)
+def test_workflow_detail_of_every_example(client: TestClient, path: Path) -> None:
+    detail = client.get(f"/api/workflows/{path.name}").json()
+
+    assert detail["valid"] and detail["errors"] == []
+    assert detail["definition"] == _load(path.stem)
+    assert detail["diagram"].startswith("flowchart TD\n")
+    assert detail["plan"]["total_nodes"] == len(detail["definition"]["nodes"])
+
+
+def test_workflow_detail_has_the_execution_plan(client: TestClient) -> None:
+    plan = client.get("/api/workflows/support_ticket_triage.json").json()["plan"]
+
+    assert plan["execution_order"][0] == "classify_ticket"
+    assert plan["contained_nodes"]["gather_context"] == ["find_articles", "account_hints"]
+    assert plan["output_nodes"] == ["compose_reply"]
+    assert "handle_billing" not in plan["execution_order"]  # runs inside its switch
+
+
+def test_invalid_and_unreadable_files_are_listed_with_the_reason(
+    store_path: Path, tmp_path: Path
+) -> None:
+    workflows = tmp_path / "workflows"
+    (workflows / "nested").mkdir(parents=True)
+    broken_refs = _load("simple_sequential_workflow")
+    broken_refs["nodes"][1]["dependencies"] = ["no_such_node"]
+    (workflows / "nested" / "bad_refs.json").write_text(json.dumps(broken_refs))
+    (workflows / "broken.json").write_text("{")
+    (workflows / "list.json").write_text("[]")
+    (workflows / "no_id.json").write_text(json.dumps({"nodes": []}))
+
+    with _workflows_client(store_path, workflows) as client:
+        listed = {w["file"]: w for w in client.get("/api/workflows").json()["workflows"]}
+        details = {f: client.get(f"/api/workflows/{f}").json() for f in listed}
+
+    assert set(listed) == {"nested/bad_refs.json", "broken.json", "list.json", "no_id.json"}
+    assert not any(w["valid"] for w in listed.values())
+    bad = details["nested/bad_refs.json"]
+    assert any("no_such_node" in error for error in bad["errors"])
+    assert bad["plan"] is None
+    assert bad["diagram"].startswith("flowchart TD\n")  # still drawn
+    assert details["broken.json"]["errors"][0].startswith("Not readable as JSON")
+    assert details["broken.json"]["definition"] is None
+    assert details["list.json"]["errors"] == ["Not a JSON object"]
+    assert details["no_id.json"]["errors"] == ["No workflow_id"]
+    assert listed["no_id.json"]["node_count"] == 0
+
+
+def test_hook_and_handler_names_are_reported_as_unchecked(store_path: Path, tmp_path: Path) -> None:
+    workflow = _load("simple_sequential_workflow")
+    workflow["hooks"] = {"on_start": "notify_team"}
+    workflow["global_config"] = {"default_error_handling": {"escalation_handler": "page_oncall"}}
+    workflow["nodes"][0]["error_handling"] = {"strategy": "escalate", "escalation_handler": "ask"}
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows" / "hooked.json").write_text(json.dumps(workflow))
+
+    with _workflows_client(store_path, tmp_path / "workflows") as client:
+        detail = client.get("/api/workflows/hooked.json").json()
+
+    assert detail["valid"], detail["errors"]  # unlike WorkflowEngine.validate without them
+    assert detail["unchecked_references"] == [
+        {"where": "hooks.on_start", "name": "notify_team"},
+        {"where": "global_config.default_error_handling.escalation_handler", "name": "page_oncall"},
+        {"where": "extract_insights.error_handling.escalation_handler", "name": "ask"},
+    ]
+
+
+def test_a_dependency_cycle_with_checks_off_has_no_plan(store_path: Path, tmp_path: Path) -> None:
+    workflow = _load("simple_sequential_workflow")
+    workflow["validation"] = {"validate_dependencies": False}
+    workflow["nodes"][0]["dependencies"] = ["generate_report"]
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows" / "cycle.json").write_text(json.dumps(workflow))
+
+    with _workflows_client(store_path, tmp_path / "workflows") as client:
+        detail = client.get("/api/workflows/cycle.json").json()
+
+    assert detail["valid"] and detail["plan"] is None
+
+
+def test_files_added_after_start_show_up(store_path: Path, tmp_path: Path) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    with _workflows_client(store_path, workflows) as client:
+        assert client.get("/api/workflows").json()["workflows"] == []
+        (workflows / "late.json").write_text(json.dumps(_load("single_task_summary")))
+
+        assert [w["file"] for w in client.get("/api/workflows").json()["workflows"]] == [
+            "late.json"
+        ]
+        assert client.get("/api/workflows/late.json").json()["valid"]
+
+
+def test_no_workflows_directory(store_path: Path) -> None:
+    with _workflows_client(store_path, None) as client:  # type: ignore[arg-type]
+        assert client.get("/api/workflows").json() == {"directory": None, "workflows": []}
