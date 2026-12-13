@@ -337,7 +337,8 @@ def test_hook_and_handler_names_are_reported_as_unchecked(store_path: Path, tmp_
     ]
 
 
-def test_a_dependency_cycle_with_checks_off_has_no_plan(store_path: Path, tmp_path: Path) -> None:
+def test_a_dependency_cycle_with_checks_off_is_invalid(store_path: Path, tmp_path: Path) -> None:
+    """The engine can't run it, so the studio doesn't call it valid (#153)."""
     workflow = _load("simple_sequential_workflow")
     workflow["validation"] = {"validate_dependencies": False}
     workflow["nodes"][0]["dependencies"] = ["generate_report"]
@@ -347,7 +348,8 @@ def test_a_dependency_cycle_with_checks_off_has_no_plan(store_path: Path, tmp_pa
     with _workflows_client(store_path, tmp_path / "workflows") as client:
         detail = client.get("/api/workflows/cycle.json").json()
 
-    assert detail["valid"] and detail["plan"] is None
+    assert not detail["valid"] and detail["plan"] is None
+    assert any("Circular dependency detected" in error for error in detail["errors"])
 
 
 def test_files_added_after_start_show_up(store_path: Path, tmp_path: Path) -> None:

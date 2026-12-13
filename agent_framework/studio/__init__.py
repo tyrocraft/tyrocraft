@@ -133,18 +133,6 @@ def unchecked_references(definition: Dict[str, Any]) -> List[Dict[str, str]]:
     return references
 
 
-def _plan(definition: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The execution plan of a valid definition, or None if it can't be planned.
-
-    A definition that turns off ``validation.validate_dependencies`` can pass
-    validation with a dependency cycle, which has no execution order.
-    """
-    try:
-        return execution_plan(definition)
-    except Exception:  # a viewer must show any file, however malformed
-        return None
-
-
 def _diagram(definition: Dict[str, Any], status: Optional[Dict[str, str]] = None) -> Optional[str]:
     """The Mermaid diagram of a definition, or None if it is too malformed to draw."""
     try:
@@ -237,7 +225,7 @@ def create_app(store_path: Path, workflows_dir: Optional[Path] = None) -> Starle
                 "errors": errors,
                 "unchecked_references": unchecked_references(definition) if definition else [],
                 "diagram": _diagram(definition) if definition else None,
-                "plan": _plan(definition) if valid else None,
+                "plan": execution_plan(definition) if valid else None,
             }
         )
 

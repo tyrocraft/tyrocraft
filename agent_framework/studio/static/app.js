@@ -299,9 +299,7 @@ async function renderWorkflow(detail) {
         el("dt", {}, "Critical path"), el("dd", {}, plan.critical_path.join(" → ")),
         el("dt", {}, "Output nodes"), el("dd", {}, plan.output_nodes.join(", "))),
     ]
-    : el("p", { class: "muted" },
-      detail.valid ? "No execution plan: the dependencies contain a cycle."
-        : "No execution plan until the validation errors are fixed.");
+    : el("p", { class: "muted" }, "No execution plan until the validation errors are fixed.");
 
   const nodeRows = nodes.map((node) =>
     el("tr", {},

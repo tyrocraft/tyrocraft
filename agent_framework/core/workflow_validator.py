@@ -9,7 +9,7 @@ from jsonschema import Draft7Validator
 from jsonschema.exceptions import SchemaError
 
 from .data_router import DataRouter
-from .dependency_graph import collect_child_node_ids, upstream_node_ids
+from .dependency_graph import collect_child_node_ids, get_child_node_ids, upstream_node_ids
 from .schema_loader import SchemaLoader
 from .schema_validator import SchemaValidator
 from .workflow_exceptions import (
@@ -74,8 +74,11 @@ class WorkflowValidator:
 
         Performs the following validations:
         1. Schema validation against workflow_definition_schema (always)
-        2. Node existence validation (all referenced nodes exist) and circular
-           dependency detection (``validation.validate_dependencies``)
+        2. Node existence validation (all referenced nodes exist), circular
+           dependency detection and run cycles (nodes running each other
+           through containers or fallbacks) (always: the engine can't execute
+           them; with ``validation.validate_dependencies`` false the messages
+           say they were checked anyway)
         3. Data flow validation: input sources and ``${...}`` config templates
            reference existing upstream nodes (``validation.validate_data_flow``)
         4. Component schema validation: agent_component input/output schema
@@ -103,9 +106,11 @@ class WorkflowValidator:
         schema_valid, schema_errors = self.validate_schema(workflow_definition)
         if not schema_valid:
             return False, schema_errors
-        checks: List[Callable[[Dict[str, Any]], Tuple[bool, List[str]]]] = []
-        if self.is_enabled(workflow_definition, "validate_dependencies"):
-            checks += [self.validate_node_references, self.validate_no_cycles]
+        checks: List[Callable[[Dict[str, Any]], Tuple[bool, List[str]]]] = [
+            self.validate_node_references,
+            self.validate_no_cycles,
+            self.validate_run_cycles,
+        ]
         if self.is_enabled(workflow_definition, "validate_data_flow"):
             checks += [self.validate_data_flow, self.validate_config_templates]
         if self.is_enabled(workflow_definition, "validate_schemas"):
@@ -118,6 +123,19 @@ class WorkflowValidator:
             self.validate_orchestration_hints,
         ]
         all_errors = [error for check in checks for error in check(workflow_definition)[1]]
+        if not self.is_enabled(workflow_definition, "validate_dependencies"):
+            # The engine can't run a node before or without what it depends on
+            dependency_errors = set(
+                self.validate_node_references(workflow_definition)[1]
+                + self.validate_no_cycles(workflow_definition)[1]
+            )
+            all_errors = [
+                f"{error} (cannot execute; checked even with "
+                "validation.validate_dependencies false)"
+                if error in dependency_errors
+                else error
+                for error in all_errors
+            ]
         return len(all_errors) == 0, all_errors
 
     @staticmethod
@@ -298,6 +316,56 @@ class WorkflowValidator:
             errors.append(f"Circular dependency detected: {cycle_path}")
         is_valid = len(errors) == 0
         return is_valid, errors
+
+    def validate_run_cycles(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
+        """Detect nodes that run each other in a cycle.
+
+        A node runs the children of a group (``group_nodes``), loop
+        (``loop_config.loop_body``), conditional or switch node, and its
+        effective fallback node: its ``error_handling`` merged over
+        ``global_config.default_error_handling``, as the executor does, when
+        the strategy is ``fallback``. A cycle there either never runs (every
+        node in it counts as contained) or recurses until the recursion limit,
+        calling the model each time. A node whose own ``fallback_node`` is
+        itself is reported by :meth:`validate_node_references` instead.
+
+        Args:
+            workflow_definition: The workflow definition to validate
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        global_config = workflow_definition.get("global_config")
+        default_handling = (
+            global_config.get("default_error_handling") if isinstance(global_config, dict) else None
+        )
+        default_handling = default_handling if isinstance(default_handling, dict) else {}
+        graph: Dict[str, List[str]] = {}
+        for node in workflow_definition.get("nodes", []):
+            node_id = node.get("node_id", "")
+            own_handling = node.get("error_handling")
+            own_handling = own_handling if isinstance(own_handling, dict) else {}
+            runs = [
+                child
+                for child in get_child_node_ids({**node, "error_handling": {}})
+                if isinstance(child, str)
+            ]
+            handling = {**default_handling, **own_handling}
+            fallback = self._fallback_node(handling)
+            # An explicit fallback to itself has its own message
+            if (
+                handling.get("strategy") == "fallback"
+                and fallback
+                and not (fallback == node_id and own_handling.get("fallback_node") == node_id)
+            ):
+                runs.append(fallback)
+            graph[node_id] = runs
+        cycle = self._find_cycle(graph)
+        if cycle is None:
+            return True, []
+        return False, [
+            f"Nodes run each other in a cycle: {' -> '.join(cycle)} (through group_nodes, "
+            "loop_body, conditional/switch branches or fallback_node); it cannot execute"
+        ]
 
     def _find_cycle(self, graph: Dict[str, List[str]]) -> Optional[List[str]]:
         """Find a cycle in the dependency graph using DFS.
