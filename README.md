@@ -108,7 +108,8 @@ import json
 from openai import OpenAI
 from agent_framework.core import WorkflowEngine
 
-# Initialize LLM client (OpenAI-compatible endpoint)
+# Initialize LLM client (OpenAI-compatible endpoint). Any client with an
+# OpenAI SDK-compatible chat.completions.create works: OpenAI, AzureOpenAI, wrappers.
 llm_client = OpenAI(
     base_url="http://localhost:8000/v1",  # Your vLLM/SGlang endpoint
     api_key="not-needed"  # Local deployments typically don't need API keys

@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 from typing import Optional, cast
 
-from .agent_component import AgentComponent
+from .agent_component import AgentComponent, ChatCompletionsClient
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .data_router import DataRouter
 from .dependency_graph import DependencyGraph
@@ -107,6 +107,7 @@ __all__ = [
     "SchemaGuidance",
     # Agent components
     "AgentComponent",
+    "ChatCompletionsClient",
     "PrebuiltAgentComponent",
     # Core exceptions
     "InputValidationError",

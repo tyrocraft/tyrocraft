@@ -7,9 +7,7 @@ configurations from the file system.
 
 from typing import Any, Dict, Literal, Optional, get_args
 
-from openai import OpenAI
-
-from .agent_component import AgentComponent
+from .agent_component import AgentComponent, ChatCompletionsClient
 from .prompt_loader import PromptLoader
 from .schema_loader import SchemaLoader
 
@@ -72,7 +70,7 @@ class PrebuiltAgentComponent(AgentComponent):
     def __init__(
         self,
         component_name: AvailablePrebuiltComponents,
-        llm_client: OpenAI,
+        llm_client: ChatCompletionsClient,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         llm_parameters: Optional[Dict[str, Any]] = None,

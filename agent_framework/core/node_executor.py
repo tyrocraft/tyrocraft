@@ -15,9 +15,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 from jsonschema import Draft7Validator
-from openai import OpenAI
 
-from .agent_component import AgentComponent
+from .agent_component import AgentComponent, ChatCompletionsClient
 from .data_router import DataRouter
 from .mcp_tools import (
     DEFAULT_MAX_TOOL_CALLS,
@@ -154,7 +153,7 @@ class NodeExecutor:
     def __init__(
         self,
         schema_resolver: SchemaResolver,
-        llm_client: OpenAI,
+        llm_client: ChatCompletionsClient,
         data_router: DataRouter,
         result_aggregator: Optional[ResultAggregator] = None,
         workflow_id: Optional[str] = None,

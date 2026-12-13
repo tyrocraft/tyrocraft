@@ -1762,22 +1762,20 @@ pytest -q --no-cov
 
 ### Writing Tests for Components
 
-`AgentComponent` requires an `openai.OpenAI` instance, so mock its `chat.completions.create` rather than passing a bare `Mock()`:
+`AgentComponent` accepts any object with a callable `chat.completions.create`, so a test double only needs that method:
 
 ```python
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from openai import OpenAI
 from agent_framework.core import AgentComponent
 
 
-def make_client(reply: dict) -> OpenAI:
-    client = OpenAI(base_url="http://localhost:1/v1", api_key="test")
+def make_client(reply: dict) -> MagicMock:
+    client = MagicMock()
     message = SimpleNamespace(content=json.dumps(reply), tool_calls=None)
     response = SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
-    client.chat = MagicMock()
     client.chat.completions.create.return_value = response
     return client
 
@@ -1945,7 +1943,7 @@ class CustomComponent(AgentComponent):
 
 ### Custom LLM Integration
 
-`AgentComponent` (and the `WorkflowEngine`) require an `openai.OpenAI` instance and talk to the server through `chat.completions.create`. Any server with an OpenAI-compatible API works by pointing the client at it (`OpenAI(base_url=..., api_key=...)`); for other APIs, put an OpenAI-compatible proxy in front of them.
+`AgentComponent` (and the `WorkflowEngine`) accept any client whose `chat.completions.create` is compatible with the OpenAI SDK (the `ChatCompletionsClient` protocol in `agent_framework.core`): `openai.OpenAI`, `openai.AzureOpenAI`, or a wrapper around one that adds retries, caching or tracing. Requests pass `timeout=` to `create`, so a wrapper must forward it. Any other object raises `TypeError`. Any server with an OpenAI-compatible API works by pointing the client at it (`OpenAI(base_url=..., api_key=...)`); for other APIs, put an OpenAI-compatible proxy in front of them.
 
 ## Integration with LM Studio
 

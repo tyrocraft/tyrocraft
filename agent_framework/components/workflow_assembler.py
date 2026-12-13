@@ -6,7 +6,12 @@ of all upstream pipeline components.
 
 from typing import Any, Dict, Optional
 
-from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
+from agent_framework.core import (
+    ChatCompletionsClient,
+    PrebuiltAgentComponent,
+    PromptLoader,
+    SchemaLoader,
+)
 
 
 class WorkflowAssembler(PrebuiltAgentComponent):
@@ -74,7 +79,7 @@ class WorkflowAssembler(PrebuiltAgentComponent):
 
     def __init__(
         self,
-        llm_client: Any,
+        llm_client: ChatCompletionsClient,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_retries: int = 3,

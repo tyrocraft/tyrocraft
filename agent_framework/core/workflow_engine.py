@@ -14,8 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Union
 
-from openai import OpenAI
-
+from .agent_component import ChatCompletionsClient, validate_llm_client
 from .data_router import DataRouter
 from .dependency_graph import (
     DependencyGraph,
@@ -122,7 +121,7 @@ class WorkflowEngine:
 
     def __init__(
         self,
-        llm_client: OpenAI,
+        llm_client: ChatCompletionsClient,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_parallel: int = 10,
@@ -163,12 +162,10 @@ class WorkflowEngine:
                 definitions you trust.
 
         Raises:
+            TypeError: If llm_client lacks a callable chat.completions.create
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
         """
-        if not isinstance(llm_client, OpenAI):
-            raise AssertionError(
-                f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance."
-            )
+        validate_llm_client(llm_client)
         if schema_loader is not None and not isinstance(schema_loader, SchemaLoader):
             raise AssertionError(
                 f"Invalid schema_loader: {type(schema_loader)}. Must be SchemaLoader-instance."
@@ -1399,12 +1396,16 @@ class WorkflowEngine:
         """
         self._escalation_handlers[name] = handler
 
-    def set_llm_client(self, llm_client: Any) -> None:
+    def set_llm_client(self, llm_client: ChatCompletionsClient) -> None:
         """Set or update the LLM client.
 
         Args:
             llm_client: LLM client instance
+
+        Raises:
+            TypeError: If llm_client lacks a callable chat.completions.create
         """
+        validate_llm_client(llm_client)
         self._llm_client = llm_client
 
     def get_workflow_schema(self) -> Dict[str, Any]:
