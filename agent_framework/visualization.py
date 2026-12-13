@@ -1,15 +1,22 @@
-"""Render workflow definitions as Mermaid flowcharts.
+"""Render workflow definitions as BPMN-style Mermaid flowcharts.
 
 :func:`to_mermaid` turns a workflow definition into Mermaid flowchart text,
 which renders on GitHub, in many editors and in the browser, with no extra
-dependency:
+dependency. It follows BPMN where Mermaid allows:
 
-- one shape per node type: task ``[ ]``, conditional ``{ }``, switch ``{{ }}``,
-  aggregator ``[/ \\]``; group and loop nodes are subgraphs holding the nodes
-  they run (``group_nodes``, ``loop_config.loop_body``)
-- solid edges for ``dependencies``, labelled edges for conditional branches
-  (``true``/``false``) and switch cases, dotted ``fallback`` edges
-- workflow output nodes get a thick border (class ``output``)
+- a start event (``START``, thin circle) before every top-level node without
+  dependencies, and an end event (``END_<node>``, thick circle) after each
+  workflow output node
+- tasks as rounded rectangles (an aggregator marked ``Σ``)
+- conditional and switch nodes as exclusive gateways: diamonds marked ``×``,
+  their outgoing edges labelled with the branch (``true``/``false``, the case
+  or ``default``)
+- a parallel group as parallel gateways: a split diamond ``+`` (the group's
+  node ID) before its members and a join diamond ``+`` (``JOIN_<group>``)
+  after them; edges into the group reach the split, edges out leave the join
+- a sequential group as a light dashed box with its members chained in
+  order; a loop as such a box marked ``↻`` around its body
+- solid edges for ``dependencies``, dotted ``fallback`` edges
 
 Pass ``node_status`` to colour the nodes of a run. :func:`node_status` builds
 it from the node runs a :class:`~agent_framework.core.WorkflowStatusLogger`
@@ -36,8 +43,24 @@ _CLASS_DEFS = {
     "skipped": "fill:#fff3bf,stroke:#e67700",
     "running": "fill:#d0ebff,stroke:#1864ab",
     NOT_RUN: "fill:#f1f3f5,stroke:#adb5bd,color:#868e96",
-    "output": "stroke-width:3px",
+    "event": "fill:#ffffff,stroke:#495057",
+    "end_event": "fill:#ffffff,stroke:#495057,stroke-width:4px",
+    "box": "fill:#fcfcfd,stroke:#adb5bd",
+    "gateway": "font-size:11px",
 }
+#: Boxes (sequential groups, loops) show their status in the border only
+_BOX_STATUS = {
+    "succeeded": "fill:#fcfcfd,stroke:#2b8a3e",
+    "failed": "fill:#fcfcfd,stroke:#c92a2a",
+    "skipped": "fill:#fcfcfd,stroke:#e67700",
+    "running": "fill:#fcfcfd,stroke:#1864ab",
+    NOT_RUN: "fill:#fcfcfd,stroke:#adb5bd,color:#868e96",
+}
+
+# IDs of the drawn elements that are not nodes; node IDs are lowercase, so no clash
+START = "START"
+END = "END_"
+JOIN = "JOIN_"
 
 # Words Mermaid's flowchart parser treats as keywords, not as node IDs
 _RESERVED_IDS = {"end", "graph", "flowchart", "subgraph", "class", "classdef", "style", "click"}
@@ -48,11 +71,12 @@ _SUBGRAPH_MEMBERS = {
     "loop": lambda node: node.get("loop_config", {}).get("loop_body", []),
 }
 
+# Rounded tasks; exclusive gateways (conditional, switch) as diamonds marked ×
 _SHAPES = {
-    "conditional": ('{"', '"}'),
-    "switch": ('{{"', '"}}'),
-    "aggregator": ('[/"', '"\\]'),
+    "conditional": ('{"×<br/>', '"}'),
+    "switch": ('{"×<br/>', '"}'),
 }
+_MARKERS = {"aggregator": "Σ ", "loop": "↻ "}
 
 
 def node_status(node_runs: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
@@ -81,7 +105,7 @@ def node_status(node_runs: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
 def to_mermaid(
     workflow_definition: Dict[str, Any], node_status: Optional[Mapping[str, str]] = None
 ) -> str:
-    """Render a workflow definition as a Mermaid flowchart.
+    """Render a workflow definition as a BPMN-style Mermaid flowchart.
 
     Args:
         workflow_definition: The workflow definition
@@ -98,6 +122,7 @@ def to_mermaid(
         for node in workflow_definition.get("nodes", [])
         if isinstance(node.get("node_id"), str)
     }
+    child_ids = collect_child_node_ids(workflow_definition)
     members: Dict[str, List[str]] = {}
     contained: Set[str] = set()
     for node_id, node in nodes.items():
@@ -107,7 +132,20 @@ def to_mermaid(
             members[node_id] = [c for c in children if c != node_id]
             contained.update(members[node_id])
 
-    lines = ["flowchart TD"]
+    def parallel(node_id: str) -> bool:
+        node = nodes[node_id]
+        return node.get("node_type") == "group" and node.get("group_execution") == "parallel"
+
+    def entry(node_id: str) -> str:
+        """Where edges into a node arrive (a parallel group: its split gateway)."""
+        return _mid(node_id)
+
+    def exit_(node_id: str) -> str:
+        """Where edges out of a node leave (a parallel group: its join gateway)."""
+        return f"{JOIN}{node_id}" if members.get(node_id) and parallel(node_id) else _mid(node_id)
+
+    lines = ["flowchart TD", f'    {START}((" "))']
+    edges: Dict[str, None] = {}  # ordered set
     emitted: Set[str] = set()
 
     def emit(node_id: str, indent: str) -> None:
@@ -115,15 +153,37 @@ def to_mermaid(
             return
         emitted.add(node_id)
         node = nodes[node_id]
-        if node_id in members:
-            lines.append(f'{indent}subgraph {_mid(node_id)}["{node_id} ({node["node_type"]})"]')
-            for child in members[node_id]:
+        children = members.get(node_id)
+        if children and parallel(node_id):
+            # BPMN parallel gateways: split before the members, join after them
+            lines.append(f'{indent}{_mid(node_id)}{{"+<br/>{node_id}"}}')
+            gateways.extend([_mid(node_id), f"{JOIN}{node_id}"])
+            for child in children:
+                emit(child, indent)
+                edges[f"{_mid(node_id)} --> {entry(child)}"] = None
+                edges[f"{exit_(child)} --> {JOIN}{node_id}"] = None
+            lines.append(f'{indent}{JOIN}{node_id}{{"+"}}')
+        elif children:
+            # Sequential group or loop: a light dashed box, members in order
+            marker = "↻ " if node.get("node_type") == "loop" else ""
+            lines.append(f'{indent}subgraph {_mid(node_id)}["{marker}{node_id}"]')
+            for child in children:
                 emit(child, indent + "    ")
             lines.append(f"{indent}end")
+            for first, second in zip(children, children[1:], strict=False):
+                edges[f"{exit_(first)} --> {entry(second)}"] = None
+            boxes.append(node_id)
         else:
-            opening, closing = _SHAPES.get(node.get("node_type", ""), ('["', '"]'))
-            lines.append(f"{indent}{_mid(node_id)}{opening}{node_id}{closing}")
+            # A task, gateway, or container without members (e.g. a loop that runs
+            # its own agent_component per item: a task with a loop marker)
+            opening, closing = _SHAPES.get(node.get("node_type", ""), ('("', '")'))
+            if node.get("node_type") in _SHAPES:
+                gateways.append(_mid(node_id))
+            marker = _MARKERS.get(node.get("node_type", ""), "")
+            lines.append(f"{indent}{_mid(node_id)}{opening}{marker}{node_id}{closing}")
 
+    boxes: List[str] = []
+    gateways: List[str] = []
     for node_id in nodes:
         if node_id not in contained:
             emit(node_id, "    ")
@@ -131,29 +191,49 @@ def to_mermaid(
         emit(node_id, "    ")
 
     for node_id, node in nodes.items():
-        for dependency in node.get("dependencies", []):
-            if dependency in nodes:
-                lines.append(f"    {_mid(dependency)} --> {_mid(node_id)}")
+        dependencies = [d for d in node.get("dependencies", []) if d in nodes]
+        if not dependencies and node_id not in child_ids and node_id not in contained:
+            edges[f"{START} --> {entry(node_id)}"] = None
+        for dependency in dependencies:
+            edges[f"{exit_(dependency)} --> {entry(node_id)}"] = None
         for label, target in _branches(node):
             if target in nodes:
-                lines.append(f'    {_mid(node_id)} -->|"{_text(label)}"| {_mid(target)}')
+                edges[f'{_mid(node_id)} -->|"{_text(label)}"| {entry(target)}'] = None
         fallback = node.get("error_handling", {}).get("fallback_node")
         if fallback in nodes:
-            lines.append(f'    {_mid(node_id)} -.->|"fallback"| {_mid(fallback)}')
+            edges[f'{exit_(node_id)} -.->|"fallback"| {entry(fallback)}'] = None
+    outputs = DependencyGraph(workflow_definition).get_workflow_output_nodes(exclude=child_ids)
+    for output in outputs:
+        lines.append(f'    {END}{output}((("&nbsp;")))')
+        edges[f"{exit_(output)} --> {END}{output}"] = None
+    lines.extend(f"    {edge}" for edge in edges)
 
     lines.extend(f"    classDef {name} {style}" for name, style in _CLASS_DEFS.items())
-    outputs = DependencyGraph(workflow_definition).get_workflow_output_nodes(
-        exclude=collect_child_node_ids(workflow_definition)
-    )
+    lines.extend(f"    classDef box_{name} {style}" for name, style in _BOX_STATUS.items())
+    lines.append(f"    class {START} event")
     if outputs:
-        lines.append(f"    class {','.join(_mid(n) for n in outputs)} output")
+        lines.append(f"    class {','.join(END + o for o in outputs)} end_event")
+    if boxes:
+        lines.append(f"    class {','.join(_mid(b) for b in boxes)} box")
+    if gateways:
+        lines.append(f"    class {','.join(gateways)} gateway")
     if node_status is not None:
         by_status: Dict[str, List[str]] = {}
         for node_id in nodes:
             status = node_status.get(node_id)
-            by_status.setdefault(status if status in _CLASS_DEFS else NOT_RUN, []).append(node_id)
+            status = status if status in _CLASS_DEFS else NOT_RUN
+            if node_id in boxes:
+                by_status.setdefault(f"box_{status}", []).append(_mid(node_id))
+                continue
+            drawn = [_mid(node_id)]
+            if members.get(node_id) and parallel(node_id):
+                drawn.append(f"{JOIN}{node_id}")
+            if node_id in outputs:
+                drawn.append(f"{END}{node_id}")
+            by_status.setdefault(status, []).extend(drawn)
         for status, node_ids in by_status.items():
-            lines.append(f"    class {','.join(_mid(n) for n in node_ids)} {status}")
+            lines.append(f"    class {','.join(node_ids)} {status}")
+    lines.extend(f"    style {_mid(b)} stroke-dasharray:5 4" for b in boxes)
     return "\n".join(lines) + "\n"
 
 

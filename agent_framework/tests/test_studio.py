@@ -106,7 +106,9 @@ def test_failed_run_shows_the_failed_node(client: TestClient, runs: Dict[str, st
     assert run["status"] == "failed"
     assert "LLM endpoint unreachable" in run["error"]
     assert "    class extract_insights failed\n" in run["diagram"]
-    assert "    class analyze_patterns,generate_report not_run\n" in run["diagram"]
+    assert (
+        "    class analyze_patterns,generate_report,END_generate_report not_run\n" in run["diagram"]
+    )
 
 
 def test_no_diagram_without_a_matching_definition(
@@ -229,7 +231,8 @@ def test_shows_a_run_in_progress_and_its_final_state(store_path: Path) -> None:
                 assert statuses["classify_ticket"] == "running"
                 assert set(statuses.values()) == {"running"}  # every LLM call waits
                 classes = _classes(run["diagram"])
-                assert classes["running"] == set(statuses)
+                # a running loop shows its status in its box border (box_running)
+                assert classes["running"] | classes.get("box_running", set()) == set(statuses)
                 assert "compose_reply" in classes["not_run"]
         finally:
             release.set()

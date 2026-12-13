@@ -54,7 +54,7 @@ EXPECTED_OUTPUT = {
         "  generate_report (task): succeeded\nNot run: none",
         "Mermaid diagram (paste into a ```mermaid block):\nflowchart TD\n",
         "    extract_insights --> analyze_patterns\n",
-        "    class extract_insights,analyze_patterns,generate_report succeeded\n",
+        "    class extract_insights,analyze_patterns,generate_report,END_generate_report succeeded\n",
         "Success: True",
     ],
     "triage_branches.py": [

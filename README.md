@@ -889,9 +889,9 @@ runs = status.get_node_runs(result.metadata["run_id"])
 print(to_mermaid(workflow, node_status(runs)))  # the run
 ```
 
-- **Shapes**: task `[ ]`, conditional `{ }`, switch `{{ }}`, aggregator `[/ \]`. Group and loop nodes are subgraphs holding the nodes they run.
-- **Edges**: `dependencies` are solid arrows; conditional branches (`true`/`false`) and switch cases (and `default`) are labelled; `fallback_node` is a dotted `fallback` edge. Workflow output nodes have a thick border.
-- **Run status**: `node_status` takes the status logger's node runs (nested nodes and loop iterations included) and gives one status per node: a node that ran several times takes the first of `failed`, `running`, `skipped`, `succeeded` that any run has. Nodes without a status are shown as not run (e.g. branches not taken).
+- **BPMN style**: a start event (thin circle) before every top-level node without dependencies and an end event (thick circle) after each workflow output node; tasks as rounded rectangles (an aggregator marked `Σ`); conditional and switch nodes as exclusive gateways (diamonds marked `×`); a parallel group as a `+` split gateway before its members and a `+` join gateway after them; a sequential group as a light dashed box with its members chained in order, and a loop as such a box marked `↻`.
+- **Edges**: `dependencies` are solid arrows; conditional branches (`true`/`false`) and switch cases (and `default`) are labelled; `fallback_node` is a dotted `fallback` edge.
+- **Run status**: `node_status` takes the status logger's node runs (nested nodes and loop iterations included) and gives one status per node: a node that ran several times takes the first of `failed`, `running`, `skipped`, `succeeded` that any run has. Nodes without a status are shown as not run (e.g. branches not taken). An end event takes its output node's colour, a parallel group's split and join gateways the group's, and a sequential group or loop box shows its status in its border only.
 
 `python examples/run_workflow_offline.py --mermaid` prints the diagram of an offline run.
 
