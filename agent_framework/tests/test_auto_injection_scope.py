@@ -203,3 +203,46 @@ class TestBuilder:
         models = [call.kwargs["model"] for call in client.chat.completions.create.call_args_list]
         assert len(models) >= 8  # two iterations of the loop
         assert recommended not in models
+
+
+class TestInjectRecommendationSwitch:
+    def _downstream(self, **component: Any) -> Dict[str, Any]:
+        node = _node("downstream", ["recommend"])
+        node["agent_component"].update(component)
+        return node
+
+    def test_node_false_injects_nothing(self) -> None:
+        recorder = _run(
+            _workflow(
+                _node("recommend", [], recommender=True),
+                self._downstream(inject_recommendation=False),
+            )
+        )
+        [call] = recorder.calls["downstream"]
+        assert call["model"] == "gpt-4"
+        assert call.get("temperature") != 0.11
+
+    def test_node_true_overrides_global_false(self) -> None:
+        workflow = _workflow(
+            _node("recommend", [], recommender=True),
+            self._downstream(inject_recommendation=True),
+            _node("other", ["recommend"]),
+        )
+        workflow["global_config"] = {"default_inject_recommendation": False}
+        recorder = _run(workflow)
+        [call] = recorder.calls["downstream"]
+        assert (call["model"], call["temperature"]) == (RECOMMENDED, 0.11)
+        assert recorder.models["other"] == ["gpt-4"]
+
+    def test_templates_still_resolve_when_false(self) -> None:
+        source = "${recommend.output.recommendation."
+        node = self._downstream(
+            inject_recommendation=False,
+            execution_config={"temperature": source + "execution_parameters.temperature}"},
+        )
+        node["agent_component"]["model_requirements"]["selected_model"] = (
+            source + "selected_model.model_id}"
+        )
+        recorder = _run(_workflow(_node("recommend", [], recommender=True), node))
+        [call] = recorder.calls["downstream"]
+        assert (call["model"], call["temperature"]) == (RECOMMENDED, 0.11)

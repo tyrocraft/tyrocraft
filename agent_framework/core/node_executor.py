@@ -965,12 +965,17 @@ class NodeExecutor:
         agent_config = copy.deepcopy(node.get("agent_component", {}))
 
         # Precedence: explicit node config > upstream model recommender
-        # (auto-injection) > global_config defaults
-        if self._upstream_resolver is not None:
-            upstream = self._upstream_resolver(node_id)
-        else:
-            upstream = list(node.get("dependencies", []))
-        self._data_router.inject_execution_parameters(node_id, agent_config, upstream)
+        # (auto-injection, unless switched off) > global_config defaults
+        inject = agent_config.get(
+            "inject_recommendation",
+            self._global_config.get("default_inject_recommendation", True),
+        )
+        if inject:
+            if self._upstream_resolver is not None:
+                upstream = self._upstream_resolver(node_id)
+            else:
+                upstream = list(node.get("dependencies", []))
+            self._data_router.inject_execution_parameters(node_id, agent_config, upstream)
 
         # Apply global configuration defaults
         if self._global_config:

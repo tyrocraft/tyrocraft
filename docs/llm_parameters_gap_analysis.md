@@ -14,16 +14,6 @@ Every node is sent to the engine's single `llm_client`. Deployment configs and r
 
 **To do:** route each node to the endpoint of its selected model (a client per `deployment_config.endpoint_url`, created lazily and cached per run), with the engine's client as the default.
 
-## Medium Priority
-
-### 6. No way to turn off automatic injection
-
-**Issue:** [#131](https://github.com/mn567250/agent-framework/issues/131)
-
-A task node downstream of a model recommender always receives its model and parameters for the keys it doesn't set itself. A workflow can only avoid this by setting every key explicitly or by not depending on the recommender. The roadmap called for an opt-in or opt-out switch.
-
-**To do:** add a per-node switch (for example `agent_component.inject_recommendation: false`) and, if wanted, a `global_config` default; document it in the integration guide.
-
 ## Low Priority
 
 ### 8. Fixed set of execution parameters
