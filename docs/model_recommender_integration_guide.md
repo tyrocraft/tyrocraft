@@ -408,7 +408,7 @@ You can combine both approaches in the same workflow. Below, `task_with_auto_inj
 
 - [Model Recommender Output Schema](../agent_framework/schemas/model_recommender_output_schema.json)
 - [Workflow Definition Schema](../agent_framework/schemas/workflow_definition_schema.json)
-- [LLM Parameters Gap Analysis](llm_parameters_gap_analysis.md)
+- [LLM Parameters and Model Selection: Remaining Work](llm_parameters_gap_analysis.md)
 - [Example Workflows](../agent_framework/examples/workflows/)
   - [model_recommender_with_template_strings.json](../agent_framework/examples/workflows/model_recommender_with_template_strings.json)
   - [model_recommender_with_auto_injection.json](../agent_framework/examples/workflows/model_recommender_with_auto_injection.json)

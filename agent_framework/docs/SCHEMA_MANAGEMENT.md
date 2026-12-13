@@ -1,6 +1,6 @@
 # Schema Management Components
 
-This directory contains the schema management system for the Agent Framework, providing comprehensive JSON schema handling capabilities.
+The schema management classes in `agent_framework/core` load, validate, compare and describe JSON schemas. All are exported from `agent_framework.core` except the utility functions in `agent_framework.core.schema_utils`. For the schema files themselves, see the [common schemas](../schemas/common/README.md) and the [Schema Design Guide](../../docs/SCHEMA_DESIGN_GUIDE.md).
 
 ## Components
 
@@ -10,10 +10,12 @@ This directory contains the schema management system for the Agent Framework, pr
 Handles loading and resolving JSON schemas from disk.
 
 **Responsibilities:**
-- Loading JSON schema files
-- Resolving `$ref` pointers within schemas
+- Loading JSON schema files (by name without `.json`, from `agent_framework/schemas` unless another directory is given)
+- Resolving `$ref` pointers within schemas (relative to the referencing file; `SchemaReferenceError` if one can't be resolved) and merging object `allOf`
 - Caching loaded and resolved schemas
 - Thread-safe operations
+
+Pass the directory as an absolute path (`SchemaLoader(Path("./schemas").resolve())`): with a relative path, `get_resolved_schema()` currently fails with `ValueError: relative path can't be expressed as a file URI`. The examples below use relative paths for brevity.
 
 **Key Methods:**
 - `load_schema(schema_name)` - Load raw schema from file
@@ -37,6 +39,7 @@ Provides schema validation and information extraction.
 - `extract_required_fields(schema)` - Extract required field paths
 - `extract_data_types(schema)` - Extract field types
 - `get_field_schema(schema, field_path)` - Get schema for specific field
+- `is_field_optional(schema, field_path)` - Whether a field is optional
 
 #### SchemaComparator (`schema_comparator.py`)
 Compares schemas to identify relationships and transformations.
@@ -52,6 +55,10 @@ Compares schemas to identify relationships and transformations.
 - `find_derived_fields(input_schema, output_schema)` - Find fields needing computation
 - `find_field_type_changes(input_schema, output_schema)` - Detect type transformations
 - `get_transformation_summary(input_schema, output_schema)` - Comprehensive transformation analysis
+- `compare_required_fields(input_schema, output_schema)` - Compare required fields
+
+#### SchemaGuidance (`schema_guidance.py`)
+Turns a schema into text guidance for LLM prompts at three levels: `generate_simple_guide()`, `generate_enhanced_guide()` and `generate_full_guide()`. `AgentComponent` uses them for its first three attempts. See the [Infrastructure Guide](../../docs/INFRASTRUCTURE_GUIDE.md#schemaguidance).
 
 
 ### Utilities
@@ -125,7 +132,7 @@ SchemaLoader provides thread-safe caching operations using locks.
 from agent_framework.core import SchemaLoader, SchemaValidator
 
 loader = SchemaLoader("./schemas")
-schema = loader.get_resolved_schema("task_decomposer_output")
+schema = loader.get_resolved_schema("task_decomposer_output_schema")
 is_valid, errors = SchemaValidator.validate(data, schema)
 ```
 
@@ -176,20 +183,11 @@ Comprehensive test suites ensure correctness:
 - `test_schema_loader.py` - Loader functionality
 - `test_schema_validator.py` - Validation and extraction
 - `test_schema_comparator.py` - Schema comparison
-- `test_schema_manager.py` - Integrated functionality
+- `test_schema_guidance.py` - Schema guidance
+- `test_schema_resolver.py` - Schema and prompt sources in workflows
 - `test_schema_utils.py` - Utility functions
 
 Run tests:
 ```bash
 pytest agent_framework/tests/test_schema_*.py -v
 ```
-
-## Recent Changes
-
-### Refactoring (Latest)
-- **Eliminated all code duplication** across schema classes
-- Created `schema_utils.py` with shared utility functions
-- Refactored SchemaValidator to use utilities
-- Refactored SchemaComparator to use utilities
-- All 106 schema tests pass
-- No backwards compatibility maintained (clean break)

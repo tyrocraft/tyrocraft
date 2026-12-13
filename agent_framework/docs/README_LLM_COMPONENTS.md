@@ -1,38 +1,39 @@
 # LLM Components Guide
 
-Comprehensive guide for the new LLMComponent and PrebuiltLLMComponent classes.
+Guide to `AgentComponent` and `PrebuiltAgentComponent`, the classes that make validated LLM calls, and to the bundled components built on them.
 
 ## Overview
 
-The library provides two new LLM component classes for building validated LLM-powered applications:
+- **`AgentComponent`**: runtime-configurable. Schemas, system prompt and LLM parameters are passed in directly; no files are needed. The `WorkflowEngine` creates one for every task node.
+- **`PrebuiltAgentComponent`**: an `AgentComponent` that loads the schemas and prompts of a bundled component (`task_decomposer`, `rice_prompt_builder`, ...) by name.
 
-- **LLMComponent**: Runtime-configurable component with dynamic schemas and prompts
-- **PrebuiltLLMComponent**: File-based component that loads schemas and prompts from directories
-
-Both classes provide:
+Both provide:
 - Multi-step validation of inputs and outputs
 - Progressive retry strategy with escalating schema guidance
 - Derived field validation
 - Execution metadata tracking
-- Comprehensive error handling
+- Error handling with typed exceptions
 
-## LLMComponent
+Both are exported from `agent_framework.core`.
+
+## AgentComponent
 
 ### Features
 
 - Dynamic configuration (no file loading)
 - Multi-step validation pipeline
 - Progressive retry with schema guidance (simple → enhanced → full → correction)
-- Strict response structure enforcement
-- Derived field validation using SchemaComparator
+- Strict response structure (`response_format` with the output schema)
+- Derived field validation using `SchemaComparator`
+- Optional tool calls: with a toolbox (the engine sets one for nodes with [MCP tools](../../README.md#mcp-tools)), the model may call tools before it answers
 
 ### Usage
 
 ```python
+from openai import OpenAI
 from agent_framework.core import AgentComponent
-import openai
 
-client = openai.OpenAI(api_key="your-key")
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 
 component = AgentComponent(
     input_schema={
@@ -52,8 +53,8 @@ component = AgentComponent(
     },
     system_prompt="You are a helpful assistant.",
     llm_client=client,
-    llm_parameters={"temperature": 0.7, "max_tokens": 1000},
-    max_retries=3,
+    llm_parameters={"model": "my-served-model", "temperature": 0.7, "max_tokens": 1000},
+    max_retries=4,
     custom_correction_prompt="Please fix the validation errors."
 )
 
@@ -61,84 +62,100 @@ component = AgentComponent(
 result = component.execute({"task": "Analyze this"})
 print(result)  # {"result": "...", "confidence": 0.95}
 
-# Check metadata
+# Check metadata (an ExecutionMetadata dataclass)
 metadata = component.get_execution_metadata()
-print(f"Attempts: {metadata['attempts']}")
-print(f"Confidence: {metadata['confidence']}")
+print(f"Attempts: {metadata.attempts}")
+print(f"Confidence: {metadata.confidence}")
 ```
+
+**Parameters:**
+
+| Parameter | Description |
+|-----------|-------------|
+| `input_schema`, `output_schema` | JSON Schemas (dicts); both are checked to be valid schemas |
+| `system_prompt` | System prompt text |
+| `llm_client` | An `openai.OpenAI` instance (other objects are rejected) |
+| `llm_parameters` | Sent with every request: `model` (default `gpt-4`), `temperature`, `max_tokens`, ... |
+| `max_retries` | Total attempts, including the first (default 4) |
+| `custom_correction_prompt` | Extra guidance added to correction prompts (4th attempt on) |
+
+Set `llm_parameters["model"]` to the name your server serves; without it the request names `gpt-4`.
 
 ### Validation Pipeline
 
-1. **Input Schema Validation**: Validates that schemas are valid JSON schemas
-2. **Input Data Validation**: Validates input data against input schema
-3. **LLM Execution**: Sends to LLM with schema guidance and strict response format
-4. **Output Validation**:
+1. **Schema check**: the input and output schemas must be valid JSON Schemas
+2. **Input data validation**: input is validated against the input schema (fails fast with `InputValidationError`)
+3. **LLM execution**: the instruction (system prompt, input data, schema guidance) is sent with a strict response format
+4. **Output validation**:
    - Schema validation
    - Required fields check
-   - Derived fields validation (checks fields not in input)
+   - Derived fields validation (fields not taken from the input)
 
 ### Retry Strategy
 
 - **1st attempt**: Simple schema guide (constraints only)
 - **2nd attempt**: Enhanced schema guide (+ types, mandatory/optional)
 - **3rd attempt**: Full schema guide (+ paths, descriptions)
-- **4th+ attempts**: Full guide + custom correction prompt
+- **4th+ attempts**: Correction prompt with the previous answer and its errors, plus `custom_correction_prompt`
 
-## PrebuiltLLMComponent
+`max_retries` is the total number of attempts. If none is valid, `OutputValidationError` is raised.
+
+## PrebuiltAgentComponent
 
 ### Features
 
-- Inherits all LLMComponent functionality
-- Auto-loads schemas and prompts from files
-- Convention-based file organization
-- Supports schema $ref resolution
+- Inherits all `AgentComponent` functionality
+- Loads the schemas and prompts of a bundled component by name
+- Resolves `$ref` in schemas (through `SchemaLoader`)
 
-### File Structure
+### Files
 
 ```
-project/
+agent_framework/
 ├── schemas/
-│   ├── {component_name}_input.json
-│   └── {component_name}_output.json
+│   ├── {component_name}_input_schema.json
+│   └── {component_name}_output_schema.json
 └── prompts/
     └── {component_name}/
         ├── system.md
-        └── correction.md  (optional)
+        └── correction.md  (optional, used as custom_correction_prompt)
 ```
 
 ### Usage
 
 ```python
+from openai import OpenAI
 from agent_framework.core import PrebuiltAgentComponent
-import openai
 
-client = openai.OpenAI(api_key="your-key")
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 
-# Auto-loads from:
-# - schemas/task_analyzer_input.json
-# - schemas/task_analyzer_output.json
-# - prompts/task_analyzer/system.md
-# - prompts/task_analyzer/correction.md (if exists)
+# Loads:
+# - schemas/task_decomposer_input_schema.json
+# - schemas/task_decomposer_output_schema.json
+# - prompts/task_decomposer/system.md
+# - prompts/task_decomposer/correction.md (if it exists)
 component = PrebuiltAgentComponent(
-    component_name="task_analyzer",
+    component_name="task_decomposer",
     llm_client=client,
-    schema_directory="./schemas",
-    prompt_directory="./prompts",
-    llm_parameters={"temperature": 0.7}
+    llm_parameters={"model": "my-served-model", "temperature": 0.7},
 )
 
-result = component.execute({"task": "Analyze data"})
+result = component.execute({"task_description": "Analyze Q4 sales data"})
 ```
+
+Signature: `PrebuiltAgentComponent(component_name, llm_client, schema_loader=None, prompt_loader=None, llm_parameters=None, max_retries=3)`. Pass a `SchemaLoader`/`PromptLoader` to read the files from other directories.
+
+`component_name` must be the name of a bundled component (see [Available Prebuilt Components](#available-prebuilt-components)); any other name raises `AssertionError`. For your own component, see [Example 2](#example-2-data-extractor-with-file-based-schemas).
 
 ## Examples
 
 ### Example 1: Code Reviewer
 
 ```python
+from openai import OpenAI
 from agent_framework.core import AgentComponent
-import openai
 
-client = openai.OpenAI()
+client = OpenAI()
 
 code_reviewer = AgentComponent(
     input_schema={
@@ -180,11 +197,11 @@ print(f"Issues: {result['issues']}")
 print(f"Suggestions: {result['suggestions']}")
 ```
 
-### Example 2: Data Extractor with Prebuilt Config
+### Example 2: Data Extractor with File-Based Schemas
 
-Create files:
+Keep your own schemas and prompts in files and load them with `SchemaLoader` and `PromptLoader`.
 
-**schemas/data_extractor_input.json:**
+**my_schemas/data_extractor_input_schema.json:**
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -200,7 +217,7 @@ Create files:
 }
 ```
 
-**schemas/data_extractor_output.json:**
+**my_schemas/data_extractor_output_schema.json:**
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
@@ -226,7 +243,7 @@ Create files:
 }
 ```
 
-**prompts/data_extractor/system.md:**
+**my_prompts/data_extractor/system.md:**
 ```
 You are a data extraction assistant. Extract entities and determine sentiment from text.
 ```
@@ -234,14 +251,19 @@ You are a data extraction assistant. Extract entities and determine sentiment fr
 **Python code:**
 
 ```python
-from agent_framework.core import PrebuiltAgentComponent
-import openai
+from openai import OpenAI
+from agent_framework.core import AgentComponent, PromptLoader, SchemaLoader
 
-client = openai.OpenAI()
+client = OpenAI()
+schemas = SchemaLoader("./my_schemas")
+prompts = PromptLoader("./my_prompts")
 
-extractor = PrebuiltAgentComponent(
-    component_name="data_extractor",
-    llm_client=client
+extractor = AgentComponent(
+    input_schema=schemas.get_resolved_schema("data_extractor_input_schema"),
+    output_schema=schemas.get_resolved_schema("data_extractor_output_schema"),
+    system_prompt=prompts.load_prompt("data_extractor", "system"),
+    llm_client=client,
+    llm_parameters={"model": "gpt-4"},
 )
 
 result = extractor.execute({
@@ -258,6 +280,8 @@ print(result)
 # }
 ```
 
+In a workflow, the same files are referenced from a task node (`"source_type": "file"`), with the engine's loaders pointing at your directories (see the [README](../../README.md#quick-start)).
+
 ## Error Handling
 
 ### Input Validation Errors
@@ -268,7 +292,7 @@ from agent_framework.core import InputValidationError
 try:
     result = component.execute({"invalid": "data"})
 except InputValidationError as e:
-    print(f"Input validation failed:")
+    print("Input validation failed:")
     for error in e.errors:
         print(f"  - {error}")
 ```
@@ -285,6 +309,7 @@ except OutputValidationError as e:
     for error in e.errors:
         print(f"  - {error}")
     print(f"Invalid output: {e.output_data}")
+    print(f"Errors of every attempt: {e.all_errors}")
 ```
 
 ### LLM Errors
@@ -305,14 +330,15 @@ except LLMError as e:
 result = component.execute(data)
 metadata = component.get_execution_metadata()
 
-print(f"Attempts: {metadata['attempts']}")                  # Number of retry attempts
-print(f"Confidence: {metadata['confidence']}")              # 1.0 - (attempts-1)*0.2
-print(f"Input valid: {metadata['input_valid']}")            # Was input valid?
-print(f"Output valid: {metadata['output_valid']}")          # Was output valid?
-print(f"Requires review: {metadata['requires_human_review']}")  # Confidence < 0.7
-print(f"Total tokens: {metadata['total_tokens']}")          # Token usage
-print(f"Execution time: {metadata['execution_time_ms']}ms") # Execution time
-print(f"Validation errors: {metadata['validation_errors']}")    # All errors
+print(f"Attempts: {metadata.attempts}")                     # Number of attempts
+print(f"Confidence: {metadata.confidence}")                 # 1.0 - (attempts-1)*0.2
+print(f"Input valid: {metadata.input_valid}")               # Was input valid?
+print(f"Output valid: {metadata.output_valid}")             # Was output valid?
+print(f"Requires review: {metadata.requires_human_review}") # Confidence < 0.7
+print(f"Total tokens: {metadata.total_tokens}")             # Token usage (if reported)
+print(f"Execution time: {metadata.execution_time_ms}ms")    # Execution time
+print(f"Tool calls: {metadata.tool_calls}")                 # MCP tool calls made
+print(f"Validation errors: {metadata.validation_errors}")   # All errors
 ```
 
 ## Best Practices
@@ -333,9 +359,9 @@ print(f"Validation errors: {metadata['validation_errors']}")    # All errors
 
 ### 3. Retry Configuration
 
-- Set `max_retries` based on task complexity
+- Set `max_retries` (total attempts) based on task complexity
 - Use `custom_correction_prompt` for specific guidance
-- Monitor `execution_metadata` for insights
+- Check the execution metadata for attempts and confidence
 
 ### 4. Error Handling
 
@@ -345,97 +371,51 @@ print(f"Validation errors: {metadata['validation_errors']}")    # All errors
 
 ## Testing
 
-The components come with comprehensive unit tests achieving 98% code coverage:
-
 ```bash
-pytest agent_framework/tests/test_agent_component.py -v --cov
-pytest agent_framework/tests/test_prebuilt_agent_component.py -v --cov
+pytest agent_framework/tests/test_agent_component.py
+pytest agent_framework/tests/test_prebuilt_agent_component.py
 ```
-
-## Differences from BaseLLMComponent
-
-| Feature | LLMComponent | PrebuiltLLMComponent | BaseLLMComponent |
-|---------|-------------|---------------------|------------------|
-| Configuration | Runtime | File-based | File-based |
-| Schema loading | Parameters | Auto-load | Auto-load |
-| Prompt loading | Parameter | Auto-load | Auto-load |
-| Schema guidance | Progressive (3 levels) | Progressive (3 levels) | Basic |
-| Derived field validation | ✓ | ✓ | ✗ |
-| Strict response format | ✓ | ✓ | ✗ |
-| Correction prompt | Custom + fallback | Custom + fallback | Basic |
-| Use case | Dynamic/runtime | Convention-based | Legacy |
-
-## Migration from BaseLLMComponent
-
-### Before (BaseLLMComponent):
-```python
-from agent_framework.core import BaseLLMComponent
-
-class MyComponent(BaseLLMComponent):
-    def get_input_schema_name(self):
-        return "my_component_input_schema"
-    
-    def get_output_schema_name(self):
-        return "my_component_output_schema"
-
-component = MyComponent(
-    component_name="my_component",
-    llm_client=client,
-    schema_manager=schema_manager
-)
-```
-
-### After (PrebuiltLLMComponent):
-
-```python
-from agent_framework.core import PrebuiltAgentComponent
-
-component = PrebuiltAgentComponent(
-    component_name="my_component",
-    llm_client=client,
-    schema_directory="./schemas",
-    prompt_directory="./prompts"
-)
-```
-
-Rename your files:
-- `my_component_input_schema.json` → `my_component_input.json`
-- `my_component_output_schema.json` → `my_component_output.json`
 
 ## Available Prebuilt Components
 
-The framework includes the following prebuilt components:
+Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framework.components`, constructed as `Component(llm_client, schema_loader=None, prompt_loader=None, max_retries=3)`. These classes don't take `llm_parameters`; to choose the model, use `PrebuiltAgentComponent("<component_name>", llm_client, llm_parameters={"model": ...})` instead.
 
-| Component | Purpose |
-|-----------|---------|
-| `TaskClarifier` | Clarifies vague user requests into well-specified task definitions |
-| `TaskDecomposer` | Decomposes complex tasks into subtasks with dependency analysis |
-| `DataContractDesigner` | Designs input/output schemas and data flow contracts |
-| `MethodRecommender` | Recommends optimal prompt engineering method |
-| `RicePromptBuilder` | Builds prompts using RICE framework |
-| `CreatePromptBuilder` | Builds prompts using CREATE framework |
-| `ChainOfThoughtPromptBuilder` | Builds chain-of-thought reasoning prompts |
-| `FewShotPromptBuilder` | Builds few-shot learning prompts |
-| `RtfPromptBuilder` | Builds prompts using RTF framework |
-| `ZeroShotPromptBuilder` | Builds zero-shot direct prompts |
-| `ReactPromptBuilder` | Builds ReAct (Reasoning + Acting) prompts |
-| `ModelRecommender` | Recommends optimal LLM model and parameters |
-| `ModelMetadataCurator` | Curates model metadata from model cards |
-| `WorkflowAssembler` | Assembles complete workflow definitions from pipeline outputs |
+| Component | `component_name` | Purpose |
+|-----------|------------------|---------|
+| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive; import from `agent_framework.components.task_clarifier`) |
+| `TaskDecomposer` | `task_decomposer` | Decomposes complex tasks into subtasks with dependency analysis |
+| `DataContractDesigner` | `data_contract_designer` | Designs input/output contracts and enriches each subtask with its workflow context |
+| `MethodRecommender` | `method_recommender` | Recommends the prompt engineering method for a subtask |
+| `ToolSelector` | `tool_selector` | Chooses a subtask's MCP tools from the available tools |
+| `RicePromptBuilder` | `rice_prompt_builder` | Builds prompts using the RICE framework |
+| `CreatePromptBuilder` | `create_prompt_builder` | Builds prompts using the CREATE framework |
+| `ChainOfThoughtPromptBuilder` | `chain_of_thought_prompt_builder` | Builds chain-of-thought reasoning prompts |
+| `FewShotPromptBuilder` | `few_shot_prompt_builder` | Builds few-shot learning prompts |
+| `RtfPromptBuilder` | `rtf_prompt_builder` | Builds prompts using the RTF framework |
+| `ZeroShotPromptBuilder` | `zero_shot_prompt_builder` | Builds zero-shot direct prompts |
+| `ReactPromptBuilder` | `react_prompt_builder` | Builds ReAct (Reasoning + Acting) prompts |
+| `ModelRecommender` | `model_recommender` | Recommends a model (from the available ones) and its parameters |
+| `ModelMetadataCurator` | `model_metadata_curator` | Curates model metadata from model cards for the model registry |
+| `WorkflowAssembler` | `workflow_assembler` | Assembles a workflow definition from pipeline outputs with an LLM (not used by `build()`) |
+
+The input each component expects is listed in the [Infrastructure Guide](../../docs/INFRASTRUCTURE_GUIDE.md#integrated-agent-builder-components).
 
 ### Workflow Builder Pipeline
 
-The components can be orchestrated in a workflow builder pipeline:
+`WorkflowEngine.build()` runs the components as a meta-workflow:
 
 ```
-workflow_input → TaskClarifier → TaskDecomposer → DataContractDesigner →
-[Loop over subtasks: MethodRecommender → PromptBuilder (switch) → ModelRecommender] →
-WorkflowAssembler → workflow_definition
+task clarifier output → TaskDecomposer → DataContractDesigner →
+[Loop over subtasks: MethodRecommender → ToolSelector (only with MCP servers) →
+ PromptBuilder (switch on the method) → ModelRecommender] →
+assembly in Python (core/workflow_assembly.py) → validated workflow_definition
 ```
 
-### Using WorkflowAssembler
+See [Using the Workflow Builder](../../README.md#using-the-workflow-builder).
 
-The `WorkflowAssembler` is the final component in the workflow builder pipeline:
+### WorkflowAssembler
+
+`build()` assembles the workflow deterministically in Python and does not call the LLM-based `WorkflowAssembler`. The component and its schemas remain available for direct use:
 
 ```python
 from agent_framework.components import WorkflowAssembler
@@ -443,28 +423,9 @@ from agent_framework.components import WorkflowAssembler
 assembler = WorkflowAssembler(llm_client=client)
 
 result = assembler.execute({
-    "workflow_context": {
-        "workflow_id": "my_workflow",
-        "task_decomposer_output": {...},
-        "data_contract_designer_output": {...}
-    },
-    "subtask_packages": [
-        {
-            "subtask_id": "subtask_1",
-            "method_recommendation": {...},
-            "prompt_builder_output": {...},
-            "model_recommendation": {...}
-        }
-    ],
-    "assembly_options": {
-        "workflow_name": "My Generated Workflow",
-        "version": "1.0.0"
-    }
+    "workflow_context": {...},      # see workflow_assembler_input_schema.json
+    "subtask_packages": [...],
 })
 
-# Access the complete workflow definition
 workflow_definition = result["workflow_definition"]
-assembly_report = result["assembly_report"]
-print(f"Nodes created: {assembly_report['nodes_created']}")
-print(f"Confidence: {result['metadata']['confidence']}")
 ```

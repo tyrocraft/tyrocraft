@@ -26,6 +26,9 @@ The Agent Framework follows a strict unidirectional data flow:
 │                                            │ │  method_recommender        │ │  │
 │                                            │ │          │                 │ │  │
 │                                            │ │          ▼                 │ │  │
+│                                            │ │  tool_selector (with MCP)  │ │  │
+│                                            │ │          │                 │ │  │
+│                                            │ │          ▼                 │ │  │
 │                                            │ │  prompt_builder (switch)   │ │  │
 │                                            │ │          │                 │ │  │
 │                                            │ │          ▼                 │ │  │
@@ -44,6 +47,8 @@ The Agent Framework follows a strict unidirectional data flow:
 
 **Dependency Direction**: Arrows indicate allowed reference direction. A component may only reference components to its LEFT (upstream) in this flow.
 
+> `tool_selector` runs only when the engine has MCP servers; it chooses each subtask's tools from those the servers offer (`common/tools.json`), and its `selected_tools` go to the prompt builder and the model recommender.
+>
 > `WorkflowEngine.build()` does not run the LLM-based `workflow_assembler` component: it assembles the workflow definition in Python (`agent_framework/core/workflow_assembly.py`) from the decomposer, designer and per-subtask outputs. The `workflow_assembler` component and its schemas remain available for direct use.
 
 ### 1.2 Schema Hierarchy Levels
@@ -62,21 +67,22 @@ The Agent Framework follows a strict unidirectional data flow:
 │  ┌─────────────────┐  ┌──────────────────┐  ┌─────────────────────┐             │
 │  │ confidence.json │  │ data_contract.json│  │method_recommendation│             │
 │  └─────────────────┘  └──────────────────┘  └─────────────────────┘             │
-│  • Reference only Level 0                                                       │
+│  • Reference only Level 0 (tools.json and decomposition_context.json are also   │
+│    Level 1 building blocks)                                                     │
 │  • Simple composite patterns                                                    │
 ├─────────────────────────────────────────────────────────────────────────────────┤
 │  LEVEL 2: COMPOSITE STRUCTURES                                                  │
 │  ┌──────────────────┐  ┌─────────────────┐  ┌───────────────────┐               │
-│  │ orchestration.json│  │   subtask.json  │  │workflow_primitives│               │
+│  │ orchestration.json│  │   subtask.json  │  │   workflow.json   │               │
 │  └──────────────────┘  └─────────────────┘  └───────────────────┘               │
 │  • Reference Level 0-1                                                          │
 │  • Complex composite patterns for task/workflow building blocks                 │
 ├─────────────────────────────────────────────────────────────────────────────────┤
 │  LEVEL 3: COMPONENT SCHEMAS (Input/Output)                                      │
 │  ┌─────────────────────────────────────────────────────────────────────────┐    │
-│  │ task_decomposer_input/output, data_contract_designer_input/output,      │    │
-│  │ prompt_method_recommender_input/output, prompt_builder_input/output,    │    │
-│  │ model_recommender_input/output                                          │    │
+│  │ task_clarifier, task_decomposer, data_contract_designer,                │    │
+│  │ method_recommender, tool_selector, *_prompt_builder (universal input),  │    │
+│  │ model_recommender, workflow_assembler: {name}_input/output_schema.json  │    │
 │  └─────────────────────────────────────────────────────────────────────────┘    │
 │  • Reference Level 0-2 (common schemas)                                         │
 │  • Reference upstream component outputs (per pipeline flow)                     │
@@ -115,11 +121,12 @@ Common schemas (in `/schemas/common/`) are **shared building blocks** available 
 | `fields.json` | `enums.json` |
 | `metadata.json` | `enums.json` |
 | `confidence.json` | `enums.json` |
-| `decomposition_context.json` | `enums.json` |
+| `decomposition_context.json` | `enums.json`, `fields.json` |
 | `data_contract.json` | `enums.json`, `fields.json` |
+| `tools.json` | Nothing (self-contained) |
 | `method_recommendation.json` | `enums.json`, `orchestration.json` |
-| `orchestration.json` | `enums.json`, `metadata.json` |
-| `subtask.json` | `enums.json`, `fields.json`, `decomposition_context.json` |
+| `orchestration.json` | `enums.json`, `fields.json`, `metadata.json` |
+| `subtask.json` | `enums.json`, `fields.json`, `data_contract.json`, `decomposition_context.json` |
 | `workflow.json` | `enums.json`, `fields.json`, `orchestration.json`, `decomposition_context.json`, `subtask.json` |
 
 ### 2.3 Component Schema Reference Rules
@@ -132,6 +139,7 @@ Component schemas follow the pipeline dependency flow:
 | `task_decomposer` | All common schemas | `task_clarifier` output |
 | `data_contract_designer` | All common schemas | `task_decomposer` output |
 | `method_recommender` | All common schemas | `task_decomposer`, `data_contract_designer` output |
+| `tool_selector` | All common schemas | `data_contract_designer`, `method_recommender` output |
 | `prompt_builder` | All common schemas | All upstream outputs |
 | `model_recommender` | All common schemas | All upstream outputs |
 | `workflow_assembler` | All common schemas | All upstream outputs (assembles all) |
@@ -153,7 +161,10 @@ The following reference patterns are **STRICTLY PROHIBITED**:
 ✗ data_contract_designer → model_recommender
 ✗ data_contract_designer → workflow_assembler
 ✗ data_contract_designer → workflow_definition
+✗ method_recommender → tool_selector
 ✗ method_recommender → prompt_builder
+✗ tool_selector → prompt_builder
+✗ tool_selector → model_recommender
 ✗ method_recommender → model_recommender
 ✗ method_recommender → workflow_assembler
 ✗ method_recommender → workflow_definition
@@ -174,6 +185,9 @@ The following reference patterns are **STRICTLY PROHIBITED**:
 ✓ workflow_assembler → all upstream component outputs
 ✓ model_recommender → prompt_builder output
 ✓ prompt_builder → method_recommender output
+✓ prompt_builder, model_recommender → common/tools.json (selected_tools)
+✓ tool_selector → method_recommender output
+✓ tool_selector → data_contract_designer output (enriched subtask)
 ✓ prompt_builder → data_contract_designer output
 ✓ method_recommender → data_contract_designer output
 ✓ method_recommender → task_decomposer output
@@ -268,8 +282,8 @@ Each component in the pipeline has a strict input/output contract:
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                                                                             │
 │  task_clarifier                                                             │
-│  ├─ INPUT:  user_request, context                                          │
-│  └─ OUTPUT: clarified_task, requirements, constraints, ambiguities         │
+│  ├─ INPUT:  user, session_context, clarification_history                   │
+│  └─ OUTPUT: task_specification, readiness_assessment, metadata             │
 │                      │                                                      │
 │                      ▼                                                      │
 │  task_decomposer                                                            │
@@ -289,13 +303,19 @@ Each component in the pipeline has a strict input/output contract:
 │           │  └─ OUTPUT: analysis, recommendation, guidance    │             │
 │           │                      │                            │             │
 │           │                      ▼                            │             │
+│           │  tool_selector (only with MCP servers)            │             │
+│           │  ├─ INPUT:  subtask, method_rec, available_tools  │             │
+│           │  └─ OUTPUT: selected_tools, max_tool_calls        │             │
+│           │                      │                            │             │
+│           │                      ▼                            │             │
 │           │  prompt_builder (switch on recommended method)    │             │
-│           │  ├─ INPUT:  subtask (enriched), method_rec        │             │
+│           │  ├─ INPUT:  subtask, method_rec, selected_tools   │             │
 │           │  └─ OUTPUT: prompt, orchestration                 │             │
 │           │                      │                            │             │
 │           │                      ▼                            │             │
 │           │  model_recommender                                │             │
 │           │  ├─ INPUT:  subtask_id, orchestration_requirements│             │
+│           │  │          available_models, selected_tools      │             │
 │           │  └─ OUTPUT: recommendation (model, params)        │             │
 │           │                                                   │             │
 │           └───────────────────────┬───────────────────────────┘             │
@@ -318,11 +338,12 @@ Downstream components consume upstream outputs:
 
 | Downstream Component | Consumes From |
 |---------------------|---------------|
-| `task_decomposer` | `task_clarifier.clarified_task` (optional) |
+| `task_decomposer` | the whole `task_clarifier` output (as `task_description`, in `build()`) |
 | `data_contract_designer` | `task_decomposer.execution_plan` |
 | `method_recommender` | `data_contract_designer.enriched_subtasks[]` (per subtask) |
-| `prompt_builder` | `data_contract_designer.enriched_subtasks[]` (per subtask, as `subtask`), the whole `method_recommender` output (as `method_recommendation`) |
-| `model_recommender` | `prompt_builder.orchestration` (as `orchestration_requirements`), the subtask's `subtask_id` |
+| `tool_selector` | `data_contract_designer.enriched_subtasks[]` (as `subtask`), the whole `method_recommender` output, the tools discovered on the engine's MCP servers (as `available_tools`) |
+| `prompt_builder` | `data_contract_designer.enriched_subtasks[]` (per subtask, as `subtask`), the whole `method_recommender` output (as `method_recommendation`), `tool_selector.selected_tools` |
+| `model_recommender` | `prompt_builder.orchestration` (as `orchestration_requirements`), the subtask's `subtask_id`, the available models, `tool_selector.selected_tools` |
 | `workflow_assembler` | `task_decomposer`, `data_contract_designer`, all `subtask_packages[]` |
 | `workflow_definition` | `workflow_assembler.workflow_definition` (final output) |
 
@@ -705,6 +726,12 @@ npm run schema:check-duplicates
 │           │output                     │                                       │
 │           ▼                           │                                       │
 │  ┌──────────────────┐                 │                                       │
+│  │ tool_selector    │──refs───────────┼──▶ common/*, upstream outputs         │
+│  │ input/output     │                 │                                       │
+│  └────────┬─────────┘                 │                                       │
+│           │output                     │                                       │
+│           ▼                           │                                       │
+│  ┌──────────────────┐                 │                                       │
 │  │ prompt_builder   │──refs───────────┼──▶ common/*, upstream outputs         │
 │  │ input/output     │                 │                                       │
 │  └────────┬─────────┘                 │                                       │
@@ -769,6 +796,7 @@ npm run schema:check-duplicates
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.5.0 | 2026-12-13 | Added tool_selector and common/tools.json; corrected common schema references and task_clarifier contract |
 | 1.4.0 | 2026-01-04 | Added workflow_assembler component; updated pipeline to show loop over subtasks with switch node for prompt builders; updated all dependency diagrams |
 | 1.3.0 | 2025-12-31 | Verified migrations 10.1 and 10.2 complete; updated guide to reflect implementation status; moved completed migrations to appendix |
 | 1.2.0 | 2025-12-31 | Completed migration: refactored task_decomposer to focus on decomposition only; workflow context moved to data_contract_designer via `enriched_subtasks` |
