@@ -6,6 +6,7 @@ This module provides the main workflow orchestration engine.
 import contextvars
 import copy
 import importlib
+import logging
 import time
 import uuid
 from collections import deque
@@ -42,6 +43,8 @@ from .workflow_exceptions import (
     WorkflowValidationError,
 )
 from .workflow_validator import WorkflowValidator
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -742,8 +745,9 @@ class WorkflowEngine:
             hook_func(context)
         except Exception as e:
             # Log hook errors but don't fail the workflow
-            # In a production system, this should use proper logging
-            print(f"Warning: Hook '{hook_name}' failed: {e}")
+            logger.warning(
+                "Hook '%s' failed: %s", hook_name, e, exc_info=logger.isEnabledFor(logging.DEBUG)
+            )
 
     def _initialize_execution(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]

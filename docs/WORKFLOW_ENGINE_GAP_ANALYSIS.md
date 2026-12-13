@@ -70,9 +70,8 @@ In a `group` with `group_execution: "sequential"`, later members still run after
 
 ### 9. Hooks and escalation handlers
 
-**Issues:** [#108](https://github.com/mn567250/agent-framework/issues/108), [#121](https://github.com/mn567250/agent-framework/issues/121)
+**Issue:** [#121](https://github.com/mn567250/agent-framework/issues/121)
 
-- A failing hook is reported with `print()`; use the `agent_framework` logger (as the status logger does). ([#108](https://github.com/mn567250/agent-framework/issues/108))
 - Hooks and `escalation_handler` are `module.function` paths imported from the workflow definition, so a definition can run any importable function. Consider an allowlist (for example, functions registered on the engine, as for custom aggregators) for definitions that come from users or from `build()`. ([#121](https://github.com/mn567250/agent-framework/issues/121))
 
 ### 10. Package hygiene

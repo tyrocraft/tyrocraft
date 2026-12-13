@@ -1,6 +1,7 @@
 """Tests for WorkflowEngine class."""
 
 import json
+import logging
 import tempfile
 from pathlib import Path
 from unittest.mock import Mock
@@ -1824,8 +1825,8 @@ class TestLifecycleHooks:
 
         assert result.success
 
-    def test_failing_hook_does_not_break_workflow(self, engine, capsys):
-        """Test that a failing hook doesn't break the workflow execution."""
+    def test_failing_hook_does_not_break_workflow(self, engine, caplog, capsys):
+        """Failing workflow and node hooks are logged as warnings, not printed."""
         from agent_framework.tests import test_hooks
 
         test_hooks.reset_hook_calls()
@@ -1837,6 +1838,7 @@ class TestLifecycleHooks:
             "execution_strategy": "sequential",
             "hooks": {
                 "on_start": "agent_framework.tests.test_hooks.failing_hook",
+                "on_node_start": "agent_framework.tests.test_hooks.failing_hook",
                 "on_complete": "agent_framework.tests.test_hooks.on_complete",
             },
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
@@ -1857,18 +1859,25 @@ class TestLifecycleHooks:
         }
 
         workflow_input = {"text": "test"}
-        result = engine.execute(workflow, workflow_input)
+        with caplog.at_level(logging.WARNING):
+            result = engine.execute(workflow, workflow_input)
 
-        # Workflow should still succeed despite the failing hook
+        # Workflow should still succeed despite the failing hooks
         assert result.success
 
         # Verify that on_complete hook was still called
         on_complete_calls = [call for call in test_hooks.hook_calls if call[0] == "on_complete"]
         assert len(on_complete_calls) == 1
 
-        # Verify warning was printed
-        captured = capsys.readouterr()
-        assert "Warning: Hook 'on_start' failed" in captured.out
+        # Both failures are logged as warnings by the module loggers, not printed
+        warnings = {
+            (r.name, r.getMessage().split(":")[0])
+            for r in caplog.records
+            if r.levelno == logging.WARNING
+        }
+        assert ("agent_framework.core.workflow_engine", "Hook 'on_start' failed") in warnings
+        assert ("agent_framework.core.node_executor", "Hook 'on_node_start' failed") in warnings
+        assert "Hook" not in capsys.readouterr().out
 
     def test_hooks_cleanup_after_execution(self, engine):
         """Test that hooks are cleaned up after workflow execution."""
