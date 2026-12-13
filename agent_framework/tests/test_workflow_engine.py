@@ -1304,7 +1304,6 @@ class TestInheritedConstraints:
                 "tone": "formal",
                 "audience": "developers",
                 "token_budget": "moderate",
-                "error_tolerance": "low",
                 "other_constraints": [
                     "max_node_execution_time_seconds: 30",
                     "maintain consistency across outputs",
@@ -1359,7 +1358,6 @@ class TestInheritedConstraints:
                 "tone": "formal",
                 "audience": "lawyers",
                 "token_budget": "generous",
-                "error_tolerance": "low",
                 "other_constraints": [],
             },
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
@@ -1409,7 +1407,6 @@ class TestInheritedConstraints:
                 "tone": "professional",
                 "audience": "executives",
                 "token_budget": "tight",
-                "error_tolerance": "medium",
                 "other_constraints": [
                     "max_node_execution_time_seconds: 5",
                 ],
@@ -1504,7 +1501,6 @@ class TestInheritedConstraints:
                 "tone": "casual",
                 "audience": "students",
                 "token_budget": "moderate",
-                "error_tolerance": "high",
                 "other_constraints": [],
             },
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
@@ -4253,7 +4249,6 @@ class TestTimeoutEnforcement:
         "tone": None,
         "audience": None,
         "token_budget": None,
-        "error_tolerance": None,
         "other_constraints": [],
     }
 
@@ -4423,6 +4418,106 @@ class TestTimeoutEnforcement:
         assert engine.execute(workflow, {}, timeout_seconds=100).success
         [timeout] = self._request_timeouts(client)
         assert 25 < timeout <= 30
+
+
+class TestConstraintEnforcement:
+    """token_budget is enforced; domain, tone and audience go into the prompt (#119)."""
+
+    CONSTRAINTS = TestTimeoutEnforcement.CONSTRAINTS
+    _task = staticmethod(TestTimeoutEnforcement._task)
+    _workflow = staticmethod(TestTimeoutEnforcement._workflow)
+
+    @pytest.fixture
+    def client(self):
+        client = Mock(spec=OpenAI)
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = '{"result": "ok"}'
+        response.usage = Mock(total_tokens=10)
+        client.chat.completions.create.return_value = response
+        return client
+
+    def _run(self, client, nodes, **constraints):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        workflow = self._workflow(nodes, inherited_constraints={**self.CONSTRAINTS, **constraints})
+        return engine.execute(workflow, {})
+
+    @staticmethod
+    def _requests(client):
+        return [call.kwargs for call in client.chat.completions.create.call_args_list]
+
+    def test_token_budget_caps_max_tokens(self, client):
+        nodes = [self._task("task1"), self._task("task2"), self._task("task3")]
+        nodes[0]["agent_component"]["execution_config"] = {"max_tokens": 5000}
+        nodes[2]["agent_component"]["execution_config"] = {"max_tokens": 200}
+        result = self._run(client, nodes, token_budget=1000)
+        assert result.success
+        # Capped at the tokens left (10 used per node); a smaller max_tokens stays
+        assert [r["max_tokens"] for r in self._requests(client)] == [1000, 990, 200]
+        assert result.metadata["tokens_used"] == 30
+        assert "token_budget_exhausted" not in result.metadata
+
+    def test_label_budget_is_not_enforced(self, client):
+        result = self._run(client, [self._task("task1")], token_budget="tight")
+        assert result.success
+        assert "max_tokens" not in self._requests(client)[0]
+        assert "tokens_used" not in result.metadata
+
+    @pytest.mark.parametrize("strategy", ["sequential", "dag"])
+    def test_exhausted_budget_stops_scheduling_and_keeps_outputs(self, client, strategy):
+        nodes = [self._task("task1"), self._task("task2", dependencies=["task1"])]
+        nodes.append(self._task("task3", dependencies=["task2"]))
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        workflow = self._workflow(
+            nodes,
+            execution_strategy=strategy,
+            inherited_constraints={**self.CONSTRAINTS, "token_budget": 15},
+        )
+        result = engine.execute(workflow, {})
+        assert client.chat.completions.create.call_count == 2
+        assert [r["max_tokens"] for r in self._requests(client)] == [15, 5]
+        assert not result.success
+        assert result.metadata["token_budget_exhausted"] is True
+        assert result.metadata["tokens_used"] == 20
+        assert "Token budget of 15 tokens exhausted (20 used)" in result.error
+        assert "'task3'" in result.error
+        assert set(result.node_results) == {"task1", "task2"}
+        assert result.node_results["task1"].output == {"result": "ok"}
+        assert result.node_results["task2"].success
+
+    def test_exhausted_budget_inside_a_loop_stops_it(self, client):
+        loop = {
+            "node_id": "repeat",
+            "node_type": "loop",
+            "dependencies": [],
+            "loop_config": {
+                "condition_type": "count",
+                "count": 5,
+                "max_iterations": 5,
+                "loop_body": ["body"],
+            },
+        }
+        node = self._task("body", error_handling={"strategy": "skip", "max_retries": 2})
+        result = self._run(client, [loop, node], token_budget=25)
+        # The fourth iteration is not started, retried or skipped
+        assert client.chat.completions.create.call_count == 3
+        assert not result.success
+        assert result.metadata["token_budget_exhausted"] is True
+        loop_result = result.node_results["repeat"]
+        assert not loop_result.success
+        assert loop_result.metadata["token_budget_exhausted"] is True
+        assert result.error.count("Token budget") == 1
+
+    def test_prompt_includes_the_constraints_that_are_set(self, client):
+        self._run(client, [self._task("task1")], domain="legal", tone="formal")
+        prompt = self._requests(client)[0]["messages"][0]["content"]
+        assert "## Constraints\n- Domain: legal\n- Tone: formal" in prompt
+        assert "Audience" not in prompt
+
+    def test_prompt_has_no_constraints_section_without_them(self, client):
+        self._run(client, [self._task("task1")])
+        prompt = self._requests(client)[0]["messages"][0]["content"]
+        assert "## Constraints" not in prompt
 
 
 class TestModelEndpointRouting:

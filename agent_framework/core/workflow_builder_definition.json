@@ -904,7 +904,6 @@
     "tone": "technical",
     "audience": "system",
     "token_budget": "generous",
-    "error_tolerance": "low",
     "other_constraints": [
       "All generated workflows must be valid against workflow_definition_schema.json",
       "Prefer deterministic outputs where possible",
@@ -922,7 +921,7 @@
     "workflow_name": "Workflow Builder",
     "version": "3.2.0",
     "environment": "production",
-    "generated_at": "2026-12-13T12:13:54.657861+00:00",
+    "generated_at": "2026-12-13T12:55:03.702333+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

@@ -49,6 +49,7 @@ from .workflow_exceptions import (
     LoopExecutionError,
     NodeExecutionError,
     NodeNotFoundError,
+    TokenBudgetExhaustedError,
     WorkflowError,
     WorkflowSchemaResolutionError,
     WorkflowTimeoutError,
@@ -144,6 +145,7 @@ __all__ = [
     "NodeExecutionError",
     "AggregationError",
     "WorkflowTimeoutError",
+    "TokenBudgetExhaustedError",
     "ConditionEvaluationError",
     "LoopExecutionError",
     # Workflow builder definition

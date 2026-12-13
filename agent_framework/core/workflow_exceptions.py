@@ -183,6 +183,31 @@ class WorkflowTimeoutError(WorkflowError):
         super().__init__(message, workflow_id)
 
 
+class TokenBudgetExhaustedError(WorkflowError):
+    """Raised when the token budget (``inherited_constraints.token_budget``) is used up.
+
+    The engine then starts no further nodes and returns the results so far.
+    """
+
+    def __init__(
+        self,
+        budget: int,
+        tokens_used: int,
+        node_id: str,
+        workflow_id: Optional[str] = None,
+    ):
+        self.budget = budget
+        self.tokens_used = tokens_used
+        self.node_id = node_id
+
+        message = (
+            f"Token budget of {budget} tokens exhausted ({tokens_used} used) "
+            f"before node '{node_id}' started; nodes not yet started were not run"
+        )
+
+        super().__init__(message, workflow_id)
+
+
 class ConditionEvaluationError(WorkflowError):
     """Raised when a conditional expression cannot be evaluated."""
 

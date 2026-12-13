@@ -46,6 +46,7 @@ from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
 from .status_logger import WorkflowStatusLogger, report_status
 from .workflow_exceptions import (
+    TokenBudgetExhaustedError,
     WorkflowError,
     WorkflowTimeoutError,
     WorkflowValidationError,
@@ -669,21 +670,27 @@ class WorkflowEngine:
             }
             self._apply_intermediate_output_policy(node_results, combined_metadata)
 
-            # The workflow fails if any node failed that may not fail gracefully
+            # The workflow fails if any node failed that may not fail gracefully,
+            # or if a node was not started because the token budget was used up
+            budget_error = self._executor.token_budget_error
+            if self._executor.token_budget is not None:
+                combined_metadata["tokens_used"] = self._executor.tokens_used
+            if budget_error:
+                combined_metadata["token_budget_exhausted"] = True
             critical_failures = [
                 r
                 for r in node_results.values()
-                if not r.success and not r.metadata.get("can_fail_gracefully", False)
+                if not r.success
+                and not r.metadata.get("can_fail_gracefully", False)
+                and not r.metadata.get("token_budget_exhausted")
             ]
-            error = None
-            if critical_failures:
-                error = "; ".join(
-                    f"Node '{r.node_id}' failed: {r.error}" for r in critical_failures
-                )
+            errors = [str(budget_error)] if budget_error else []
+            errors += [f"Node '{r.node_id}' failed: {r.error}" for r in critical_failures]
+            error = "; ".join(errors) or None
 
             result = WorkflowExecutionResult(
                 workflow_id=workflow_id,
-                success=not critical_failures,
+                success=error is None,
                 error=error,
                 output=output,
                 execution_time_ms=elapsed_ms,
@@ -694,13 +701,15 @@ class WorkflowEngine:
                 tags=workflow_tags,
             )
 
-            if critical_failures:
+            if error:
                 self._call_hook(
                     "on_error",
                     {
                         "workflow_id": workflow_id,
                         "error": error,
-                        "error_type": "NodeExecutionError",
+                        "error_type": (
+                            "TokenBudgetExhaustedError" if budget_error else "NodeExecutionError"
+                        ),
                         "execution_time_ms": elapsed_ms,
                         "timestamp": time.time(),
                     },
@@ -1000,6 +1009,14 @@ class WorkflowEngine:
                 workflow_id=self._workflow.get("workflow_id"),
             )
 
+    def _token_budget_exhausted(self, node_id: str) -> bool:
+        """Whether the token budget is used up, so that node_id and later nodes must not start."""
+        try:
+            self._executor.check_token_budget(node_id)
+        except TokenBudgetExhaustedError:
+            return True
+        return False
+
     def _execute_with_strategy(
         self, strategy: str, timeout: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
@@ -1043,6 +1060,8 @@ class WorkflowEngine:
             if node_id in self._child_node_ids:
                 continue
             self._check_timeout(timeout, start_time, current_node=node_id)
+            if self._token_budget_exhausted(node_id):
+                break
             # Execute node
             result = self._execute_top_level_node(node_id)
             results[node_id] = result
@@ -1082,7 +1101,7 @@ class WorkflowEngine:
                     for node_id in self._graph.get_ready_nodes(completed)
                     if node_id not in self._child_node_ids
                 ]
-                if not ready_nodes:
+                if not ready_nodes or self._token_budget_exhausted(ready_nodes[0]):
                     break  # No more nodes to execute
 
                 # Optimize execution order based on parallel_candidate hint
@@ -1169,6 +1188,15 @@ class WorkflowEngine:
             result = self._execute_single_node_by_id(node_id)
         except (WorkflowTimeoutError, WorkflowValidationError):
             raise
+        except TokenBudgetExhaustedError as e:
+            # Raised by a task node inside this (container) node: it did not finish
+            result = NodeExecutionResult(
+                node_id=node_id,
+                node_type=self._graph.get_node_type(node_id),
+                success=False,
+                error=str(e),
+                metadata={"token_budget_exhausted": True},
+            )
         except Exception as e:
             result = NodeExecutionResult(
                 node_id=node_id,
@@ -1241,7 +1269,7 @@ class WorkflowEngine:
                         results.append(result)
                         if result.success:
                             self._router.store_output(node_id, result.output)
-                    except WorkflowTimeoutError:
+                    except (WorkflowTimeoutError, TokenBudgetExhaustedError):
                         raise
                     except Exception as e:
                         results.append(

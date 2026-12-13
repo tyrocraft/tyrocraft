@@ -36,7 +36,7 @@ The [README](../../README.md#workflow-building) describes how the engine runs th
 | `workflow_output` | object | Yes | Output schema specification |
 | `nodes` | array | Yes | Array of workflow nodes |
 | `global_config` | object | No | Default configuration for all nodes |
-| `inherited_constraints` | object | No | Constraints applied to all nodes; `max_node_execution_time_seconds` limits each node attempt like a node `timeout` |
+| `inherited_constraints` | object | No | Constraints applied to all nodes (see [Inherited Constraints](#inherited-constraints)) |
 | `validation` | object | No | Flags that switch groups of checks off; a missing flag means `true` (see [Validation](#validation)) |
 | `hooks` | object | No | Lifecycle event hooks (see [Lifecycle Hooks](#lifecycle-hooks)) |
 | `metadata` | object | No | Workflow tracking metadata |
@@ -440,6 +440,28 @@ Set defaults for all nodes:
 - `default_model_requirements.suggested_model` is used when a node has no `suggested_model` of its own: with a model registry only if it meets the requirements, without one as is (it takes precedence over the engine's `default_model`).
 - `default_inject_recommendation`: default for `agent_component.inject_recommendation` (default `true`); a node's own value overrides it.
 - `preserve_intermediate_outputs`: see [Intermediate Outputs](../../README.md#intermediate-outputs).
+
+## Inherited Constraints
+
+`inherited_constraints` (set by the workflow builder from the decomposed task) apply to every node of the workflow; there are no node-level constraints.
+
+```json
+{
+  "inherited_constraints": {
+    "domain": "legal",
+    "tone": "formal",
+    "audience": null,
+    "token_budget": 20000,
+    "other_constraints": [],
+    "max_node_execution_time_seconds": 60
+  }
+}
+```
+
+- `domain`, `tone`, `audience`: the ones that are set are appended to the system prompt of every task node as a `## Constraints` section (`- Domain: legal`, `- Tone: formal`); unset (`null`) ones are left out.
+- `token_budget`: an integer is the number of tokens (prompt and completion, as reported by the LLM in `usage.total_tokens`) all task nodes of one run may use together, including nodes in groups, loops and branches and failed attempts. Each task node's `max_tokens` is capped at the tokens left when it starts. Once none are left, no further node starts (not retried and no `error_handling` applies): the run returns the results of the nodes that ran, `result.success` is `false`, `result.error` says the budget was exhausted and `result.metadata["token_budget_exhausted"]` is `true`. A container node that was cut off has a failed result with `metadata.token_budget_exhausted`. With an integer budget, `result.metadata["tokens_used"]` holds the total. The budget is approximate: prompt tokens are not capped, and nodes that run in parallel each get the tokens left when they start. A label (`"tight"`, `"moderate"`, `"generous"`) is descriptive only.
+- `max_node_execution_time_seconds`: limits each attempt of every node like a node `timeout` (the smaller one applies).
+- `other_constraints`: descriptive only.
 
 ## Execution Strategies
 
