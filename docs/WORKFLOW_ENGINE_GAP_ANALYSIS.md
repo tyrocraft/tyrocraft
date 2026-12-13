@@ -58,14 +58,6 @@ Of `inherited_constraints`, only the free-text time limit (item 2) has an effect
 
 **To do:** decide which constraints the engine enforces (`token_budget` against `max_tokens` and reported usage; the others could be added to the prompt) and document the rest as descriptive.
 
-### 8. A sequential group keeps going after a failed member
-
-**Issue:** [#120](https://github.com/mn567250/agent-framework/issues/120)
-
-In a `group` with `group_execution: "sequential"`, later members still run after one fails; the group fails at the end. A member that depends on the failed one then fails as well (or runs with its default input), which costs LLM calls and adds misleading errors.
-
-**To do:** stop a sequential group at the first failure that isn't `can_fail_gracefully`, as the top-level sequential strategy does.
-
 ## Low Priority
 
 ### 9. Hooks and escalation handlers

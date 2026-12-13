@@ -3424,6 +3424,106 @@ class TestExecutionStrategies:
         assert group_result.metadata.get("sub_node_count") == 2
         assert set(group_result.output) == {"task1", "task2"}
 
+    @staticmethod
+    def _sequential_group_workflow(members: list, extra_nodes: list) -> dict:
+        """A workflow whose sequential group runs members, then task2 (depending on task1).
+
+        Nodes fail on the first error (no retries), so each LLM call is one node run.
+        """
+        task = {
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+            },
+            "input_mapping": {},
+        }
+        return {
+            "workflow_id": "group_failure_workflow",
+            "workflow_name": "Group Failure Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "global_config": {"default_error_handling": {"strategy": "fail"}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
+            },
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "group1",
+                    "node_type": "group",
+                    "dependencies": [],
+                    "group_nodes": [*members, "task2"],
+                    "group_execution": "sequential",
+                },
+                *[{**task, **node} for node in extra_nodes],
+                {**task, "node_id": "task2", "dependencies": ["task1"]},
+            ],
+        }
+
+    def test_sequential_group_stops_after_failed_member(self, engine):
+        """A failed member stops a sequential group: later members don't run."""
+        llm = engine._llm_client.chat.completions.create
+        llm.side_effect = Exception("Simulated failure")
+        # inner (a parallel group) reports task1's failure as a failed result
+        workflow = self._sequential_group_workflow(
+            ["inner"],
+            [
+                {
+                    "node_id": "inner",
+                    "node_type": "group",
+                    "group_nodes": ["task1"],
+                    "group_execution": "parallel",
+                },
+                {"node_id": "task1"},
+            ],
+        )
+
+        result = engine.execute(workflow, {"text": "test"})
+
+        assert not result.success
+        group_result = result.node_results["group1"]
+        assert not group_result.success
+        assert group_result.error.startswith("Group execution failed: inner: ")
+        assert "task2" not in group_result.error
+        # Only task1 called the LLM; task2 never ran
+        assert llm.call_count == 1
+
+    def test_sequential_group_continues_after_graceful_failure(self, engine):
+        """A can_fail_gracefully member's failure doesn't stop a sequential group."""
+        llm = engine._llm_client.chat.completions.create
+        llm.side_effect = [Exception("Simulated failure"), llm.return_value]
+        workflow = self._sequential_group_workflow(
+            ["inner"],
+            [
+                {
+                    "node_id": "inner",
+                    "node_type": "group",
+                    "group_nodes": ["task1"],
+                    "group_execution": "parallel",
+                    "orchestration_hints": {"can_fail_gracefully": True},
+                },
+                {"node_id": "task1"},
+            ],
+        )
+
+        result = engine.execute(workflow, {"text": "test"})
+
+        # The group still reports the failure, but task2 ran
+        group_result = result.node_results["group1"]
+        assert not group_result.success
+        assert group_result.error.startswith("Group execution failed: inner: ")
+        assert "task2" not in group_result.error
+        assert llm.call_count == 2
+        assert result.metadata["intermediate_outputs"]["task2"] == {"result": "processed"}
+
     def test_group_node_with_unknown_strategy_defaults_to_sequential(self, engine):
         """Test group node with unknown strategy defaults to sequential."""
         workflow = {

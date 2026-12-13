@@ -127,6 +127,8 @@ Groups multiple nodes with a shared execution strategy.
 }
 ```
 
+Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully`.
+
 ### Aggregator Node
 
 Combines outputs from multiple source nodes.

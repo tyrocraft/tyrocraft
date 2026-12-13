@@ -795,6 +795,7 @@ if result.success:
 - A node failure is recorded in `result.node_results[node_id]` (with `error`), never raised out of `execute()`.
 - If a failed node has `orchestration_hints.can_fail_gracefully: true`, the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
 - Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
+- A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` lets the next members run after it fails; the outer group still fails.
 - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked after every node.
 
 ### Intermediate Outputs

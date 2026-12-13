@@ -1184,9 +1184,10 @@ class WorkflowEngine:
         Args:
             node_ids: List of node IDs to execute; nodes that another listed
                 container executes itself are skipped here
-            strategy: Execution strategy (sequential or parallel)
+            strategy: Execution strategy (sequential or parallel); a sequential
+                group stops at the first failure that is not can_fail_gracefully
         Returns:
-            List of NodeExecutionResults
+            List of NodeExecutionResults of the nodes that ran
         """
         results: List[NodeExecutionResult] = []
         # As at the top level, nodes run by another container in the same body
@@ -1195,13 +1196,7 @@ class WorkflowEngine:
         for node_id in node_ids:
             nested.update(self._get_descendant_node_ids(node_id))
         node_ids = [node_id for node_id in node_ids if node_id not in nested]
-        if strategy == "sequential":
-            for node_id in node_ids:
-                result = self._execute_single_node_by_id(node_id)
-                results.append(result)
-                if result.success:
-                    self._router.store_output(node_id, result.output)
-        elif strategy == "parallel":
+        if strategy == "parallel":
             with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
                 futures = {
                     # Copy the context so nested nodes keep their parent (status logging)
@@ -1227,12 +1222,17 @@ class WorkflowEngine:
                             )
                         )
         else:
-            # Default to sequential
+            # Sequential (also the default). As at the top level, a failed result
+            # that is not can_fail_gracefully stops the group: later members don't
+            # run and are absent from the results. A member that raises (its error
+            # handling is exhausted) still propagates and fails the group or loop.
             for node_id in node_ids:
                 result = self._execute_single_node_by_id(node_id)
                 results.append(result)
                 if result.success:
                     self._router.store_output(node_id, result.output)
+                elif not self._is_graceful_failure(node_id):
+                    break
         return results
 
     def _apply_intermediate_output_policy(
