@@ -6,7 +6,7 @@ This module provides prompt loading and rendering functionality.
 import re
 from pathlib import Path
 from threading import Lock
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 #: Directory holding the prompts shipped with the package.
 DEFAULT_PROMPT_DIRECTORY = Path(__file__).resolve().parent.parent / "prompts"
@@ -36,21 +36,35 @@ class PromptLoader:
         >>> rendered = loader.render_prompt(template, {"task": "..."})
     """
 
-    def __init__(self, prompt_directory: Optional[Union[str, Path]] = None):
+    def __init__(
+        self,
+        prompt_directory: Optional[Union[str, Path, Sequence[Union[str, Path]]]] = None,
+    ):
         """Initialize the PromptLoader.
 
         Args:
-            prompt_directory: Path to directory containing prompt files.
-                Defaults to the prompts bundled with the agent_framework
-                package. A custom directory will be created if it
-                doesn't exist.
+            prompt_directory: Directory, or list of directories, with your
+                prompt files. Prompts are looked up in these directories in
+                order, then in the prompts bundled with the agent_framework
+                package, so the bundled component prompts always load and
+                yours take precedence over bundled ones of the same name. Each
+                lookup stays inside the directory it is made in. The first
+                directory is created if it doesn't exist. Defaults to the
+                bundled prompts only.
 
         Raises:
             ValueError: If prompt_directory path is invalid
         """
-        if prompt_directory is None:
-            prompt_directory = DEFAULT_PROMPT_DIRECTORY
-        self.prompt_directory = Path(prompt_directory)
+        from .schema_loader import _search_path
+
+        self.prompt_directories = _search_path(prompt_directory, DEFAULT_PROMPT_DIRECTORY)
+        #: The first (primary) directory; get_available_prompts and
+        #: validate_prompt_library look at this one
+        self.prompt_directory = (
+            Path(prompt_directory)
+            if isinstance(prompt_directory, (str, Path))
+            else self.prompt_directories[0]
+        )
         self._prompt_cache: Dict[Tuple[str, str], str] = {}
         self._lock = Lock()
 
@@ -84,32 +98,7 @@ class PromptLoader:
         if cache_key in self._prompt_cache:
             return self._prompt_cache[cache_key]
 
-        # Build prompt file path; it must stay inside the prompt directory (no "..",
-        # absolute paths or symlinks out of it), whatever a workflow's file_path says
-        root = self.prompt_directory.resolve()
-        component_dir = self.prompt_directory / component_name
-        if not (component_dir / prompt_type).resolve().is_relative_to(root):
-            raise ValueError(
-                f"Prompt '{component_name}/{prompt_type}' is outside the prompt directory {root}"
-            )
-
-        # Try different extensions
-        for ext in [".md", ".txt"]:
-            prompt_path = component_dir / f"{prompt_type}{ext}"
-            if prompt_path.exists():
-                if not prompt_path.resolve().is_relative_to(root):
-                    raise ValueError(
-                        f"Prompt file {prompt_path} is outside the prompt directory {root}"
-                    )
-                break
-        else:
-            # No file found with any extension
-            raise FileNotFoundError(
-                f"Prompt file not found for component '{component_name}', "
-                f"type '{prompt_type}'\n"
-                f"Searched in: {component_dir}\n"
-                f"Expected files: {prompt_type}.md or {prompt_type}.txt"
-            )
+        prompt_path = self._find(component_name, prompt_type)
 
         # Load prompt content
         try:
@@ -129,6 +118,36 @@ class PromptLoader:
             self._prompt_cache[cache_key] = content
 
         return content
+
+    def _find(self, component_name: str, prompt_type: str) -> Path:
+        """The first ``component_name/prompt_type`` (.md, .txt) in the search directories.
+
+        Each lookup must stay inside its directory (no "..", absolute paths or
+        symlinks out of it), whatever a workflow's file_path says.
+
+        Raises:
+            ValueError: If the prompt would be outside a prompt directory
+            FileNotFoundError: If no directory has the prompt
+        """
+        for root in self.prompt_directories:
+            component_dir = root / component_name
+            if not (component_dir / prompt_type).resolve().is_relative_to(root):
+                raise ValueError(
+                    f"Prompt '{component_name}/{prompt_type}' is outside the prompt directory {root}"
+                )
+            for ext in (".md", ".txt"):
+                prompt_path = component_dir / f"{prompt_type}{ext}"
+                if prompt_path.exists():
+                    if not prompt_path.resolve().is_relative_to(root):
+                        raise ValueError(
+                            f"Prompt file {prompt_path} is outside the prompt directory {root}"
+                        )
+                    return prompt_path
+        raise FileNotFoundError(
+            f"Prompt file not found for component '{component_name}', type '{prompt_type}'\n"
+            f"Searched: {', '.join(str(d) for d in self.prompt_directories)}\n"
+            f"Expected files: {component_name}/{prompt_type}.md or .txt"
+        )
 
     @staticmethod
     def render_prompt(template: str, variables: Dict[str, str]) -> str:

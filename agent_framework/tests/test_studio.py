@@ -576,3 +576,23 @@ def test_save_needs_json_a_size_limit_and_a_folder(
     assert list(workflows_dir.iterdir()) == []
     with TestClient(create_app(store_path, None)) as client:
         assert _save(client, "a.json", body).status_code == 404
+
+
+def test_cli_passes_schema_directories(
+    store_path: Path, runs: Dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--schemas DIR (repeatable) is searched before the bundled schemas (#163)."""
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    create_app_spy = Mock(wraps=create_app)
+    monkeypatch.setattr("agent_framework.studio.create_app", create_app_spy)
+    monkeypatch.setattr("uvicorn.run", Mock())
+
+    cli.main(
+        ["studio", "--store", str(store_path), "--schemas", str(first), "--schemas", str(second)]
+    )
+
+    assert create_app_spy.call_args.args[2] == [first, second]
+    with pytest.raises(SystemExit):
+        cli.main(["studio", "--store", str(store_path), "--schemas", str(tmp_path / "missing")])

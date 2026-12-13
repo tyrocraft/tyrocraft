@@ -6,7 +6,7 @@ This module provides schema loading and reference resolution functionality.
 import json
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, cast
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -50,27 +50,34 @@ class SchemaLoader:
         >>> resolved = loader.get_resolved_schema("task_decomposer_output")
     """
 
-    def __init__(self, schema_directory: Optional[Union[str, Path]] = None):
+    def __init__(
+        self,
+        schema_directory: Optional[Union[str, Path, Sequence[Union[str, Path]]]] = None,
+    ):
         """Initialize the SchemaLoader.
 
         Args:
-            schema_directory: Path to directory containing schema files.
-                Defaults to the schemas bundled with the agent_framework
-                package. A relative path is resolved against the current
-                working directory. A custom directory will be created if it
-                doesn't exist.
+            schema_directory: Directory, or list of directories, with your
+                schema files. Schemas are looked up in these directories in
+                order, then in the schemas bundled with the agent_framework
+                package, so the framework's own schemas always load and yours
+                take precedence over bundled ones of the same name. Each
+                lookup stays inside the directory it is made in. Relative
+                paths are resolved against the current working directory; the
+                first directory is created if it doesn't exist. Defaults to
+                the bundled schemas only.
 
         Raises:
             ValueError: If schema_directory path is invalid
         """
-        if schema_directory is None:
-            schema_directory = DEFAULT_SCHEMA_DIRECTORY
-        self.schema_directory = Path(schema_directory).resolve()
+        self.schema_directories = _search_path(schema_directory, DEFAULT_SCHEMA_DIRECTORY)
+        #: The first (primary) directory
+        self.schema_directory = self.schema_directories[0]
         self._schema_cache: Dict[str, Dict[str, Any]] = {}
         self._resolved_cache: Dict[str, Dict[str, Any]] = {}
         self._lock = Lock()
 
-        # Create schema directory if it doesn't exist
+        # Create the primary schema directory if it doesn't exist
         self.schema_directory.mkdir(parents=True, exist_ok=True)
 
     def load_schema(self, schema_name: str) -> Dict[str, Any]:
@@ -103,15 +110,7 @@ class SchemaLoader:
             schema_file = schema_name
             schema_name = schema_name[:-5]  # Remove .json for cache key
 
-        schema_path = self._inside(self.schema_directory / schema_file)
-
-        # Check if file exists
-        if not schema_path.exists():
-            raise FileNotFoundError(
-                f"Schema file not found: {schema_path}\n"
-                f"Schema directory: {self.schema_directory}\n"
-                f"Looking for: {schema_file}"
-            )
+        schema_path = self._find(schema_file)
 
         # Load schema from file
         try:
@@ -134,15 +133,38 @@ class SchemaLoader:
 
         return schema
 
-    def _inside(self, path: Path) -> Path:
-        """``path`` if it resolves inside the schema directory, else ValueError.
+    def _find(self, schema_file: str) -> Path:
+        """The first schema file named ``schema_file`` in the search directories.
 
-        Keeps schema files and their ``$ref`` targets inside the directory: no
-        ``..``, absolute paths or symlinks out of it, whatever a workflow says.
+        A name that leaves a directory (``..``, an absolute path or a symlink
+        out of it), whatever a workflow says, raises ValueError.
+
+        Raises:
+            FileNotFoundError: If no directory has the file
         """
-        root = self.schema_directory.resolve()
-        if not path.resolve().is_relative_to(root):
-            raise ValueError(f"Schema file {path} is outside the schema directory {root}")
+        for directory in self.schema_directories:
+            path = directory / schema_file
+            if not path.resolve().is_relative_to(directory):
+                raise ValueError(f"Schema file {path} is outside the schema directory {directory}")
+            if path.exists():
+                return path
+        raise FileNotFoundError(
+            f"Schema file not found: {schema_file}\n"
+            f"Searched: {', '.join(str(d) for d in self.schema_directories)}"
+        )
+
+    def _inside(self, path: Path) -> Path:
+        """``path`` if it resolves inside one of the schema directories, else ValueError.
+
+        Keeps ``$ref`` targets inside the directories: no ``..``, absolute
+        paths or symlinks out of them, whatever a schema says.
+        """
+        resolved = path.resolve()
+        if not any(resolved.is_relative_to(d) for d in self.schema_directories):
+            raise ValueError(
+                f"Schema file {path} is outside the schema directory "
+                f"({', '.join(str(d) for d in self.schema_directories)})"
+            )
         return path
 
     def _retrieve_file(self, uri: str) -> Resource[Any]:
@@ -184,9 +206,8 @@ class SchemaLoader:
         # Load raw schema
         schema = self.load_schema(normalized_name)
 
-        # Create resolver for this schema
-        schema_path = self.schema_directory / f"{normalized_name}.json"
-        schema_uri = schema_path.as_uri()
+        # Create resolver for this schema (relative $refs resolve next to its file)
+        schema_uri = self._find(f"{normalized_name}.json").as_uri()
 
         # Relative $refs resolve against the file that contains them; other
         # files are loaded on demand. (`retrieve` is the documented attrs alias
@@ -283,6 +304,20 @@ class SchemaLoader:
         else:
             # Return primitive values as-is
             return schema
+
+
+def _search_path(
+    directories: Optional[Union[str, Path, Sequence[Union[str, Path]]]], bundled: Path
+) -> List[Path]:
+    """The given directories (one or a list), resolved, then the bundled one, once each."""
+    if directories is None:
+        given: List[Union[str, Path]] = []
+    elif isinstance(directories, (str, Path)):
+        given = [directories]
+    else:
+        given = list(directories)
+    path = [Path(d).resolve() for d in given] + [bundled.resolve()]
+    return list(dict.fromkeys(path))
 
 
 #: Keywords an allOf branch may contain to be merged into a single object schema.

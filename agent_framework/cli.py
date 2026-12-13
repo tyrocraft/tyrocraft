@@ -21,6 +21,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     studio.add_argument(
         "--workflows", type=Path, help="Directory with workflow definitions, to draw run graphs"
     )
+    studio.add_argument(
+        "--schemas",
+        action="append",
+        type=Path,
+        metavar="DIR",
+        help="Your schema directory, searched before the bundled schemas (repeatable)",
+    )
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
     args = parser.parse_args(argv)
@@ -29,6 +36,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         parser.error(f"no status store at {args.store}")
     if args.workflows is not None and not args.workflows.is_dir():
         parser.error(f"no workflows directory at {args.workflows}")
+    for directory in args.schemas or []:
+        if not directory.is_dir():
+            parser.error(f"no --schemas directory at {directory}")
     try:
         import uvicorn
 
@@ -36,7 +46,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     except ImportError as e:
         parser.exit(1, f'{e}\nThe studio needs: pip install "agent-framework[studio]"\n')
     print(f"Workflow Studio on http://{args.host}:{args.port}")
-    uvicorn.run(create_app(args.store, args.workflows), host=args.host, port=args.port)
+    app = create_app(args.store, args.workflows, args.schemas)
+    uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
