@@ -56,7 +56,8 @@ class SchemaLoader:
         Args:
             schema_directory: Path to directory containing schema files.
                 Defaults to the schemas bundled with the agent_framework
-                package. A custom directory will be created if it
+                package. A relative path is resolved against the current
+                working directory. A custom directory will be created if it
                 doesn't exist.
 
         Raises:
@@ -64,7 +65,7 @@ class SchemaLoader:
         """
         if schema_directory is None:
             schema_directory = DEFAULT_SCHEMA_DIRECTORY
-        self.schema_directory = Path(schema_directory)
+        self.schema_directory = Path(schema_directory).resolve()
         self._schema_cache: Dict[str, Dict[str, Any]] = {}
         self._resolved_cache: Dict[str, Dict[str, Any]] = {}
         self._lock = Lock()

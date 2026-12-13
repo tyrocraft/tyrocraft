@@ -317,7 +317,7 @@ The schema management system has been refactored with clear separation of concer
 - Automatic $ref resolution for schema composition
 - Support for nested and external schema references
 
-Pass the directory as an absolute path (`SchemaLoader(Path("./schemas").resolve())`): with a relative path, `get_resolved_schema()` currently fails with `ValueError: relative path can't be expressed as a file URI`. The examples in this guide use relative paths for brevity; without an argument the bundled schemas are used.
+A relative directory is resolved against the current working directory; without an argument the bundled schemas are used.
 
 **Methods**:
 - `load_schema(name)`: Load raw schema from file

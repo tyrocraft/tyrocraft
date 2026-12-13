@@ -6,15 +6,6 @@ Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details ne
 
 ## High Priority
 
-### 1. `SchemaLoader` fails with a relative directory
-
-**Issue:** [#113](https://github.com/mn567250/agent-framework/issues/113)
-
-`SchemaLoader("./my_schemas").get_resolved_schema(...)` raises `ValueError: relative path can't be expressed as a file URI` (`schema_loader.py`, `schema_path.as_uri()`). `load_schema()` works, and the default (bundled) directory is absolute, so only custom directories given as relative paths are affected, which is how the documentation passes them. The docs currently tell users to pass an absolute path.
-
-- **Fix:** resolve the directory in `__init__` (`Path(schema_directory).resolve()`), then drop the workaround notes from the README, the Infrastructure Guide and Schema Management.
-- **Test:** a relative directory in `test_schema_loader.py`.
-
 ### 2. Timeouts don't interrupt running nodes
 
 **Issue:** [#114](https://github.com/mn567250/agent-framework/issues/114)
