@@ -4,10 +4,12 @@ import copy
 import json
 import tempfile
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
 from agent_framework.core.schema_loader import SchemaLoader
+from agent_framework.core.workflow_engine import WorkflowEngine
 from agent_framework.core.workflow_exceptions import WorkflowValidationError
 from agent_framework.core.workflow_validator import WorkflowValidator
 
@@ -1513,3 +1515,110 @@ class TestWorkflowValidatorConfigTemplates:
 
         assert not is_valid
         assert "must reference 'workflow_input' or '<node_id>.output'" in errors[0]
+
+
+class TestWorkflowValidatorFlags:
+    """The ``validation`` flags switch their checks off (issue #116)."""
+
+    EXAMPLE = TestWorkflowValidatorSingleTask.EXAMPLE
+
+    @pytest.fixture
+    def validator(self):
+        return WorkflowValidator()
+
+    @classmethod
+    def _workflow(cls, **flags):
+        workflow = json.loads(cls.EXAMPLE.read_text(encoding="utf-8"))
+        workflow["execution_strategy"] = "sequential"
+        if flags:
+            workflow["validation"] = flags
+        return workflow
+
+    @classmethod
+    def _missing_dependency(cls, **flags):
+        workflow = cls._workflow(**flags)
+        workflow["nodes"][0]["dependencies"] = ["ghost"]
+        return workflow
+
+    @classmethod
+    def _bad_input_source(cls, **flags):
+        workflow = cls._workflow(**flags)
+        workflow["nodes"][0]["input_mapping"]["text"]["from"] = "ghost.output.text"
+        return workflow
+
+    @classmethod
+    def _bad_component_schema(cls, **flags):
+        workflow = cls._workflow(**flags)
+        workflow["nodes"][0]["agent_component"]["output_schema"]["inline"] = {"type": 5}
+        return workflow
+
+    def test_defaults_run_every_check(self, validator):
+        assert validator.validate(self._workflow()) == (True, [])
+        for workflow, expected in [
+            (self._missing_dependency(), "dependency on non-existent node 'ghost'"),
+            (self._bad_input_source(), "input mapping 'text' references non-existent node"),
+            (self._bad_component_schema(), "output_schema is not a valid JSON Schema"),
+        ]:
+            is_valid, errors = validator.validate(workflow)
+            assert not is_valid
+            assert any(expected in e for e in errors), errors
+
+    def test_explicit_true_equals_default(self, validator):
+        flags = dict(validate_data_flow=True, validate_dependencies=True, validate_schemas=True)
+        assert not validator.validate(self._missing_dependency(**flags))[0]
+
+    def test_validate_dependencies_false_skips_references_and_cycles(self, validator):
+        workflow = self._missing_dependency(validate_dependencies=False)
+        assert validator.validate(workflow) == (True, [])
+        cycle = self._workflow(validate_dependencies=False)
+        cycle["nodes"][0]["dependencies"] = ["summarize"]
+        assert validator.validate(cycle) == (True, [])
+        # Other checks still run
+        assert not validator.validate(self._bad_input_source(validate_dependencies=False))[0]
+
+    def test_validate_data_flow_false_skips_inputs_and_templates(self, validator):
+        workflow = self._bad_input_source(validate_data_flow=False)
+        agent = workflow["nodes"][0]["agent_component"]
+        agent.setdefault("execution_config", {})["temperature"] = "${ghost.output.t}"
+        assert validator.validate(workflow) == (True, [])
+        assert not validator.validate(self._missing_dependency(validate_data_flow=False))[0]
+
+    def test_validate_schemas_false_skips_component_schemas_only(self, validator):
+        assert validator.validate(self._bad_component_schema(validate_schemas=False)) == (
+            True,
+            [],
+        )
+        # The definition itself is still checked against the JSON Schema
+        workflow = self._workflow(validate_schemas=False)
+        workflow["unknown_key"] = 1
+        assert not validator.validate(workflow)[0]
+        assert not validator.validate(self._missing_dependency(validate_schemas=False))[0]
+
+    def test_component_schema_source_needs_its_field(self, validator):
+        workflow = self._workflow()
+        workflow["nodes"][0]["agent_component"]["input_schema"] = {"source_type": "file"}
+
+        is_valid, errors = validator.validate_component_schemas(workflow)
+
+        assert not is_valid
+        assert errors == [
+            "Node 'summarize' agent_component input_schema has source_type 'file' "
+            "but no 'file_path'"
+        ]
+
+    def test_execute_refuses_missing_node_and_cycle_with_flag_off(self):
+        engine = WorkflowEngine(llm_client=MagicMock(), default_model="gpt-4")
+        workflow = self._missing_dependency(validate_dependencies=False)
+        assert engine.validate(workflow) == (True, [])
+
+        result = engine.execute(workflow, {"text": "hello"})
+
+        assert not result.success
+        assert "dependency on non-existent node 'ghost'" in result.error
+        assert "validation.validate_dependencies false" in result.error
+
+        cycle = self._workflow(validate_dependencies=False)
+        cycle["nodes"][0]["dependencies"] = ["summarize"]
+        result = engine.execute(cycle, {"text": "hello"})
+        assert not result.success
+        assert "Circular dependency detected" in result.error

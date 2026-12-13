@@ -117,11 +117,11 @@
         },
         "validation": {
           "type": "object",
-          "description": "Workflow-level validation configuration",
+          "description": "Workflow-level validation configuration: each flag set to false skips its checks (see workflow_definition_schema.json)",
           "properties": {
-            "validate_data_flow": {"type": "boolean", "default": true},
-            "validate_dependencies": {"type": "boolean", "default": true},
-            "validate_schemas": {"type": "boolean", "default": true}
+            "validate_data_flow": {"type": "boolean", "default": true, "description": "Check input_mapping sources and ${...} config templates"},
+            "validate_dependencies": {"type": "boolean", "default": true, "description": "Check node references and cycles (execute() still refuses missing nodes and cycles)"},
+            "validate_schemas": {"type": "boolean", "default": true, "description": "Check agent_component input/output schema sources (not the definition's own schema check)"}
           }
         },
         "hooks": {

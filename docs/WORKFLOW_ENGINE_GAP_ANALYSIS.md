@@ -6,14 +6,6 @@ Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details ne
 
 ## Medium Priority
 
-### 4. The `validation` block is ignored
-
-**Issue:** [#116](https://github.com/mn567250/agent-framework/issues/116)
-
-`validation.validate_data_flow`, `validate_dependencies` and `validate_schemas` are accepted by the schema, but every check always runs (verified: a dependency on a missing node is still reported with all three set to `false`). The builder (`rebuild_workflow_builder.py`) and `simple_sequential_workflow.json` set the block.
-
-**Decide:** honor the flags in `WorkflowValidator.validate()` (never skipping the JSON Schema check, which later steps rely on), or remove the block from the schema and the examples. The documentation currently says the flags are ignored.
-
 ### 6. `orchestration_hints.critical_for_success` has no effect
 
 **Issue:** [#118](https://github.com/mn567250/agent-framework/issues/118)
