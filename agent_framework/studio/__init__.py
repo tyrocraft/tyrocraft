@@ -20,7 +20,7 @@ JSON API (all ``GET``):
   directory
 
 The store is opened afresh for every request, so runs that another process is
-recording show up without a restart.
+recording show up while they run; the UI polls to refresh them.
 """
 
 import json

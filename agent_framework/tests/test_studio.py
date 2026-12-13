@@ -1,6 +1,8 @@
 """Tests for the Workflow Studio (agent_framework.studio) and its CLI."""
 
 import json
+import re
+import threading
 from pathlib import Path
 from typing import Any, Dict, Iterator
 from unittest.mock import Mock
@@ -38,6 +40,14 @@ def _record(store_path: Path, name: str, llm_client: Any = None) -> str:
         )
         result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
     return str(result.metadata["run_id"])
+
+
+def _classes(diagram: str) -> Dict[str, set[str]]:
+    """Mermaid class name -> the node IDs given that class in the diagram."""
+    return {
+        name: set(ids.split(","))
+        for ids, name in re.findall(r"^    class (\S+) (\S+)$", diagram, re.MULTILINE)
+    }
 
 
 @pytest.fixture
@@ -84,12 +94,7 @@ def test_run_detail_has_nodes_tool_calls_and_coloured_diagram(
     iterations = [n["loop_iteration"] for n in run["nodes"] if n["node_id"] == "summarize_message"]
     assert sorted(iterations) == [0, 1]
     assert run["tool_calls"] == []
-    classes = dict(
-        (name, set(ids.split(",")))
-        for line in run["diagram"].splitlines()
-        if line.startswith("    class ")
-        for ids, name in [line.split()[1:3]]
-    )
+    classes = _classes(run["diagram"])
     assert {"handle_billing", "find_articles", "summarize_message"} <= classes["succeeded"]
     assert {"handle_technical", "handle_general"} <= classes["not_run"]
 
@@ -185,3 +190,49 @@ def test_cli_rejects_missing_paths(
 
     assert exit_info.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_shows_a_run_in_progress_and_its_final_state(store_path: Path) -> None:
+    """The API serves a run while it is recorded, so the UI can refresh it live."""
+    workflow = _load("support_ticket_triage")
+    llm = schema_driven_llm(workflow)
+    answer = llm.chat.completions.create.side_effect
+    started, release = threading.Event(), threading.Event()
+
+    def first_call_waits(**kwargs: Any) -> Any:
+        started.set()
+        assert release.wait(timeout=30)
+        return answer(**kwargs)
+
+    llm.chat.completions.create.side_effect = first_call_waits
+    with TinyDBEngine(str(store_path)) as store:
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=llm, status_logger=WorkflowStatusLogger(store=store)
+        )
+        runner = threading.Thread(
+            target=engine.execute, args=(workflow, workflow["workflow_input"]["examples"][0])
+        )
+        runner.start()
+        try:
+            assert started.wait(timeout=30)
+            with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
+                [listed] = client.get("/api/runs").json()["runs"]
+                assert listed["status"] == "running"
+                run = client.get(f"/api/runs/{listed['run_id']}").json()
+                assert run["status"] == "running"
+                statuses = {n["node_id"]: n["status"] for n in run["nodes"]}
+                assert statuses["classify_ticket"] == "running"
+                assert set(statuses.values()) == {"running"}  # every LLM call waits
+                classes = _classes(run["diagram"])
+                assert classes["running"] == set(statuses)
+                assert "compose_reply" in classes["not_run"]
+        finally:
+            release.set()
+            runner.join(timeout=30)
+
+    with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
+        run = client.get(f"/api/runs/{listed['run_id']}").json()
+    assert run["status"] == "succeeded"
+    assert {n["status"] for n in run["nodes"]} == {"succeeded"}
+    assert {"classify_ticket", "compose_reply"} <= _classes(run["diagram"])["succeeded"]
+    assert "running" not in _classes(run["diagram"])
