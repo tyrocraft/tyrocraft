@@ -822,7 +822,7 @@ if result.success:
     print(json.dumps(result.output, indent=2))
 ```
 
-`engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything. Like the scheduler, it covers only top-level nodes: the children of group, loop, conditional and switch nodes and fallback nodes run inside their container, so they are listed under `contained_nodes` (`{container_id: [direct child ids]}`, in definition order) instead, and a dependency on such a child counts as one on its top-level container. The plan's keys are `valid`, `workflow_id`, `execution_strategy`, `execution_order`, `parallel_groups`, `root_nodes`, `leaf_nodes`, `output_nodes`, `critical_path`, `contained_nodes` and `total_nodes` (all nodes, contained ones included); an invalid workflow returns `{"valid": false, "errors": [...]}`.
+`engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything. Like the scheduler, it covers only top-level nodes: the children of group, loop, conditional and switch nodes and fallback nodes run inside their container, so they are listed under `contained_nodes` (`{container_id: [direct child ids]}`, in definition order) instead, and a dependency on such a child counts as one on its top-level container. The plan's keys are `valid`, `workflow_id`, `execution_strategy`, `execution_order`, `parallel_groups`, `root_nodes`, `leaf_nodes`, `output_nodes`, `critical_path`, `contained_nodes` and `total_nodes` (all nodes, contained ones included); an invalid workflow returns `{"valid": false, "errors": [...]}`. Without an engine, `execution_plan(workflow)` from `agent_framework.core.dependency_graph` returns the same plan (without `valid`) for a valid definition.
 
 ### Failure Semantics
 
@@ -889,7 +889,7 @@ print(to_mermaid(workflow, node_status(runs)))  # the run
 
 ### Workflow Studio
 
-The Workflow Studio is a local, read-only web view of the runs a [status logger](#workflow-status-logging) recorded in a file. It needs the `studio` extra (`pip install "agent-framework[studio]"`):
+The Workflow Studio is a local, read-only web view of the runs a [status logger](#workflow-status-logging) recorded in a file and of the workflow definitions in a directory. It needs the `studio` extra (`pip install "agent-framework[studio]"`):
 
 ```bash
 agent-framework studio --store ./data/workflow_status.json --workflows ./workflows
@@ -898,12 +898,14 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 
 - **Run list**: workflow, version, status, start, duration and node counts, most recent first, filtered by workflow and status.
 - **Run detail**: the run summary and error; the workflow graph coloured by node status ([Workflow Visualization](#workflow-visualization)); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; and the run's MCP tool calls.
+- **Workflow list** (*Workflows* in the header): every `*.json` file in `--workflows` (searched recursively) with its workflow ID, name, version, node count and whether it is valid. Files that aren't valid JSON, aren't objects or have no `workflow_id` are listed too, with the reason.
+- **Workflow page**: the summary; every validation error (`WorkflowValidator`); the graph; the execution plan for a valid workflow (stages of nodes that can run in parallel, the nodes each container runs, the critical path and the output nodes, as `execution_plan()` computes them); the nodes with their dependencies and model requirements; and a link to the workflow's runs. Hook and escalation handler names are listed as *checked by your engine*: they name functions your application registers, which the studio can't see.
 - **Graphs need the definition.** Runs store `workflow_id` and `version`, not the definition: the studio draws a run's graph from the file in `--workflows` (searched recursively) with the same `workflow_id` and `version`. Without one, it shows the node executions only.
-- **Live updates.** The store is read on every request, so runs that another process is recording show up while they run: the run list refreshes every 5 seconds, and a running run's page every 2 seconds, with running nodes in blue, until the run finishes. Pages redraw only when their data changed, polling pauses while the browser tab is hidden, and the header shows "Live" (or "Reconnecting…" while the server can't be reached).
+- **Live updates.** The store and the workflows directory are read on every request, so runs that another process is recording and files you add or change show up by themselves: the run list and the workflow pages refresh every 5 seconds, and a running run's page every 2 seconds, with running nodes in blue, until the run finishes. Pages redraw only when their data changed, polling pauses while the browser tab is hidden, and the header shows "Live" (or "Reconnecting…" while the server can't be reached).
 - **Local and read-only.** It binds to `127.0.0.1` by default (`--host`, `--port` to change), has no login and changes nothing. Like the status logger, it shows metadata only, never inputs or outputs.
 - **Self-contained.** The UI is plain HTML and JavaScript with a bundled [Mermaid](https://mermaid.js.org) (MIT), served by the package: no Node.js and no internet access needed.
 
-`create_app(store_path, workflows_dir)` in `agent_framework.studio` returns the studio as an ASGI app for other servers. Its JSON API: `GET /api/runs?workflow_id=&status=&limit=`, `GET /api/runs/{run_id}` (with `nodes`, `tool_calls` and the Mermaid `diagram`) and `GET /api/workflows/{workflow_id}/{version}`.
+`create_app(store_path, workflows_dir)` in `agent_framework.studio` returns the studio as an ASGI app for other servers. Its JSON API: `GET /api/runs?workflow_id=&status=&limit=`, `GET /api/runs/{run_id}` (with `nodes`, `tool_calls`, the Mermaid `diagram` and its `workflow_file`), `GET /api/workflows` and `GET /api/workflows/{file}` (with `definition`, `valid`, `errors`, `unchecked_references`, `diagram` and `plan`). It serves only files listed in the workflows directory.
 
 ### Agent Memory
 
@@ -1159,7 +1161,7 @@ The following features are planned for future releases:
 
 ### Workflow Studio: Next Steps
 
-The [Workflow Studio](#workflow-studio) is a read-only run inspector with live updates today. Planned next, in steps: a workflow viewer with validation, node inputs and outputs (opt-in), workflow editing and starting runs, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a read-only run inspector and workflow viewer with live updates today. Planned next, in steps: node inputs and outputs (opt-in), workflow editing and starting runs, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
