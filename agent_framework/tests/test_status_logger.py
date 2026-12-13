@@ -373,3 +373,165 @@ class TestRobustness:
         )
         node = status.get_node_runs("run")[0]
         assert (node["status"], node["error"], node["node_type"]) == ("failed", "bad", "task")
+
+
+class TestPayloadCapture:
+    """Opt-in capture of node and workflow inputs and outputs (#156)."""
+
+    @staticmethod
+    def _workflow() -> Dict[str, Any]:
+        workflow = _two_step_workflow(
+            input_mapping={
+                "previous": {"from": "first.output.answer"},
+                "ticket": {"from": "workflow_input.ticket"},
+            }
+        )
+        workflow["nodes"][0]["input_mapping"] = {"ticket": {"from": "workflow_input.ticket"}}
+        return workflow
+
+    @staticmethod
+    def _run(status: WorkflowStatusLogger, workflow_input: Dict[str, Any]) -> str:
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(), status_logger=status
+        ).execute(TestPayloadCapture._workflow(), workflow_input)
+        assert result.success, result.error
+        return str(result.metadata["run_id"])
+
+    def test_off_by_default_stores_no_payloads(self) -> None:
+        status = WorkflowStatusLogger()
+        run_id = self._run(status, {"ticket": "T-1"})
+
+        assert status.capture_payloads is False
+        assert status.get_payloads(run_id) == []
+        assert status.store.count(status.payloads_collection) == 0
+
+    def test_records_workflow_and_node_inputs_and_outputs(self) -> None:
+        status = WorkflowStatusLogger(capture_payloads=True)
+        run_id = self._run(status, {"ticket": "T-1"})
+
+        nodes = {n["node_id"]: n["node_run_id"] for n in status.get_node_runs(run_id)}
+        payloads = {(p["node_id"], p["kind"]): p for p in status.get_payloads(run_id)}
+        assert set(payloads) == {
+            (None, "input"),
+            (None, "output"),
+            ("first", "input"),
+            ("first", "output"),
+            ("second", "input"),
+            ("second", "output"),
+        }
+        assert payloads[(None, "input")]["data"] == {"ticket": "T-1"}
+        assert payloads[(None, "input")]["node_run_id"] is None
+        assert payloads[("first", "input")]["data"] == {"ticket": "T-1"}
+        assert payloads[("second", "input")]["data"] == {"previous": "ok", "ticket": "T-1"}
+        assert payloads[("second", "output")]["data"] == {"answer": "ok"}
+        assert payloads[(None, "output")]["data"] == {"answer": "ok"}
+        assert payloads[("second", "input")]["node_run_id"] == nodes["second"]
+        assert status.get_payloads(run_id, node_run_id=nodes["first"]) == [
+            payloads[("first", "input")],
+            payloads[("first", "output")],
+        ]
+        for payload in payloads.values():
+            assert payload["truncated"] is False
+            assert payload["size_bytes"] == len(json.dumps(payload["data"]).encode())
+
+    def test_per_loop_iteration_and_inside_containers(self) -> None:
+        with open(EXAMPLES_DIR / "support_ticket_triage.json", encoding="utf-8") as f:
+            workflow = json.load(f)
+        status = WorkflowStatusLogger(capture_payloads=True)
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=schema_driven_llm(workflow), status_logger=status
+        ).execute(workflow, workflow["workflow_input"]["examples"][0])
+        assert result.success, result.error
+        run_id = result.metadata["run_id"]
+
+        runs = status.get_node_runs(run_id)
+        iterations = [n for n in runs if n["node_id"] == "summarize_message"]
+        assert len(iterations) == 2
+        inputs = [status.get_payloads(run_id, node_run_id=n["node_run_id"]) for n in iterations]
+        assert all({p["kind"] for p in node} == {"input", "output"} for node in inputs)
+        assert inputs[0][0]["data"] != inputs[1][0]["data"]  # each iteration's own message
+        group_child = next(n for n in runs if n["node_id"] == "find_articles")
+        assert {p["kind"] for p in status.get_payloads(run_id, group_child["node_run_id"])} == {
+            "input",
+            "output",
+        }
+
+    def test_redacts_configured_keys_at_any_depth(self) -> None:
+        status = WorkflowStatusLogger(capture_payloads=True)
+        data = {
+            "user": "ada",
+            "Password": "hunter2",
+            "nested": {"API_KEY": "k", "items": [{"token": "t", "keep": 1}], "secretive": "x"},
+        }
+
+        status.record_payload("run", "input", data)
+
+        [payload] = status.get_payloads("run")
+        assert payload["data"] == {
+            "user": "ada",
+            "Password": "[redacted]",
+            "nested": {
+                "API_KEY": "[redacted]",
+                "items": [{"token": "[redacted]", "keep": 1}],
+                "secretive": "x",
+            },
+        }
+        assert data["Password"] == "hunter2"  # the caller's data is untouched
+
+    def test_redact_keys_are_configurable(self) -> None:
+        status = WorkflowStatusLogger(capture_payloads=True, redact_keys=["email"])
+
+        status.record_payload("run", "input", {"Email": "a@b.c", "password": "p"})
+
+        assert status.get_payloads("run")[0]["data"] == {"Email": "[redacted]", "password": "p"}
+
+    def test_truncates_large_payloads(self) -> None:
+        status = WorkflowStatusLogger(capture_payloads=True, max_payload_bytes=100)
+        data = {"text": "é" * 200}
+
+        status.record_payload("run", "output", data)
+
+        [payload] = status.get_payloads("run")
+        assert payload["truncated"] is True
+        assert payload["data"] is None
+        assert payload["size_bytes"] == len(json.dumps(data, ensure_ascii=False).encode())
+        assert len(payload["preview"].encode()) <= 100
+        assert payload["preview"].startswith('{"text": "éé')
+
+    def test_default_limit_is_one_megabyte(self) -> None:
+        assert WorkflowStatusLogger().max_payload_bytes == 1_000_000
+
+    def test_retries_keep_the_last_input(self) -> None:
+        status = WorkflowStatusLogger(capture_payloads=True)
+
+        status.record_payload("run", "input", {"attempt": 1}, node_run_id="n1", node_id="a")
+        status.record_payload("run", "input", {"attempt": 2}, node_run_id="n1", node_id="a")
+
+        assert [p["data"] for p in status.get_payloads("run")] == [{"attempt": 2}]
+
+    def test_purge_by_run_and_by_date(self) -> None:
+        status = WorkflowStatusLogger(capture_payloads=True)
+        old_run, new_run = self._run(status, {"ticket": "a"}), self._run(status, {"ticket": "b"})
+        for payload in status.store.find(status.payloads_collection, {"run_id": old_run}):
+            status.store.update(
+                status.payloads_collection,
+                {"run_id": old_run, "kind": payload["kind"], "node_run_id": payload["node_run_id"]},
+                {"recorded_at": "2020-01-01T00:00:00+00:00"},
+            )
+
+        assert status.purge_payloads(before=datetime(2021, 1, 1, tzinfo=UTC)) == 6
+        assert status.get_payloads(old_run) == []
+        assert len(status.get_payloads(new_run)) == 6
+        assert status.get_run(old_run) is not None  # the run's metadata stays
+        assert status.purge_payloads(run_id=new_run) == 6
+        assert status.get_payloads(new_run) == []
+        with pytest.raises(ValueError, match="before or run_id"):
+            status.purge_payloads()
+
+    def test_capture_failures_never_break_the_workflow(self) -> None:
+        status = WorkflowStatusLogger(capture_payloads=True)
+        status.record_payload = Mock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
+
+        self._run(status, {"ticket": "T-1"})
+
+        assert status.record_payload.called

@@ -17,6 +17,8 @@ JSON API (``GET`` unless noted):
 - ``/api/runs?workflow_id=&status=&limit=``: runs, most recent first, and the
   workflow IDs of all runs (for filters)
 - ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``,
+  ``payloads`` (captured inputs and outputs, if the status logger had
+  ``capture_payloads`` on),
   ``diagram`` (Mermaid text) and ``workflow_file`` (both ``null`` without a
   matching definition)
 - ``/api/workflows``: the definition files in the workflows directory, each
@@ -198,6 +200,7 @@ def create_app(store_path: Path, workflows_dir: Optional[Path] = None) -> Starle
             if run is None:
                 return JSONResponse({"error": f"No run '{run_id}'"}, status_code=404)
             run["tool_calls"] = logger.get_tool_calls(run_id)
+            run["payloads"] = logger.get_payloads(run_id)
         entry = _by_id_and_version(scan_workflows(workflows_dir)).get(
             (run["workflow_id"], str(run.get("version")))
         )

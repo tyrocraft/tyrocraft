@@ -402,6 +402,15 @@ class NodeExecutor:
             current_parent_node.reset(parent_token)
         if node_run_id:
             report_status(self._status_logger.node_finished, node_run_id, result=result)
+            if self._status_logger.capture_payloads:
+                report_status(
+                    self._status_logger.record_payload,
+                    self._run_id,
+                    "output",
+                    result.output,
+                    node_run_id=node_run_id,
+                    node_id=node.get("node_id"),
+                )
         return result
 
     def _execute_node_with_strategy(self, node: Dict[str, Any]) -> NodeExecutionResult:
@@ -1240,6 +1249,18 @@ class NodeExecutor:
         # Get input data from router
         input_mapping = node.get("input_mapping", {})
         input_data = self._data_router.route_input(input_mapping, node_id)
+        status_logger = self._status_logger
+        if status_logger is not None and status_logger.capture_payloads:
+            node_run_id = current_node_run_id.get()
+            if node_run_id:
+                report_status(
+                    status_logger.record_payload,
+                    self._run_id,
+                    "input",
+                    input_data,
+                    node_run_id=node_run_id,
+                    node_id=node_id,
+                )
 
         # Build LLM parameters from execution_config and model selection
         llm_parameters = self._build_llm_parameters(agent_config, resolved_config)

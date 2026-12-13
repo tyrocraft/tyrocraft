@@ -29,14 +29,14 @@ def _load(name: str) -> Dict[str, Any]:
         return json.load(f)  # type: ignore[no-any-return]
 
 
-def _record(store_path: Path, name: str, llm_client: Any = None) -> str:
+def _record(store_path: Path, name: str, llm_client: Any = None, capture: bool = False) -> str:
     """Run a bundled workflow, recording it in the store; returns the run ID."""
     workflow = _load(name)
     with TinyDBEngine(str(store_path)) as store:
         engine = WorkflowEngine(
             default_model="gpt-4",
             llm_client=llm_client or schema_driven_llm(workflow),
-            status_logger=WorkflowStatusLogger(store=store),
+            status_logger=WorkflowStatusLogger(store=store, capture_payloads=capture),
         )
         result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
     return str(result.metadata["run_id"])
@@ -431,3 +431,32 @@ def test_validate_endpoint_stores_nothing(store_path: Path, tmp_path: Path) -> N
         assert _post(client, _load("single_task_summary")).json()["valid"]
         assert client.get("/api/workflows").json()["workflows"] == []
     assert list(workflows.iterdir()) == []
+
+
+# ------------------------------------------------------------ captured payloads
+
+
+def test_run_detail_has_no_payloads_without_capture(
+    client: TestClient, runs: Dict[str, str]
+) -> None:
+    assert client.get(f"/api/runs/{runs['triage']}").json()["payloads"] == []
+
+
+def test_run_detail_has_captured_payloads(store_path: Path) -> None:
+    run_id = _record(store_path, "single_task_summary", capture=True)
+    workflow_input = _load("single_task_summary")["workflow_input"]["examples"][0]
+
+    with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
+        run = client.get(f"/api/runs/{run_id}").json()
+
+    [node] = run["nodes"]
+    payloads = {(p["node_run_id"], p["kind"]): p for p in run["payloads"]}
+    assert set(payloads) == {
+        (None, "input"),
+        (None, "output"),
+        (node["node_run_id"], "input"),
+        (node["node_run_id"], "output"),
+    }
+    assert payloads[(None, "input")]["data"] == workflow_input
+    assert payloads[(node["node_run_id"], "input")]["data"]["text"] == workflow_input["text"]
+    assert payloads[(None, "output")]["data"] == payloads[(node["node_run_id"], "output")]["data"]

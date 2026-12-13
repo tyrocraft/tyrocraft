@@ -11,6 +11,10 @@ let diagramCount = 0;
 let generation = 0; // bumped on navigation: stops the previous page's refreshes
 let timer = null;
 let resume = null; // refreshes the current page (when the tab becomes visible again)
+// What the user unfolded in captured inputs/outputs; kept across live refreshes
+const expandedNodes = new Set(); // node_run_ids whose input/output row is open
+const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
+const LONG_STRING = 300; // strings longer than this are clipped until "show more"
 
 mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
 
@@ -56,6 +60,76 @@ async function diagramElement(text, missing) {
     graph.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
   }
   return graph;
+}
+
+// A JSON value as a collapsible tree. key identifies it across refreshes.
+function jsonTree(value, key, depth = 0, label = null) {
+  const name = label === null ? null : el("span", { class: "json-key" }, `${label}: `);
+  if (value === null || typeof value !== "object") {
+    return el("div", { class: "json-line" }, name, jsonScalar(value, key));
+  }
+  const entries = Array.isArray(value) ? value.map((v, i) => [i, v]) : Object.entries(value);
+  const summary = Array.isArray(value)
+    ? `[${entries.length} item${entries.length === 1 ? "" : "s"}]`
+    : `{${entries.length} key${entries.length === 1 ? "" : "s"}}`;
+  if (!entries.length) {
+    return el("div", { class: "json-line" }, name, el("span", { class: "muted" }, Array.isArray(value) ? "[]" : "{}"));
+  }
+  // The root and small direct children start open; deeper or larger ones closed
+  const open = treeState.has(key) ? treeState.get(key) : depth === 0 || (depth === 1 && entries.length <= 10);
+  const details = el("details", {
+    class: "json-node",
+    ontoggle: (event) => treeState.set(key, event.target.open),
+  },
+  el("summary", {}, name, el("span", { class: "muted" }, summary)),
+  el("div", { class: "json-children" },
+    entries.map(([k, v]) => jsonTree(v, `${key}/${k}`, depth + 1, String(k)))));
+  details.open = open;
+  return details;
+}
+
+function jsonScalar(value, key) {
+  if (typeof value !== "string") return el("span", { class: `json-${value === null ? "null" : typeof value}` }, String(value));
+  if (value === "[redacted]") return el("span", { class: "json-redacted", title: "Redacted by the status logger" }, value);
+  if (value.length <= LONG_STRING) return el("span", { class: "json-string" }, JSON.stringify(value));
+  const full = treeState.get(`${key}:full`) === true;
+  const toggle = (showFull) => (event) => {
+    treeState.set(`${key}:full`, showFull);
+    event.target.parentElement.replaceWith(jsonScalar(value, key));
+  };
+  return full
+    ? el("span", { class: "json-string" }, JSON.stringify(value),
+      el("button", { class: "link", onclick: toggle(false) }, "show less"))
+    : el("span", { class: "json-string" },
+      JSON.stringify(value.slice(0, LONG_STRING)).slice(0, -1) + "…\"",
+      el("button", { class: "link", onclick: toggle(true) }, `show all ${value.length} characters`));
+}
+
+// One captured input or output: its size and its JSON tree (or a truncated preview)
+function payloadPanel(payload, title, key) {
+  if (!payload) return el("div", { class: "payload" }, el("h4", {}, title), el("p", { class: "muted" }, "Not recorded."));
+  return el("div", { class: "payload" },
+    el("h4", {}, title, el("span", { class: "muted" }, ` ${bytes(payload.size_bytes)}`)),
+    payload.truncated
+      ? [
+        el("p", { class: "muted" },
+          `Truncated: showing the first ${bytes(payload.preview.length)} of ${bytes(payload.size_bytes)}, ` +
+          "since the payload was larger than the status logger's max_payload_bytes."),
+        el("pre", { class: "json" }, payload.preview),
+      ]
+      : el("div", { class: "json" }, jsonTree(payload.data, key)));
+}
+
+// Input on the left, output on the right
+function payloadPair(input, output, key, titles = ["Input", "Output"]) {
+  return el("div", { class: "payload-pair" },
+    payloadPanel(input, titles[0], `${key}:input`),
+    payloadPanel(output, titles[1], `${key}:output`));
+}
+
+function bytes(n) {
+  if (n === null || n === undefined) return "";
+  return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function duration(ms) {
@@ -176,8 +250,37 @@ async function renderRun(run) {
     }
   };
   visit("", 0);
-  const nodeRows = ordered.map(([node, level]) =>
-    el("tr", {},
+  // Captured inputs and outputs: of the run (node_run_id null) and of each node execution
+  const payloads = {};
+  for (const payload of run.payloads || []) {
+    payloads[`${payload.node_run_id ?? "run"}:${payload.kind}`] = payload;
+  }
+  const captured = (run.payloads || []).length > 0;
+  const columns = captured ? 10 : 9;
+  const tbody = el("tbody", {});
+
+  const nodeRow = (node, level) => {
+    const input = payloads[`${node.node_run_id}:input`];
+    const output = payloads[`${node.node_run_id}:output`];
+    const hasData = Boolean(input || output);
+    const expanded = hasData && expandedNodes.has(node.node_run_id);
+    const toggle = hasData
+      ? el("button", {
+        class: "link",
+        "aria-expanded": String(expanded),
+        onclick: () => {
+          if (expandedNodes.has(node.node_run_id)) expandedNodes.delete(node.node_run_id);
+          else expandedNodes.add(node.node_run_id);
+          const [row, detail] = nodeRow(node, level);
+          const current = tbody.querySelector(`tr[data-node-run="${node.node_run_id}"]`);
+          const next = current.nextElementSibling;
+          if (next && next.classList.contains("payload-row")) next.remove();
+          current.replaceWith(row);
+          if (detail) row.after(detail);
+        },
+      }, expanded ? "Hide ▾" : "Input / output ▸")
+      : null;
+    const row = el("tr", { "data-node-run": node.node_run_id },
       el("td", {}, el("span", { class: "indent", style: `width:${level * 16}px` }), node.node_id,
         node.loop_iteration !== null && node.loop_iteration !== undefined
           ? el("span", { class: "muted" }, ` [iteration ${node.loop_iteration}]`) : null),
@@ -188,7 +291,19 @@ async function renderRun(run) {
       el("td", {}, node.model ?? ""),
       el("td", { class: "num" }, node.total_tokens ?? ""),
       el("td", { class: "num" }, node.tool_calls ?? ""),
-      el("td", { class: "error" }, node.error ?? "")));
+      el("td", { class: "error" }, node.error ?? ""),
+      captured ? el("td", {}, toggle) : null);
+    const detail = expanded
+      ? el("tr", { class: "payload-row" },
+        el("td", { colspan: String(columns) }, payloadPair(input, output, node.node_run_id)))
+      : null;
+    return [row, detail];
+  };
+  for (const [node, level] of ordered) {
+    const [row, detail] = nodeRow(node, level);
+    tbody.append(row);
+    if (detail) tbody.append(detail);
+  }
 
   const toolRows = run.tool_calls.map((call) =>
     el("tr", {},
@@ -212,14 +327,21 @@ async function renderRun(run) {
         ["succeeded", "failed", "skipped", "running", "not_run"].map((s) =>
           el("span", { class: `status ${s}` }, s.replace("_", " "))))
       : null,
+    el("h3", {}, "Input and output"),
+    captured
+      ? payloadPair(payloads["run:input"], payloads["run:output"], "run", ["Workflow input", "Workflow output"])
+      : el("p", { class: "muted" },
+        "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
+        "with WorkflowStatusLogger(capture_payloads=True)."),
     el("h3", {}, "Node executions"),
     el("table", {},
       el("thead", {}, el("tr", {},
         el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Status"),
         el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
         el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
-        el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"))),
-      el("tbody", {}, nodeRows)),
+        el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
+        captured ? el("th", {}, "Data") : null)),
+      tbody),
     toolRows.length
       ? [
         el("h3", {}, "Tool calls"),

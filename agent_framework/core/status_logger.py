@@ -15,6 +15,13 @@ endpoint host, token counts), never workflow input, node inputs or node outputs.
 recorded the same way (server, tool, outcome, duration, argument and result
 sizes), never their arguments or results.
 
+With ``capture_payloads=True`` (off by default) the logger also records the
+workflow input and output and each node execution's input (a task node's,
+after ``input_mapping``) and output, in a separate collection: values of keys
+named in ``redact_keys`` are replaced by ``"[redacted]"`` at any depth, a
+payload larger than ``max_payload_bytes`` of JSON is stored truncated, and
+payloads stay until :meth:`WorkflowStatusLogger.purge_payloads` removes them.
+
 Example:
     >>> from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
     >>> from agent_framework.core.nosql_engine import TinyDBEngine
@@ -25,11 +32,12 @@ Example:
     >>> failed = status.query(workflow_id="feedback_pipeline", status="failed")
 """
 
+import json
 import logging
 import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
 
 from .nosql_engine import NoSQLEngine, TinyDBEngine
 
@@ -74,6 +82,36 @@ def _public(document: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in document.items() if not k.startswith("_")}
 
 
+#: Keys whose values captured payloads never store (matched case-insensitively)
+DEFAULT_REDACT_KEYS = (
+    "password",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "access_token",
+    "refresh_token",
+    "private_key",
+    "credential",
+    "credentials",
+)
+REDACTED = "[redacted]"
+#: Largest captured payload stored whole, in bytes of JSON
+DEFAULT_MAX_PAYLOAD_BYTES = 1_000_000
+
+
+def _redact(value: Any, keys: frozenset[str]) -> Any:
+    """A copy of a JSON value with the values of the given keys replaced, at any depth."""
+    if isinstance(value, dict):
+        return {
+            k: REDACTED if str(k).lower() in keys else _redact(v, keys) for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact(item, keys) for item in value]
+    return value
+
+
 def _duration_ms(started_at: str, finished_at: str) -> float:
     delta = datetime.fromisoformat(finished_at) - datetime.fromisoformat(started_at)
     return round(delta.total_seconds() * 1000, 3)
@@ -89,6 +127,14 @@ class WorkflowStatusLogger:
         runs_collection: Collection holding one document per workflow run
         nodes_collection: Collection holding one document per node execution
         tool_calls_collection: Collection holding one document per MCP tool call
+        capture_payloads: Also record workflow and node inputs and outputs
+            (default: off; metadata only)
+        redact_keys: Keys whose values captured payloads store as
+            ``"[redacted]"``, case-insensitively and at any depth (default:
+            ``DEFAULT_REDACT_KEYS``)
+        max_payload_bytes: Captured payloads larger than this (bytes of JSON)
+            are stored truncated (default: 1 MB)
+        payloads_collection: Collection holding one document per captured payload
     """
 
     def __init__(
@@ -98,12 +144,20 @@ class WorkflowStatusLogger:
         runs_collection: str = "workflow_runs",
         nodes_collection: str = "workflow_node_runs",
         tool_calls_collection: str = "workflow_tool_calls",
+        capture_payloads: bool = False,
+        redact_keys: Iterable[str] = DEFAULT_REDACT_KEYS,
+        max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+        payloads_collection: str = "workflow_payloads",
     ):
         self.store = store if store is not None else TinyDBEngine(":memory:")
         self.logger = logger or logging.getLogger(STATUS_LOGGER_NAME)
         self.runs_collection = runs_collection
         self.nodes_collection = nodes_collection
         self.tool_calls_collection = tool_calls_collection
+        self.capture_payloads = capture_payloads
+        self.redact_keys = frozenset(key.lower() for key in redact_keys)
+        self.max_payload_bytes = max_payload_bytes
+        self.payloads_collection = payloads_collection
 
     # ------------------------------------------------------------------ events
 
@@ -238,6 +292,69 @@ class WorkflowStatusLogger:
         self._emit(level, "Tool %s (run %s) " + str(record.get("status")), record, key="tool")
 
     # ------------------------------------------------------------------ queries
+
+    def record_payload(
+        self,
+        run_id: str,
+        kind: str,
+        data: Any,
+        node_run_id: Optional[str] = None,
+        node_id: Optional[str] = None,
+    ) -> None:
+        """Record a captured input or output (``kind``) of a run or a node execution.
+
+        Redacts ``redact_keys`` and truncates past ``max_payload_bytes``. A node
+        execution keeps one payload per kind: a retry's input replaces the
+        earlier one. Callers check :attr:`capture_payloads` first.
+        """
+        redacted = _redact(data, self.redact_keys)
+        text = json.dumps(redacted, ensure_ascii=False, default=str)
+        encoded = text.encode()
+        document: Dict[str, Any] = {
+            "run_id": run_id,
+            "node_run_id": node_run_id,
+            "node_id": node_id,
+            "kind": kind,
+            "size_bytes": len(encoded),
+            "truncated": len(encoded) > self.max_payload_bytes,
+            "data": None,
+            "preview": None,
+            "recorded_at": _now(),
+        }
+        if document["truncated"]:
+            document["preview"] = encoded[: self.max_payload_bytes].decode(errors="ignore")
+        else:
+            document["data"] = json.loads(text)
+        key = {"run_id": run_id, "node_run_id": node_run_id, "kind": kind}
+        if not self.store.update(self.payloads_collection, key, document):
+            self.store.insert(self.payloads_collection, document)
+
+    def get_payloads(self, run_id: str, node_run_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Captured payloads of a run (or of one node execution): inputs before outputs."""
+        filters: Dict[str, Any] = {"run_id": run_id}
+        if node_run_id is not None:
+            filters["node_run_id"] = node_run_id
+        payloads = [_public(p) for p in self.store.find(self.payloads_collection, filters)]
+        return sorted(payloads, key=lambda p: (p["recorded_at"], p["kind"] != "input"))
+
+    def purge_payloads(
+        self, before: Optional[Union[str, datetime]] = None, run_id: Optional[str] = None
+    ) -> int:
+        """Delete captured payloads recorded before a time and/or of one run.
+
+        Run, node and tool call records stay. At least one filter is required.
+
+        Returns:
+            The number of payloads deleted
+        """
+        filters: Dict[str, Any] = {}
+        if before is not None:
+            filters["recorded_at"] = {"$lt": _iso(before)}
+        if run_id is not None:
+            filters["run_id"] = run_id
+        if not filters:
+            raise ValueError("purge_payloads needs before or run_id")
+        return self.store.delete(self.payloads_collection, filters)
 
     def get_run(self, run_id: str, include_nodes: bool = True) -> Optional[Dict[str, Any]]:
         """A workflow run with (by default) its node executions in start order."""
