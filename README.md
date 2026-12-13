@@ -118,6 +118,7 @@ llm_client = OpenAI(
 # directories bundled with the package, whatever the working directory.
 engine = WorkflowEngine(
     llm_client=llm_client,
+    default_model="Qwen/Qwen2.5-7B-Instruct",  # the model your server serves
     model_registry_path="./data/model_registry.db"  # optional
 )
 
@@ -139,7 +140,7 @@ print(f"Workflow completed: {result.success}")
 print(f"Output: {json.dumps(result.output, indent=2)}")
 ```
 
-**Choosing the model.** A task node calls the model named in `agent_component.model_requirements.selected_model` (or injected by an upstream [model recommender](./docs/model_recommender_integration_guide.md)). Without one, the engine picks a model from the model registry when `model_registry_path` is set. With neither, the request names the model `gpt-4`, which a local vLLM or SGlang server usually doesn't serve, so set `selected_model` on the nodes or configure a registry. The bundled examples set no model.
+**Choosing the model.** A task node calls the model named in `agent_component.model_requirements.selected_model` (or injected by an upstream [model recommender](./docs/model_recommender_integration_guide.md)). Without one, the engine picks a model from the model registry when `model_registry_path` is set, and otherwise uses the engine's `default_model` (also used by the builder's own nodes in `engine.build()`). With none of these the node fails with an error naming the node and these options; there is no implicit default model. The bundled example workflows set no model, so pass `default_model` (the model your server serves) to run them.
 
 To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, schema_loader=SchemaLoader("./my_schemas"), prompt_loader=PromptLoader("./my_prompts"))`. File sources in a workflow (`"file_path": "my_schema.json"`) are relative to these directories.
 

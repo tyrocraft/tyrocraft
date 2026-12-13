@@ -254,7 +254,7 @@ analyzer = AgentComponent(
 )
 ```
 
-**Choosing the model.** The model comes from `llm_parameters["model"]`; without it the request names `gpt-4`. The bundled component classes (`TaskDecomposer(llm_client)`, ...) don't take `llm_parameters`, so to run one against a local server with another model name, create it as `PrebuiltAgentComponent("task_decomposer", llm_client, llm_parameters={"model": "..."})`. In workflows the engine sets the model per node.
+**Choosing the model.** The model comes from `llm_parameters["model"]`; there is no default, so without it the call raises `LLMError` before any request is sent. The bundled component classes (`TaskDecomposer(llm_client)`, ...) don't take `llm_parameters`, so to run one, create it as `PrebuiltAgentComponent("task_decomposer", llm_client, llm_parameters={"model": "..."})`. In workflows the engine sets the model per node: `selected_model` (explicit or from a model recommender), else registry selection, else `WorkflowEngine(default_model=...)`; with none of these the node fails with an error naming it.
 
 ### 4. Using Components
 
@@ -1216,7 +1216,7 @@ python agent_framework/scripts/populate_model_registry.py \
     --api-key YOUR_API_KEY
 ```
 
-`--dry-run` curates without writing to the registry; `--verbose` enables debug logging. The script has no option for the model name: curation requests name the model `gpt-4`, so the server must serve a model under that name.
+`--dry-run` curates without writing to the registry; `--verbose` enables debug logging. The script has no option for the model name yet ([#130](https://github.com/mn567250/agent-framework/issues/130)), and there is no implicit default model, so curation fails with a "No model chosen" error.
 
 **Directory Structure for Population** (see [`examples/model_registry/`](../examples/model_registry/README.md)):
 ```

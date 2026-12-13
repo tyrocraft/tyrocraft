@@ -209,6 +209,7 @@ For each `execution_config` key and for `selected_model`, the first source that 
 2. **Auto-injection** from an upstream model recommender
 3. **Global defaults** (`global_config.default_execution_config`)
 4. **Model registry selection**: only when no model has been chosen by 1–3 (via `suggested_model`, the global `suggested_model` or the best-fitting registry model)
+5. **Engine default** (`WorkflowEngine(default_model=...)`): only for `selected_model`, when 1–4 chose no model. With no model at all the node fails with an error naming it; there is no implicit default
 
 An unresolved template falls back to the global default for that key (see [Resolution Rules](#resolution-rules)).
 

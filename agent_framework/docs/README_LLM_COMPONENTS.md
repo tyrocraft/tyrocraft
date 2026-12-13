@@ -75,11 +75,11 @@ print(f"Confidence: {metadata.confidence}")
 | `input_schema`, `output_schema` | JSON Schemas (dicts); both are checked to be valid schemas |
 | `system_prompt` | System prompt text |
 | `llm_client` | An `openai.OpenAI` instance (other objects are rejected) |
-| `llm_parameters` | Sent with every request: `model` (default `gpt-4`), `temperature`, `max_tokens`, ... |
+| `llm_parameters` | Sent with every request: `model` (required, no default), `temperature`, `max_tokens`, ... |
 | `max_retries` | Total attempts, including the first (default 4) |
 | `custom_correction_prompt` | Extra guidance added to correction prompts (4th attempt on) |
 
-Set `llm_parameters["model"]` to the name your server serves; without it the request names `gpt-4`.
+Set `llm_parameters["model"]` to the name your server serves; without it the call raises `LLMError` before any request is sent. In workflows the engine sets it per node (see `WorkflowEngine(default_model=...)`).
 
 ### Validation Pipeline
 
