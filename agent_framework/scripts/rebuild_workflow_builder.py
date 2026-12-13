@@ -511,7 +511,6 @@ class WorkflowBuilder:
                 "tone": "technical",
                 "audience": "system",
                 "token_budget": "generous",
-                "error_tolerance": "low",
                 "other_constraints": [
                     "All generated workflows must be valid against workflow_definition_schema.json",
                     "Prefer deterministic outputs where possible",

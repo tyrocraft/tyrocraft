@@ -81,7 +81,6 @@
           "tone": "professional",
           "audience": "business stakeholders",
           "token_budget": "moderate",
-          "error_tolerance": "low",
           "other_constraints": []
         },
         "input_contract": {
@@ -163,7 +162,6 @@
           "tone": "professional",
           "audience": "business stakeholders",
           "token_budget": "moderate",
-          "error_tolerance": "low",
           "other_constraints": []
         },
         "input_contract": {

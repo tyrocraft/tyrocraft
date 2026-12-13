@@ -79,8 +79,8 @@
     },
     "inherited_constraints": {
       "type": "object",
-      "description": "Constraints inherited from the original task",
-      "required": ["domain", "tone", "audience", "token_budget", "error_tolerance", "other_constraints"],
+      "description": "Constraints inherited from the original task. domain, tone and audience are added to the system prompt of every task node (a 'Constraints' section, only the fields that are set); an integer token_budget and max_node_execution_time_seconds are enforced; other_constraints is descriptive",
+      "required": ["domain", "tone", "audience", "token_budget", "other_constraints"],
       "properties": {
         "domain": {
           "type": ["string", "null"],
@@ -95,14 +95,11 @@
           "description": "Target audience (e.g., 'executives', 'developers', 'customers')"
         },
         "token_budget": {
-          "type": ["string", "null"],
-          "enum": ["tight", "moderate", "generous", null],
-          "description": "Token budget constraint"
-        },
-        "error_tolerance": {
-          "type": ["string", "null"],
-          "enum": ["low", "medium", "high", null],
-          "description": "Acceptable error rate"
+          "anyOf": [
+            {"type": "integer", "minimum": 1},
+            {"type": ["string", "null"], "enum": ["tight", "moderate", "generous", null]}
+          ],
+          "description": "Token budget. An integer is the total tokens (prompt and completion, as reported by the LLM) all task nodes of a workflow run may use: each task node's max_tokens is capped at the tokens left when it starts, and once none are left no further node starts and the run ends with token_budget_exhausted (completed results are kept). A label ('tight', 'moderate', 'generous') is descriptive only"
         },
         "other_constraints": {
           "type": "array",

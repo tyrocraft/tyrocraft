@@ -1304,7 +1304,6 @@ class TestInheritedConstraints:
                 "tone": "formal",
                 "audience": "developers",
                 "token_budget": "moderate",
-                "error_tolerance": "low",
                 "other_constraints": [
                     "max_node_execution_time_seconds: 30",
                     "maintain consistency across outputs",
@@ -1359,7 +1358,6 @@ class TestInheritedConstraints:
                 "tone": "formal",
                 "audience": "lawyers",
                 "token_budget": "generous",
-                "error_tolerance": "low",
                 "other_constraints": [],
             },
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
@@ -1409,7 +1407,6 @@ class TestInheritedConstraints:
                 "tone": "professional",
                 "audience": "executives",
                 "token_budget": "tight",
-                "error_tolerance": "medium",
                 "other_constraints": [
                     "max_node_execution_time_seconds: 5",
                 ],
@@ -1504,7 +1501,6 @@ class TestInheritedConstraints:
                 "tone": "casual",
                 "audience": "students",
                 "token_budget": "moderate",
-                "error_tolerance": "high",
                 "other_constraints": [],
             },
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
@@ -4253,7 +4249,6 @@ class TestTimeoutEnforcement:
         "tone": None,
         "audience": None,
         "token_budget": None,
-        "error_tolerance": None,
         "other_constraints": [],
     }
 
@@ -4423,3 +4418,260 @@ class TestTimeoutEnforcement:
         assert engine.execute(workflow, {}, timeout_seconds=100).success
         [timeout] = self._request_timeouts(client)
         assert 25 < timeout <= 30
+
+
+class TestConstraintEnforcement:
+    """token_budget is enforced; domain, tone and audience go into the prompt (#119)."""
+
+    CONSTRAINTS = TestTimeoutEnforcement.CONSTRAINTS
+    _task = staticmethod(TestTimeoutEnforcement._task)
+    _workflow = staticmethod(TestTimeoutEnforcement._workflow)
+
+    @pytest.fixture
+    def client(self):
+        client = Mock(spec=OpenAI)
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = '{"result": "ok"}'
+        response.usage = Mock(total_tokens=10)
+        client.chat.completions.create.return_value = response
+        return client
+
+    def _run(self, client, nodes, **constraints):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        workflow = self._workflow(nodes, inherited_constraints={**self.CONSTRAINTS, **constraints})
+        return engine.execute(workflow, {})
+
+    @staticmethod
+    def _requests(client):
+        return [call.kwargs for call in client.chat.completions.create.call_args_list]
+
+    def test_token_budget_caps_max_tokens(self, client):
+        nodes = [self._task("task1"), self._task("task2"), self._task("task3")]
+        nodes[0]["agent_component"]["execution_config"] = {"max_tokens": 5000}
+        nodes[2]["agent_component"]["execution_config"] = {"max_tokens": 200}
+        result = self._run(client, nodes, token_budget=1000)
+        assert result.success
+        # Capped at the tokens left (10 used per node); a smaller max_tokens stays
+        assert [r["max_tokens"] for r in self._requests(client)] == [1000, 990, 200]
+        assert result.metadata["tokens_used"] == 30
+        assert "token_budget_exhausted" not in result.metadata
+
+    def test_label_budget_is_not_enforced(self, client):
+        result = self._run(client, [self._task("task1")], token_budget="tight")
+        assert result.success
+        assert "max_tokens" not in self._requests(client)[0]
+        assert "tokens_used" not in result.metadata
+
+    @pytest.mark.parametrize("strategy", ["sequential", "dag"])
+    def test_exhausted_budget_stops_scheduling_and_keeps_outputs(self, client, strategy):
+        nodes = [self._task("task1"), self._task("task2", dependencies=["task1"])]
+        nodes.append(self._task("task3", dependencies=["task2"]))
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        workflow = self._workflow(
+            nodes,
+            execution_strategy=strategy,
+            inherited_constraints={**self.CONSTRAINTS, "token_budget": 15},
+        )
+        result = engine.execute(workflow, {})
+        assert client.chat.completions.create.call_count == 2
+        assert [r["max_tokens"] for r in self._requests(client)] == [15, 5]
+        assert not result.success
+        assert result.metadata["token_budget_exhausted"] is True
+        assert result.metadata["tokens_used"] == 20
+        assert "Token budget of 15 tokens exhausted (20 used)" in result.error
+        assert "'task3'" in result.error
+        assert set(result.node_results) == {"task1", "task2"}
+        assert result.node_results["task1"].output == {"result": "ok"}
+        assert result.node_results["task2"].success
+
+    def test_exhausted_budget_inside_a_loop_stops_it(self, client):
+        loop = {
+            "node_id": "repeat",
+            "node_type": "loop",
+            "dependencies": [],
+            "loop_config": {
+                "condition_type": "count",
+                "count": 5,
+                "max_iterations": 5,
+                "loop_body": ["body"],
+            },
+        }
+        node = self._task("body", error_handling={"strategy": "skip", "max_retries": 2})
+        result = self._run(client, [loop, node], token_budget=25)
+        # The fourth iteration is not started, retried or skipped
+        assert client.chat.completions.create.call_count == 3
+        assert not result.success
+        assert result.metadata["token_budget_exhausted"] is True
+        loop_result = result.node_results["repeat"]
+        assert not loop_result.success
+        assert loop_result.metadata["token_budget_exhausted"] is True
+        assert result.error.count("Token budget") == 1
+
+    def test_prompt_includes_the_constraints_that_are_set(self, client):
+        self._run(client, [self._task("task1")], domain="legal", tone="formal")
+        prompt = self._requests(client)[0]["messages"][0]["content"]
+        assert "## Constraints\n- Domain: legal\n- Tone: formal" in prompt
+        assert "Audience" not in prompt
+
+    def test_prompt_has_no_constraints_section_without_them(self, client):
+        self._run(client, [self._task("task1")])
+        prompt = self._requests(client)[0]["messages"][0]["content"]
+        assert "## Constraints" not in prompt
+
+
+class TestModelEndpointRouting:
+    """Each task node is sent to its model's endpoint (#128)."""
+
+    URL_A = "http://user:secret@gpu-a:8001/v1"
+
+    @staticmethod
+    def _client(base_url, answer="ok"):
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps({"answer": answer})
+        response.usage = Mock(total_tokens=3)
+        client = Mock(spec=OpenAI)
+        client.base_url = httpx.URL(base_url)
+        client.chat.completions.create.return_value = response
+        return client
+
+    @staticmethod
+    def _workflow(models):
+        def task(index, model):
+            return {
+                "node_id": f"n{index}",
+                "node_type": "task",
+                "dependencies": [f"n{index - 1}"] if index else [],
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {
+                        "source_type": "inline",
+                        "inline": "You are a routing test step. Answer with a JSON object.",
+                    },
+                    "model_requirements": {
+                        "required_capabilities": ["json_output"],
+                        "reasoning_depth": "basic",
+                        "selected_model": model,
+                    },
+                },
+                "input_mapping": {},
+                "output_mapping": {"is_workflow_output": True, "consumed_by": []},
+            }
+
+        return {
+            "workflow_id": "routing",
+            "workflow_name": "Routing",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": [task(i, model) for i, model in enumerate(models)],
+        }
+
+    @pytest.fixture
+    def registry_path(self, tmp_path):
+        """A registry where model-a is served at URL_A and model-b has no endpoint."""
+        from agent_framework.core.model_registry import ModelRegistry
+
+        path = str(tmp_path / "models.db")
+        base = {
+            "basic_info": {},
+            "capability_scores": {},
+            "domain_tags": [],
+            "performance_characteristics": {},
+            "constraints": {},
+        }
+        with ModelRegistry(db_path=path) as registry:
+            registry.add_model(
+                {
+                    **base,
+                    "model_id": "model-a",
+                    "deployment_config": {"endpoint_url": self.URL_A, "api_type": "openai"},
+                }
+            )
+            registry.add_model({**base, "model_id": "model-b"})
+            registry.add_model(
+                {
+                    **base,
+                    "model_id": "model-c",
+                    "deployment_config": {"endpoint_url": "http://tgi:9000", "api_type": "tgi"},
+                }
+            )
+        return path
+
+    @staticmethod
+    def _calls(client):
+        return [c.kwargs["model"] for c in client.chat.completions.create.call_args_list]
+
+    def test_registry_endpoint_routing(self, registry_path):
+        """model-a goes to a client for its endpoint_url, created once; others to the engine client."""
+        from agent_framework.core import WorkflowStatusLogger
+
+        engine_client = self._client("http://default:8000/v1")
+        endpoint_client = self._client("http://gpu-a:8001/v1")
+        engine_client.with_options.return_value = endpoint_client
+        status = WorkflowStatusLogger()
+        engine = WorkflowEngine(
+            llm_client=engine_client,
+            default_model="gpt-4",
+            model_registry_path=registry_path,
+            status_logger=status,
+        )
+
+        result = engine.execute(self._workflow(["model-a", "model-b", "model-a", "model-c"]), {})
+
+        assert result.success, result.error
+        assert self._calls(endpoint_client) == ["model-a", "model-a"]
+        assert self._calls(engine_client) == ["model-b", "model-c"]
+        engine_client.with_options.assert_called_once_with(base_url=self.URL_A)
+        hosts = {"n0": "gpu-a:8001", "n1": "default:8000", "n2": "gpu-a:8001", "n3": "default:8000"}
+        assert {n: r.metadata["endpoint_host"] for n, r in result.node_results.items()} == hosts
+        nodes = status.get_node_runs(result.metadata["run_id"])
+        assert {n["node_id"]: n["endpoint_host"] for n in nodes} == hosts
+
+    def test_model_endpoints_override_registry(self, registry_path):
+        """An explicit model_endpoints client wins over the registry's endpoint_url."""
+        engine_client = self._client("http://default:8000/v1")
+        explicit = self._client("http://explicit:7000/v1")
+        engine = WorkflowEngine(
+            llm_client=engine_client,
+            default_model="gpt-4",
+            model_registry_path=registry_path,
+            model_endpoints={"model-a": explicit, "model-b": explicit},
+        )
+
+        result = engine.execute(self._workflow(["model-a", "model-b", "gpt-4"]), {})
+
+        assert result.success, result.error
+        assert self._calls(explicit) == ["model-a", "model-b"]
+        assert self._calls(engine_client) == ["gpt-4"]
+        engine_client.with_options.assert_not_called()
+        assert result.node_results["n0"].metadata["endpoint_host"] == "explicit:7000"
+
+    def test_non_openai_engine_client_falls_back(self, registry_path):
+        """A duck-typed engine client cannot be re-pointed: every node uses it."""
+        inner = self._client("http://default:8000/v1")
+        engine_client = SimpleNamespace(chat=inner.chat)
+        engine = WorkflowEngine(
+            llm_client=engine_client, default_model="gpt-4", model_registry_path=registry_path
+        )
+
+        result = engine.execute(self._workflow(["model-a", "model-b"]), {})
+
+        assert result.success, result.error
+        assert self._calls(inner) == ["model-a", "model-b"]
+        assert "endpoint_host" not in result.node_results["n0"].metadata
+
+    def test_invalid_model_endpoints(self):
+        with pytest.raises(TypeError, match="Invalid llm_client"):
+            WorkflowEngine(
+                llm_client=Mock(spec=OpenAI), default_model="gpt-4", model_endpoints={"m": object()}
+            )
+        with pytest.raises(AssertionError, match="model_endpoints"):
+            WorkflowEngine(
+                llm_client=Mock(spec=OpenAI),
+                default_model="gpt-4",
+                model_endpoints={"": Mock(spec=OpenAI)},
+            )

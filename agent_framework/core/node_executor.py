@@ -7,14 +7,17 @@ import copy
 import importlib
 import logging
 import re
+import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
+from urllib.parse import urlsplit
 
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 from jsonschema import Draft7Validator
+from openai import OpenAI
 
 from .agent_component import AgentComponent, ChatCompletionsClient
 from .data_router import DataRouter
@@ -40,6 +43,7 @@ from .workflow_exceptions import (
     DataRoutingError,
     LoopExecutionError,
     NodeExecutionError,
+    TokenBudgetExhaustedError,
     WorkflowTimeoutError,
 )
 
@@ -53,12 +57,31 @@ DEFAULT_MAX_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 0.1
 # Seconds per time unit (common/enums.json time_unit)
 TIME_UNIT_SECONDS = {"milliseconds": 0.001, "seconds": 1.0, "minutes": 60.0, "hours": 3600.0}
+# Errors that stop the workflow: not retried, not handled by error_handling
+_STOP_ERRORS = (WorkflowTimeoutError, TokenBudgetExhaustedError)
+# inherited_constraints fields added to each task node's system prompt
+PROMPT_CONSTRAINTS = ("domain", "tone", "audience")
 
 # (deadline, node_id, node_type, limit_seconds) of the innermost running node
 # attempt with a time limit; nested nodes and LLM requests must end by then
 _node_deadline: ContextVar[Optional[Tuple[float, str, str, float]]] = ContextVar(
     "node_deadline", default=None
 )
+
+
+def endpoint_host(client: Any) -> Optional[str]:
+    """The ``host[:port]`` of a client's ``base_url`` (no credentials or path), if it has one."""
+    base_url = getattr(client, "base_url", None)
+    if base_url is None:
+        return None
+    try:
+        parts = urlsplit(str(base_url))
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    return f"{host}:{port}" if port else host
 
 
 def timeout_to_seconds(spec: Any) -> Optional[float]:
@@ -170,6 +193,7 @@ class NodeExecutor:
         mcp_tools: Optional[MCPToolManager] = None,
         tool_approval_handler: Optional[ApprovalHandler] = None,
         default_model: Optional[str] = None,
+        model_endpoints: Optional[Mapping[str, ChatCompletionsClient]] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -195,6 +219,8 @@ class NodeExecutor:
             default_model: Model for task nodes for which nothing else chose one
                 (no selected_model, recommender, registry selection or, without a
                 registry, suggested_model)
+            model_endpoints: Clients by model id; a task node whose model is listed
+                is sent to that client instead of llm_client (see _client_for_model)
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -206,6 +232,16 @@ class NodeExecutor:
         self._global_config = global_config or {}
         self._inherited_constraints = inherited_constraints or {}
         self._constraint_timeout = self._get_node_timeout_from_constraints()
+        # Integer token_budget: tokens all task nodes of the run may use (labels
+        # such as "tight" are descriptive only)
+        budget = self._inherited_constraints.get("token_budget")
+        self._token_budget: Optional[int] = (
+            budget if isinstance(budget, int) and not isinstance(budget, bool) else None
+        )
+        self._tokens_used = 0
+        self._token_lock = threading.Lock()
+        # Set when a node was not started because the token budget was used up
+        self.token_budget_error: Optional[TokenBudgetExhaustedError] = None
         # Set by the engine for each run (set_workflow_deadline)
         self._workflow_timeout: Optional[float] = None
         self._workflow_deadline: Optional[float] = None
@@ -216,6 +252,10 @@ class NodeExecutor:
         self._mcp_tools = mcp_tools
         self._tool_approval_handler = tool_approval_handler
         self._default_model = default_model
+        self._model_endpoints = dict(model_endpoints or {})
+        # Clients derived from llm_client per registry endpoint_url, for this run
+        self._endpoint_clients: Dict[str, ChatCompletionsClient] = {}
+        self._endpoint_lock = threading.Lock()
         # Initialize model registry for model requirement validation
         self._model_registry = model_registry
         if self._model_registry is None and model_registry_path:
@@ -392,7 +432,7 @@ class NodeExecutor:
         max_retries = 0 if strategy == "fail" else self._max_retries(error_handling)
         try:
             result = self._execute_with_retries(node, max_retries)
-        except WorkflowTimeoutError:
+        except _STOP_ERRORS:
             raise
         except Exception as e:
             error = e
@@ -464,7 +504,7 @@ class NodeExecutor:
                 result = self._execute_node_impl(node)
                 if deadline is not None and time.time() > deadline:
                     raise self._timeout_error(node_id, node_type, cast(float, limit))
-            except WorkflowTimeoutError:
+            except _STOP_ERRORS:
                 raise
             except Exception as e:
                 # E.g. a request that timed out: report the node's time limit
@@ -670,7 +710,7 @@ class NodeExecutor:
 
             return result
         except Exception as e:
-            if isinstance(e, (NodeExecutionError, WorkflowTimeoutError)):
+            if isinstance(e, (NodeExecutionError, *_STOP_ERRORS)):
                 raise
             else:
                 raise NodeExecutionError(
@@ -679,6 +719,49 @@ class NodeExecutor:
                     original_error=e,
                     workflow_id=self._workflow_id,
                 ) from e
+
+    @property
+    def tokens_used(self) -> int:
+        """Total tokens reported by the task nodes of this run so far."""
+        return self._tokens_used
+
+    @property
+    def token_budget(self) -> Optional[int]:
+        """The integer ``inherited_constraints.token_budget`` (None if not set)."""
+        return self._token_budget
+
+    def check_token_budget(self, node_id: str) -> Optional[int]:
+        """The tokens left in the budget (None without one); raise if none are left.
+
+        Raises:
+            TokenBudgetExhaustedError: If the budget is used up (the error is
+                also kept in ``token_budget_error``)
+        """
+        if self._token_budget is None:
+            return None
+        with self._token_lock:
+            remaining = self._token_budget - self._tokens_used
+            if remaining > 0:
+                return remaining
+            error = TokenBudgetExhaustedError(
+                self._token_budget, self._tokens_used, node_id, self._workflow_id
+            )
+            if self.token_budget_error is None:
+                self.token_budget_error = error
+        raise error
+
+    def _record_tokens(self, tokens: int) -> None:
+        with self._token_lock:
+            self._tokens_used += tokens
+
+    def _constraints_prompt(self) -> str:
+        """A "Constraints" section with the inherited domain, tone and audience that are set."""
+        lines = [
+            f"- {name.capitalize()}: {self._inherited_constraints[name]}"
+            for name in PROMPT_CONSTRAINTS
+            if self._inherited_constraints.get(name)
+        ]
+        return "\n\n## Constraints\n" + "\n".join(lines) if lines else ""
 
     def _get_node_timeout_from_constraints(self) -> Optional[float]:
         """The inherited ``max_node_execution_time_seconds`` (None if not set).
@@ -838,6 +921,47 @@ class NodeExecutor:
         else:
             logger.error(f"Node {node_id}: No suitable model found in registry for requirements")
             return None
+
+    def _client_for_model(self, model_id: Optional[str], node_id: str) -> ChatCompletionsClient:
+        """The client to send a node using ``model_id`` to.
+
+        1. The client given for the model in ``model_endpoints``
+        2. A client for the model's registry ``deployment_config.endpoint_url``
+           (``api_type`` ``"openai"`` or missing): derived from the engine's
+           client with ``with_options(base_url=...)``, which keeps its API key,
+           timeout and retry settings, created on first use and reused for the
+           rest of the run. Needs the engine's client to be an ``openai.OpenAI``;
+           otherwise the engine's client is used.
+        3. The engine's client
+        """
+        if not model_id:
+            return self._llm_client
+        if model_id in self._model_endpoints:
+            return self._model_endpoints[model_id]
+        entry = self._model_registry.get_model(model_id) if self._model_registry else None
+        deployment = (entry or {}).get("deployment_config")
+        if not isinstance(deployment, dict) or not deployment.get("endpoint_url"):
+            return self._llm_client
+        url = str(deployment["endpoint_url"])
+        if str(deployment.get("api_type") or "openai").lower() != "openai":
+            logger.info(
+                f"Node {node_id}: endpoint of model {model_id} has api_type "
+                f"{deployment['api_type']!r}; using the engine's client"
+            )
+            return self._llm_client
+        with self._endpoint_lock:
+            client = self._endpoint_clients.get(url)
+            if client is None:
+                if not isinstance(self._llm_client, OpenAI):
+                    logger.info(
+                        f"Node {node_id}: cannot derive a client for the endpoint of model "
+                        f"{model_id} from a {type(self._llm_client).__name__}; using the "
+                        "engine's client"
+                    )
+                    return self._llm_client
+                client = self._llm_client.with_options(base_url=url)
+                self._endpoint_clients[url] = client
+        return client
 
     def _build_llm_parameters(
         self, agent_config: Dict[str, Any], resolved_config: Dict[str, Any]
@@ -1069,24 +1193,36 @@ class NodeExecutor:
 
         # Build LLM parameters from execution_config and model selection
         llm_parameters = self._build_llm_parameters(agent_config, resolved_config)
+        # No tokens left: don't start the node. Otherwise cap max_tokens at them.
+        remaining = self.check_token_budget(node_id)
+        if remaining is not None:
+            max_tokens = llm_parameters.get("max_tokens")
+            llm_parameters["max_tokens"] = (
+                remaining if max_tokens is None else min(max_tokens, remaining)
+            )
 
         toolbox = self._node_toolbox(node_id, tools, agent_config) if tools else None
+        llm_client = self._client_for_model(model_reqs.get("selected_model"), node_id)
 
         # Create AgentComponent
         max_retries = resolved_config.get("max_retries", 3)
         component = AgentComponent(
             input_schema=resolved_config["input_schema"],
             output_schema=resolved_config["output_schema"],
-            system_prompt=resolved_config["system_prompt"],
-            llm_client=self._llm_client,
+            system_prompt=resolved_config["system_prompt"] + self._constraints_prompt(),
+            llm_client=llm_client,
             llm_parameters=llm_parameters,
             max_retries=max_retries,
             custom_correction_prompt=resolved_config.get("correction_prompt"),
             toolbox=toolbox,
             deadline=self._current_deadline(),
         )
-        # Execute
-        output = component.execute(input_data)
+        # Execute; tokens of failed attempts count toward the budget too
+        try:
+            output = component.execute(input_data)
+        finally:
+            if remaining is not None:
+                self._record_tokens(component.get_execution_metadata().total_tokens)
         exec_metadata = component.get_execution_metadata()
         # Convert ExecutionMetadata dataclass to dict for storage
         metadata_dict = {
@@ -1101,6 +1237,9 @@ class NodeExecutor:
         }
         if model_reqs.get("selected_model"):
             metadata_dict["model"] = model_reqs["selected_model"]
+        host = endpoint_host(llm_client)
+        if host:
+            metadata_dict["endpoint_host"] = host
         if toolbox is not None:
             metadata_dict["tool_calls"] = exec_metadata.tool_calls
         return NodeExecutionResult(
@@ -1529,7 +1668,7 @@ class NodeExecutor:
                     "actual_iterations": iteration,
                 },
             )
-        except WorkflowTimeoutError:
+        except _STOP_ERRORS:
             raise
         except Exception as e:
             raise LoopExecutionError(

@@ -3,13 +3,3 @@
 Open gaps in how task nodes and components get their model and LLM parameters. What works today (`execution_config`, `selected_model`, `${...}` templates, automatic injection from model recommender nodes, global defaults and registry selection) is documented in the [Model Recommender Integration Guide](./model_recommender_integration_guide.md) and the [README](../README.md#node-types). Engine-level gaps are in [Workflow Engine: Remaining Work](./WORKFLOW_ENGINE_GAP_ANALYSIS.md).
 
 Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details needed to implement it; close the issue and remove the item when it is done.
-
-## High Priority
-
-### 2. Nodes can only reach one endpoint
-
-**Issue:** [#128](https://github.com/mn567250/agent-framework/issues/128)
-
-Every node is sent to the engine's single `llm_client`. Deployment configs and registry entries carry an `endpoint_url` (the bundled examples use two different hosts), but the engine never reads it, so a workflow whose nodes are assigned models on different servers sends all requests to one server.
-
-**To do:** route each node to the endpoint of its selected model (a client per `deployment_config.endpoint_url`, created lazily and cached per run), with the engine's client as the default.

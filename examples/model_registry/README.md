@@ -97,3 +97,4 @@ Deployment configs should be JSON files with the following structure:
 - The model cards are processed by the ModelMetadataCurator component, which uses an LLM to extract structured metadata
 - Missing or incomplete information will be handled gracefully with lower confidence scores
 - The curator will flag models that need human review
+- The engine sends the nodes that use a model to its `endpoint_url` (stored as the entry's `deployment_config.endpoint_url`) when `api_format` is `openai`; see "Connecting to Served Models" in the main README

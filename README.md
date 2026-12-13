@@ -230,9 +230,23 @@ response = llm_client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
+The engine sends every task node to this client unless the node's model is served elsewhere. With a [model registry](#model-registry), a node whose model's entry has a `deployment_config.endpoint_url` (with `api_type` `"openai"` or none) goes to that URL instead, through a client derived from `llm_client` with `llm_client.with_options(base_url=...)` (same API key, timeout and retry settings). These clients are created on first use and reused for the rest of the run, one per URL. Deriving needs `llm_client` to be an `openai.OpenAI`; with any other client, nodes stay on `llm_client` (logged at INFO). To choose a model's client yourself, pass `model_endpoints`, which takes precedence over the registry:
+
+```python
+engine = WorkflowEngine(
+    llm_client=llm_client,  # every other model
+    model_registry_path="./data/model_registry.db",
+    model_endpoints={
+        "Qwen/Qwen2.5-72B-Instruct": OpenAI(base_url="http://gpu-node-1:8000/v1", api_key="not-needed"),
+    },
+)
+```
+
+The endpoint's host (`host:port`, without credentials or path) is recorded as `endpoint_host` in each task node's result metadata and status-logger node document.
+
 ## Model Registry
 
-The model registry stores metadata about available models, enabling intelligent model selection based on task requirements.
+The model registry stores metadata about available models, enabling intelligent model selection based on task requirements. An entry's `deployment_config.endpoint_url` is where the engine sends the nodes that use the model (see [Connecting to Served Models](#connecting-to-served-models)).
 
 ### Model Cards
 
@@ -807,6 +821,7 @@ if result.success:
 - A node failure is recorded in `result.node_results[node_id]` (with `error`), never raised out of `execute()`.
 - If a failed node has `orchestration_hints.can_fail_gracefully: true` (and not `critical_for_success: true`, which overrides it; validation rejects setting both), the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
 - Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
+- An integer `inherited_constraints.token_budget` caps each task node's `max_tokens` at the tokens left. Once it is used up, no further node starts (no retry or error handling applies) and the run ends like a failure: results of nodes that already ran are kept, `result.success` is `false`, `result.error` says the token budget was exhausted (also in the status log) and `result.metadata["token_budget_exhausted"]` is `true`. See [Inherited Constraints](agent_framework/docs/workflow_definition_schema.md#inherited-constraints).
 - A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` (and not `critical_for_success`) lets the next members run after it fails; the outer group still fails.
 - Timeouts bound running nodes:
   - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked before every node attempt, including each group member and loop iteration; once it is used up, the workflow fails with a timeout error and no error handling applies.
@@ -839,7 +854,7 @@ failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2
 - **Two outputs per event.** Each event is stored as a document through a `NoSQLEngine`. The default store is in-memory TinyDB; pass a file-backed `TinyDBEngine` (or another `NoSQLEngine` implementation) to keep the history. Each event is also emitted as a Python `logging` record on the `agent_framework.status` logger, with the stored document in `record.status_event`.
 - **Log levels.** Run start and success are `INFO`, node start is `DEBUG`, a skipped node is `WARNING`, and failures are `ERROR`.
 - **Run documents** (`workflow_runs`) hold: `run_id`, `workflow_id`, `workflow_name`, `version`, `tags`, `status` (`running`, `succeeded` or `failed`), `started_at`, `finished_at`, `duration_ms`, `nodes_executed`, `nodes_failed` and `error`.
-- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `model`, `total_tokens` and `tool_calls`.
+- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `model`, `endpoint_host`, `total_tokens` and `tool_calls`.
 - **Tool call documents** (`workflow_tool_calls`, via `status.get_tool_calls(run_id)`) hold one record per [MCP tool](#mcp-tools) call: `node_run_id`, `node_id`, `server`, `tool`, `status` (`succeeded`, `failed` or `denied`), `error_type`, `duration_ms`, `argument_chars` and `result_chars`. They never hold the arguments or results.
 - **Metadata only.** Records never contain workflow input, node inputs or node outputs.
 - **Never breaks a workflow.** A failing store or logger is reported as a warning; the workflow still runs. `result.metadata["run_id"]` is set for every run, with or without a status logger.

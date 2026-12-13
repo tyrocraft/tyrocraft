@@ -4,16 +4,6 @@ Open gaps between the workflow definition schema, the documentation and the impl
 
 Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details needed to implement it; close the issue and remove the item when it is done.
 
-## Medium Priority
-
-### 7. `inherited_constraints` are mostly unused
-
-**Issue:** [#119](https://github.com/mn567250/agent-framework/issues/119)
-
-Of `inherited_constraints`, only `max_node_execution_time_seconds` (a per-attempt node time limit) has an effect. `domain`, `tone`, `audience`, `token_budget` and `error_tolerance` are only reflected as `metadata.inherited_constraints_applied` on node results.
-
-**To do:** decide which constraints the engine enforces (`token_budget` against `max_tokens` and reported usage; the others could be added to the prompt) and document the rest as descriptive.
-
 ## Low Priority
 
 ### 12. Planned features

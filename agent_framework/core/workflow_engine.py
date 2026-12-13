@@ -46,6 +46,7 @@ from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
 from .status_logger import WorkflowStatusLogger, report_status
 from .workflow_exceptions import (
+    TokenBudgetExhaustedError,
     WorkflowError,
     WorkflowTimeoutError,
     WorkflowValidationError,
@@ -132,6 +133,7 @@ class WorkflowEngine:
         tool_approval_handler: Optional[Union[str, ApprovalHandler]] = None,
         default_model: Optional[str] = None,
         allow_import_hooks: bool = False,
+        model_endpoints: Optional[Mapping[str, ChatCompletionsClient]] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -160,9 +162,18 @@ class WorkflowEngine:
                 ``module.function`` paths. Off by default: a workflow definition
                 could otherwise run any importable function. Only enable it for
                 definitions you trust.
+            model_endpoints: Clients by model id. A task node whose model is listed
+                is sent to that client. Otherwise, if the model's registry entry has
+                a ``deployment_config.endpoint_url`` (``api_type`` ``"openai"`` or
+                missing), the node goes to a client for that URL, derived from
+                ``llm_client`` (must be an ``openai.OpenAI``) with its API key,
+                timeout and retry settings; one per URL, created on first use in
+                each run. Every other node goes to ``llm_client``. The host of the
+                endpoint is recorded as ``endpoint_host`` in the node's metadata.
 
         Raises:
-            TypeError: If llm_client lacks a callable chat.completions.create
+            TypeError: If llm_client or a model_endpoints client lacks a callable
+                chat.completions.create
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
         """
         validate_llm_client(llm_client)
@@ -206,6 +217,17 @@ class WorkflowEngine:
                 f"Invalid allow_import_hooks: {type(allow_import_hooks)}. Must be bool-type."
             )
 
+        if model_endpoints is not None and not isinstance(model_endpoints, Mapping):
+            raise AssertionError(
+                f"Invalid model_endpoints: {type(model_endpoints)}. Must be Mapping-type."
+            )
+        for model_id, client in (model_endpoints or {}).items():
+            if not isinstance(model_id, str) or not model_id.strip():
+                raise AssertionError(
+                    f"Invalid model_endpoints key: {model_id!r}. Must be non-empty str-type."
+                )
+            validate_llm_client(client)
+
         if status_logger is not None and not isinstance(status_logger, WorkflowStatusLogger):
             raise AssertionError(
                 f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
@@ -220,6 +242,7 @@ class WorkflowEngine:
         self._default_timeout_seconds = default_timeout_seconds
         self._model_registry_path = model_registry_path
         self._default_model = default_model
+        self._model_endpoints = dict(model_endpoints or {})
         self._mcp_servers: Dict[str, MCPServerConfig] = (
             load_mcp_config(mcp_servers) if mcp_servers is not None else {}
         )
@@ -647,21 +670,27 @@ class WorkflowEngine:
             }
             self._apply_intermediate_output_policy(node_results, combined_metadata)
 
-            # The workflow fails if any node failed that may not fail gracefully
+            # The workflow fails if any node failed that may not fail gracefully,
+            # or if a node was not started because the token budget was used up
+            budget_error = self._executor.token_budget_error
+            if self._executor.token_budget is not None:
+                combined_metadata["tokens_used"] = self._executor.tokens_used
+            if budget_error:
+                combined_metadata["token_budget_exhausted"] = True
             critical_failures = [
                 r
                 for r in node_results.values()
-                if not r.success and not r.metadata.get("can_fail_gracefully", False)
+                if not r.success
+                and not r.metadata.get("can_fail_gracefully", False)
+                and not r.metadata.get("token_budget_exhausted")
             ]
-            error = None
-            if critical_failures:
-                error = "; ".join(
-                    f"Node '{r.node_id}' failed: {r.error}" for r in critical_failures
-                )
+            errors = [str(budget_error)] if budget_error else []
+            errors += [f"Node '{r.node_id}' failed: {r.error}" for r in critical_failures]
+            error = "; ".join(errors) or None
 
             result = WorkflowExecutionResult(
                 workflow_id=workflow_id,
-                success=not critical_failures,
+                success=error is None,
                 error=error,
                 output=output,
                 execution_time_ms=elapsed_ms,
@@ -672,13 +701,15 @@ class WorkflowEngine:
                 tags=workflow_tags,
             )
 
-            if critical_failures:
+            if error:
                 self._call_hook(
                     "on_error",
                     {
                         "workflow_id": workflow_id,
                         "error": error,
-                        "error_type": "NodeExecutionError",
+                        "error_type": (
+                            "TokenBudgetExhaustedError" if budget_error else "NodeExecutionError"
+                        ),
                         "execution_time_ms": elapsed_ms,
                         "timestamp": time.time(),
                     },
@@ -901,6 +932,7 @@ class WorkflowEngine:
             mcp_tools=self._mcp_tools,
             tool_approval_handler=self._tool_approval_handler,
             default_model=self._default_model,
+            model_endpoints=self._model_endpoints,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -977,6 +1009,14 @@ class WorkflowEngine:
                 workflow_id=self._workflow.get("workflow_id"),
             )
 
+    def _token_budget_exhausted(self, node_id: str) -> bool:
+        """Whether the token budget is used up, so that node_id and later nodes must not start."""
+        try:
+            self._executor.check_token_budget(node_id)
+        except TokenBudgetExhaustedError:
+            return True
+        return False
+
     def _execute_with_strategy(
         self, strategy: str, timeout: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
@@ -1020,6 +1060,8 @@ class WorkflowEngine:
             if node_id in self._child_node_ids:
                 continue
             self._check_timeout(timeout, start_time, current_node=node_id)
+            if self._token_budget_exhausted(node_id):
+                break
             # Execute node
             result = self._execute_top_level_node(node_id)
             results[node_id] = result
@@ -1059,7 +1101,7 @@ class WorkflowEngine:
                     for node_id in self._graph.get_ready_nodes(completed)
                     if node_id not in self._child_node_ids
                 ]
-                if not ready_nodes:
+                if not ready_nodes or self._token_budget_exhausted(ready_nodes[0]):
                     break  # No more nodes to execute
 
                 # Optimize execution order based on parallel_candidate hint
@@ -1146,6 +1188,15 @@ class WorkflowEngine:
             result = self._execute_single_node_by_id(node_id)
         except (WorkflowTimeoutError, WorkflowValidationError):
             raise
+        except TokenBudgetExhaustedError as e:
+            # Raised by a task node inside this (container) node: it did not finish
+            result = NodeExecutionResult(
+                node_id=node_id,
+                node_type=self._graph.get_node_type(node_id),
+                success=False,
+                error=str(e),
+                metadata={"token_budget_exhausted": True},
+            )
         except Exception as e:
             result = NodeExecutionResult(
                 node_id=node_id,
@@ -1218,7 +1269,7 @@ class WorkflowEngine:
                         results.append(result)
                         if result.success:
                             self._router.store_output(node_id, result.output)
-                    except WorkflowTimeoutError:
+                    except (WorkflowTimeoutError, TokenBudgetExhaustedError):
                         raise
                     except Exception as e:
                         results.append(
