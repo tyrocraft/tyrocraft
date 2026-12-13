@@ -80,3 +80,28 @@ class TestMarkedWorkflows:
         result = WorkflowEngine(default_model="gpt-4", llm_client=_client()).execute(workflow, {})
         assert result.success, result.error
         assert result.output == {"first_answer": {"answer": "ok"}}
+
+
+def test_a_container_whose_child_has_a_dependent_is_not_an_output() -> None:
+    """finish depends on a child of the group: only finish is the workflow output (#151)."""
+    workflow = _chain()
+    start, finish = workflow["nodes"]
+    finish["node_id"], finish["dependencies"] = "finish", ["left_branch"]
+    left, right = _task("left_branch", []), _task("right_branch", [])
+    left.pop("output_mapping")
+    right.pop("output_mapping")
+    fan_out = {
+        "node_id": "fan_out",
+        "node_type": "group",
+        "dependencies": ["first"],
+        "group_nodes": ["left_branch", "right_branch"],
+        "group_execution": "parallel",
+    }
+    workflow["execution_strategy"] = "dag"
+    workflow["nodes"] = [start, fan_out, left, right, finish]
+
+    result = WorkflowEngine(default_model="gpt-4", llm_client=_client()).execute(workflow, {})
+
+    assert result.success, result.error
+    assert result.node_results["fan_out"].success
+    assert result.output == {"answer": "ok"}

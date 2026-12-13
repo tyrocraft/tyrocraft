@@ -102,6 +102,34 @@ def collect_child_node_ids(workflow_definition: Dict[str, Any]) -> Set[str]:
     return child_ids
 
 
+def top_level_containers(workflow_definition: Dict[str, Any]) -> Dict[str, str]:
+    """Map every contained node to the top-level node that runs it.
+
+    Contained nodes are the children of group, loop, conditional and switch
+    nodes and fallback nodes (see :func:`get_child_node_ids`), at any depth:
+    a node in a loop inside a group maps to the group.
+
+    Args:
+        workflow_definition: The workflow definition
+    Returns:
+        Contained node ID -> top-level node ID
+    """
+    nodes = [n for n in workflow_definition.get("nodes", []) if isinstance(n.get("node_id"), str)]
+    child_ids = collect_child_node_ids(workflow_definition)
+    contained = {node["node_id"]: get_child_node_ids(node) for node in nodes}
+    owner: Dict[str, str] = {}
+    for node in nodes:
+        if node["node_id"] in child_ids:
+            continue
+        pending = list(contained.get(node["node_id"], []))
+        while pending:
+            child = pending.pop()
+            if child not in owner:
+                owner[child] = node["node_id"]
+                pending.extend(contained.get(child, []))
+    return owner
+
+
 class DependencyGraph:
     """Builds and manages the dependency graph for workflow execution.
 
@@ -337,7 +365,10 @@ class DependencyGraph:
 
         Returns:
             The node IDs marked as workflow output (output_mapping.is_workflow_output);
-            if none is marked, the leaf nodes (no dependents) that are not excluded
+            if none is marked, the leaf nodes (no dependents) that are not
+            excluded. A dependency on a contained node counts as one on its
+            top-level container (see :func:`top_level_containers`), so a
+            container whose child has a dependent outside it is not a leaf.
         """
         output_nodes = [
             node_id
@@ -347,7 +378,19 @@ class DependencyGraph:
         if output_nodes:
             return output_nodes
         excluded = exclude or set()
-        return [node_id for node_id in self.get_leaf_nodes() if node_id not in excluded]
+        owner = top_level_containers(self._workflow_definition)
+        depended_on: Set[str] = set()
+        for node_id, dependencies in self.dependencies.items():
+            for dependency in dependencies:
+                depended_on.add(dependency)
+                # Not within the same container: that leaves the container a leaf
+                if owner.get(dependency, dependency) != owner.get(node_id, node_id):
+                    depended_on.add(owner.get(dependency, dependency))
+        return [
+            node_id
+            for node_id in self.nodes
+            if node_id not in depended_on and node_id not in excluded
+        ]
 
     def get_node_type(self, node_id: str) -> str:
         """Get the type of a specific node.
@@ -514,17 +557,7 @@ def execution_plan(workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         for node in nodes
         if (children := get_child_node_ids(node))
     }
-    # Map every contained node to the top-level container that runs it
-    owner: Dict[str, str] = {}
-    for node in nodes:
-        if node["node_id"] in child_ids:
-            continue
-        pending = list(contained.get(node["node_id"], []))
-        while pending:
-            child = pending.pop()
-            if child not in owner:
-                owner[child] = node["node_id"]
-                pending.extend(contained.get(child, []))
+    owner = top_level_containers(workflow_definition)
     top_level_nodes = [
         {
             **node,

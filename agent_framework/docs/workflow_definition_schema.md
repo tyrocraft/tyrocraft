@@ -345,7 +345,7 @@ Defines how node outputs are consumed:
 }
 ```
 
-The workflow output is built from the nodes with `is_workflow_output: true` (or, if none is marked, the leaf nodes): each output goes under its `workflow_output_field`, or is merged in when the field isn't set.
+The workflow output is built from the nodes with `is_workflow_output: true` (or, if none is marked, the top-level leaf nodes, where a dependency on a node inside a container counts as one on the container): each output goes under its `workflow_output_field`, or is merged in when the field isn't set.
 
 ## AgentComponent Configuration
 
