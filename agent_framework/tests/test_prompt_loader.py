@@ -521,3 +521,54 @@ class TestPromptDirectoryConfinement:
 
         with pytest.raises(ValueError, match="outside the prompt directory"):
             PromptLoader(prompts).load_prompt("linked")
+
+
+class TestPromptSearchPath:
+    """Your prompt directories first, then the bundled ones (#163)."""
+
+    @pytest.fixture
+    def user_dir(self, tmp_path: Path) -> Path:
+        prompts = tmp_path / "my_prompts"
+        (prompts / "support").mkdir(parents=True)
+        (prompts / "support" / "system.md").write_text("my support prompt")
+        return prompts
+
+    def test_user_files_and_bundled_prompts_both_load(self, user_dir: Path) -> None:
+        from agent_framework.core.prompt_loader import DEFAULT_PROMPT_DIRECTORY
+
+        loader = PromptLoader(user_dir)
+
+        assert loader.prompt_directories == [user_dir.resolve(), DEFAULT_PROMPT_DIRECTORY.resolve()]
+        assert loader.prompt_directory == user_dir  # the primary directory
+        assert loader.load_prompt("support") == "my support prompt"
+        assert loader.load_prompt("task_decomposer")  # bundled component prompt
+
+    def test_directories_are_searched_in_order_and_yours_shadow_bundled(
+        self, user_dir: Path, tmp_path: Path
+    ) -> None:
+        second = tmp_path / "shared"
+        (second / "support").mkdir(parents=True)
+        (second / "support" / "system.md").write_text("second")
+        (second / "extra").mkdir()
+        (second / "extra" / "system.txt").write_text("shared prompt")
+        (user_dir / "task_decomposer").mkdir()
+        (user_dir / "task_decomposer" / "system.md").write_text("customized")
+
+        loader = PromptLoader([user_dir, second])
+
+        assert loader.load_prompt("support") == "my support prompt"
+        assert loader.load_prompt("extra") == "shared prompt"
+        assert loader.load_prompt("task_decomposer") == "customized"
+
+    def test_missing_everywhere_names_every_directory(self, user_dir: Path) -> None:
+        with pytest.raises(FileNotFoundError) as error:
+            PromptLoader(user_dir).load_prompt("nowhere")
+
+        assert str(user_dir.resolve()) in str(error.value)
+
+    def test_each_directory_stays_confined(self, user_dir: Path, tmp_path: Path) -> None:
+        (tmp_path / "secret").mkdir()
+        (tmp_path / "secret" / "system.md").write_text("TOP SECRET")
+
+        with pytest.raises(ValueError, match="outside the prompt directory"):
+            PromptLoader(user_dir).load_prompt("../secret")

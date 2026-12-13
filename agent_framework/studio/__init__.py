@@ -48,7 +48,7 @@ show up; the UI polls to refresh them.
 import json
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -59,6 +59,7 @@ from starlette.staticfiles import StaticFiles
 
 from ..core.dependency_graph import execution_plan
 from ..core.nosql_engine import TinyDBEngine
+from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_validator import WorkflowValidator
 from ..visualization import node_status, to_mermaid
@@ -219,7 +220,11 @@ def _diagram(definition: Dict[str, Any], status: Optional[Dict[str, str]] = None
         return None
 
 
-def create_app(store_path: Path, workflows_dir: Optional[Path] = None) -> Starlette:
+def create_app(
+    store_path: Path,
+    workflows_dir: Optional[Path] = None,
+    schema_dirs: Optional[Sequence[Path]] = None,
+) -> Starlette:
     """The studio as an ASGI app.
 
     Args:
@@ -227,8 +232,10 @@ def create_app(store_path: Path, workflows_dir: Optional[Path] = None) -> Starle
         workflows_dir: Directory with workflow definition files, to show them
             and to draw each run's graph (matched by ``workflow_id`` and
             ``version``)
+        schema_dirs: Your schema directories, searched before the bundled
+            schemas, as your engine's ``schema_dirs``
     """
-    validator = WorkflowValidator()
+    validator = WorkflowValidator(SchemaLoader(schema_dirs))
 
     @contextmanager
     def status() -> Iterator[WorkflowStatusLogger]:

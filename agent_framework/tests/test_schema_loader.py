@@ -444,3 +444,67 @@ class TestSchemaDirectoryConfinement:
 
         with pytest.raises(Exception, match="outside the schema directory"):
             SchemaLoader(str(schemas)).get_resolved_schema("escapes")
+
+
+class TestSchemaSearchPath:
+    """Your schema directories first, then the bundled ones (#163)."""
+
+    @pytest.fixture
+    def user_dir(self, tmp_path: Path) -> Path:
+        schemas = tmp_path / "my_schemas"
+        (schemas / "common").mkdir(parents=True)
+        (schemas / "common" / "part.json").write_text(json.dumps({"type": "integer"}))
+        (schemas / "answer.json").write_text(
+            json.dumps({"type": "object", "properties": {"n": {"$ref": "common/part.json"}}})
+        )
+        return schemas
+
+    def test_user_files_and_bundled_schemas_both_load(self, user_dir: Path) -> None:
+        from agent_framework.core.schema_loader import DEFAULT_SCHEMA_DIRECTORY
+
+        loader = SchemaLoader(str(user_dir))
+
+        assert loader.schema_directories == [user_dir.resolve(), DEFAULT_SCHEMA_DIRECTORY.resolve()]
+        assert loader.schema_directory == user_dir.resolve()  # the primary directory
+        assert loader.get_resolved_schema("answer")["properties"]["n"] == {"type": "integer"}
+        assert loader.get_resolved_schema("workflow_definition_schema")["type"] == "object"
+        assert "properties" in loader.load_schema("task_decomposer_input_schema")
+
+    def test_directories_are_searched_in_order_and_yours_shadow_bundled(
+        self, user_dir: Path, tmp_path: Path
+    ) -> None:
+        second = tmp_path / "shared"
+        second.mkdir()
+        (second / "answer.json").write_text(json.dumps({"description": "second"}))
+        (second / "only_here.json").write_text(json.dumps({"description": "shared"}))
+        (user_dir / "task_decomposer_input_schema.json").write_text(
+            json.dumps({"description": "customized"})
+        )
+
+        loader = SchemaLoader([user_dir, second])
+
+        assert "properties" in loader.load_schema("answer")  # the first directory wins
+        assert loader.load_schema("only_here") == {"description": "shared"}
+        assert loader.load_schema("task_decomposer_input_schema") == {"description": "customized"}
+
+    def test_a_ref_resolves_next_to_the_file_containing_it(
+        self, user_dir: Path, tmp_path: Path
+    ) -> None:
+        # The bundled common/ schemas don't shadow the user's own common/part.json
+        assert SchemaLoader(user_dir).get_resolved_schema("answer")["properties"]["n"] == {
+            "type": "integer"
+        }
+
+    def test_missing_everywhere_names_every_directory(self, user_dir: Path) -> None:
+        with pytest.raises(FileNotFoundError) as error:
+            SchemaLoader(user_dir).load_schema("nowhere")
+
+        assert str(user_dir.resolve()) in str(error.value)
+        assert "agent_framework" in str(error.value)
+
+    def test_each_directory_stays_confined(self, user_dir: Path, tmp_path: Path) -> None:
+        (tmp_path / "secret").mkdir()
+        (tmp_path / "secret" / "leak.json").write_text("{}")
+
+        with pytest.raises(ValueError, match="outside the schema directory"):
+            SchemaLoader(user_dir).load_schema("../secret/leak")

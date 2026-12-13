@@ -101,68 +101,68 @@ class TestPrebuiltLLMComponent:
         assert component.custom_correction_prompt == "Please correct the validation errors."
 
     def test_init_missing_input_schema(self, temp_directories, mock_llm_client):
-        """Test initialization fails if input schema is missing."""
+        """Test initialization fails (no bundled fallback for this name, #163) if input schema is missing."""
         schema_dir = Path(temp_directories["schemas"])
         prompt_dir = Path(temp_directories["prompts"])
 
         # Create only output schema
         output_schema = {"type": "object", "properties": {}}
-        with open(schema_dir / "task_clarifier_output_schema.json", "w") as f:
+        with open(schema_dir / "custom_only_component_output_schema.json", "w") as f:
             json.dump(output_schema, f)
 
         # Create prompt
-        component_prompt_dir = prompt_dir / "task_clarifier"
+        component_prompt_dir = prompt_dir / "custom_only_component"
         component_prompt_dir.mkdir(parents=True, exist_ok=True)
         with open(component_prompt_dir / "system.md", "w") as f:
             f.write("Test")
 
         with pytest.raises(FileNotFoundError, match="Schema file not found"):
             PrebuiltAgentComponent(
-                component_name="task_clarifier",
+                component_name="custom_only_component",
                 llm_client=mock_llm_client,
                 schema_loader=SchemaLoader(temp_directories["schemas"]),
                 prompt_loader=PromptLoader(temp_directories["prompts"]),
             )
 
     def test_init_missing_output_schema(self, temp_directories, mock_llm_client):
-        """Test initialization fails if output schema is missing."""
+        """Test initialization fails (no bundled fallback for this name, #163) if output schema is missing."""
         schema_dir = Path(temp_directories["schemas"])
         prompt_dir = Path(temp_directories["prompts"])
 
         # Create only input schema
         input_schema = {"type": "object", "properties": {}}
-        with open(schema_dir / "task_clarifier_input_schema.json", "w") as f:
+        with open(schema_dir / "custom_only_component_input_schema.json", "w") as f:
             json.dump(input_schema, f)
 
         # Create prompt
-        component_prompt_dir = prompt_dir / "task_clarifier"
+        component_prompt_dir = prompt_dir / "custom_only_component"
         component_prompt_dir.mkdir(parents=True, exist_ok=True)
         with open(component_prompt_dir / "system.md", "w") as f:
             f.write("Test")
 
         with pytest.raises(FileNotFoundError, match="Schema file not found"):
             PrebuiltAgentComponent(
-                component_name="task_clarifier",
+                component_name="custom_only_component",
                 llm_client=mock_llm_client,
                 schema_loader=SchemaLoader(temp_directories["schemas"]),
                 prompt_loader=PromptLoader(temp_directories["prompts"]),
             )
 
     def test_init_missing_system_prompt(self, temp_directories, mock_llm_client):
-        """Test initialization fails if system prompt is missing."""
+        """Test initialization fails (no bundled fallback for this name, #163) if system prompt is missing."""
         schema_dir = Path(temp_directories["schemas"])
 
         # Create schemas
         input_schema = {"type": "object", "properties": {}}
         output_schema = {"type": "object", "properties": {}}
-        with open(schema_dir / "task_clarifier_input_schema.json", "w") as f:
+        with open(schema_dir / "custom_only_component_input_schema.json", "w") as f:
             json.dump(input_schema, f)
-        with open(schema_dir / "task_clarifier_output_schema.json", "w") as f:
+        with open(schema_dir / "custom_only_component_output_schema.json", "w") as f:
             json.dump(output_schema, f)
 
         with pytest.raises(FileNotFoundError, match="Prompt file not found"):
             PrebuiltAgentComponent(
-                component_name="task_clarifier",
+                component_name="custom_only_component",
                 llm_client=mock_llm_client,
                 schema_loader=SchemaLoader(temp_directories["schemas"]),
                 prompt_loader=PromptLoader(temp_directories["prompts"]),

@@ -4675,3 +4675,69 @@ class TestModelEndpointRouting:
                 default_model="gpt-4",
                 model_endpoints={"": Mock(spec=OpenAI)},
             )
+
+
+class TestUserSchemaAndPromptDirectories:
+    """schema_dirs/prompt_dirs: your own files next to the bundled ones (#163)."""
+
+    @staticmethod
+    def _project(tmp_path):
+        import json as _json
+
+        (tmp_path / "my_schemas").mkdir()
+        (tmp_path / "my_schemas" / "answer.json").write_text(
+            _json.dumps(
+                {
+                    "type": "object",
+                    "required": ["answer"],
+                    "properties": {"answer": {"type": "string"}},
+                }
+            )
+        )
+        (tmp_path / "my_prompts" / "support").mkdir(parents=True)
+        (tmp_path / "my_prompts" / "support" / "system.md").write_text(
+            "You answer support questions briefly and return a JSON object with an answer field."
+        )
+        from agent_framework.tests.test_example_workflows import EXAMPLES_DIR
+
+        workflow = _json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text())
+        component = workflow["nodes"][0]["agent_component"]
+        component["output_schema"] = {"source_type": "file", "file_path": "answer.json"}
+        component["system_prompt"] = {"source_type": "file", "file_path": "support/system.md"}
+        return workflow
+
+    def test_files_in_your_directories_validate_and_run(self, tmp_path):
+        import json as _json
+        from unittest.mock import MagicMock
+
+        workflow = self._project(tmp_path)
+        llm = MagicMock()
+        response = MagicMock()
+        response.choices = [MagicMock()]
+        response.choices[0].message.content = _json.dumps({"answer": "ok"})
+        response.usage = MagicMock(total_tokens=3)
+        llm.chat.completions.create.return_value = response
+        engine = WorkflowEngine(
+            llm_client=llm,
+            default_model="gpt-4",
+            schema_dirs=[tmp_path / "my_schemas"],
+            prompt_dirs=[tmp_path / "my_prompts"],
+        )
+
+        assert engine.validate(workflow) == (True, [])
+        result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
+
+        assert result.success, result.error
+        assert result.output == {"answer": "ok"}
+        prompt = str(llm.chat.completions.create.call_args.kwargs["messages"])
+        assert "You answer support questions briefly" in prompt
+
+    def test_loaders_and_directories_are_exclusive(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        from agent_framework.core import SchemaLoader
+
+        with pytest.raises(ValueError, match="schema_loader or schema_dirs"):
+            WorkflowEngine(
+                llm_client=MagicMock(), schema_loader=SchemaLoader(), schema_dirs=[tmp_path]
+            )

@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union
 
 from .agent_component import ChatCompletionsClient, validate_llm_client
 from .agent_memory import NodeMemory
@@ -137,12 +137,18 @@ class WorkflowEngine:
         allow_import_hooks: bool = False,
         model_endpoints: Optional[Mapping[str, ChatCompletionsClient]] = None,
         memory: Optional[NodeMemory] = None,
+        schema_dirs: Optional[Sequence[Union[str, Path]]] = None,
+        prompt_dirs: Optional[Sequence[Union[str, Path]]] = None,
     ):
         """Initialize the WorkflowEngine.
 
         Args:
             schema_loader: Optional SchemaLoader instance
             prompt_loader: Optional PromptLoader instance
+            schema_dirs: Your schema directories, searched before the bundled
+                schemas (shorthand for ``schema_loader=SchemaLoader(schema_dirs)``)
+            prompt_dirs: Your prompt directories, searched before the bundled
+                prompts (shorthand for ``prompt_loader=PromptLoader(prompt_dirs)``)
             llm_client: LLM client for task node execution
             max_parallel: Maximum parallel node executions
             default_timeout_seconds: Default workflow timeout
@@ -245,8 +251,12 @@ class WorkflowEngine:
         self._status_logger = status_logger
         self._memory = memory
         self._run_id = ""
-        self._schema_loader = schema_loader or SchemaLoader()
-        self._prompt_loader = prompt_loader or PromptLoader()
+        if schema_loader is not None and schema_dirs is not None:
+            raise ValueError("Pass schema_loader or schema_dirs, not both")
+        if prompt_loader is not None and prompt_dirs is not None:
+            raise ValueError("Pass prompt_loader or prompt_dirs, not both")
+        self._schema_loader = schema_loader or SchemaLoader(schema_dirs)
+        self._prompt_loader = prompt_loader or PromptLoader(prompt_dirs)
         self._max_parallel = max_parallel
         self._default_timeout_seconds = default_timeout_seconds
         self._model_registry_path = model_registry_path
