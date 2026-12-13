@@ -155,7 +155,7 @@ To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, sc
 | `support_ticket_triage.json` | Every node type: switch, conditional, group, loop, aggregator |
 | `model_recommender_with_auto_injection.json` | Recommended model and parameters injected into a task |
 | `model_recommender_with_template_strings.json` | The same, mapped explicitly with `${...}` templates |
-| `workflow_builder_template.json` | Reference layout of the builder meta-workflow (validates; see [limitations](#using-the-workflow-builder)) |
+| `workflow_builder_template.json` | Example of an LLM-assembled builder layout (the `WorkflowAssembler` approach); not the real builder (that is `agent_framework/core/workflow_builder_definition.json`, run by `engine.build()`) |
 
 All examples are validated in CI, and the runnable ones are executed against a mock LLM (`agent_framework/tests/test_example_workflows.py`).
 
@@ -681,6 +681,8 @@ Workflow Builder Pipeline:
 | `PromptBuilder` (switch) | Builds prompts based on recommended method (RICE, CoT, etc.) |
 | `ModelRecommender` | Selects optimal LLM model for each subtask |
 | `assemble_workflow` (Python, no LLM) | Assembles all outputs into an executable workflow definition and validates it |
+
+`build()` is the supported, deterministic path. The LLM-based `WorkflowAssembler` component is not part of it; use it standalone for experiments or custom builders, and check its output with `engine.validate()` (see [WorkflowAssembler](./agent_framework/docs/README_LLM_COMPONENTS.md#workflowassembler)).
 
 **Example usage:**
 

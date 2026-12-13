@@ -27,12 +27,6 @@ Of `inherited_constraints`, only `max_node_execution_time_seconds` (a per-attemp
 - `pyproject.toml` declares the MIT license while `LICENSE` is Apache 2.0; the README follows `LICENSE`. Make `pyproject.toml` match (confirm the intended license with the maintainer first).
 - The description of `workflow_definition_schema.json` mentions "recursive" execution patterns, which aren't supported.
 
-### 11. `WorkflowAssembler` is unused
-
-**Issue:** [#123](https://github.com/mn567250/agent-framework/issues/123)
-
-`build()` assembles workflows in Python (`workflow_assembly.py`); the LLM-based `WorkflowAssembler` component, its prompt and schemas are kept for direct use only, and `workflow_builder_template.json` still shows the older LLM-assembled layout. Decide whether to keep them (and test them) or remove them.
-
 ### 12. Planned features
 
 From [Future Implementations](../README.md#future-implementations):

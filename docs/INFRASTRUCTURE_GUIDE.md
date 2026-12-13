@@ -1401,7 +1401,7 @@ Their inputs are the outputs of the previous step, so the easiest way to run the
 | Prompt builders (`RicePromptBuilder`, `CreatePromptBuilder`, `ChainOfThoughtPromptBuilder`, `FewShotPromptBuilder`, `RtfPromptBuilder`, `ZeroShotPromptBuilder`, `ReactPromptBuilder`) | `subtask` (enriched subtask), `method_recommendation` (the whole method recommender output); optional `selected_tools`, `business_context`, ... | the prompt (structured `system_message`) and an `orchestration` block (model requirements, execution config, metadata) |
 | `ModelRecommender` | `subtask_id`, `orchestration_requirements` (a prompt builder's `orchestration`), `available_models` (e.g. `ModelRegistry.list_models_for_recommender()`) | `recommendation` (`selected_model`, `execution_parameters`, reasoning) |
 | `ModelMetadataCurator` | `model_id`, `raw_model_card`, `deployment_config` (optional `huggingface_id`) | curated registry entry (`capability_scores`, `basic_info`, `review_flags`, ...) |
-| `WorkflowAssembler` | `workflow_context`, `subtask_packages` | an LLM-assembled `workflow_definition`. Not used by `build()`, which assembles in Python (`core/workflow_assembly.py`) |
+| `WorkflowAssembler` | `workflow_context`, `subtask_packages` | an LLM-assembled `workflow_definition`. Not used by `build()`, which assembles deterministically in Python (`core/workflow_assembly.py`) and is the supported path; use it standalone (experiments, custom builders) and check its output with `engine.validate()` |
 
 All prompt builders share one input schema (`universal_prompt_builder_input_schema.json`, referenced by each `{method}_prompt_builder_input_schema.json`).
 

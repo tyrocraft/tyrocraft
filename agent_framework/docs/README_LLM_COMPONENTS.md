@@ -396,7 +396,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 | `ReactPromptBuilder` | `react_prompt_builder` | Builds ReAct (Reasoning + Acting) prompts |
 | `ModelRecommender` | `model_recommender` | Recommends a model (from the available ones) and its parameters |
 | `ModelMetadataCurator` | `model_metadata_curator` | Curates model metadata from model cards for the model registry |
-| `WorkflowAssembler` | `workflow_assembler` | Assembles a workflow definition from pipeline outputs with an LLM (not used by `build()`) |
+| `WorkflowAssembler` | `workflow_assembler` | Assembles a workflow definition from pipeline outputs with an LLM (standalone; not used by `build()`, validate its output with `engine.validate()`) |
 
 The input each component expects is listed in the [Infrastructure Guide](../../docs/INFRASTRUCTURE_GUIDE.md#integrated-agent-builder-components).
 
@@ -415,7 +415,7 @@ See [Using the Workflow Builder](../../README.md#using-the-workflow-builder).
 
 ### WorkflowAssembler
 
-`build()` assembles the workflow deterministically in Python and does not call the LLM-based `WorkflowAssembler`. The component and its schemas remain available for direct use:
+`build()` is the supported way to create a workflow: it assembles the definition deterministically in Python and does not call the LLM-based `WorkflowAssembler`. Use `WorkflowAssembler` only as a standalone component, for experimenting with LLM assembly or in a custom builder (`examples/workflows/workflow_builder_template.json` shows such a layout). Its output schema mirrors `workflow_definition_schema.json`, but an LLM can still produce a definition that is semantically invalid (unknown node references, broken data flow), so always check it with `engine.validate()` before running it:
 
 ```python
 from agent_framework.components import WorkflowAssembler
@@ -428,4 +428,5 @@ result = assembler.execute({
 })
 
 workflow_definition = result["workflow_definition"]
+is_valid, errors = engine.validate(workflow_definition)
 ```

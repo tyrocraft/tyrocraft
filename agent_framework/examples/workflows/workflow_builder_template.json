@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "workflow_id": "workflow_builder_meta",
   "workflow_name": "Workflow Builder Meta-Workflow",
-  "description": "A meta-workflow that uses prebuilt components to design and configure new agent workflows. This template demonstrates file-based schema and prompt references, showing how to compose existing components into a workflow building pipeline.",
+  "description": "Example of an LLM-assembled builder layout: prebuilt components design a workflow and a final LLM node (assemble_workflow) assembles it, the role of the standalone WorkflowAssembler component. This is not the builder that engine.build() runs; that one is agent_framework/core/workflow_builder_definition.json, assembled deterministically in Python. Shows file-based schema and prompt references.",
   "version": "1.0.0",
   "execution_strategy": "sequential",
   "workflow_input": {

@@ -49,7 +49,7 @@ The Agent Framework follows a strict unidirectional data flow:
 
 > `tool_selector` runs only when the engine has MCP servers; it chooses each subtask's tools from those the servers offer (`common/tools.json`), and its `selected_tools` go to the prompt builder and the model recommender.
 >
-> `WorkflowEngine.build()` does not run the LLM-based `workflow_assembler` component: it assembles the workflow definition in Python (`agent_framework/core/workflow_assembly.py`) from the decomposer, designer and per-subtask outputs. The `workflow_assembler` component and its schemas remain available for direct use.
+> `WorkflowEngine.build()` does not run the LLM-based `workflow_assembler` component: it assembles the workflow definition in Python (`agent_framework/core/workflow_assembly.py`) from the decomposer, designer and per-subtask outputs. The `workflow_assembler` component and its schemas remain available as a standalone component for experiments or custom builders; check its output with `engine.validate()`.
 
 ### 1.2 Schema Hierarchy Levels
 

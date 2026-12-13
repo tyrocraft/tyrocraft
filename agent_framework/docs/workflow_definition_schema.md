@@ -532,7 +532,7 @@ Switch, conditional, group, loop and aggregator nodes in one workflow.
 
 **File:** `workflow_builder_template.json`
 
-A reference layout of a workflow-building meta-workflow, demonstrating:
+An example of an LLM-assembled builder layout, ending in an LLM `assemble_workflow` node (the role of the standalone `WorkflowAssembler` component), demonstrating:
 - File-based schema references
 - Component prompt sources
 - Group and loop nodes
