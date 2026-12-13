@@ -4,9 +4,23 @@ This module provides data routing functionality for workflow node inputs and out
 """
 
 import copy
-from typing import Any, Dict, List, Optional, Sequence
+import logging
+from functools import lru_cache
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence
 
+from .schema_resolver import SchemaResolver
 from .workflow_exceptions import DataRoutingError
+
+logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def _execution_config_keys() -> FrozenSet[str]:
+    """Parameters a node's execution_config accepts, per the workflow schema."""
+    schema = SchemaResolver().get_workflow_node_property_schema(
+        "agent_component", "execution_config"
+    )
+    return frozenset(schema["properties"])
 
 
 class DataRouter:
@@ -480,6 +494,8 @@ class DataRouter:
 
         Note:
             - Only injects if no explicit configuration exists (explicit config takes precedence)
+            - Only injects parameters a node's execution_config supports; others
+              (e.g. ``additional_params``) are skipped and logged at DEBUG
             - Uses the nearest upstream model recommender
 
         Example:
@@ -514,12 +530,21 @@ class DataRouter:
                             # If it's already a string, use it directly
                             model_reqs["selected_model"] = selected_model
 
-                # Inject execution_parameters (per key; explicit keys win)
+                # Inject execution_parameters (per supported key; explicit keys win)
                 exec_params = recommendation.get("execution_parameters")
                 if isinstance(exec_params, dict):
+                    supported = _execution_config_keys()
+                    dropped = sorted(set(exec_params) - supported)
+                    if dropped:
+                        logger.debug(
+                            "Node '%s': not injecting execution parameters unsupported by "
+                            "execution_config: %s",
+                            node_id,
+                            dropped,
+                        )
                     exec_config = agent_config.setdefault("execution_config", {})
                     for key, value in exec_params.items():
-                        if key not in exec_config:
+                        if key in supported and key not in exec_config:
                             exec_config[key] = copy.deepcopy(value)
 
                 # Stop after finding the first model recommender

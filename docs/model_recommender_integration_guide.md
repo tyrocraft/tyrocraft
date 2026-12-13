@@ -137,7 +137,7 @@ The framework can automatically detect model recommender output and inject param
 1. When a task node is executed, the framework searches its upstream nodes (see [Detection Logic](#detection-logic)) for model recommender output
 2. If found, the framework automatically injects:
    - `model_requirements.selected_model` from `recommendation.selected_model.model_id`
-   - `execution_config` from `recommendation.execution_parameters`
+   - `execution_config` from `recommendation.execution_parameters`, limited to the parameters a node's `execution_config` supports (others, such as `additional_params`, are skipped and logged at DEBUG)
 3. Explicit configuration takes precedence over injected parameters
 
 ### Features

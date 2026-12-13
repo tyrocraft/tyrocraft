@@ -93,8 +93,10 @@ def _workflow(*nodes: Dict[str, Any], strategy: str = "dag") -> Dict[str, Any]:
 class Recorder:
     """Mock LLM: the 'recommend*' steps recommend a model; records the model each step ran on."""
 
-    def __init__(self) -> None:
+    def __init__(self, recommendation: Dict[str, Any] | None = None) -> None:
+        self.recommendation = recommendation or _recommendation()
         self.models: Dict[str, List[str]] = {}
+        self.calls: Dict[str, List[Dict[str, Any]]] = {}
         self.client = Mock(spec=OpenAI)
         self.client.chat.completions.create.side_effect = self._create
 
@@ -102,7 +104,8 @@ class Recorder:
         text = "\n".join(m["content"] for m in kwargs["messages"])
         step = text.split("You are the ", 1)[1].split(" step", 1)[0]
         self.models.setdefault(step, []).append(kwargs["model"])
-        answer = _recommendation() if step.startswith("recommend") else {"answer": "ok"}
+        self.calls.setdefault(step, []).append(kwargs)
+        answer = self.recommendation if step.startswith("recommend") else {"answer": "ok"}
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps(answer)
@@ -110,8 +113,8 @@ class Recorder:
         return response
 
 
-def _run(workflow: Dict[str, Any]) -> Recorder:
-    recorder = Recorder()
+def _run(workflow: Dict[str, Any], recorder: Recorder | None = None) -> Recorder:
+    recorder = recorder or Recorder()
     result = WorkflowEngine(default_model="gpt-4", llm_client=recorder.client).execute(workflow, {})
     assert result.success, result.error
     return recorder
@@ -130,6 +133,19 @@ class TestEngine:
         assert recorder.models["downstream"] == [RECOMMENDED]
         assert recorder.models["transitive"] == [RECOMMENDED]
         assert recorder.models["parallel"] != [RECOMMENDED]
+
+    def test_unsupported_recommended_parameters_are_not_injected(self) -> None:
+        recommendation = _recommendation()
+        recommendation["recommendation"]["execution_parameters"].update(
+            {"max_tokens": 321, "additional_params": {"seed": 1}}
+        )
+        recorder = _run(
+            _workflow(_node("recommend", [], recommender=True), _node("downstream", ["recommend"])),
+            Recorder(recommendation),
+        )
+        [call] = recorder.calls["downstream"]
+        assert (call["model"], call["temperature"], call["max_tokens"]) == (RECOMMENDED, 0.11, 321)
+        assert "additional_params" not in call and "seed" not in call
 
     def test_input_mapping_makes_a_node_downstream(self) -> None:
         reader = _node("reader", [])

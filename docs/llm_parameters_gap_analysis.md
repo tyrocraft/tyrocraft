@@ -30,14 +30,6 @@ A task node downstream of a model recommender always receives its model and para
 
 **To do:** add a per-node switch (for example `agent_component.inject_recommendation: false`) and, if wanted, a `global_config` default; document it in the integration guide.
 
-### 7. Injected `additional_params` fail the node
-
-**Issue:** [#132](https://github.com/mn567250/agent-framework/issues/132)
-
-The model recommender's output schema allows `execution_parameters.additional_params`, but a node's `execution_config` doesn't (`additionalProperties: false`). Injection copies every key, so if a recommender returns `additional_params`, the downstream node fails with `Invalid execution_config after resolving templates: ... 'additional_params' was unexpected` (verified against the schema check in `NodeExecutor._validate_execution_config`).
-
-**To do:** either inject only the keys `execution_config` supports (logging the rest), or drop `additional_params` from the recommender's output schema.
-
 ## Low Priority
 
 ### 8. Fixed set of execution parameters
