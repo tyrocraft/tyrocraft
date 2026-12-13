@@ -68,7 +68,9 @@ def main() -> None:
         workflow_input = examples[0]
 
     status = WorkflowStatusLogger()  # in-memory: records each node execution
-    engine = WorkflowEngine(llm_client=schema_llm(), status_logger=status)
+    engine = WorkflowEngine(
+        llm_client=schema_llm(), status_logger=status, default_model="local-model"
+    )
 
     print(f"Workflow: {workflow['workflow_name']} ({workflow['execution_strategy']})")
     print(f"Input: {json.dumps(workflow_input)}")

@@ -34,14 +34,6 @@ Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details ne
 
 **Decide:** honor the flags in `WorkflowValidator.validate()` (never skipping the JSON Schema check, which later steps rely on), or remove the block from the schema and the examples. The documentation currently says the flags are ignored.
 
-### 5. `single_task` runs only the first node
-
-**Issue:** [#117](https://github.com/mn567250/agent-framework/issues/117)
-
-With `execution_strategy: "single_task"`, the engine runs the first top-level node in execution order; other top-level nodes are neither run nor reported, and validation doesn't warn.
-
-**To do:** reject `single_task` workflows with more than one top-level node in `WorkflowValidator`.
-
 ### 6. `orchestration_hints.critical_for_success` has no effect
 
 **Issue:** [#118](https://github.com/mn567250/agent-framework/issues/118)
@@ -57,14 +49,6 @@ Only `can_fail_gracefully` decides whether a failure stops the workflow. A node 
 Of `inherited_constraints`, only the free-text time limit (item 2) has an effect. `domain`, `tone`, `audience`, `token_budget` and `error_tolerance` are only reflected as `metadata.inherited_constraints_applied` on node results.
 
 **To do:** decide which constraints the engine enforces (`token_budget` against `max_tokens` and reported usage; the others could be added to the prompt) and document the rest as descriptive.
-
-### 8. A sequential group keeps going after a failed member
-
-**Issue:** [#120](https://github.com/mn567250/agent-framework/issues/120)
-
-In a `group` with `group_execution: "sequential"`, later members still run after one fails; the group fails at the end. A member that depends on the failed one then fails as well (or runs with its default input), which costs LLM calls and adds misleading errors.
-
-**To do:** stop a sequential group at the first failure that isn't `can_fail_gracefully`, as the top-level sequential strategy does.
 
 ## Low Priority
 

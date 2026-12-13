@@ -122,6 +122,7 @@ class NodeExecutor:
         run_id: Optional[str] = None,
         mcp_tools: Optional[MCPToolManager] = None,
         tool_approval_handler: Optional[ApprovalHandler] = None,
+        default_model: Optional[str] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -140,6 +141,9 @@ class NodeExecutor:
             run_id: Id of the workflow run, for the status logger
             mcp_tools: The run's MCP connections, for task nodes with tools
             tool_approval_handler: Approves calls to side-effecting tools
+            default_model: Model for task nodes for which nothing else chose one
+                (no selected_model, recommender, registry selection or, without a
+                registry, suggested_model)
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -153,6 +157,7 @@ class NodeExecutor:
         self._hooks = hooks or {}
         self._mcp_tools = mcp_tools
         self._tool_approval_handler = tool_approval_handler
+        self._default_model = default_model
         # Initialize model registry for model requirement validation
         self._model_registry = model_registry
         if self._model_registry is None and model_registry_path:
@@ -919,6 +924,18 @@ class NodeExecutor:
                 f"Node {node_id}: Model requirement enforcement complete. "
                 f"Selected model: {selected_model}"
             )
+        elif model_reqs.get("suggested_model"):
+            # No registry: use the suggested model (node's, else global) as is
+            model_reqs["selected_model"] = model_reqs["suggested_model"]
+            logger.info(
+                f"Node {node_id}: Using suggested model {model_reqs['selected_model']}; "
+                "without a model registry it could not be checked against the "
+                "model requirements"
+            )
+        # Lowest precedence: the engine's default model
+        if not model_reqs.get("selected_model") and self._default_model:
+            model_reqs = agent_config.setdefault("model_requirements", {})
+            model_reqs["selected_model"] = self._default_model
 
         # Resolve schemas and prompts
         resolved_config = self._schema_resolver.resolve_agent_component_config(

@@ -127,6 +127,8 @@ Groups multiple nodes with a shared execution strategy.
 }
 ```
 
+Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully`.
+
 ### Aggregator Node
 
 Combines outputs from multiple source nodes.
@@ -390,7 +392,7 @@ Each task node contains an `agent_component` configuration:
 }
 ```
 
-- `model_requirements.selected_model`: the model to call (a model id or a `${...}` template). Without it, the engine selects one from the model registry if it has one: `suggested_model` when that model meets the requirements, else the best-scoring registry model. With neither, the request names `gpt-4`. See the [Model Recommender Integration Guide](../../docs/model_recommender_integration_guide.md) for injection, templates and precedence.
+- `model_requirements.selected_model`: the model to call (a model id or a `${...}` template). Without it, the engine selects one from the model registry if it has one: `suggested_model` when that model meets the requirements, else the best-scoring registry model. Without a registry, the node's `suggested_model` (else the global one) is used as is, unchecked against the requirements. Otherwise the engine's `default_model` is used; with none of these the node fails with an error naming it. See the [Model Recommender Integration Guide](../../docs/model_recommender_integration_guide.md) for injection, templates and precedence.
 - `execution_config`: `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences`; each may be a `${...}` template.
 - `max_retries`: total LLM attempts per execution, with escalating schema guidance and correction (default 3). Separate from `error_handling.max_retries`, which re-runs the whole node.
 - `tools` / `max_tool_calls`: MCP tools the node may call and its call budget; see [MCP Tools](../../README.md#mcp-tools).
@@ -433,7 +435,7 @@ Set defaults for all nodes:
 - Node values take precedence over these defaults, key by key.
 - `max_parallel_nodes` overrides the engine's `max_parallel` for this workflow.
 - `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked between nodes, so a running LLM call is not interrupted.
-- `default_model_requirements.suggested_model` is tried after a node's own `suggested_model`, only when a model registry is configured.
+- `default_model_requirements.suggested_model` is used when a node has no `suggested_model` of its own: with a model registry only if it meets the requirements, without one as is (it takes precedence over the engine's `default_model`).
 - `preserve_intermediate_outputs`: see [Intermediate Outputs](../../README.md#intermediate-outputs).
 
 ## Execution Strategies
@@ -468,7 +470,7 @@ Complex dependency patterns:
 
 ### Single Task
 
-For one-step workflows and testing: runs the first top-level node in execution order. Any other top-level nodes are not run (and not reported), so give such workflows one top-level node.
+For one-step workflows and testing: runs the workflow's only top-level node (one that no group, loop, conditional, switch or fallback runs; its children run as usual). Validation rejects a `single_task` workflow with more than one top-level node and names the extra nodes; use `sequential`, `parallel` or `dag` for those.
 
 ## Schema References
 
@@ -546,6 +548,7 @@ It validates but is not the builder that `engine.build()` runs; that one is `age
   - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
   - Nodes outside the loop may not use these loop-only references
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
+- **`single_task`**: the workflow has at most one top-level node
 - **MCP tools**: nodes only name servers the engine has (checked by the engine)
 
 Not checked before running: whether `${...}` templates point to existing upstream nodes (a bad path fails the node at run time).

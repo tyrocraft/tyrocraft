@@ -1,5 +1,6 @@
 """Tests for WorkflowValidator class."""
 
+import copy
 import json
 import tempfile
 from pathlib import Path
@@ -1355,3 +1356,54 @@ class TestWorkflowValidatorLoopContext:
 
         is_valid, errors = validator.validate(workflow)
         assert is_valid, f"Validation failed with errors: {errors}"
+
+
+class TestWorkflowValidatorSingleTask:
+    """single_task workflows must have exactly one top-level node (#117)."""
+
+    EXAMPLE = (
+        Path(__file__).resolve().parent.parent
+        / "examples"
+        / "workflows"
+        / "single_task_summary.json"
+    )
+
+    @pytest.fixture
+    def validator(self):
+        return WorkflowValidator()
+
+    @staticmethod
+    def _workflow(nodes):
+        return {"execution_strategy": "single_task", "nodes": nodes}
+
+    def test_single_task_with_two_top_level_nodes_fails(self, validator):
+        workflow = json.loads(self.EXAMPLE.read_text(encoding="utf-8"))
+        assert validator.validate(workflow) == (True, [])
+        extra = copy.deepcopy(workflow["nodes"][0])
+        extra["node_id"] = "second_summary"
+        workflow["nodes"].append(extra)
+
+        is_valid, errors = validator.validate(workflow)
+
+        assert not is_valid
+        assert len(errors) == 1
+        assert "single_task" in errors[0]
+        assert "extra: second_summary" in errors[0]
+
+    def test_single_task_counts_only_top_level_nodes(self, validator):
+        workflow = self._workflow(
+            [
+                {"node_id": "group", "node_type": "group", "group_nodes": ["a", "b"]},
+                {"node_id": "a", "node_type": "task"},
+                {"node_id": "b", "node_type": "task", "error_handling": {"fallback_node": "c"}},
+                {"node_id": "c", "node_type": "task"},
+            ]
+        )
+
+        assert validator.validate_single_task(workflow) == (True, [])
+
+    def test_other_strategies_allow_several_top_level_nodes(self, validator):
+        workflow = self._workflow([{"node_id": "a"}, {"node_id": "b"}])
+        workflow["execution_strategy"] = "parallel"
+
+        assert validator.validate_single_task(workflow) == (True, [])

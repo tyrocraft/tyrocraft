@@ -1,6 +1,6 @@
 # Examples
 
-Runnable scripts. Unless a script says otherwise, it needs no LLM server, GPU or network: the model is a scripted stand-in (`fake_llm.py`) that replays fixed replies, so each step is visible and repeatable. To use a real model, replace `scripted_llm(...)` with an `OpenAI(base_url=..., api_key=...)` client.
+Runnable scripts. Unless a script says otherwise, it needs no LLM server, GPU or network: the model is a scripted stand-in (`fake_llm.py`) that replays fixed replies, so each step is visible and repeatable. To use a real model, replace `scripted_llm(...)` with an `OpenAI(base_url=..., api_key=...)` client and set the engine's `default_model` (or a node's `selected_model`) to the model your server serves.
 
 Run them from the repository root after installing the MCP extra:
 
@@ -14,12 +14,12 @@ python examples/mcp_offline_agent.py
 | `mcp_offline_agent.py` | A task node calling MCP tools: a tool error goes back to the model, a side-effecting tool goes through the approval handler, and every call is logged | nothing |
 | `mcp_stdio_agent.py` | The same workflow with its server started from `mcp.json` over stdio, with a secret passed as `${SHOP_API_TOKEN}` | nothing |
 | `mcp_http_agent.py` | The same workflow against the server over HTTP, with a bearer token sent from `${SHOP_API_TOKEN}`; a wrong token fails the node | nothing |
-| `agent_framework_mcp_server.py` | The framework as an MCP server (list, validate, plan and run workflows) for MCP clients such as Claude Code; `--demo` calls each tool once | nothing (`OPENAI_BASE_URL` for real model output) |
+| `agent_framework_mcp_server.py` | The framework as an MCP server (list, validate, plan and run workflows) for MCP clients such as Claude Code; `--demo` calls each tool once | nothing (`OPENAI_BASE_URL` and `OPENAI_MODEL` for real model output) |
 | `run_workflow_offline.py` | Runs any workflow (bundled name or JSON file) with placeholder answers and prints the plan, a trace of what ran (branches, groups, loop iterations) and what didn't | nothing |
 | `triage_branches.py` | Three tickets through `support_ticket_triage`: the switch and the conditional run a different branch for each, and the others never run | nothing |
 | `build_with_tools_offline.py` | `engine.build()` with an MCP server: the tool selector gives `get_order` to the lookup subtask only, which then needs a function-calling model; the built workflow is run | nothing |
 | `model_selection_offline.py` | How nodes get models from the model registry: rankings, hard requirements (tools need `function_calling`, context window), and a `suggested_model` that is overruled | nothing |
-| `build_workflow.py` | `engine.build()` turning a task description into a workflow | an OpenAI-compatible LLM server |
+| `build_workflow.py` | `engine.build()` turning a task description into a workflow | an OpenAI-compatible LLM server (`OPENAI_BASE_URL`, `OPENAI_MODEL`) |
 
 Shared modules:
 

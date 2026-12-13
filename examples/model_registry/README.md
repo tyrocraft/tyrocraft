@@ -17,7 +17,7 @@ examples/model_registry/
 
 ## Usage
 
-To populate the model registry with these example models:
+To populate the model registry with these example models (`--model` defaults to `OPENAI_MODEL`; add `--base-url http://localhost:8000/v1` for a local OpenAI-compatible server):
 
 ```bash
 python agent_framework/scripts/populate_model_registry.py \
@@ -25,6 +25,7 @@ python agent_framework/scripts/populate_model_registry.py \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \
     --llm-client openai \
+    --model MODEL_ID \
     --api-key YOUR_API_KEY
 ```
 
@@ -38,6 +39,7 @@ python agent_framework/scripts/populate_model_registry.py \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \
     --llm-client openai \
+    --model MODEL_ID \
     --api-key YOUR_API_KEY \
     --dry-run
 ```

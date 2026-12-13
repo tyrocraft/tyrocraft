@@ -137,7 +137,7 @@ The framework can automatically detect model recommender output and inject param
 1. When a task node is executed, the framework searches its upstream nodes (see [Detection Logic](#detection-logic)) for model recommender output
 2. If found, the framework automatically injects:
    - `model_requirements.selected_model` from `recommendation.selected_model.model_id`
-   - `execution_config` from `recommendation.execution_parameters`
+   - `execution_config` from `recommendation.execution_parameters`, limited to the parameters a node's `execution_config` supports (others, such as `additional_params`, are skipped and logged at DEBUG)
 3. Explicit configuration takes precedence over injected parameters
 
 ### Features
@@ -208,7 +208,8 @@ For each `execution_config` key and for `selected_model`, the first source that 
 1. **Node-level configuration** (`agent_component.execution_config` / `model_requirements.selected_model`), including template strings, which are resolved in place
 2. **Auto-injection** from an upstream model recommender
 3. **Global defaults** (`global_config.default_execution_config`)
-4. **Model registry selection**: only when no model has been chosen by 1–3 (via `suggested_model`, the global `suggested_model` or the best-fitting registry model)
+4. **Model registry selection** or **suggested model**: only when no model has been chosen by 1–3. With a model registry: the node's `suggested_model`, else the global `suggested_model`, if it meets the requirements, else the best-fitting registry model. Without a registry: the node's `suggested_model`, else the global one, used unvalidated (logged at INFO)
+5. **Engine default** (`WorkflowEngine(default_model=...)`): only for `selected_model`, when 1–4 chose no model. With no model at all the node fails with an error naming it; there is no implicit default
 
 An unresolved template falls back to the global default for that key (see [Resolution Rules](#resolution-rules)).
 

@@ -58,6 +58,7 @@ class TestWorkflowEngineSetup:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             llm_client=Mock(spec=OpenAI),
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
@@ -77,6 +78,7 @@ class TestWorkflowEngineSetup:
         mock_llm = Mock(spec=OpenAI)
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
@@ -100,7 +102,10 @@ class TestWorkflowEngineSetup:
         prompt_loader = PromptLoader(prompt_dir)
 
         engine = WorkflowEngine(
-            llm_client=Mock(spec=OpenAI), schema_loader=schema_loader, prompt_loader=prompt_loader
+            default_model="gpt-4",
+            llm_client=Mock(spec=OpenAI),
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
         )
 
         assert engine._schema_loader == schema_loader
@@ -118,6 +123,7 @@ class TestWorkflowEngineValidation:
         schema_dir, prompt_dir = temp_dirs
 
         return WorkflowEngine(
+            default_model="gpt-4",
             llm_client=Mock(spec=OpenAI),
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
@@ -204,6 +210,7 @@ class TestWorkflowEngineExecutionPlan:
         schema_dir, prompt_dir = temp_dirs
 
         return WorkflowEngine(
+            default_model="gpt-4",
             llm_client=Mock(spec=OpenAI),
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
@@ -385,6 +392,7 @@ class TestWorkflowEngineExecution:
         schema_dir, prompt_dir = temp_dirs
 
         return WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -513,6 +521,7 @@ class TestWorkflowEngineCustomAggregator:
         schema_dir, prompt_dir = temp_dirs
 
         return WorkflowEngine(
+            default_model="gpt-4",
             llm_client=Mock(spec=OpenAI),
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
@@ -571,6 +580,7 @@ class TestWorkflowEngineLLMClient:
         schema_dir, prompt_dir = temp_dirs
 
         return WorkflowEngine(
+            default_model="gpt-4",
             llm_client=Mock(spec=OpenAI),
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
@@ -735,6 +745,7 @@ class TestGlobalConfiguration:
 
         # Create engine with default max_parallel
         engine = WorkflowEngine(
+            default_model="gpt-4",
             llm_client=Mock(spec=OpenAI),
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
@@ -783,6 +794,7 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -828,6 +840,7 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -871,6 +884,7 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -914,6 +928,7 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -957,6 +972,7 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -997,6 +1013,7 @@ class TestGlobalConfiguration:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -1120,6 +1137,7 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -1174,6 +1192,7 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -1223,6 +1242,7 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -1275,6 +1295,7 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -1316,6 +1337,7 @@ class TestInheritedConstraints:
         schema_dir, prompt_dir = temp_dirs
 
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -1415,6 +1437,7 @@ class TestLifecycleHooks:
         mock_llm.chat.completions.create.return_value = response
 
         return WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
@@ -1982,6 +2005,7 @@ class TestErrorHandlingStrategies:
         response.usage.total_tokens = 100
         mock_llm.chat.completions.create.return_value = response
         return WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
@@ -2443,6 +2467,7 @@ class TestOrchestrationHints:
         """Create a WorkflowEngine instance."""
         schema_dir, prompt_dir = temp_dirs
         engine = WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -2791,6 +2816,7 @@ class TestExecutionStrategies:
         """Create engine with temp directories and mock LLM."""
         schema_dir, prompt_dir = temp_dirs
         return WorkflowEngine(
+            default_model="gpt-4",
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm_client,
@@ -3398,6 +3424,106 @@ class TestExecutionStrategies:
         assert group_result.metadata.get("sub_node_count") == 2
         assert set(group_result.output) == {"task1", "task2"}
 
+    @staticmethod
+    def _sequential_group_workflow(members: list, extra_nodes: list) -> dict:
+        """A workflow whose sequential group runs members, then task2 (depending on task1).
+
+        Nodes fail on the first error (no retries), so each LLM call is one node run.
+        """
+        task = {
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+            },
+            "input_mapping": {},
+        }
+        return {
+            "workflow_id": "group_failure_workflow",
+            "workflow_name": "Group Failure Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "global_config": {"default_error_handling": {"strategy": "fail"}},
+            "workflow_input": {
+                "schema": {
+                    "source_type": "inline",
+                    "inline": {"type": "object", "properties": {"text": {"type": "string"}}},
+                },
+            },
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    "node_id": "group1",
+                    "node_type": "group",
+                    "dependencies": [],
+                    "group_nodes": [*members, "task2"],
+                    "group_execution": "sequential",
+                },
+                *[{**task, **node} for node in extra_nodes],
+                {**task, "node_id": "task2", "dependencies": ["task1"]},
+            ],
+        }
+
+    def test_sequential_group_stops_after_failed_member(self, engine):
+        """A failed member stops a sequential group: later members don't run."""
+        llm = engine._llm_client.chat.completions.create
+        llm.side_effect = Exception("Simulated failure")
+        # inner (a parallel group) reports task1's failure as a failed result
+        workflow = self._sequential_group_workflow(
+            ["inner"],
+            [
+                {
+                    "node_id": "inner",
+                    "node_type": "group",
+                    "group_nodes": ["task1"],
+                    "group_execution": "parallel",
+                },
+                {"node_id": "task1"},
+            ],
+        )
+
+        result = engine.execute(workflow, {"text": "test"})
+
+        assert not result.success
+        group_result = result.node_results["group1"]
+        assert not group_result.success
+        assert group_result.error.startswith("Group execution failed: inner: ")
+        assert "task2" not in group_result.error
+        # Only task1 called the LLM; task2 never ran
+        assert llm.call_count == 1
+
+    def test_sequential_group_continues_after_graceful_failure(self, engine):
+        """A can_fail_gracefully member's failure doesn't stop a sequential group."""
+        llm = engine._llm_client.chat.completions.create
+        llm.side_effect = [Exception("Simulated failure"), llm.return_value]
+        workflow = self._sequential_group_workflow(
+            ["inner"],
+            [
+                {
+                    "node_id": "inner",
+                    "node_type": "group",
+                    "group_nodes": ["task1"],
+                    "group_execution": "parallel",
+                    "orchestration_hints": {"can_fail_gracefully": True},
+                },
+                {"node_id": "task1"},
+            ],
+        )
+
+        result = engine.execute(workflow, {"text": "test"})
+
+        # The group still reports the failure, but task2 ran
+        group_result = result.node_results["group1"]
+        assert not group_result.success
+        assert group_result.error.startswith("Group execution failed: inner: ")
+        assert "task2" not in group_result.error
+        assert llm.call_count == 2
+        assert result.metadata["intermediate_outputs"]["task2"] == {"result": "processed"}
+
     def test_group_node_with_unknown_strategy_defaults_to_sequential(self, engine):
         """Test group node with unknown strategy defaults to sequential."""
         workflow = {
@@ -3638,3 +3764,150 @@ class TestExecutionStrategies:
         schema = engine.get_workflow_schema()
         assert schema is not None
         assert isinstance(schema, dict)
+
+
+class TestDefaultModel:
+    """default_model is used only when nothing else chooses a model (issue #127)."""
+
+    @staticmethod
+    def _run(workflow, **engine_kwargs):
+        from agent_framework.tests.test_auto_injection_scope import Recorder
+
+        recorder = Recorder()
+        result = WorkflowEngine(llm_client=recorder.client, **engine_kwargs).execute(workflow, {})
+        return recorder, result
+
+    def test_used_when_nothing_chooses_a_model(self):
+        from agent_framework.tests.test_auto_injection_scope import _node, _workflow
+
+        recorder, result = self._run(
+            _workflow(_node("single_answer", [])), default_model="local-model"
+        )
+        assert result.success, result.error
+        assert recorder.models["single_answer"] == ["local-model"]
+        assert result.node_results["single_answer"].metadata["model"] == "local-model"
+
+    def test_selected_model_wins(self):
+        from agent_framework.tests.test_auto_injection_scope import _node, _workflow
+
+        node = _node("single_answer", [])
+        node["agent_component"]["model_requirements"]["selected_model"] = "explicit-model"
+        recorder, result = self._run(_workflow(node), default_model="local-model")
+        assert result.success, result.error
+        assert recorder.models["single_answer"] == ["explicit-model"]
+
+    def test_recommended_model_wins(self):
+        from agent_framework.tests.test_auto_injection_scope import (
+            RECOMMENDED,
+            _node,
+            _workflow,
+        )
+
+        workflow = _workflow(
+            _node("recommend", [], recommender=True), _node("answer", ["recommend"])
+        )
+        recorder, result = self._run(workflow, default_model="local-model")
+        assert result.success, result.error
+        assert recorder.models["recommend"] == ["local-model"]
+        assert recorder.models["answer"] == [RECOMMENDED]
+
+    def test_registry_selected_model_wins(self, tmp_path):
+        from agent_framework.core import ModelRegistry
+        from agent_framework.tests.test_auto_injection_scope import _node, _workflow
+        from agent_framework.tests.test_workflow_build import _registry_model
+
+        db_path = str(tmp_path / "models.db")
+        with ModelRegistry(db_path=db_path) as registry:
+            registry.add_models([_registry_model("registry-model")])
+        recorder, result = self._run(
+            _workflow(_node("single_answer", [])),
+            default_model="local-model",
+            model_registry_path=db_path,
+        )
+        assert result.success, result.error
+        assert recorder.models["single_answer"] == ["registry-model"]
+
+    def test_build_uses_default_model(self):
+        from agent_framework.core import get_workflow_builder_definition
+        from agent_framework.tests.test_workflow_build import (
+            CLARIFIER_OUTPUT,
+            MODELS,
+            builder_responder,
+            scripted_llm,
+        )
+
+        client = scripted_llm(
+            get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
+        )
+        result = WorkflowEngine(llm_client=client, default_model="builder-model").build(
+            CLARIFIER_OUTPUT, available_models=MODELS
+        )
+        assert result.success, result.error
+        models = {call.kwargs["model"] for call in client.chat.completions.create.call_args_list}
+        assert models == {"builder-model"}
+
+    def test_no_model_fails_the_node_naming_it(self):
+        from agent_framework.tests.test_auto_injection_scope import _node, _workflow
+
+        recorder, result = self._run(_workflow(_node("single_answer", [])))
+        assert not result.success
+        assert recorder.models == {}  # no request was sent
+        error = result.node_results["single_answer"].error
+        for text in (
+            "Node 'single_answer'",
+            "selected_model",
+            "default_model",
+            "llm_parameters['model']",
+        ):
+            assert text in error
+            assert text in result.error
+
+    def test_invalid_default_model(self):
+        with pytest.raises(AssertionError, match="default_model"):
+            WorkflowEngine(llm_client=Mock(spec=OpenAI), default_model=" ")
+
+
+class TestSuggestedModelWithoutRegistry:
+    """Without a registry, suggested_model is used unvalidated (issue #129)."""
+
+    @staticmethod
+    def _run(node_suggested=None, global_suggested=None, selected=None, **engine_kwargs):
+        from agent_framework.tests.test_auto_injection_scope import Recorder, _node, _workflow
+
+        node = _node("single_answer", [])
+        reqs = node["agent_component"]["model_requirements"]
+        if node_suggested:
+            reqs["suggested_model"] = node_suggested
+        if selected:
+            reqs["selected_model"] = selected
+        workflow = _workflow(node)
+        if global_suggested:
+            workflow["global_config"] = {
+                "default_model_requirements": {
+                    "required_capabilities": ["json_output"],
+                    "reasoning_depth": "basic",
+                    "suggested_model": global_suggested,
+                }
+            }
+        recorder = Recorder()
+        result = WorkflowEngine(llm_client=recorder.client, **engine_kwargs).execute(workflow, {})
+        assert result.success, result.error
+        return recorder.models["single_answer"]
+
+    def test_node_suggested_model_is_used(self, caplog):
+        with caplog.at_level(logging.INFO, logger="agent_framework.core.node_executor"):
+            models = self._run(node_suggested="node-model", global_suggested="global-model")
+        assert models == ["node-model"]
+        assert "could not be checked against the model requirements" in caplog.text
+
+    def test_global_suggested_model_is_used(self):
+        assert self._run(global_suggested="global-model") == ["global-model"]
+
+    def test_selected_model_wins(self):
+        assert self._run(node_suggested="node-model", selected="explicit-model") == [
+            "explicit-model"
+        ]
+
+    def test_suggested_model_beats_default_model(self):
+        models = self._run(node_suggested="node-model", default_model="local-model")
+        assert models == ["node-model"]

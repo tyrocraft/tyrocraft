@@ -101,6 +101,7 @@ def _component(llm: ScriptedLLM, toolbox: Any) -> AgentComponent:
         output_schema=OUTPUT_SCHEMA,
         system_prompt="Answer with the requested JSON object.",
         llm_client=llm.client,
+        llm_parameters={"model": "gpt-4"},
         toolbox=toolbox,
     )
 
@@ -661,6 +662,7 @@ class TestEngine:
             _answer(answer="noted"),
         )
         engine = WorkflowEngine(
+            default_model="gpt-4",
             llm_client=llm.client,
             mcp_servers={"calc": {"command": "unused"}},  # replaced below
             status_logger=status,
@@ -700,6 +702,7 @@ class TestEngine:
             _message(calls=[("local__add", {"a": 20, "b": 22})]), _answer(answer="42")
         )
         engine = WorkflowEngine(
+            default_model="gpt-4",
             llm_client=llm.client,
             mcp_servers={
                 "mcpServers": {
@@ -717,14 +720,16 @@ class TestEngine:
 
     def test_unconfigured_server_fails_before_any_llm_call(self) -> None:
         llm = ScriptedLLM()
-        engine = WorkflowEngine(llm_client=llm.client, mcp_servers={"other": {"command": "x"}})
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=llm.client, mcp_servers={"other": {"command": "x"}}
+        )
         result = engine.execute(_workflow(_task("research", [LOOKUP])), {})
         assert not result.success
         assert "MCP server 'calc', which is not configured" in result.error
         assert llm.requests == []
 
     def test_engine_without_mcp_servers(self) -> None:
-        result = WorkflowEngine(llm_client=ScriptedLLM().client).execute(
+        result = WorkflowEngine(default_model="gpt-4", llm_client=ScriptedLLM().client).execute(
             _workflow(_task("research", [LOOKUP])), {}
         )
         assert not result.success
@@ -732,7 +737,9 @@ class TestEngine:
 
     def test_unknown_tool_fails_the_node(self, notes: List[str]) -> None:
         engine = WorkflowEngine(
-            llm_client=ScriptedLLM().client, mcp_servers={"calc": build_server(notes)}
+            default_model="gpt-4",
+            llm_client=ScriptedLLM().client,
+            mcp_servers={"calc": build_server(notes)},
         )
         result = engine.execute(
             _workflow(_task("research", [{"server": "calc", "tool": "nope"}])), {}
@@ -742,6 +749,7 @@ class TestEngine:
 
     def test_side_effect_tool_without_handler_fails_the_node(self, notes: List[str]) -> None:
         engine = WorkflowEngine(
+            default_model="gpt-4",
             llm_client=ScriptedLLM().client,
             mcp_servers={"calc": {"command": "unused", "side_effects": ["write_note"]}},
         )
@@ -755,10 +763,16 @@ class TestEngine:
     def test_invalid_engine_configuration(self) -> None:
         with pytest.raises(MCPConfigError):
             WorkflowEngine(
-                llm_client=ScriptedLLM().client, mcp_servers={"bad name": {"command": "x"}}
+                default_model="gpt-4",
+                llm_client=ScriptedLLM().client,
+                mcp_servers={"bad name": {"command": "x"}},
             )
         with pytest.raises(MCPConfigError):
-            WorkflowEngine(llm_client=ScriptedLLM().client, tool_approval_handler="nowhere.approve")
+            WorkflowEngine(
+                default_model="gpt-4",
+                llm_client=ScriptedLLM().client,
+                tool_approval_handler="nowhere.approve",
+            )
 
     def test_tools_require_a_function_calling_model(self, tmp_path: Path, notes: List[str]) -> None:
         capabilities = SchemaLoader().load_schema("common/enums")["$defs"]["model_capability"][
@@ -783,6 +797,7 @@ class TestEngine:
 
         llm = ScriptedLLM(_answer(answer="ok"))
         engine = WorkflowEngine(
+            default_model="gpt-4",
             llm_client=llm.client,
             model_registry_path=db_path,
             mcp_servers={"calc": build_server(notes)},
@@ -793,7 +808,7 @@ class TestEngine:
         assert llm.requests[0]["model"] == "tool-caller"
 
     def test_schema_rejects_malformed_tool_references(self) -> None:
-        engine = WorkflowEngine(llm_client=ScriptedLLM().client)
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=ScriptedLLM().client)
         for tools, extra in [
             ([{"server": "calc"}], {}),
             ([{"server": "calc", "tool": "add", "version": 2}], {}),

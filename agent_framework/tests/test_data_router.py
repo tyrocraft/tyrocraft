@@ -1,5 +1,7 @@
 """Tests for DataRouter class."""
 
+import logging
+
 import pytest
 
 from agent_framework.core.data_router import DataRouter
@@ -614,6 +616,30 @@ class TestDataRouterAutoInjection:
         # Should find and use the recommender output
         assert agent_config["model_requirements"]["selected_model"] == "gpt-4-turbo"
         assert agent_config["execution_config"]["temperature"] == 0.7
+
+    def test_inject_execution_parameters_skips_unsupported_keys(self, caplog):
+        """Only keys a node's execution_config supports are injected; others are logged."""
+        router = DataRouter({})
+        router.store_output(
+            "recommend_model",
+            {
+                "recommendation": {
+                    "selected_model": {"model_id": "gpt-4-turbo"},
+                    "execution_parameters": {
+                        "temperature": 0.7,
+                        "top_p": 0.9,
+                        "additional_params": {"seed": 1},
+                    },
+                }
+            },
+        )
+
+        agent_config = {}
+        with caplog.at_level(logging.DEBUG, logger="agent_framework.core.data_router"):
+            router.inject_execution_parameters("execute_task", agent_config, UPSTREAM)
+
+        assert agent_config["execution_config"] == {"temperature": 0.7, "top_p": 0.9}
+        assert "additional_params" in caplog.text
 
     def test_inject_execution_parameters_selected_model_as_string(self):
         """Test injection handles selected_model as string instead of object."""

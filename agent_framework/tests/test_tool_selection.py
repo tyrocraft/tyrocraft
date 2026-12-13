@@ -55,6 +55,7 @@ def _engine(notes: List[str], **kwargs: Any) -> Callable[[Callable[[str, Any], A
     def build(respond: Callable[[str, Any], Any]) -> Any:
         client = scripted_llm(get_workflow_builder_definition(), respond)
         engine = WorkflowEngine(
+            default_model="gpt-4",
             llm_client=client,
             mcp_servers={"calc": {"server": build_server(notes), "side_effects": ["write_note"]}},
             **kwargs,
@@ -176,7 +177,9 @@ class TestBuildChecks:
     def test_unreachable_server_fails_before_building(self) -> None:
         client = Mock(spec=OpenAI)
         engine = WorkflowEngine(
-            llm_client=client, mcp_servers={"broken": {"command": "af-no-such-mcp-server"}}
+            default_model="gpt-4",
+            llm_client=client,
+            mcp_servers={"broken": {"command": "af-no-such-mcp-server"}},
         )
         with pytest.raises(WorkflowError, match="Cannot discover the MCP tools"):
             engine.build(CLARIFIER_OUTPUT, available_models=MODELS)
@@ -185,7 +188,9 @@ class TestBuildChecks:
     def test_too_many_tools(self, notes: List[str], monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(workflow_engine, "MAX_BUILD_TOOLS", 3)
         engine = WorkflowEngine(
-            llm_client=Mock(spec=OpenAI), mcp_servers={"calc": build_server(notes)}
+            default_model="gpt-4",
+            llm_client=Mock(spec=OpenAI),
+            mcp_servers={"calc": build_server(notes)},
         )
         with pytest.raises(WorkflowError, match="tool selector takes at most 3"):
             engine.build(CLARIFIER_OUTPUT, available_models=MODELS)
@@ -194,13 +199,15 @@ class TestBuildChecks:
 class TestWithoutTools:
     def test_selector_is_skipped(self) -> None:
         client = scripted_llm(get_workflow_builder_definition(), _responder([]))
-        result = WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT, available_models=MODELS)
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
+            CLARIFIER_OUTPUT, available_models=MODELS
+        )
         assert result.success, result.error
         assert _prompts(client, SELECTOR_PROMPT) == []
         assert all("tools" not in n["agent_component"] for n in _nodes(result).values())
 
     def test_definition_without_selector_is_valid(self) -> None:
-        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI))
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
         definition = engine._builder_definition(MODELS, [])
         assert "tool_selector" not in {n["node_id"] for n in definition["nodes"]}
         assert "tool_selector" not in json.dumps(definition)

@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Union
 from openai import OpenAI
 
 from .data_router import DataRouter
-from .dependency_graph import DependencyGraph
+from .dependency_graph import DependencyGraph, collect_child_node_ids, get_child_node_ids
 from .mcp_tools import (
     ApprovalHandler,
     MCPConfigError,
@@ -105,7 +105,8 @@ class WorkflowEngine:
         >>> engine = WorkflowEngine(
         ...     llm_client=llm_client,
         ...     schema_loader=schema_loader,
-        ...     prompt_loader=prompt_loader
+        ...     prompt_loader=prompt_loader,
+        ...     default_model="Qwen/Qwen2.5-7B-Instruct",
         ... )
         >>> result = engine.execute(workflow_definition, workflow_input)
     """
@@ -121,6 +122,7 @@ class WorkflowEngine:
         status_logger: Optional[WorkflowStatusLogger] = None,
         mcp_servers: Optional[Union[str, Path, Mapping[str, Any]]] = None,
         tool_approval_handler: Optional[Union[str, ApprovalHandler]] = None,
+        default_model: Optional[str] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -139,6 +141,10 @@ class WorkflowEngine:
             tool_approval_handler: Callable (or ``module.function`` path) that
                 approves each call to a side-effecting tool; receives
                 ``{workflow_id, node_id, server, tool, arguments}``, returns a bool
+            default_model: Model for task nodes for which nothing else chose one
+                (no ``selected_model``, model recommender or registry
+                selection), including the nodes of ``build()``. Without it such
+                a node fails.
 
         Raises:
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
@@ -175,6 +181,13 @@ class WorkflowEngine:
                 f"Invalid model_registry_path: {type(model_registry_path)}. Must be non-empty str-type."
             )
 
+        if default_model is not None and (
+            not isinstance(default_model, str) or not default_model.strip()
+        ):
+            raise AssertionError(
+                f"Invalid default_model: {type(default_model)}. Must be non-empty str-type."
+            )
+
         if status_logger is not None and not isinstance(status_logger, WorkflowStatusLogger):
             raise AssertionError(
                 f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
@@ -188,6 +201,7 @@ class WorkflowEngine:
         self._max_parallel = max_parallel
         self._default_timeout_seconds = default_timeout_seconds
         self._model_registry_path = model_registry_path
+        self._default_model = default_model
         self._mcp_servers: Dict[str, MCPServerConfig] = (
             load_mcp_config(mcp_servers) if mcp_servers is not None else {}
         )
@@ -264,7 +278,8 @@ class WorkflowEngine:
         ``available_models`` given here or, without them, every model in the
         engine's model registry (``model_registry_path``). Its output schema is
         restricted to those model ids, so any other choice fails validation and
-        is retried with a correction.
+        is retried with a correction. The builder's own nodes run on the
+        engine's ``default_model``.
 
         With MCP servers (``mcp_servers``), the tool selector chooses each
         subtask's tools from the tools those servers offer (discovered at build
@@ -292,7 +307,7 @@ class WorkflowEngine:
 
         Example:
             >>> from agent_framework.core import WorkflowEngine
-            >>> engine = WorkflowEngine()
+            >>> engine = WorkflowEngine(llm_client, default_model="Qwen/Qwen2.5-7B-Instruct")
             >>> result = engine.build(task_clarifier_output)
             >>> new_workflow = result.output["workflow_definition"]
             >>> engine.execute(new_workflow, workflow_input)
@@ -778,7 +793,7 @@ class WorkflowEngine:
         self._current_workflow = workflow_definition
         # Build dependency graph
         self._dependency_graph = DependencyGraph(workflow_definition)
-        self._child_node_ids = self._collect_child_node_ids(workflow_definition)
+        self._child_node_ids = collect_child_node_ids(workflow_definition)
         # Initialize data router
         self._data_router = DataRouter(workflow_input, workflow_id)
         # MCP connections of this run: opened on first use, closed at the end
@@ -798,6 +813,7 @@ class WorkflowEngine:
             run_id=self._run_id,
             mcp_tools=self._mcp_tools,
             tool_approval_handler=self._tool_approval_handler,
+            default_model=self._default_model,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -817,7 +833,7 @@ class WorkflowEngine:
         nodes = {n["node_id"]: n for n in self._current_workflow.get("nodes", [])}
         containers: Dict[str, List[str]] = {}
         for container in nodes.values():
-            for child in self._get_child_node_ids(container):
+            for child in get_child_node_ids(container):
                 if child:
                     containers.setdefault(child, []).append(container["node_id"])
 
@@ -852,59 +868,6 @@ class WorkflowEngine:
         self._hooks = {}
         self._child_node_ids = set()
 
-    @staticmethod
-    def _get_child_node_ids(node: Dict[str, Any]) -> List[str]:
-        """Get the IDs of the nodes that a container node executes itself.
-
-        Group, loop, conditional and switch nodes run their child nodes through
-        the engine callbacks. Those children must not also be scheduled as
-        independent top-level nodes, otherwise they would run twice (and every
-        branch of a conditional/switch would run regardless of the condition).
-        Likewise, a node's error_handling.fallback_node only runs in its place.
-
-        Args:
-            node: Node definition
-        Returns:
-            List of child node IDs (may be empty)
-        """
-        node_type = node.get("node_type")
-        children: List[str] = []
-        if node_type == "group":
-            children.extend(node.get("group_nodes", []))
-        elif node_type == "loop":
-            children.extend(node.get("loop_config", {}).get("loop_body", []))
-        elif node_type == "conditional":
-            config = node.get("conditional_config", {})
-            children.extend(
-                target for target in (config.get("if_true"), config.get("if_false")) if target
-            )
-        elif node_type == "switch":
-            config = node.get("switch_config", {})
-            children.extend(config.get("cases", {}).values())
-            if config.get("default"):
-                children.append(config["default"])
-        children.append(node.get("error_handling", {}).get("fallback_node"))
-        return [child for child in children if isinstance(child, str)]
-
-    @classmethod
-    def _collect_child_node_ids(cls, workflow_definition: Dict[str, Any]) -> Set[str]:
-        """Collect all node IDs that are executed by a container node.
-
-        Args:
-            workflow_definition: The workflow definition
-        Returns:
-            Set of child node IDs
-        """
-        child_ids: Set[str] = set()
-        default_error_handling = workflow_definition.get("global_config", {}).get(
-            "default_error_handling", {}
-        )
-        if isinstance(default_error_handling.get("fallback_node"), str):
-            child_ids.add(default_error_handling["fallback_node"])
-        for node in workflow_definition.get("nodes", []):
-            child_ids.update(cls._get_child_node_ids(node))
-        return child_ids
-
     def _get_descendant_node_ids(self, node_id: str) -> Set[str]:
         """Get all nodes (transitively) executed by a container node.
 
@@ -919,7 +882,7 @@ class WorkflowEngine:
             current = pending.pop()
             if current not in self._graph:
                 continue
-            for child in self._get_child_node_ids(self._graph.get_node(current)):
+            for child in get_child_node_ids(self._graph.get_node(current)):
                 if child not in descendants:
                     descendants.add(child)
                     pending.append(child)
@@ -1084,7 +1047,7 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute a single task node.
 
-        Used for workflows with only one node.
+        Used for workflows with only one top-level node (the validator rejects more).
 
         Args:
             timeout: Timeout in seconds
@@ -1168,9 +1131,10 @@ class WorkflowEngine:
         Args:
             node_ids: List of node IDs to execute; nodes that another listed
                 container executes itself are skipped here
-            strategy: Execution strategy (sequential or parallel)
+            strategy: Execution strategy (sequential or parallel); a sequential
+                group stops at the first failure that is not can_fail_gracefully
         Returns:
-            List of NodeExecutionResults
+            List of NodeExecutionResults of the nodes that ran
         """
         results: List[NodeExecutionResult] = []
         # As at the top level, nodes run by another container in the same body
@@ -1179,13 +1143,7 @@ class WorkflowEngine:
         for node_id in node_ids:
             nested.update(self._get_descendant_node_ids(node_id))
         node_ids = [node_id for node_id in node_ids if node_id not in nested]
-        if strategy == "sequential":
-            for node_id in node_ids:
-                result = self._execute_single_node_by_id(node_id)
-                results.append(result)
-                if result.success:
-                    self._router.store_output(node_id, result.output)
-        elif strategy == "parallel":
+        if strategy == "parallel":
             with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
                 futures = {
                     # Copy the context so nested nodes keep their parent (status logging)
@@ -1211,12 +1169,17 @@ class WorkflowEngine:
                             )
                         )
         else:
-            # Default to sequential
+            # Sequential (also the default). As at the top level, a failed result
+            # that is not can_fail_gracefully stops the group: later members don't
+            # run and are absent from the results. A member that raises (its error
+            # handling is exhausted) still propagates and fails the group or loop.
             for node_id in node_ids:
                 result = self._execute_single_node_by_id(node_id)
                 results.append(result)
                 if result.success:
                     self._router.store_output(node_id, result.output)
+                elif not self._is_graceful_failure(node_id):
+                    break
         return results
 
     def _apply_intermediate_output_policy(

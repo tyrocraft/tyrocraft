@@ -212,7 +212,7 @@ print(result["insights"])
 The framework's own components (task decomposer, prompt builders, model recommender, ...) are `PrebuiltAgentComponent` subclasses that load their schemas and prompt by name:
 
 ```python
-from typing import Optional
+from typing import Any, Dict, Optional
 from openai import OpenAI
 from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
@@ -227,6 +227,7 @@ class TaskDecomposer(PrebuiltAgentComponent):
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_retries: int = 3,
+        llm_parameters: Optional[Dict[str, Any]] = None,
     ):
         super().__init__(
             component_name="task_decomposer",
@@ -234,6 +235,7 @@ class TaskDecomposer(PrebuiltAgentComponent):
             prompt_loader=prompt_loader,
             llm_client=llm_client,
             max_retries=max_retries,
+            llm_parameters=llm_parameters,
         )
 ```
 
@@ -254,7 +256,7 @@ analyzer = AgentComponent(
 )
 ```
 
-**Choosing the model.** The model comes from `llm_parameters["model"]`; without it the request names `gpt-4`. The bundled component classes (`TaskDecomposer(llm_client)`, ...) don't take `llm_parameters`, so to run one against a local server with another model name, create it as `PrebuiltAgentComponent("task_decomposer", llm_client, llm_parameters={"model": "..."})`. In workflows the engine sets the model per node.
+**Choosing the model.** The model comes from `llm_parameters["model"]`; there is no default, so without it the call raises `LLMError` before any request is sent. Every bundled component class takes it too: `TaskDecomposer(llm_client, llm_parameters={"model": "..."})`, the same as `PrebuiltAgentComponent("task_decomposer", llm_client, llm_parameters={"model": "..."})`. In workflows the engine sets the model per node: `selected_model` (explicit or from a model recommender), else registry selection, else `WorkflowEngine(default_model=...)`; with none of these the node fails with an error naming it.
 
 ### 4. Using Components
 
@@ -1205,18 +1207,17 @@ Models are returned in `ModelRecommender` input format (available_models):
 Use the provided script to populate the registry from model cards and deployment configs:
 
 ```bash
-# For a local OpenAI-compatible server; omit to use api.openai.com
-export OPENAI_BASE_URL=http://localhost:8000/v1
-
 python agent_framework/scripts/populate_model_registry.py \
     --model-cards-dir ./examples/model_registry/model_cards \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \
     --llm-client openai \
+    --base-url http://localhost:8000/v1 \
+    --model my-served-model \
     --api-key YOUR_API_KEY
 ```
 
-`--dry-run` curates without writing to the registry; `--verbose` enables debug logging. The script has no option for the model name: curation requests name the model `gpt-4`, so the server must serve a model under that name.
+`--model` names the model that curates the metadata (default: the `OPENAI_MODEL` environment variable; with neither, the script exits with an error, as there is no implicit default model). `--base-url` points the client at a local OpenAI-compatible server (default: `OPENAI_BASE_URL`; omit both to use api.openai.com). `--dry-run` curates without writing to the registry; `--verbose` enables debug logging.
 
 **Directory Structure for Population** (see [`examples/model_registry/`](../examples/model_registry/README.md)):
 ```
@@ -1279,7 +1280,7 @@ available_models = registry.query_models(
 )
 
 # Use ModelRecommender to select optimal model (it may only choose from available_models)
-recommender = ModelRecommender(llm_client)
+recommender = ModelRecommender(llm_client, llm_parameters={"model": "my-served-model"})
 recommendation = recommender.execute({
     "subtask_id": "task_1",
     "orchestration_requirements": orchestration_requirements,
@@ -1337,7 +1338,7 @@ with ModelRegistry(db_path="./data/models.db") as registry:
    from agent_framework.components import ModelMetadataCurator
 
    # Use curator to validate and enrich metadata
-   curator = ModelMetadataCurator(llm_client)
+   curator = ModelMetadataCurator(llm_client, llm_parameters={"model": "my-served-model"})
    curated = curator.execute({
        "model_id": "new-model",
        "raw_model_card": model_card_text,
@@ -1360,7 +1361,7 @@ with open("deployment_configs/qwen-2.5-72b.json") as f:
     deployment_config = json.load(f)
 
 # 2. Curate metadata using ModelMetadataCurator
-curator = ModelMetadataCurator(llm_client)
+curator = ModelMetadataCurator(llm_client, llm_parameters={"model": "my-served-model"})
 curated_metadata = curator.execute({
     "model_id": "qwen-2.5-72b-q4",
     "huggingface_id": "Qwen/Qwen2.5-72B-Instruct",

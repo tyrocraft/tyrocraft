@@ -118,6 +118,7 @@ llm_client = OpenAI(
 # directories bundled with the package, whatever the working directory.
 engine = WorkflowEngine(
     llm_client=llm_client,
+    default_model="Qwen/Qwen2.5-7B-Instruct",  # the model your server serves
     model_registry_path="./data/model_registry.db"  # optional
 )
 
@@ -139,7 +140,7 @@ print(f"Workflow completed: {result.success}")
 print(f"Output: {json.dumps(result.output, indent=2)}")
 ```
 
-**Choosing the model.** A task node calls the model named in `agent_component.model_requirements.selected_model` (or injected by an upstream [model recommender](./docs/model_recommender_integration_guide.md)). Without one, the engine picks a model from the model registry when `model_registry_path` is set. With neither, the request names the model `gpt-4`, which a local vLLM or SGlang server usually doesn't serve, so set `selected_model` on the nodes or configure a registry. The bundled examples set no model.
+**Choosing the model.** A task node calls the model named in `agent_component.model_requirements.selected_model` (or injected by an upstream [model recommender](./docs/model_recommender_integration_guide.md)). Without one, the engine picks a model from the model registry when `model_registry_path` is set; without a registry it uses the node's `suggested_model` (else `global_config.default_model_requirements.suggested_model`) unvalidated, and otherwise the engine's `default_model` (also used by the builder's own nodes in `engine.build()`). With none of these the node fails with an error naming the node and these options; there is no implicit default model. The bundled example workflows set no model, so pass `default_model` (the model your server serves) to run them.
 
 To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, schema_loader=SchemaLoader("./my_schemas"), prompt_loader=PromptLoader("./my_prompts"))`. File sources in a workflow (`"file_path": "my_schema.json"`) are relative to these directories.
 
@@ -319,7 +320,7 @@ Create JSON files with serving parameters. Store in `examples/model_registry/dep
 
 ### Populating the Registry
 
-Use the population script to process model cards and deployment configs. It curates each model with an LLM through the `openai` client; for a local server, set `OPENAI_BASE_URL` (for example `http://localhost:8000/v1`) before running it:
+Use the population script to process model cards and deployment configs. It curates each model with an LLM through the `openai` client: `--model` names the curating model (default: `OPENAI_MODEL`; without either the script exits with an error) and `--base-url` points it at a local OpenAI-compatible server (default: `OPENAI_BASE_URL`, else the OpenAI API):
 
 ```bash
 python agent_framework/scripts/populate_model_registry.py \
@@ -327,12 +328,22 @@ python agent_framework/scripts/populate_model_registry.py \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \
     --llm-client openai \
+    --model gpt-4o-mini \
     --api-key $OPENAI_API_KEY
+
+# Local OpenAI-compatible server (vLLM, SGLang, ...)
+python agent_framework/scripts/populate_model_registry.py \
+    --model-cards-dir ./examples/model_registry/model_cards \
+    --deployment-configs-dir ./examples/model_registry/deployment_configs \
+    --base-url http://localhost:8000/v1 \
+    --model Qwen/Qwen2.5-7B-Instruct \
+    --api-key not-needed
 
 # Dry run to preview without writing
 python agent_framework/scripts/populate_model_registry.py \
     --model-cards-dir ./examples/model_registry/model_cards \
     --deployment-configs-dir ./examples/model_registry/deployment_configs \
+    --model gpt-4o-mini \
     --dry-run
 ```
 
@@ -347,7 +358,7 @@ from agent_framework.components import ModelMetadataCurator
 
 # Initialize components
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
-curator = ModelMetadataCurator(llm_client=llm_client)
+curator = ModelMetadataCurator(llm_client=llm_client, llm_parameters={"model": "my-served-model"})
 registry = ModelRegistry(db_path="./data/model_registry.db")
 
 # Load model card and deployment config
@@ -385,7 +396,7 @@ from openai import OpenAI
 from agent_framework.components.task_clarifier import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
-clarifier = TaskClarifier(llm_client=llm_client)
+clarifier = TaskClarifier(llm_client=llm_client, llm_parameters={"model": "my-served-model"})
 
 # Start interactive clarification session
 result = clarifier.execute_conversation(
@@ -475,7 +486,7 @@ The workflow output is built from the nodes whose `output_mapping.is_workflow_ou
 | `sequential` | Nodes execute one at a time in dependency order | Simple pipelines, ordered processing |
 | `parallel` | Independent nodes execute concurrently (up to `max_parallel`) | Fan-out processing, multi-perspective analysis |
 | `dag` | Respects full dependency graph | Complex workflows with mixed dependencies |
-| `single_task` | Executes a single node | Testing, simple transformations |
+| `single_task` | Executes the only top-level node (validation rejects more) | Testing, simple transformations |
 
 Nodes listed as children of a container (`group_nodes`, `loop_config.loop_body`, conditional branches, switch cases) are executed by that container only, never on their own, so only the selected branch of a conditional or switch runs.
 
@@ -672,7 +683,7 @@ from agent_framework.components.task_clarifier import TaskClarifier
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 
 # Step 1: Clarify the vague task
-clarifier = TaskClarifier(llm_client=llm_client)
+clarifier = TaskClarifier(llm_client=llm_client, llm_parameters={"model": "my-served-model"})
 clarified_task = clarifier.execute_conversation(
     conversation_starter="Build a pipeline that processes documents, extracts key information, and generates summaries",
     accuracy_requirements="high"
@@ -784,6 +795,7 @@ if result.success:
 - A node failure is recorded in `result.node_results[node_id]` (with `error`), never raised out of `execute()`.
 - If a failed node has `orchestration_hints.can_fail_gracefully: true`, the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
 - Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
+- A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` lets the next members run after it fails; the outer group still fails.
 - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked after every node.
 
 ### Intermediate Outputs

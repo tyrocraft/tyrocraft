@@ -69,7 +69,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="You are a helpful assistant.",
             llm_client=mock_llm_client,
-            llm_parameters={"temperature": 0.7, "max_tokens": 1000},
+            llm_parameters={"model": "gpt-4", "temperature": 0.7, "max_tokens": 1000},
         )
 
     def test_init_valid_parameters(
@@ -81,6 +81,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test prompt",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
         )
         assert component.input_schema == simple_input_schema
         assert component.output_schema == simple_output_schema
@@ -97,6 +98,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test prompt",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             max_retries=5,
         )
         assert component.max_retries == 5
@@ -286,6 +288,7 @@ class TestLLMComponent:
             },
             system_prompt="You are a helpful assistant.",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
         )
 
     @pytest.mark.parametrize(
@@ -354,6 +357,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
         )
 
         input_data = {"task": "test"}
@@ -380,6 +384,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             max_retries=2,
         )
 
@@ -420,6 +425,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             max_retries=4,
             custom_correction_prompt="Please fix the validation errors carefully.",
         )
@@ -471,6 +477,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             custom_correction_prompt="Custom correction instructions",
         )
 
@@ -507,6 +514,20 @@ class TestLLMComponent:
         call_args = mock_llm_client.chat.completions.create.call_args
         assert "response_format" not in call_args[1]
 
+    def test_call_llm_without_model_raises(
+        self, simple_input_schema, simple_output_schema, mock_llm_client
+    ):
+        """Without a model no request is sent (no implicit default, issue #127)."""
+        component = AgentComponent(
+            input_schema=simple_input_schema,
+            output_schema=simple_output_schema,
+            system_prompt="Test",
+            llm_client=mock_llm_client,
+        )
+        with pytest.raises(LLMError, match=r"llm_parameters\['model'\].*default_model"):
+            component.execute({"task": "test"})
+        mock_llm_client.chat.completions.create.assert_not_called()
+
     def test_progressive_guidance_escalation(
         self, simple_input_schema, simple_output_schema, mock_llm_client
     ):
@@ -527,6 +548,7 @@ class TestLLMComponent:
             output_schema=simple_output_schema,
             system_prompt="Test",
             llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4"},
             max_retries=3,
         )
 
@@ -564,6 +586,7 @@ class TestLLMComponent:
             output_schema=output_schema,
             system_prompt="Test",
             llm_client=mock_client,
+            llm_parameters={"model": "gpt-4"},
         )
 
         input_data = {"input_field": "test"}
@@ -597,6 +620,7 @@ class TestLLMComponent:
             output_schema=output_schema,
             system_prompt="Test",
             llm_client=mock_client,
+            llm_parameters={"model": "gpt-4"},
             max_retries=1,
         )
 
@@ -631,6 +655,7 @@ class TestLLMComponent:
             output_schema=output_schema,
             system_prompt="Test",
             llm_client=mock_client,
+            llm_parameters={"model": "gpt-4"},
             max_retries=1,
         )
 
