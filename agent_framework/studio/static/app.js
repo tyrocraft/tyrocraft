@@ -466,7 +466,7 @@ async function workflowSections(detail) {
       : null,
     el("h3", {}, "Graph"),
     graph,
-    detail.diagram ? el("p", { class: "muted" }, "A thick border marks a workflow output node.") : null,
+    detail.diagram ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
     el("h3", {}, "Execution plan"),
     planSection,
     nodes.length
