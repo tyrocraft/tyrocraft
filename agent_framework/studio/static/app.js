@@ -14,6 +14,7 @@ let resume = null; // refreshes the current page (when the tab becomes visible a
 // What the user unfolded in captured inputs/outputs; kept across live refreshes
 const expandedNodes = new Set(); // node_run_ids whose input/output row is open
 const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
+const expandedPrompts = new Set(); // workflow node prompt rows the user opened
 const LONG_STRING = 300; // strings longer than this are clipped until "show more"
 
 mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
@@ -439,13 +440,55 @@ async function workflowSections(detail) {
     ]
     : el("p", { class: "muted" }, "No execution plan until the validation errors are fixed.");
 
-  const nodeRows = nodes.map((node) =>
-    el("tr", {},
+  // Task nodes: a "Prompt" toggle opens a full-width row with the prompt template
+  const prompts = detail.prompts || {};
+  const tbody = el("tbody", {});
+  const nodeRow = (node) => {
+    const key = `${context}:prompt:${node.node_id}`;
+    const prompt = prompts[node.node_id];
+    const open = Boolean(prompt) && expandedPrompts.has(key);
+    const toggle = prompt
+      ? el("button", {
+        class: "link",
+        "aria-expanded": String(open),
+        onclick: () => {
+          if (expandedPrompts.has(key)) expandedPrompts.delete(key);
+          else expandedPrompts.add(key);
+          const current = tbody.querySelector(`tr[data-node="${node.node_id}"]`);
+          const next = current.nextElementSibling;
+          if (next && next.classList.contains("prompt-row")) next.remove();
+          const [row, extra] = nodeRow(node);
+          current.replaceWith(row);
+          if (extra) row.after(extra);
+        },
+      }, open ? "Hide ▾" : "Prompt ▸")
+      : null;
+    const row = el("tr", { "data-node": node.node_id },
       el("td", {}, node.node_id ?? ""),
       el("td", {}, node.node_type ?? ""),
       el("td", {}, node.name ?? "", node.description ? el("div", { class: "muted" }, node.description) : null),
       el("td", {}, Array.isArray(node.dependencies) ? node.dependencies.join(", ") : ""),
-      el("td", {}, requirements(node, `${context}:requirements:${node.node_id}`))));
+      el("td", {}, requirements(node, `${context}:requirements:${node.node_id}`)),
+      el("td", {}, toggle));
+    const extra = open
+      ? el("tr", { class: "prompt-row" }, el("td", { colspan: "6" },
+        prompt.error
+          ? el("p", { class: "error" }, `The prompt can't be built: ${prompt.error}`)
+          : [
+            el("p", { class: "muted" },
+              "The prompt the node's first attempt sends. At run time its input replaces the " +
+              "placeholder; with memory, \"Lessons from previous runs\" are added to the system " +
+              "prompt, and retries send fuller schema guidance."),
+            el("pre", { class: "prompt" }, prompt.template),
+          ]))
+      : null;
+    return [row, extra];
+  };
+  for (const node of nodes) {
+    const [row, extra] = nodeRow(node);
+    tbody.append(row);
+    if (extra) tbody.append(extra);
+  }
 
   return [
     summary,
@@ -475,8 +518,8 @@ async function workflowSections(detail) {
         el("table", {},
           el("thead", {}, el("tr", {},
             el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Name"),
-            el("th", {}, "Dependencies"), el("th", {}, "Model requirements"))),
-          el("tbody", {}, nodeRows)),
+            el("th", {}, "Dependencies"), el("th", {}, "Model requirements"), el("th", {}, ""))),
+          tbody),
       ]
       : null,
     detail.definition

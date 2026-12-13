@@ -1821,3 +1821,57 @@ class TestSwitchNodeExecution:
         assert result.output["switch_value"] == "Chain-of-Thought"
         assert result.output["matched_case"] == "Chain-of-Thought"
         assert result.output["branch_executed"] == "cot_prompt_builder"
+
+
+class TestTaskPromptTemplate:
+    """task_prompt_template builds the prompt exactly as a run sends it (#161)."""
+
+    def test_template_equals_the_prompt_a_run_sends(self) -> None:
+        import json
+
+        from agent_framework.core import PromptLoader, SchemaLoader, WorkflowEngine
+        from agent_framework.core.node_executor import INPUT_PLACEHOLDER, task_prompt_template
+        from agent_framework.tests.test_example_workflows import EXAMPLES_DIR, schema_driven_llm
+
+        workflow = json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text())
+        workflow["inherited_constraints"] = {
+            "domain": "customer support",
+            "tone": "friendly",
+            "audience": None,
+            "token_budget": None,
+            "other_constraints": [],
+        }
+        node = workflow["nodes"][0]
+        llm = schema_driven_llm(workflow)
+        workflow_input = workflow["workflow_input"]["examples"][0]
+
+        result = WorkflowEngine(default_model="gpt-4", llm_client=llm).execute(
+            workflow, workflow_input
+        )
+        assert result.success, result.error
+
+        sent = llm.chat.completions.create.call_args_list[0].kwargs["messages"][0]["content"]
+        resolver = SchemaResolver(SchemaLoader(), PromptLoader())
+        template = task_prompt_template(node, workflow, resolver)
+        node_input = {
+            "text": workflow_input["text"],
+            "max_points": workflow_input.get("max_points", 3),
+        }
+
+        assert INPUT_PLACEHOLDER in template
+        assert template.replace(INPUT_PLACEHOLDER, json.dumps(node_input, indent=2)) == sent
+        assert "## Constraints\n- Domain: customer support\n- Tone: friendly" in template
+        assert "## Output Schema Requirements" in template
+
+    def test_unresolvable_prompt_raises_the_resolution_error(self) -> None:
+        from agent_framework.core import PromptLoader, SchemaLoader
+        from agent_framework.core.node_executor import task_prompt_template
+        from agent_framework.core.workflow_exceptions import WorkflowSchemaResolutionError
+        from agent_framework.tests.test_status_logger import _task
+
+        node = _task("missing_prompt", [])
+        node["agent_component"]["system_prompt"] = {"source_type": "file", "file_path": "nope/x.md"}
+        resolver = SchemaResolver(SchemaLoader(), PromptLoader())
+
+        with pytest.raises(WorkflowSchemaResolutionError, match="missing_prompt"):
+            task_prompt_template(node, {"nodes": [node]}, resolver)

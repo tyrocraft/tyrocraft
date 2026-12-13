@@ -111,3 +111,10 @@ textarea.draft.dragging { border: 2px dashed var(--accent); background: #f3f8fd;
 button:not(.link) { font: inherit; padding: 4px 12px; cursor: pointer; }
 .save { margin: 8px 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
 .save input { font-size: 13px; padding: 3px 6px; }
+
+tr.prompt-row > td { background: #fcfcfd; padding: 8px 10px 14px; }
+pre.prompt {
+  margin: 4px 0 0; padding: 10px 12px; max-height: 520px; overflow: auto; white-space: pre-wrap;
+  background: var(--bg-soft); border: 1px solid var(--border); border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5;
+}

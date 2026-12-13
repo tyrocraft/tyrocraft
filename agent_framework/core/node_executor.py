@@ -19,7 +19,7 @@ from jsonpath_ng.exceptions import JsonPathParserError
 from jsonschema import Draft7Validator
 from openai import OpenAI
 
-from .agent_component import AgentComponent, ChatCompletionsClient
+from .agent_component import AgentComponent, ChatCompletionsClient, instruction_prompt
 from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons
 from .data_router import DataRouter
 from .mcp_tools import (
@@ -62,6 +62,42 @@ TIME_UNIT_SECONDS = {"milliseconds": 0.001, "seconds": 1.0, "minutes": 60.0, "ho
 _STOP_ERRORS = (WorkflowTimeoutError, TokenBudgetExhaustedError)
 # inherited_constraints fields added to each task node's system prompt
 PROMPT_CONSTRAINTS = ("domain", "tone", "audience")
+
+#: Stands for a task node's input (after input_mapping) in task_prompt_template
+INPUT_PLACEHOLDER = "<the node's input after input_mapping>"
+
+
+def constraints_prompt(inherited_constraints: Optional[Dict[str, Any]]) -> str:
+    """A "Constraints" section with the inherited domain, tone and audience that are set."""
+    constraints = inherited_constraints or {}
+    lines = [
+        f"- {name.capitalize()}: {constraints[name]}"
+        for name in PROMPT_CONSTRAINTS
+        if constraints.get(name)
+    ]
+    return "\n\n## Constraints\n" + "\n".join(lines) if lines else ""
+
+
+def task_prompt_template(
+    node: Dict[str, Any], workflow_definition: Dict[str, Any], schema_resolver: SchemaResolver
+) -> str:
+    """The prompt a task node's first attempt sends, with a placeholder for its input.
+
+    Built as a run builds it: the resolved system prompt, the workflow's
+    inherited constraints and the output schema guidance (``simple`` level)
+    around ``INPUT_PLACEHOLDER``. At run time memory may add "Lessons from
+    previous runs" to the system prompt, and retries escalate the guidance.
+
+    Raises:
+        WorkflowSchemaResolutionError: If the prompt or a schema can't be resolved
+    """
+    node_id = node.get("node_id")
+    resolved = schema_resolver.resolve_agent_component_config(node["agent_component"], node_id)
+    system_prompt = resolved["system_prompt"] + constraints_prompt(
+        workflow_definition.get("inherited_constraints")
+    )
+    return instruction_prompt(system_prompt, resolved["output_schema"], INPUT_PLACEHOLDER)
+
 
 # (deadline, node_id, node_type, limit_seconds) of the innermost running node
 # attempt with a time limit; nested nodes and LLM requests must end by then
@@ -773,12 +809,7 @@ class NodeExecutor:
 
     def _constraints_prompt(self) -> str:
         """A "Constraints" section with the inherited domain, tone and audience that are set."""
-        lines = [
-            f"- {name.capitalize()}: {self._inherited_constraints[name]}"
-            for name in PROMPT_CONSTRAINTS
-            if self._inherited_constraints.get(name)
-        ]
-        return "\n\n## Constraints\n" + "\n".join(lines) if lines else ""
+        return constraints_prompt(self._inherited_constraints)
 
     def _memory_settings(self, agent_config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The global_config.memory settings if this task node uses memory, else None."""

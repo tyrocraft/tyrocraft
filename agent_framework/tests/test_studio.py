@@ -596,3 +596,81 @@ def test_cli_passes_schema_directories(
     assert create_app_spy.call_args.args[2] == [first, second]
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(store_path), "--schemas", str(tmp_path / "missing")])
+
+
+# ------------------------------------------------------------ prompt templates
+
+
+def test_task_nodes_have_their_prompt_templates(client: TestClient) -> None:
+    from agent_framework.core.node_executor import INPUT_PLACEHOLDER
+
+    workflow = _load("support_ticket_triage")
+    prompts = client.get("/api/workflows/support_ticket_triage.json").json()["prompts"]
+
+    tasks = {n["node_id"] for n in workflow["nodes"] if n["node_type"] == "task"}
+    assert set(prompts) == tasks
+    template = prompts["classify_ticket"]["template"]
+    assert template.startswith(workflow["nodes"][0]["agent_component"]["system_prompt"]["inline"])
+    assert "## Output Schema Requirements" in template
+    assert INPUT_PLACEHOLDER in template
+
+
+def test_prompt_templates_use_your_prompt_directories(store_path: Path, tmp_path: Path) -> None:
+    workflows, prompts_dir = tmp_path / "workflows", tmp_path / "my_prompts"
+    workflows.mkdir()
+    (prompts_dir / "support").mkdir(parents=True)
+    prompt_file = prompts_dir / "support" / "system.md"
+    prompt_file.write_text("First version of my own support prompt.")
+    workflow = _load("single_task_summary")
+    component = workflow["nodes"][0]["agent_component"]
+    component["system_prompt"] = {"source_type": "file", "file_path": "support/system.md"}
+    (workflows / "mine.json").write_text(json.dumps(workflow))
+    store_path.write_text("{}")
+
+    with TestClient(create_app(store_path, workflows, prompt_dirs=[prompts_dir])) as client:
+        first = client.get("/api/workflows/mine.json").json()["prompts"]["summarize"]
+        prompt_file.write_text("Second version, edited while the studio runs.")
+        second = client.get("/api/workflows/mine.json").json()["prompts"]["summarize"]
+
+    assert first["template"].startswith("First version of my own support prompt.")
+    assert second["template"].startswith("Second version, edited while the studio runs.")
+
+
+@pytest.mark.parametrize(
+    ("file_path", "message"),
+    [
+        ("nope/system.md", "not found"),
+        ("../../../../etc/system.md", "outside the prompt directory"),
+    ],
+)
+def test_a_prompt_that_cannot_be_built_shows_why(
+    store_path: Path, tmp_path: Path, file_path: str, message: str
+) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    workflow = _load("single_task_summary")
+    workflow["nodes"][0]["agent_component"]["system_prompt"] = {
+        "source_type": "file",
+        "file_path": file_path,
+    }
+    (workflows / "broken.json").write_text(json.dumps(workflow))
+
+    with _workflows_client(store_path, workflows) as client:
+        entry = client.get("/api/workflows/broken.json").json()["prompts"]["summarize"]
+
+    assert "template" not in entry
+    assert "summarize" in entry["error"] and message in entry["error"]
+
+
+def test_cli_passes_prompt_directories(
+    store_path: Path, runs: Dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = tmp_path / "my_prompts"
+    mine.mkdir()
+    create_app_spy = Mock(wraps=create_app)
+    monkeypatch.setattr("agent_framework.studio.create_app", create_app_spy)
+    monkeypatch.setattr("uvicorn.run", Mock())
+
+    cli.main(["studio", "--store", str(store_path), "--prompts", str(mine)])
+
+    assert create_app_spy.call_args.args[3] == [mine]
