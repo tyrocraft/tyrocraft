@@ -83,6 +83,53 @@ class ExecutionMetadata:
     tool_calls: int = 0
 
 
+def schema_guidance(schema: Dict[str, Any], level: str) -> str:
+    """Schema guidance for an output schema at a level ("simple", "enhanced", "full")."""
+    generator = SchemaGuidance(schema)
+    guides = {
+        "simple": generator.generate_simple_guide,
+        "enhanced": generator.generate_enhanced_guide,
+        "full": generator.generate_full_guide,
+    }
+    if level not in guides:
+        raise ValueError(f"Invalid guidance level: {level}")
+    return guides[level]()
+
+
+def instruction_prompt(
+    system_prompt: str,
+    output_schema: Dict[str, Any],
+    input_json: str,
+    guidance_level: str = "simple",
+) -> str:
+    """The instruction an AgentComponent sends: system prompt, schema guidance, input.
+
+    Args:
+        system_prompt: The complete system prompt
+        output_schema: The resolved output JSON Schema
+        input_json: The input data as indented JSON
+        guidance_level: Schema guidance level ("simple", "enhanced", "full")
+
+    Returns:
+        The instruction prompt
+    """
+    guidance = schema_guidance(output_schema, guidance_level)
+
+    return f"""{system_prompt}
+
+## Output Schema Requirements
+
+{guidance}
+
+## Input Data
+
+```json
+{input_json}
+```
+
+Please provide your response in valid JSON format matching the output schema."""
+
+
 class AgentComponent:
     """Runtime-configurable LLM component for validated LLM interactions.
 
@@ -269,27 +316,9 @@ class AgentComponent:
         Returns:
             Complete instruction prompt string
         """
-        # Generate schema guidance
-        guidance = self._generate_schema_guidance(guidance_level)
-
-        # Build complete instruction
-        input_json = json.dumps(input_data, indent=2)
-
-        instruction = f"""{self.system_prompt}
-
-## Output Schema Requirements
-
-{guidance}
-
-## Input Data
-
-```json
-{input_json}
-```
-
-Please provide your response in valid JSON format matching the output schema."""
-
-        return instruction
+        return instruction_prompt(
+            self.system_prompt, self.output_schema, json.dumps(input_data, indent=2), guidance_level
+        )
 
     def _generate_schema_guidance(self, level: str) -> str:
         """Generate schema guidance at the specified level.
@@ -300,16 +329,7 @@ Please provide your response in valid JSON format matching the output schema."""
         Returns:
             Schema guidance string
         """
-        guidance_generator = SchemaGuidance(self.output_schema)
-
-        if level == "simple":
-            return guidance_generator.generate_simple_guide()
-        elif level == "enhanced":
-            return guidance_generator.generate_enhanced_guide()
-        elif level == "full":
-            return guidance_generator.generate_full_guide()
-        else:
-            raise ValueError(f"Invalid guidance level: {level}")
+        return schema_guidance(self.output_schema, level)
 
     def _call_llm(self, instruction: str, use_strict_schema: bool = True) -> str:
         """Call LLM and return raw response.
