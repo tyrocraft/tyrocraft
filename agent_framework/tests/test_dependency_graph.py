@@ -1,13 +1,19 @@
 """Tests for DependencyGraph class."""
 
 from pathlib import Path
+from typing import Any, Dict, List
 from unittest.mock import Mock
 
 import pytest
 from openai import OpenAI
 
 from agent_framework.core import WorkflowEngine
-from agent_framework.core.dependency_graph import DependencyGraph, execution_plan
+from agent_framework.core.dependency_graph import (
+    DependencyGraph,
+    collect_child_node_ids,
+    execution_plan,
+    top_level_containers,
+)
 from agent_framework.core.workflow_exceptions import (
     DependencyCycleError,
     NodeNotFoundError,
@@ -552,3 +558,92 @@ class TestExecutionPlan:
         assert plan["output_nodes"] == ["finish"]
         assert plan["total_nodes"] == 6
         assert "valid" not in plan
+
+
+class TestOutputNodesWithDependentsOfChildren:
+    """A dependency on a contained node counts as one on its top-level container (#151)."""
+
+    @staticmethod
+    def _workflow(container: Dict[str, Any], child: str, *extra: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "nodes": [
+                {"node_id": "start", "node_type": "task"},
+                {"node_id": "box", "dependencies": ["start"], **container},
+                *extra,
+                {"node_id": "finish", "node_type": "task", "dependencies": [child]},
+            ]
+        }
+
+    @pytest.mark.parametrize(
+        ("container", "children"),
+        [
+            ({"node_type": "group", "group_nodes": ["inner", "other"]}, ["inner", "other"]),
+            ({"node_type": "loop", "loop_config": {"loop_body": ["inner"]}}, ["inner"]),
+            (
+                {"node_type": "conditional", "conditional_config": {"if_true": "inner"}},
+                ["inner"],
+            ),
+            (
+                {
+                    "node_type": "switch",
+                    "switch_config": {"cases": {"a": "inner"}, "default": "other"},
+                },
+                ["inner", "other"],
+            ),
+        ],
+        ids=["group", "loop", "conditional", "switch"],
+    )
+    def test_container_of_a_depended_on_child_is_not_an_output(
+        self, container: Dict[str, Any], children: List[str]
+    ) -> None:
+        nodes = [{"node_id": child, "node_type": "task"} for child in children]
+        workflow = self._workflow(container, "inner", *nodes)
+
+        outputs = DependencyGraph(workflow).get_workflow_output_nodes(
+            exclude=collect_child_node_ids(workflow)
+        )
+
+        assert outputs == ["finish"]
+        assert execution_plan(workflow)["output_nodes"] == ["finish"]
+
+    def test_nested_child_counts_for_the_top_level_container(self) -> None:
+        workflow = self._workflow(
+            {"node_type": "group", "group_nodes": ["inner_loop"]},
+            "deep",
+            {"node_id": "inner_loop", "node_type": "loop", "loop_config": {"loop_body": ["deep"]}},
+            {"node_id": "deep", "node_type": "task"},
+        )
+
+        assert execution_plan(workflow)["output_nodes"] == ["finish"]
+
+    def test_dependencies_inside_a_container_keep_it_an_output(self) -> None:
+        workflow = {
+            "nodes": [
+                {"node_id": "start", "node_type": "task"},
+                {
+                    "node_id": "box",
+                    "node_type": "loop",
+                    "dependencies": ["start"],
+                    "loop_config": {"loop_body": ["first", "second"]},
+                },
+                {"node_id": "first", "node_type": "task"},
+                {"node_id": "second", "node_type": "task", "dependencies": ["first"]},
+            ]
+        }
+
+        assert execution_plan(workflow)["output_nodes"] == ["box"]
+
+    def test_top_level_containers(self) -> None:
+        workflow = self._workflow(
+            {"node_type": "group", "group_nodes": ["inner_loop", "side"]},
+            "deep",
+            {"node_id": "inner_loop", "node_type": "loop", "loop_config": {"loop_body": ["deep"]}},
+            {"node_id": "deep", "node_type": "task"},
+            {"node_id": "side", "node_type": "task"},
+        )
+
+        assert top_level_containers(workflow) == {
+            "inner_loop": "box",
+            "deep": "box",
+            "side": "box",
+        }

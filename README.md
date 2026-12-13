@@ -500,7 +500,7 @@ Workflows are defined as JSON documents with the following structure:
 }
 ```
 
-The workflow output is built from the nodes whose `output_mapping.is_workflow_output` is `true`; if none is marked, the leaf nodes are used.
+The workflow output is built from the nodes whose `output_mapping.is_workflow_output` is `true`; if none is marked, the top-level leaf nodes are used: nodes that no other node depends on, where a dependency on a node inside a group, loop, conditional or switch counts as a dependency on that container.
 
 ### Execution Strategies
 
