@@ -91,6 +91,7 @@ div.json {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5;
 }
 .json-node > summary { cursor: pointer; list-style: revert; }
+div.json.json-inline { max-height: none; padding: 2px 6px; background: none; border: 0; }
 .json-children { padding-left: 16px; border-left: 1px dotted var(--border); margin-left: 4px; }
 .json-line { padding-left: 14px; overflow-wrap: anywhere; }
 .json-key { color: #5c3d99; }

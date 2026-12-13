@@ -62,8 +62,9 @@ async function diagramElement(text, missing) {
   return graph;
 }
 
-// A JSON value as a collapsible tree. key identifies it across refreshes.
-function jsonTree(value, key, depth = 0, label = null) {
+// A JSON value as a collapsible tree. key identifies it across refreshes. openLevels: how
+// many levels start open (0: all folded); by default the root and its small children.
+function jsonTree(value, key, depth = 0, label = null, openLevels = null) {
   const name = label === null ? null : el("span", { class: "json-key" }, `${label}: `);
   if (value === null || typeof value !== "object") {
     return el("div", { class: "json-line" }, name, jsonScalar(value, key));
@@ -75,15 +76,17 @@ function jsonTree(value, key, depth = 0, label = null) {
   if (!entries.length) {
     return el("div", { class: "json-line" }, name, el("span", { class: "muted" }, Array.isArray(value) ? "[]" : "{}"));
   }
-  // The root and small direct children start open; deeper or larger ones closed
-  const open = treeState.has(key) ? treeState.get(key) : depth === 0 || (depth === 1 && entries.length <= 10);
+  const openByDefault = openLevels === null
+    ? depth === 0 || (depth === 1 && entries.length <= 10)
+    : depth < openLevels;
+  const open = treeState.has(key) ? treeState.get(key) : openByDefault;
   const details = el("details", {
     class: "json-node",
     ontoggle: (event) => treeState.set(key, event.target.open),
   },
   el("summary", {}, name, el("span", { class: "muted" }, summary)),
   el("div", { class: "json-children" },
-    entries.map(([k, v]) => jsonTree(v, `${key}/${k}`, depth + 1, String(k)))));
+    entries.map(([k, v]) => jsonTree(v, `${key}/${k}`, depth + 1, String(k), openLevels))));
   details.open = open;
   return details;
 }
@@ -390,13 +393,11 @@ function renderWorkflows(data) {
       : data.directory ? el("p", { class: "empty" }, "No JSON files in this directory.") : null);
 }
 
-function requirements(node) {
+// A node's model requirements as a folded JSON tree
+function requirements(node, key) {
   const required = node.agent_component?.model_requirements;
-  if (!required || typeof required !== "object") return "";
-  return Object.entries(required)
-    .map(([key, value]) => `${key}: ${
-      Array.isArray(value) ? value.join(", ") : typeof value === "string" ? value : JSON.stringify(value)}`)
-    .join("; ");
+  if (required === undefined || required === null) return "";
+  return el("div", { class: "json json-inline" }, jsonTree(required, key, 0, null, 0));
 }
 
 async function renderWorkflow(detail) {
@@ -410,6 +411,7 @@ async function renderWorkflow(detail) {
 // POST /api/validate): summary, errors, names left to the engine, graph, plan, nodes
 async function workflowSections(detail) {
   const definition = detail.definition || {};
+  const context = detail.file ? `workflow:${detail.file}` : "draft"; // keys tree state
   const nodes = Array.isArray(definition.nodes) ? definition.nodes.filter((n) => n && typeof n === "object") : [];
   const plan = detail.plan;
 
@@ -443,7 +445,7 @@ async function workflowSections(detail) {
       el("td", {}, node.node_type ?? ""),
       el("td", {}, node.name ?? "", node.description ? el("div", { class: "muted" }, node.description) : null),
       el("td", {}, Array.isArray(node.dependencies) ? node.dependencies.join(", ") : ""),
-      el("td", {}, requirements(node))));
+      el("td", {}, requirements(node, `${context}:requirements:${node.node_id}`))));
 
   return [
     summary,
@@ -475,6 +477,12 @@ async function workflowSections(detail) {
             el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Name"),
             el("th", {}, "Dependencies"), el("th", {}, "Model requirements"))),
           el("tbody", {}, nodeRows)),
+      ]
+      : null,
+    detail.definition
+      ? [
+        el("h3", {}, "Definition"),
+        el("div", { class: "json" }, jsonTree(detail.definition, `${context}:definition`, 0, null, 1)),
       ]
       : null,
     detail.file && definition.workflow_id
