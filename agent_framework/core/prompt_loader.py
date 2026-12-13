@@ -72,6 +72,7 @@ class PromptLoader:
 
         Raises:
             FileNotFoundError: If prompt file doesn't exist
+            ValueError: If the prompt file would be outside the prompt directory
             UnicodeDecodeError: If file encoding is not UTF-8
 
         Example:
@@ -83,13 +84,23 @@ class PromptLoader:
         if cache_key in self._prompt_cache:
             return self._prompt_cache[cache_key]
 
-        # Build prompt file path
+        # Build prompt file path; it must stay inside the prompt directory (no "..",
+        # absolute paths or symlinks out of it), whatever a workflow's file_path says
+        root = self.prompt_directory.resolve()
         component_dir = self.prompt_directory / component_name
+        if not (component_dir / prompt_type).resolve().is_relative_to(root):
+            raise ValueError(
+                f"Prompt '{component_name}/{prompt_type}' is outside the prompt directory {root}"
+            )
 
         # Try different extensions
         for ext in [".md", ".txt"]:
             prompt_path = component_dir / f"{prompt_type}{ext}"
             if prompt_path.exists():
+                if not prompt_path.resolve().is_relative_to(root):
+                    raise ValueError(
+                        f"Prompt file {prompt_path} is outside the prompt directory {root}"
+                    )
                 break
         else:
             # No file found with any extension

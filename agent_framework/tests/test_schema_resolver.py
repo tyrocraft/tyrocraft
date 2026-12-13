@@ -631,3 +631,49 @@ class TestSchemaResolverUnknownType:
             resolver.resolve_prompt(prompt_source)
 
         assert "unknown_type" in str(exc_info.value).lower()
+
+
+class TestWorkflowFilesStayInside:
+    """A workflow can't load prompt or schema files from outside their directories (#159)."""
+
+    def test_resolver_reports_the_node(self, tmp_path: Path) -> None:
+        (tmp_path / "secret").mkdir()
+        (tmp_path / "secret" / "system.md").write_text("TOP SECRET")
+        resolver = SchemaResolver(SchemaLoader(), PromptLoader())
+        escape = "../" * 12 + str(tmp_path / "secret" / "system.md").lstrip("/")
+
+        with pytest.raises(WorkflowSchemaResolutionError) as error:
+            resolver.resolve_prompt({"source_type": "file", "file_path": escape}, node_id="leaky")
+
+        assert "leaky" in str(error.value) and "outside the prompt directory" in str(error.value)
+
+    def test_engine_fails_the_node_before_any_llm_call(self, tmp_path: Path) -> None:
+        from unittest.mock import MagicMock
+
+        from agent_framework.core import WorkflowEngine
+        from agent_framework.tests.test_status_logger import _task
+
+        (tmp_path / "secret").mkdir()
+        (tmp_path / "secret" / "system.md").write_text("TOP SECRET")
+        node = _task("leaky_step", [])
+        node["agent_component"]["system_prompt"] = {
+            "source_type": "file",
+            "file_path": "../" * 12 + str(tmp_path / "secret" / "system.md").lstrip("/"),
+        }
+        workflow = {
+            "workflow_id": "leaky",
+            "workflow_name": "Leaky",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": [node],
+        }
+        llm = MagicMock()
+
+        result = WorkflowEngine(llm_client=llm, default_model="gpt-4").execute(workflow, {})
+
+        assert not result.success
+        assert "outside the prompt directory" in result.error
+        llm.chat.completions.create.assert_not_called()
+        assert "TOP SECRET" not in str(result)

@@ -394,3 +394,53 @@ def test_bundled_schema_examples_are_valid(schema_name):
             for e in validator.iter_errors(example)
         ]
         assert errors == [], f"example {index}: {errors[:3]}"
+
+
+class TestSchemaDirectoryConfinement:
+    """Schema files and their $refs must stay inside the schema directory (#159)."""
+
+    @pytest.fixture
+    def dirs(self, tmp_path: Path):
+        schemas = tmp_path / "schemas"
+        (schemas / "common").mkdir(parents=True)
+        (schemas / "common" / "part.json").write_text(json.dumps({"type": "string"}))
+        (schemas / "ok.json").write_text(
+            json.dumps({"type": "object", "properties": {"a": {"$ref": "common/part.json"}}})
+        )
+        outside = tmp_path / "secret"
+        outside.mkdir()
+        (outside / "leak.json").write_text(json.dumps({"description": "OUTSIDE"}))
+        (schemas / "escapes.json").write_text(
+            json.dumps({"type": "object", "properties": {"a": {"$ref": "../secret/leak.json"}}})
+        )
+        return schemas, outside
+
+    def test_files_and_refs_inside_still_load(self, dirs) -> None:
+        schemas, _ = dirs
+        loader = SchemaLoader(str(schemas))
+        assert loader.get_resolved_schema("ok")["properties"]["a"] == {"type": "string"}
+        assert loader.load_schema("common/part") == {"type": "string"}
+
+    @pytest.mark.parametrize("name", ["../secret/leak", "common/../../secret/leak", "ABSOLUTE"])
+    def test_paths_outside_are_refused(self, dirs, name: str) -> None:
+        schemas, outside = dirs
+        loader = SchemaLoader(str(schemas))
+        schema_name = str(outside / "leak") if name == "ABSOLUTE" else name
+
+        with pytest.raises(ValueError, match="outside the schema directory"):
+            loader.load_schema(schema_name)
+        with pytest.raises(ValueError, match="outside the schema directory"):
+            loader.get_resolved_schema(schema_name)
+
+    def test_symlink_out_of_the_directory_is_refused(self, dirs) -> None:
+        schemas, outside = dirs
+        (schemas / "linked").symlink_to(outside, target_is_directory=True)
+
+        with pytest.raises(ValueError, match="outside the schema directory"):
+            SchemaLoader(str(schemas)).load_schema("linked/leak")
+
+    def test_ref_out_of_the_directory_is_refused(self, dirs) -> None:
+        schemas, _ = dirs
+
+        with pytest.raises(Exception, match="outside the schema directory"):
+            SchemaLoader(str(schemas)).get_resolved_schema("escapes")

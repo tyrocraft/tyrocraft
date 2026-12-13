@@ -483,3 +483,41 @@ Model: {model}"""
         # Both should have their own cache entries
         assert len(loader1._prompt_cache) == 1
         assert len(loader2._prompt_cache) == 1
+
+
+class TestPromptDirectoryConfinement:
+    """Prompt files must stay inside the prompt directory (#159)."""
+
+    @pytest.fixture
+    def dirs(self, tmp_path: Path):
+        prompts = tmp_path / "prompts"
+        (prompts / "inside").mkdir(parents=True)
+        (prompts / "inside" / "system.md").write_text("inside prompt")
+        (prompts / "nested" / "deeper").mkdir(parents=True)
+        (prompts / "nested" / "deeper" / "system.txt").write_text("nested prompt")
+        outside = tmp_path / "secret"
+        outside.mkdir()
+        (outside / "system.md").write_text("TOP SECRET")
+        return prompts, outside
+
+    def test_files_inside_still_load(self, dirs) -> None:
+        prompts, _ = dirs
+        loader = PromptLoader(prompts)
+        assert loader.load_prompt("inside") == "inside prompt"
+        assert loader.load_prompt("nested/deeper") == "nested prompt"
+
+    @pytest.mark.parametrize("component", ["../secret", "inside/../../secret", "ABSOLUTE"])
+    def test_paths_outside_are_refused(self, dirs, component: str) -> None:
+        prompts, outside = dirs
+        loader = PromptLoader(prompts)
+        name = str(outside) if component == "ABSOLUTE" else component
+
+        with pytest.raises(ValueError, match="outside the prompt directory"):
+            loader.load_prompt(name)
+
+    def test_symlink_out_of_the_directory_is_refused(self, dirs) -> None:
+        prompts, outside = dirs
+        (prompts / "linked").symlink_to(outside, target_is_directory=True)
+
+        with pytest.raises(ValueError, match="outside the prompt directory"):
+            PromptLoader(prompts).load_prompt("linked")

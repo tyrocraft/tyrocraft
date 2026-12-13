@@ -67,7 +67,7 @@ Both `workflow_input` and `workflow_output` follow the same pattern with a `sche
 
 **Schema Source Types:**
 - `inline`: Embed JSON Schema directly
-- `file`: Reference external schema file (path relative to the engine's schema directory, e.g. `"file_path": "my_schema.json"`)
+- `file`: Reference external schema file (path relative to the engine's schema directory, e.g. `"file_path": "my_schema.json"`). Schema and prompt files, and the `$ref`s in schema files, must stay inside the schema or prompt directory: `..`, absolute paths and symlinks out of it are refused.
 - `reference`: Use JSON Schema `$ref` (e.g., `"reference": "common/subtask.json#/$defs/subtask_package"`)
 
 ## Node Types
