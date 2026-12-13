@@ -384,6 +384,27 @@ class TestTransports:
             env_value = manager.resolve([{"server": "local", "tool": "env_value"}])[0]
             assert manager.call(env_value, {"name": "PASSED"}).text == "value=s3cret"
 
+    def test_stdio_environment_does_not_inherit_unlisted_variables(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("AF_TEST_SECRET", "s3cret")
+        monkeypatch.setenv("AF_TEST_LISTED", "listed")
+        servers = load_mcp_config(
+            {
+                "local": {
+                    "command": TEST_SERVER[0],
+                    "args": TEST_SERVER[1:],
+                    "cwd": str(REPO_ROOT),
+                    "env": {"AF_TEST_LISTED": "${AF_TEST_LISTED}"},
+                }
+            }
+        )
+        with MCPToolManager(servers) as manager:
+            env_value = manager.resolve([{"server": "local", "tool": "env_value"}])[0]
+            assert manager.call(env_value, {"name": "AF_TEST_SECRET"}).text == ""
+            assert manager.call(env_value, {"name": "AF_TEST_LISTED"}).text == "listed"
+            assert manager.call(env_value, {"name": "PATH"}).text != ""
+
     def test_streamable_http_with_headers(
         self, http_server: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:

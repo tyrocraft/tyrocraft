@@ -839,7 +839,7 @@ engine = WorkflowEngine(
 ```
 
 - **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
-- **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration.
+- **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
 - **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
 - **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run. A node with such tools fails if no approval handler is configured.
 

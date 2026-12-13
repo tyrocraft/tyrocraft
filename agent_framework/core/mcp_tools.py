@@ -406,10 +406,15 @@ class _Connection:
 
 
 def _merged_env(env: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    """The subprocess environment: PATH and friends plus the configured variables."""
+    """The subprocess environment: the MCP SDK defaults (PATH, HOME, ...) plus ``env``.
+
+    Other variables of the engine's environment are not inherited, so secrets reach
+    a server only when listed in its ``env``.
+    """
     if env is None:
         return None
-    return {**os.environ, **env}
+    stdio = importlib.import_module("mcp.client.stdio")
+    return {**stdio.get_default_environment(), **env}
 
 
 class MCPToolManager:
