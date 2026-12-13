@@ -390,11 +390,11 @@ print(f"Added model: {curated['model_id']}")
 
 ## Task Clarification
 
-The `TaskClarifier` component transforms vague user requests into well-specified task definitions through an interactive conversation in the terminal (it is imported from its module; it is not exported by `agent_framework.components`):
+The `TaskClarifier` component transforms vague user requests into well-specified task definitions through an interactive conversation in the terminal:
 
 ```python
 from openai import OpenAI
-from agent_framework.components.task_clarifier import TaskClarifier
+from agent_framework.components import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 clarifier = TaskClarifier(llm_client=llm_client, llm_parameters={"model": "my-served-model"})
@@ -690,7 +690,7 @@ Workflow Builder Pipeline:
 import json
 from openai import OpenAI
 from agent_framework.core import WorkflowEngine
-from agent_framework.components.task_clarifier import TaskClarifier
+from agent_framework.components import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 

@@ -1,6 +1,6 @@
 """Prebuilt LLM Component for Agent Framework.
 
-This module provides a wrapper for LLMComponent that loads schemas and prompts
+This module provides a wrapper for AgentComponent that loads schemas and prompts
 from pre-built files. It follows a convention-based approach for loading
 configurations from the file system.
 """
@@ -33,7 +33,7 @@ AvailablePrebuiltComponents = Literal[
 class PrebuiltAgentComponent(AgentComponent):
     """LLM Component that loads configuration from pre-built files.
 
-    This class extends LLMComponent to automatically load schemas and prompts
+    This class extends AgentComponent to automatically load schemas and prompts
     from the file system based on component name. It follows these conventions:
 
     File Structure:
@@ -42,12 +42,17 @@ class PrebuiltAgentComponent(AgentComponent):
     - System prompt: prompts/{component_name}/system.md
     - Correction prompt: prompts/{component_name}/correction.md (optional)
 
-    This ensures that all prebuilt LLMComponents work identically and follow
+    This ensures that all prebuilt components work identically and follow
     consistent patterns for schema and prompt organization.
+
+    With the default loaders, ``component_name`` must be one of the bundled
+    ``AvailablePrebuiltComponents``. When both a ``schema_loader`` and a
+    ``prompt_loader`` are passed, any name is accepted, so custom components
+    can be loaded from your own schema and prompt directories.
 
     Attributes:
         component_name: Name of the component (used for loading files)
-        (inherits all attributes from LLMComponent)
+        (inherits all attributes from AgentComponent)
         llm_client: LLM client (must support OpenAI-compatible interface)
 
     Example:
@@ -69,21 +74,23 @@ class PrebuiltAgentComponent(AgentComponent):
 
     def __init__(
         self,
-        component_name: AvailablePrebuiltComponents,
+        component_name: str,
         llm_client: ChatCompletionsClient,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         llm_parameters: Optional[Dict[str, Any]] = None,
         max_retries: int = 3,
     ):
-        """Initialize the PrebuiltLLMComponent.
+        """Initialize the PrebuiltAgentComponent.
 
         This constructor loads the input schema, output schema, system prompt,
         and optional correction prompt from the file system based on the
         component_name parameter.
 
         Args:
-            component_name: Name of the component (used for file loading)
+            component_name: Name of the component (used for file loading). Must be
+                one of ``AvailablePrebuiltComponents`` unless both ``schema_loader``
+                and ``prompt_loader`` are given.
             llm_client: LLM client (must support OpenAI-compatible interface)
             schema_loader: Existing SchemaLoader instance for loading input and output schemas (default: new instance)
             prompt_loader: Existing PromptLoader instance for loading system and correction prompts (default: new instance)
@@ -92,6 +99,7 @@ class PrebuiltAgentComponent(AgentComponent):
 
         Raises:
             AssertionError: If parameters are not valid and class is not instanciable
+                (e.g. an unknown component_name with the default loaders)
             FileNotFoundError: If required schema or prompt files don't exist
             ValueError: If loaded schemas are invalid
             json.JSONDecodeError: If schema files contain invalid JSON
@@ -103,9 +111,11 @@ class PrebuiltAgentComponent(AgentComponent):
             ... )
         """
         available_components = get_args(AvailablePrebuiltComponents)
-        if component_name not in available_components:
+        uses_custom_loaders = schema_loader is not None and prompt_loader is not None
+        if not uses_custom_loaders and component_name not in available_components:
             raise AssertionError(
-                f"Invalid component_name: {component_name}. Must be one of: {available_components}"
+                f"Invalid component_name: {component_name}. Must be one of: {available_components} "
+                "(or pass both schema_loader and prompt_loader for a custom component)"
             )
         self.component_name = component_name
 

@@ -16,17 +16,6 @@ Of `inherited_constraints`, only `max_node_execution_time_seconds` (a per-attemp
 
 ## Low Priority
 
-### 10. Package hygiene
-
-**Issue:** [#122](https://github.com/mn567250/agent-framework/issues/122)
-
-- `TaskClarifier` is not exported from `agent_framework.components` (import it from `agent_framework.components.task_clarifier`).
-- The docstrings of `agent_framework/__init__.py`, `agent_framework/core/__init__.py` and `agent_framework/components/__init__.py` mention the removed `BaseLLMComponent`, `LLMComponent` and `PrebuiltLLMComponent`.
-- `AgentComponent.get_execution_metadata()` returns an `ExecutionMetadata` dataclass, but its docstring (and the `execute()` example) describes a dictionary.
-- `PrebuiltAgentComponent` only accepts the bundled component names, so it can't be used for an application's own file-based components; `AgentComponent` with loaders works instead. Consider accepting any name when custom loaders are given.
-- `pyproject.toml` declares the MIT license while `LICENSE` is Apache 2.0; the README follows `LICENSE`. Make `pyproject.toml` match (confirm the intended license with the maintainer first).
-- The description of `workflow_definition_schema.json` mentions "recursive" execution patterns, which aren't supported.
-
 ### 12. Planned features
 
 From [Future Implementations](../README.md#future-implementations):

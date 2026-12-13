@@ -437,6 +437,45 @@ class TestPrebuiltLLMComponent:
         assert component_a.system_prompt == "System prompt for data_contract_designer"
         assert component_b.system_prompt == "System prompt for workflow_assembler"
 
+    def test_custom_loaders_accept_non_bundled_component_name(
+        self, temp_directories, mock_llm_client
+    ):
+        """Any component name works when both loaders are passed."""
+        schema_dir = Path(temp_directories["schemas"])
+        prompt_dir = Path(temp_directories["prompts"]) / "my_custom_component"
+        prompt_dir.mkdir(parents=True)
+        for kind in ("input", "output"):
+            with open(schema_dir / f"my_custom_component_{kind}_schema.json", "w") as f:
+                json.dump({"type": "object"}, f)
+        (prompt_dir / "system.md").write_text("Custom system prompt")
+
+        component = PrebuiltAgentComponent(
+            component_name="my_custom_component",
+            llm_client=mock_llm_client,
+            schema_loader=SchemaLoader(temp_directories["schemas"]),
+            prompt_loader=PromptLoader(temp_directories["prompts"]),
+        )
+
+        assert component.component_name == "my_custom_component"
+        assert component.system_prompt == "Custom system prompt"
+
+    @pytest.mark.parametrize("custom_loader", [None, "schema", "prompt"])
+    def test_default_loaders_reject_unknown_component_name(
+        self, temp_directories, mock_llm_client, custom_loader
+    ):
+        """With a default loader, the name must be a bundled component."""
+        with pytest.raises(AssertionError, match="Invalid component_name"):
+            PrebuiltAgentComponent(
+                component_name="my_custom_component",
+                llm_client=mock_llm_client,
+                schema_loader=(
+                    SchemaLoader(temp_directories["schemas"]) if custom_loader == "schema" else None
+                ),
+                prompt_loader=(
+                    PromptLoader(temp_directories["prompts"]) if custom_loader == "prompt" else None
+                ),
+            )
+
     def test_inheritance_from_llm_component(self, test_component_files, mock_llm_client):
         """Test PrebuiltLLMComponent inherits from LLMComponent."""
         from agent_framework.core import AgentComponent

@@ -221,7 +221,7 @@
     "aggregation_strategy": {
       "type": "string",
       "enum": ["merge", "first_success", "all_required", "best_score", "concat", "custom"],
-      "description": "Strategy for combining results from parallel or recursive subtasks"
+      "description": "Strategy for combining results from parallel subtasks"
     },
     "node_type": {
       "type": "string",

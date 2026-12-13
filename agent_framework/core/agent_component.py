@@ -1,8 +1,8 @@
 """LLM Component for Agent Framework.
 
 This module provides a runtime-configurable LLM component for sending data to
-an LLM and receiving validated responses. Unlike BaseLLMComponent, this class
-is designed for dynamic configuration without file-based schema/prompt loading.
+an LLM and receiving validated responses. Unlike PrebuiltAgentComponent, this
+class is designed for dynamic configuration without file-based schema/prompt loading.
 """
 
 import json
@@ -146,7 +146,7 @@ class AgentComponent:
         toolbox: Optional[Toolbox] = None,
         deadline: Optional[float] = None,
     ):
-        """Initialize the LLMComponent.
+        """Initialize the AgentComponent.
 
         Args:
             input_schema: Input JSON schema dictionary
@@ -691,7 +691,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
         Example:
             >>> result = component.execute({"task": "Analyze data"})
             >>> metadata = component.get_execution_metadata()
-            >>> print(f"Confidence: {metadata['confidence']}")
+            >>> print(f"Confidence: {metadata.confidence}")
         """
         start_time = time.time()
 
@@ -773,7 +773,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
         """Return metadata about the last execution.
 
         Returns:
-            Dictionary containing:
+            ExecutionMetadata dataclass with the attributes:
                 - attempts: Number of attempts made
                 - confidence: Confidence score (0.0-1.0)
                 - validation_errors: All validation errors encountered
@@ -782,6 +782,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
                 - requires_human_review: Whether human review is recommended
                 - total_tokens: Total tokens used (if available)
                 - execution_time_ms: Execution time in milliseconds
+                - tool_calls: Number of tool calls made
 
         Example:
             >>> result = component.execute(data)

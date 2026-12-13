@@ -145,7 +145,7 @@ result = component.execute({"task_description": "Analyze Q4 sales data"})
 
 Signature: `PrebuiltAgentComponent(component_name, llm_client, schema_loader=None, prompt_loader=None, llm_parameters=None, max_retries=3)`. Pass a `SchemaLoader`/`PromptLoader` to read the files from other directories.
 
-`component_name` must be the name of a bundled component (see [Available Prebuilt Components](#available-prebuilt-components)); any other name raises `AssertionError`. For your own component, see [Example 2](#example-2-data-extractor-with-file-based-schemas).
+With the default loaders, `component_name` must be the name of a bundled component (see [Available Prebuilt Components](#available-prebuilt-components)); any other name raises `AssertionError`. When you pass both a `SchemaLoader` and a `PromptLoader`, any name is accepted, e.g. `PrebuiltAgentComponent("my_component", llm_client, schema_loader=SchemaLoader("./my_schemas"), prompt_loader=PromptLoader("./my_prompts"), llm_parameters={"model": "..."})`. See also [Example 2](#example-2-data-extractor-with-file-based-schemas).
 
 ## Examples
 
@@ -382,7 +382,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 
 | Component | `component_name` | Purpose |
 |-----------|------------------|---------|
-| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive; import from `agent_framework.components.task_clarifier`) |
+| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive) |
 | `TaskDecomposer` | `task_decomposer` | Decomposes complex tasks into subtasks with dependency analysis |
 | `DataContractDesigner` | `data_contract_designer` | Designs input/output contracts and enriches each subtask with its workflow context |
 | `MethodRecommender` | `method_recommender` | Recommends the prompt engineering method for a subtask |
