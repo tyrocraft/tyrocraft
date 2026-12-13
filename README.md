@@ -797,7 +797,7 @@ if result.success:
     print(json.dumps(result.output, indent=2))
 ```
 
-`engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything.
+`engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything. Like the scheduler, it covers only top-level nodes: the children of group, loop, conditional and switch nodes and fallback nodes run inside their container, so they are listed under `contained_nodes` (`{container_id: [direct child ids]}`, in definition order) instead, and a dependency on such a child counts as one on its top-level container. The plan's keys are `valid`, `workflow_id`, `execution_strategy`, `execution_order`, `parallel_groups`, `root_nodes`, `leaf_nodes`, `output_nodes`, `critical_path`, `contained_nodes` and `total_nodes` (all nodes, contained ones included); an invalid workflow returns `{"valid": false, "errors": [...]}`.
 
 ### Failure Semantics
 

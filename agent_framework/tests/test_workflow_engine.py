@@ -288,6 +288,53 @@ class TestWorkflowEngineExecutionPlan:
 
         assert plan["leaf_nodes"] == ["d"]
 
+    def test_get_execution_plan_excludes_contained_nodes(self, engine):
+        """Group and loop children are listed under their container, not scheduled."""
+
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "execution_strategy": "dag",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {"node_id": "start", "node_type": "task", "dependencies": []},
+                {
+                    "node_id": "group",
+                    "node_type": "group",
+                    "dependencies": ["start"],
+                    "group_nodes": ["g1", "g2"],
+                },
+                {"node_id": "g1", "node_type": "task", "dependencies": []},
+                {"node_id": "g2", "node_type": "task", "dependencies": []},
+                {
+                    "node_id": "loop",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "fixed_count",
+                        "max_iterations": 2,
+                        "loop_body": ["body"],
+                    },
+                },
+                {"node_id": "body", "node_type": "task", "dependencies": []},
+                # Depends on a group member: runs once the group is done
+                {"node_id": "end", "node_type": "task", "dependencies": ["g2", "loop"]},
+            ],
+        }
+
+        plan = engine.get_execution_plan(workflow)
+
+        assert plan["valid"], plan.get("errors")
+        assert plan["parallel_groups"] == [["start", "loop"], ["group"], ["end"]]
+        assert plan["execution_order"] == ["start", "loop", "group", "end"]
+        assert plan["root_nodes"] == ["start", "loop"]
+        assert plan["leaf_nodes"] == ["end"]
+        assert plan["critical_path"] == ["start", "group", "end"]
+        assert plan["contained_nodes"] == {"group": ["g1", "g2"], "loop": ["body"]}
+        assert plan["total_nodes"] == 7
+
     def test_get_execution_plan_invalid(self, engine):
         """Test getting execution plan for invalid workflow."""
 

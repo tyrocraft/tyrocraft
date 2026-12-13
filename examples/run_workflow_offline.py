@@ -77,9 +77,12 @@ def main() -> None:
     plan = engine.get_execution_plan(workflow)
     if not plan["valid"]:
         raise SystemExit(f"Invalid workflow: {plan.get('errors')}")
-    print("Parallel groups of the plan (containers run their child nodes themselves):")
+    print("Parallel groups of the plan (top-level nodes only):")
     for index, group in enumerate(plan["parallel_groups"], 1):
         print(f"  {index}. {', '.join(group)}")
+    print("Run inside their container:")
+    for container, children in plan["contained_nodes"].items():
+        print(f"  {container}: {', '.join(children)}")
 
     result = engine.execute(workflow, workflow_input)
 

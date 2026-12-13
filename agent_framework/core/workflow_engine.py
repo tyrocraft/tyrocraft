@@ -1303,17 +1303,59 @@ class WorkflowEngine:
         """Get the execution plan for a workflow without executing.
         Useful for understanding how a workflow will be executed.
 
+        Like the scheduler, the plan covers only top-level nodes: the children
+        of group, loop, conditional and switch nodes and fallback nodes run
+        inside their container, so they are left out of ``execution_order``,
+        ``parallel_groups``, ``root_nodes``, ``leaf_nodes`` and ``critical_path``
+        and listed under ``contained_nodes`` instead. A dependency on such a
+        child counts as a dependency on its top-level container.
+
         Args:
             workflow_definition: The workflow definition
         Returns:
-            Execution plan with order, parallel groups, and dependencies
+            Execution plan with order, parallel groups, and dependencies.
+            ``contained_nodes`` maps each container to its direct children (in
+            definition order); ``total_nodes`` counts all nodes, contained ones
+            included.
         """
         # Validate first
         is_valid, errors = self.validate(workflow_definition)
         if not is_valid:
             return {"valid": False, "errors": errors}
-        # Build dependency graph
-        graph = DependencyGraph(workflow_definition)
+        nodes = workflow_definition.get("nodes", [])
+        child_ids = collect_child_node_ids(workflow_definition)
+        contained = {
+            node["node_id"]: list(dict.fromkeys(children))
+            for node in nodes
+            if (children := get_child_node_ids(node))
+        }
+        # Map every contained node to the top-level container that runs it
+        owner: Dict[str, str] = {}
+        for node in nodes:
+            if node["node_id"] in child_ids:
+                continue
+            pending = list(contained.get(node["node_id"], []))
+            while pending:
+                child = pending.pop()
+                if child not in owner:
+                    owner[child] = node["node_id"]
+                    pending.extend(contained.get(child, []))
+        top_level_nodes = [
+            {
+                **node,
+                "dependencies": [
+                    dep
+                    for dep in dict.fromkeys(
+                        owner.get(dep, dep) for dep in node.get("dependencies", [])
+                    )
+                    if dep != node["node_id"]
+                ],
+            }
+            for node in nodes
+            if node["node_id"] not in child_ids
+        ]
+        full_graph = DependencyGraph(workflow_definition)
+        graph = DependencyGraph({**workflow_definition, "nodes": top_level_nodes})
         return {
             "valid": True,
             "workflow_id": workflow_definition.get("workflow_id"),
@@ -1322,9 +1364,10 @@ class WorkflowEngine:
             "parallel_groups": graph.get_parallel_groups(),
             "root_nodes": graph.get_root_nodes(),
             "leaf_nodes": graph.get_leaf_nodes(),
-            "output_nodes": graph.get_workflow_output_nodes(),
+            "output_nodes": full_graph.get_workflow_output_nodes(exclude=child_ids),
             "critical_path": graph.get_critical_path(),
-            "total_nodes": len(graph),
+            "contained_nodes": contained,
+            "total_nodes": len(full_graph),
         }
 
     def register_custom_aggregator(
