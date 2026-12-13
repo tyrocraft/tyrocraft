@@ -1,8 +1,13 @@
 """Tests for DependencyGraph class."""
 
-import pytest
+from pathlib import Path
+from unittest.mock import Mock
 
-from agent_framework.core.dependency_graph import DependencyGraph
+import pytest
+from openai import OpenAI
+
+from agent_framework.core import WorkflowEngine
+from agent_framework.core.dependency_graph import DependencyGraph, execution_plan
 from agent_framework.core.workflow_exceptions import (
     DependencyCycleError,
     NodeNotFoundError,
@@ -504,3 +509,46 @@ class TestDependencyGraphAdvanced:
         assert "a" in graph
 
         assert "z" not in graph
+
+
+class TestExecutionPlan:
+    """execution_plan(): the engine's plan, without an engine."""
+
+    def test_matches_the_engine_plan_for_every_example(self) -> None:
+        from agent_framework.tests.test_example_workflows import ALL_WORKFLOWS, _load
+
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
+        for path in ALL_WORKFLOWS:
+            workflow = _load(Path(path))
+            assert engine.get_execution_plan(workflow) == {
+                "valid": True,
+                **execution_plan(workflow),
+            }, path.name
+
+    def test_containers_hide_their_children(self) -> None:
+        workflow = {
+            "workflow_id": "plan",
+            "execution_strategy": "dag",
+            "nodes": [
+                {"node_id": "start", "node_type": "task"},
+                {
+                    "node_id": "fan_out",
+                    "node_type": "group",
+                    "dependencies": ["start"],
+                    "group_nodes": ["left", "right"],
+                },
+                {"node_id": "left", "node_type": "task"},
+                {"node_id": "right", "node_type": "task"},
+                {"node_id": "side", "node_type": "task", "dependencies": ["start"]},
+                {"node_id": "finish", "node_type": "task", "dependencies": ["fan_out", "side"]},
+            ],
+        }
+
+        plan = execution_plan(workflow)
+
+        assert plan["execution_order"][0] == "start"
+        assert plan["parallel_groups"] == [["start"], ["fan_out", "side"], ["finish"]]
+        assert plan["contained_nodes"] == {"fan_out": ["left", "right"]}
+        assert plan["output_nodes"] == ["finish"]
+        assert plan["total_nodes"] == 6
+        assert "valid" not in plan
