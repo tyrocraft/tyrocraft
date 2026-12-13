@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Workflow Definition Schema",
-  "description": "Comprehensive schema for defining agent workflows with support for sequential, parallel, DAG, and recursive execution patterns. Workflows specify complete task orchestration including AgentComponent configurations, data flow, dependencies, and result aggregation.",
+  "description": "Comprehensive schema for defining agent workflows with support for sequential, parallel and DAG execution patterns. Workflows specify complete task orchestration including AgentComponent configurations, data flow, dependencies, and result aggregation.",
   "type": "object",
   "required": [
     "workflow_id",
@@ -130,22 +130,22 @@
     },
     "validation": {
       "type": "object",
-      "description": "Workflow-level validation configuration. Custom validators are not supported; use conditional nodes, orchestration hints, or lifecycle hooks for custom validation logic.",
+      "description": "Workflow-level validation configuration: each flag set to false skips its checks in validate(); the other checks always run. Custom validators are not supported; use conditional nodes, orchestration hints, or lifecycle hooks for custom validation logic.",
       "properties": {
         "validate_data_flow": {
           "type": "boolean",
           "default": true,
-          "description": "Validate that all node inputs have valid sources"
+          "description": "Check data flow: every input_mapping source and ${...} config template references workflow_input, an upstream node's output or a loop context reference. A missing flag means true"
         },
         "validate_dependencies": {
           "type": "boolean",
           "default": true,
-          "description": "Validate that dependency graph has no cycles"
+          "description": "Check that every referenced node (dependencies, consumed_by, group members, conditional/switch branches, fallback nodes) exists and that there are no cycles. A missing flag means true. execute() refuses missing nodes and cycles even when false"
         },
         "validate_schemas": {
           "type": "boolean",
           "default": true,
-          "description": "Validate that output schemas match downstream input requirements"
+          "description": "Check agent_component input_schema/output_schema sources: each has the field its source_type needs and inline schemas are valid draft-07 JSON Schemas. Does not skip the check of the definition against this schema. A missing flag means true"
         }
       },
       "additionalProperties": false

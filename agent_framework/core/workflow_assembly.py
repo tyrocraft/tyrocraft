@@ -217,8 +217,12 @@ def _build_task_node(
         "input_mapping": input_mapping,
         "output_mapping": {"consumed_by": [], "is_workflow_output": False},
     }
-    if subtask.get("orchestration_hints"):
-        node["orchestration_hints"] = subtask["orchestration_hints"]
+    hints = subtask.get("orchestration_hints")
+    if hints:
+        # critical_for_success overrides can_fail_gracefully; the validator rejects both
+        if hints.get("critical_for_success") is True:
+            hints = {**hints, "can_fail_gracefully": False}
+        node["orchestration_hints"] = hints
     error_handling = (orchestration.get("quality_requirements") or {}).get("error_handling")
     if error_handling:
         node["error_handling"] = error_handling

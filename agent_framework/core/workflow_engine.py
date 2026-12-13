@@ -760,12 +760,32 @@ class WorkflowEngine:
     def _validate_workflow(self, workflow_definition: Dict[str, Any]) -> None:
         """Validate the workflow definition.
 
+        Missing nodes and cycles are refused even if
+        ``validation.validate_dependencies`` is false: the scheduler would
+        otherwise run nodes before (or without) what they depend on.
+
         Args:
             workflow_definition: The workflow definition
         Raises:
             WorkflowValidationError: If validation fails
         """
         self._validator.validate_and_raise(workflow_definition)
+        if self._validator.is_enabled(workflow_definition, "validate_dependencies"):
+            return
+        errors = (
+            self._validator.validate_node_references(workflow_definition)[1]
+            + self._validator.validate_no_cycles(workflow_definition)[1]
+        )
+        if errors:
+            raise WorkflowValidationError(
+                [
+                    f"{error} (cannot execute; checked even with "
+                    "validation.validate_dependencies false)"
+                    for error in errors
+                ],
+                workflow_definition.get("workflow_id"),
+                workflow_definition,
+            )
 
     def _validate_tool_servers(self, workflow_definition: Dict[str, Any]) -> None:
         """Check that every MCP server the nodes' tools name is configured.
@@ -932,10 +952,11 @@ class WorkflowEngine:
         Args:
             node_id: The node ID
         Returns:
-            True if the node's orchestration_hints allow it to fail gracefully
+            True if the node's orchestration_hints set can_fail_gracefully and not
+            critical_for_success (which overrides it)
         """
-        node = self._graph.get_node(node_id)
-        return bool(node.get("orchestration_hints", {}).get("can_fail_gracefully", False))
+        hints = self._graph.get_node(node_id).get("orchestration_hints", {})
+        return bool(hints.get("can_fail_gracefully")) and not hints.get("critical_for_success")
 
     def _check_timeout(
         self, timeout: float, start_time: float, current_node: Optional[str] = None

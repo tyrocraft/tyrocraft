@@ -239,19 +239,18 @@ class TaskDecomposer(PrebuiltAgentComponent):
         )
 ```
 
-`component_name` must be one of the bundled components (`task_clarifier`, `task_decomposer`, `data_contract_designer`, `method_recommender`, `tool_selector`, `model_recommender`, `model_metadata_curator`, `workflow_assembler` and the seven `*_prompt_builder`s); any other name raises `AssertionError`. For your own file-based component, load the files and pass them to `AgentComponent`:
+With the default loaders, `component_name` must be one of the bundled components (`task_clarifier`, `task_decomposer`, `data_contract_designer`, `method_recommender`, `tool_selector`, `model_recommender`, `model_metadata_curator`, `workflow_assembler` and the seven `*_prompt_builder`s); any other name raises `AssertionError`. When you pass both your own `SchemaLoader` and `PromptLoader`, any name is accepted, so your own file-based component loads by name too:
 
 ```python
-from agent_framework.core import AgentComponent, PromptLoader, SchemaLoader
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
-schemas = SchemaLoader("./my_schemas")
-prompts = PromptLoader("./my_prompts")
-
-analyzer = AgentComponent(
-    input_schema=schemas.get_resolved_schema("task_analyzer_input_schema"),
-    output_schema=schemas.get_resolved_schema("task_analyzer_output_schema"),
-    system_prompt=prompts.load_prompt("task_analyzer", "system"),
+# Loads ./my_schemas/task_analyzer_{input,output}_schema.json,
+# ./my_prompts/task_analyzer/system.md and, if present, correction.md
+analyzer = PrebuiltAgentComponent(
+    component_name="task_analyzer",
     llm_client=llm_client,
+    schema_loader=SchemaLoader("./my_schemas"),
+    prompt_loader=PromptLoader("./my_prompts"),
     llm_parameters={"model": "my-served-model"},
 )
 ```
@@ -810,7 +809,7 @@ agent_framework/
         └── correction.md   # optional, used as custom_correction_prompt
 ```
 
-Pass your own `SchemaLoader`/`PromptLoader` to load a bundled component's files from other directories. Only the bundled component names are accepted (see [Option B](#option-b-bundled-components-and-prebuiltagentcomponent)).
+Pass your own `SchemaLoader`/`PromptLoader` to load a component's files from other directories. With both loaders given, any component name is accepted; with a default loader, only the bundled names (see [Option B](#option-b-bundled-components-and-prebuiltagentcomponent)).
 
 ### NoSQLEngine
 
@@ -1393,7 +1392,7 @@ Their inputs are the outputs of the previous step, so the easiest way to run the
 
 | Component (`agent_framework.components`) | Required input | Produces |
 |---|---|---|
-| `TaskClarifier` (import from `agent_framework.components.task_clarifier`) | `user` (the request); run interactively with `execute_conversation()` | `task_specification`, `readiness_assessment`, `metadata` |
+| `TaskClarifier` | `user` (the request); run interactively with `execute_conversation()` | `task_specification`, `readiness_assessment`, `metadata` |
 | `TaskDecomposer` | `task_description` (optional `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks), `dependency_graph`, `metadata` |
 | `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) | `workflow_id`, `enriched_subtasks`, `data_contracts`, `validation_report` |
 | `MethodRecommender` | `subtask_specification`: an enriched subtask from the designer | `analysis`, `recommendation` (`primary_method`, alternatives), `implementation_guidance`, `metadata` |
@@ -1401,7 +1400,7 @@ Their inputs are the outputs of the previous step, so the easiest way to run the
 | Prompt builders (`RicePromptBuilder`, `CreatePromptBuilder`, `ChainOfThoughtPromptBuilder`, `FewShotPromptBuilder`, `RtfPromptBuilder`, `ZeroShotPromptBuilder`, `ReactPromptBuilder`) | `subtask` (enriched subtask), `method_recommendation` (the whole method recommender output); optional `selected_tools`, `business_context`, ... | the prompt (structured `system_message`) and an `orchestration` block (model requirements, execution config, metadata) |
 | `ModelRecommender` | `subtask_id`, `orchestration_requirements` (a prompt builder's `orchestration`), `available_models` (e.g. `ModelRegistry.list_models_for_recommender()`) | `recommendation` (`selected_model`, `execution_parameters`, reasoning) |
 | `ModelMetadataCurator` | `model_id`, `raw_model_card`, `deployment_config` (optional `huggingface_id`) | curated registry entry (`capability_scores`, `basic_info`, `review_flags`, ...) |
-| `WorkflowAssembler` | `workflow_context`, `subtask_packages` | an LLM-assembled `workflow_definition`. Not used by `build()`, which assembles in Python (`core/workflow_assembly.py`) |
+| `WorkflowAssembler` | `workflow_context`, `subtask_packages` | an LLM-assembled `workflow_definition`. Not used by `build()`, which assembles deterministically in Python (`core/workflow_assembly.py`) and is the supported path; use it standalone (experiments, custom builders) and check its output with `engine.validate()` |
 
 All prompt builders share one input schema (`universal_prompt_builder_input_schema.json`, referenced by each `{method}_prompt_builder_input_schema.json`).
 
@@ -2120,7 +2119,7 @@ A new bundled component needs:
 4. A `PrebuiltAgentComponent` subclass in `components/{name}.py`, exported from `components/__init__.py`
 5. Tests in `tests/`
 
-For a component that only your application uses, `AgentComponent` with your own schemas and prompt is enough (see [Option B](#option-b-bundled-components-and-prebuiltagentcomponent)).
+For a component that only your application uses, `PrebuiltAgentComponent` with your own `SchemaLoader` and `PromptLoader` (or `AgentComponent` with your own schemas and prompt) is enough (see [Option B](#option-b-bundled-components-and-prebuiltagentcomponent)).
 
 ### Code Quality Standards
 

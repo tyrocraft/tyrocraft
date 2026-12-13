@@ -6,18 +6,19 @@ with automatic validation, error handling, and retry logic.
 Main Components:
 - SchemaLoader: JSON schema loading and resolution
 - PromptLoader: Template-based prompt management
-- BaseLLMComponent: Abstract base class for validated LLM components
+- AgentComponent: Runtime-configurable, validated LLM component
+- PrebuiltAgentComponent: AgentComponent loading its schemas and prompts from files
 - TaskDecomposer: Example component for task decomposition
 
 Example:
-    >>> from agent_framework.core import SchemaLoader, PromptLoader
     >>> from agent_framework.components import TaskDecomposer
     >>> from openai import OpenAI
     >>>
-    >>> schema_loader = SchemaLoader()
-    >>> prompt_loader = PromptLoader()
     >>> llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
-    >>> decomposer = TaskDecomposer(schema_loader=schema_loader, prompt_loader=prompt_loader, llm_client=llm_client)
+    >>> decomposer = TaskDecomposer(
+    ...     llm_client=llm_client,
+    ...     llm_parameters={"model": "my-served-model"},
+    ... )
     >>>
     >>> result = decomposer.execute({
     ...     "task_description": "Analyze Q4 sales data"

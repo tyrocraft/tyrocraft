@@ -6,13 +6,13 @@ This package provides the foundational components for building LLM-based agents:
 - SchemaComparator: Compare schemas to find shared elements
 - SchemaGuidance: Generate human-readable schema guidance
 - Prompt loading utilities: Load and render prompt templates
-- BaseLLMComponent: Abstract base class for all agent components
-- LLMComponent: Runtime-configurable LLM component
-- PrebuiltLLMComponent: File-based LLM component with schema/prompt loading
+- AgentComponent: Runtime-configurable, validated LLM component
+- PrebuiltAgentComponent: File-based AgentComponent with schema/prompt loading
 - NoSQLEngine: Generic NoSQL database interface
 - TinyDBEngine: TinyDB implementation of NoSQL engine
 - ModelRegistry: Registry for storing and querying model metadata
 - WorkflowEngine: Workflow orchestration engine for agent workflows
+  (e.g. ``WorkflowEngine(llm_client=client, default_model="my-served-model")``)
 - WORKFLOW_BUILDER_DEFINITION: Meta-workflow for building agent workflows from task_clarifier output
 
 """

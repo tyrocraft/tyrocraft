@@ -73,7 +73,8 @@
                 "coerce_types": {"type": "boolean", "default": false}
               }
             }
-          }
+          },
+          "additionalProperties": false
         },
         "workflow_output": {
           "type": "object",
@@ -97,7 +98,8 @@
               "$ref": "common/workflow.json#/$defs/aggregation_config",
               "description": "How to aggregate outputs from multiple source nodes"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "nodes": {
           "type": "array",
@@ -117,12 +119,13 @@
         },
         "validation": {
           "type": "object",
-          "description": "Workflow-level validation configuration",
+          "description": "Workflow-level validation configuration: each flag set to false skips its checks (see workflow_definition_schema.json)",
           "properties": {
-            "validate_data_flow": {"type": "boolean", "default": true},
-            "validate_dependencies": {"type": "boolean", "default": true},
-            "validate_schemas": {"type": "boolean", "default": true}
-          }
+            "validate_data_flow": {"type": "boolean", "default": true, "description": "Check input_mapping sources and ${...} config templates"},
+            "validate_dependencies": {"type": "boolean", "default": true, "description": "Check node references and cycles (execute() still refuses missing nodes and cycles)"},
+            "validate_schemas": {"type": "boolean", "default": true, "description": "Check agent_component input/output schema sources (not the definition's own schema check)"}
+          },
+          "additionalProperties": false
         },
         "hooks": {
           "type": "object",
@@ -134,7 +137,8 @@
             "on_node_error": {"type": "string"},
             "on_complete": {"type": "string"},
             "on_error": {"type": "string"}
-          }
+          },
+          "additionalProperties": false
         },
         "metadata": {
           "$ref": "common/metadata.json#/$defs/workflow_metadata",

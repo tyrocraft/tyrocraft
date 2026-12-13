@@ -37,7 +37,7 @@ The [README](../../README.md#workflow-building) describes how the engine runs th
 | `nodes` | array | Yes | Array of workflow nodes |
 | `global_config` | object | No | Default configuration for all nodes |
 | `inherited_constraints` | object | No | Constraints applied to all nodes; `max_node_execution_time_seconds` limits each node attempt like a node `timeout` |
-| `validation` | object | No | Accepted for compatibility; every check always runs (see [Validation](#validation)) |
+| `validation` | object | No | Flags that switch groups of checks off; a missing flag means `true` (see [Validation](#validation)) |
 | `hooks` | object | No | Lifecycle event hooks (see [Lifecycle Hooks](#lifecycle-hooks)) |
 | `metadata` | object | No | Workflow tracking metadata |
 | `tags` | array | No | Categorization tags |
@@ -127,7 +127,7 @@ Groups multiple nodes with a shared execution strategy.
 }
 ```
 
-Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully`.
+Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully` (and not `critical_for_success`).
 
 ### Aggregator Node
 
@@ -532,7 +532,7 @@ Switch, conditional, group, loop and aggregator nodes in one workflow.
 
 **File:** `workflow_builder_template.json`
 
-A reference layout of a workflow-building meta-workflow, demonstrating:
+An example of an LLM-assembled builder layout, ending in an LLM `assemble_workflow` node (the role of the standalone `WorkflowAssembler` component), demonstrating:
 - File-based schema references
 - Component prompt sources
 - Group and loop nodes
@@ -551,13 +551,15 @@ It validates but is not the builder that `engine.build()` runs; that one is `age
   - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
   - Nodes outside the loop may not use these loop-only references
 - **Config templates**: every `${...}` template in `execution_config` or `model_requirements.selected_model` references `workflow_input...` or `<node_id>.output...` of an existing upstream node (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node) or is a loop context reference, e.g. `Node 'summarize' execution_config.temperature template '${ghost.output.t}' references non-existent node 'ghost'`
+- **Component schemas**: agent component `input_schema`/`output_schema` sources are complete and inline schemas are valid JSON Schemas
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
 - **`single_task`**: the workflow has at most one top-level node
+- **Orchestration hints**: no node sets both `can_fail_gracefully` and `critical_for_success` to `true`, e.g. `Node 'fetch' sets both orchestration_hints can_fail_gracefully and critical_for_success to true; a critical node cannot fail gracefully, so set at most one of them`
 - **MCP tools**: nodes only name servers the engine has (checked by the engine)
 
 Not checked before running: whether the path inside an upstream node's output exists (a missing path fails the node at run time unless a default applies).
 
-The `validation` block is accepted for compatibility:
+The `validation` block switches groups of these checks off; a missing flag (or block) means `true`:
 
 ```json
 {
@@ -569,7 +571,15 @@ The `validation` block is accepted for compatibility:
 }
 ```
 
-Its flags are currently ignored: every check always runs. Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
+| Flag | When `false`, skips |
+|------|---------------------|
+| `validate_dependencies` | **References** and **Cycles** |
+| `validate_data_flow` | **Data flow** and **Config templates** |
+| `validate_schemas` | **Component schemas**: each agent component `input_schema`/`output_schema` has the field its `source_type` needs (`inline`, `file_path` or `reference`) and an inline schema is a valid draft-07 JSON Schema |
+
+The other checks always run: **Schema** (the definition itself; the other checks rely on it), **Aggregators, switches and loops**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. `execute()` refuses missing nodes and cycles even with `validate_dependencies: false` (the error says so), since the scheduler would otherwise run a node before or without what it depends on. A data flow or component schema error that was not checked fails the node when it runs.
+
+Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 
 ## Lifecycle Hooks
 
@@ -681,8 +691,8 @@ Provide hints for runtime optimization:
 ```
 
 - `can_fail_gracefully: true`: the node may fail without failing the workflow (see [Failure Semantics](../../README.md#failure-semantics)).
+- `critical_for_success: true`: a failure of the node always fails the workflow. It overrides `can_fail_gracefully`, so validation rejects a node that sets both to `true`. With neither set, a failure fails the workflow as well.
 - `parallel_candidate: true`: with the `parallel` strategy, such nodes are started first.
-- `critical_for_success` is informational: only `can_fail_gracefully` decides whether a failure stops the workflow.
 
 ## Generating Workflows from a Task
 

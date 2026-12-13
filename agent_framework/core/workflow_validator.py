@@ -3,7 +3,10 @@
 This module provides validation functionality for workflow definitions.
 """
 
-from typing import Any, Dict, List, Optional, Set, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
+
+from jsonschema import Draft7Validator
+from jsonschema.exceptions import SchemaError
 
 from .data_router import DataRouter
 from .dependency_graph import collect_child_node_ids, upstream_node_ids
@@ -70,14 +73,21 @@ class WorkflowValidator:
         """Validate a workflow definition comprehensively.
 
         Performs the following validations:
-        1. Schema validation against workflow_definition_schema
-        2. Node existence validation (all dependencies exist)
-        3. Circular dependency detection
-        4. Data flow validation (input sources and ``${...}`` config templates
-           reference existing upstream nodes)
-        5. Aggregation source validation
-        6. Switch and loop node validation
-        7. A single_task workflow has exactly one top-level node
+        1. Schema validation against workflow_definition_schema (always)
+        2. Node existence validation (all referenced nodes exist) and circular
+           dependency detection (``validation.validate_dependencies``)
+        3. Data flow validation: input sources and ``${...}`` config templates
+           reference existing upstream nodes (``validation.validate_data_flow``)
+        4. Component schema validation: agent_component input/output schema
+           sources are complete and inline schemas are valid JSON Schemas
+           (``validation.validate_schemas``)
+        5. Aggregation source validation (always)
+        6. Switch and loop node validation (always)
+        7. A single_task workflow has exactly one top-level node (always)
+        8. No node sets both orchestration_hints can_fail_gracefully and
+           critical_for_success to true (always)
+
+        A ``validation`` flag that is missing counts as ``true``.
 
         Args:
             workflow_definition: The workflow definition to validate
@@ -89,46 +99,69 @@ class WorkflowValidator:
         Example:
             >>> is_valid, errors = validator.validate(workflow_def)
         """
-        all_errors: List[str] = []
-        # Step 1: Schema validation
+        # The schema check always runs: the other checks rely on a well-formed definition
         schema_valid, schema_errors = self.validate_schema(workflow_definition)
         if not schema_valid:
-            all_errors.extend(schema_errors)
-            # Return early if schema is invalid - other checks may fail
-            return False, all_errors
-        # Step 2: Node existence validation
-        node_valid, node_errors = self.validate_node_references(workflow_definition)
-        if not node_valid:
-            all_errors.extend(node_errors)
-        # Step 3: Circular dependency detection
-        cycle_valid, cycle_errors = self.validate_no_cycles(workflow_definition)
-        if not cycle_valid:
-            all_errors.extend(cycle_errors)
-        # Step 4: Data flow validation
-        flow_valid, flow_errors = self.validate_data_flow(workflow_definition)
-        if not flow_valid:
-            all_errors.extend(flow_errors)
-        template_valid, template_errors = self.validate_config_templates(workflow_definition)
-        if not template_valid:
-            all_errors.extend(template_errors)
-        # Step 5: Aggregation source validation
-        agg_valid, agg_errors = self.validate_aggregation_sources(workflow_definition)
-        if not agg_valid:
-            all_errors.extend(agg_errors)
-        # Step 6: Switch node validation
-        switch_valid, switch_errors = self.validate_switch_nodes(workflow_definition)
-        if not switch_valid:
-            all_errors.extend(switch_errors)
-        # Step 7: Loop node validation
-        loop_valid, loop_errors = self.validate_loop_nodes(workflow_definition)
-        if not loop_valid:
-            all_errors.extend(loop_errors)
-        # Step 8: single_task runs only one top-level node
-        single_valid, single_errors = self.validate_single_task(workflow_definition)
-        if not single_valid:
-            all_errors.extend(single_errors)
-        is_valid = len(all_errors) == 0
-        return is_valid, all_errors
+            return False, schema_errors
+        checks: List[Callable[[Dict[str, Any]], Tuple[bool, List[str]]]] = []
+        if self.is_enabled(workflow_definition, "validate_dependencies"):
+            checks += [self.validate_node_references, self.validate_no_cycles]
+        if self.is_enabled(workflow_definition, "validate_data_flow"):
+            checks += [self.validate_data_flow, self.validate_config_templates]
+        if self.is_enabled(workflow_definition, "validate_schemas"):
+            checks.append(self.validate_component_schemas)
+        checks += [
+            self.validate_aggregation_sources,
+            self.validate_switch_nodes,
+            self.validate_loop_nodes,
+            self.validate_single_task,
+            self.validate_orchestration_hints,
+        ]
+        all_errors = [error for check in checks for error in check(workflow_definition)[1]]
+        return len(all_errors) == 0, all_errors
+
+    @staticmethod
+    def is_enabled(workflow_definition: Dict[str, Any], flag: str) -> bool:
+        """Whether a ``validation`` flag of the definition is on (missing means true)."""
+        return bool((workflow_definition.get("validation") or {}).get(flag, True))
+
+    def validate_component_schemas(
+        self, workflow_definition: Dict[str, Any]
+    ) -> Tuple[bool, List[str]]:
+        """Validate the input and output schema sources of agent components.
+
+        Each ``input_schema``/``output_schema`` must carry the field its
+        ``source_type`` needs (``inline``, ``file_path`` or ``reference``), and
+        an inline schema must be a valid draft-07 JSON Schema (files and
+        references are resolved when the node runs).
+
+        Args:
+            workflow_definition: The workflow definition to validate
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        required = {"inline": "inline", "file": "file_path", "reference": "reference"}
+        errors: List[str] = []
+        for node in workflow_definition.get("nodes", []):
+            agent_config = node.get("agent_component")
+            if not isinstance(agent_config, dict):
+                continue
+            for name in ("input_schema", "output_schema"):
+                source = agent_config.get(name)
+                if not isinstance(source, dict):
+                    continue
+                prefix = f"Node '{node.get('node_id', 'unknown')}' agent_component {name}"
+                field = required.get(source.get("source_type", "inline"), "inline")
+                if field not in source:
+                    errors.append(
+                        f"{prefix} has source_type '{source.get('source_type')}' but no '{field}'"
+                    )
+                elif field == "inline":
+                    try:
+                        Draft7Validator.check_schema(source["inline"])
+                    except SchemaError as e:
+                        errors.append(f"{prefix} is not a valid JSON Schema: {e.message}")
+        return len(errors) == 0, errors
 
     def validate_schema(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate workflow definition against the JSON schema.
@@ -665,6 +698,27 @@ class WorkflowValidator:
                 )
             if condition_type == "for_each" and not loop_config.get("iterate_over"):
                 errors.append(f"Loop node '{node_id}' (for_each) has no iterate_over")
+        return len(errors) == 0, errors
+
+    def validate_orchestration_hints(
+        self, workflow_definition: Dict[str, Any]
+    ) -> Tuple[bool, List[str]]:
+        """Reject nodes whose orchestration_hints are both can_fail_gracefully and
+        critical_for_success (contradictory: critical_for_success would override).
+
+        Args:
+            workflow_definition: The workflow definition to validate
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        errors = [
+            f"Node '{node.get('node_id', 'unknown')}' sets both orchestration_hints "
+            "can_fail_gracefully and critical_for_success to true; a critical node "
+            "cannot fail gracefully, so set at most one of them"
+            for node in workflow_definition.get("nodes", [])
+            if (node.get("orchestration_hints") or {}).get("can_fail_gracefully") is True
+            and (node.get("orchestration_hints") or {}).get("critical_for_success") is True
+        ]
         return len(errors) == 0, errors
 
     def validate_and_raise(self, workflow_definition: Dict[str, Any]) -> None:

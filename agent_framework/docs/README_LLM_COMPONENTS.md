@@ -145,7 +145,7 @@ result = component.execute({"task_description": "Analyze Q4 sales data"})
 
 Signature: `PrebuiltAgentComponent(component_name, llm_client, schema_loader=None, prompt_loader=None, llm_parameters=None, max_retries=3)`. Pass a `SchemaLoader`/`PromptLoader` to read the files from other directories.
 
-`component_name` must be the name of a bundled component (see [Available Prebuilt Components](#available-prebuilt-components)); any other name raises `AssertionError`. For your own component, see [Example 2](#example-2-data-extractor-with-file-based-schemas).
+With the default loaders, `component_name` must be the name of a bundled component (see [Available Prebuilt Components](#available-prebuilt-components)); any other name raises `AssertionError`. When you pass both a `SchemaLoader` and a `PromptLoader`, any name is accepted, e.g. `PrebuiltAgentComponent("my_component", llm_client, schema_loader=SchemaLoader("./my_schemas"), prompt_loader=PromptLoader("./my_prompts"), llm_parameters={"model": "..."})`. See also [Example 2](#example-2-data-extractor-with-file-based-schemas).
 
 ## Examples
 
@@ -382,7 +382,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 
 | Component | `component_name` | Purpose |
 |-----------|------------------|---------|
-| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive; import from `agent_framework.components.task_clarifier`) |
+| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive) |
 | `TaskDecomposer` | `task_decomposer` | Decomposes complex tasks into subtasks with dependency analysis |
 | `DataContractDesigner` | `data_contract_designer` | Designs input/output contracts and enriches each subtask with its workflow context |
 | `MethodRecommender` | `method_recommender` | Recommends the prompt engineering method for a subtask |
@@ -396,7 +396,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 | `ReactPromptBuilder` | `react_prompt_builder` | Builds ReAct (Reasoning + Acting) prompts |
 | `ModelRecommender` | `model_recommender` | Recommends a model (from the available ones) and its parameters |
 | `ModelMetadataCurator` | `model_metadata_curator` | Curates model metadata from model cards for the model registry |
-| `WorkflowAssembler` | `workflow_assembler` | Assembles a workflow definition from pipeline outputs with an LLM (not used by `build()`) |
+| `WorkflowAssembler` | `workflow_assembler` | Assembles a workflow definition from pipeline outputs with an LLM (standalone; not used by `build()`, validate its output with `engine.validate()`) |
 
 The input each component expects is listed in the [Infrastructure Guide](../../docs/INFRASTRUCTURE_GUIDE.md#integrated-agent-builder-components).
 
@@ -415,7 +415,7 @@ See [Using the Workflow Builder](../../README.md#using-the-workflow-builder).
 
 ### WorkflowAssembler
 
-`build()` assembles the workflow deterministically in Python and does not call the LLM-based `WorkflowAssembler`. The component and its schemas remain available for direct use:
+`build()` is the supported way to create a workflow: it assembles the definition deterministically in Python and does not call the LLM-based `WorkflowAssembler`. Use `WorkflowAssembler` only as a standalone component, for experimenting with LLM assembly or in a custom builder (`examples/workflows/workflow_builder_template.json` shows such a layout). Its output schema mirrors `workflow_definition_schema.json`, but an LLM can still produce a definition that is semantically invalid (unknown node references, broken data flow), so always check it with `engine.validate()` before running it:
 
 ```python
 from agent_framework.components import WorkflowAssembler
@@ -428,4 +428,5 @@ result = assembler.execute({
 })
 
 workflow_definition = result["workflow_definition"]
+is_valid, errors = engine.validate(workflow_definition)
 ```

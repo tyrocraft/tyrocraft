@@ -2872,6 +2872,54 @@ class TestOrchestrationHints:
         task2_result = result.node_results["task2"]
         assert task2_result.success
 
+    def test_critical_for_success_overrides_can_fail_gracefully(self, engine, monkeypatch):
+        """A failed critical_for_success node fails the workflow even if it may fail
+        gracefully."""
+        # The validator rejects both hints; bypass it to check the engine's own rule
+        monkeypatch.setattr(engine._validator, "validate_orchestration_hints", lambda _: (True, []))
+        task = {
+            "node_type": "task",
+            "agent_component": {
+                "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+            },
+            "input_mapping": {},
+        }
+        workflow = {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
+            },
+            "workflow_output": {
+                "schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_mapping": {},
+            },
+            "nodes": [
+                {
+                    **task,
+                    "node_id": "task1",
+                    "dependencies": [],
+                    "orchestration_hints": {
+                        "can_fail_gracefully": True,
+                        "critical_for_success": True,
+                    },
+                },
+                {**task, "node_id": "task2", "dependencies": []},
+            ],
+        }
+        engine._llm_client.chat.completions.create.side_effect = Exception("Simulated failure")
+
+        result = engine.execute(workflow, {"text": "test"})
+
+        assert not result.success
+        assert "Node 'task1' failed" in result.error
+        assert "task2" not in result.node_results
+        assert result.node_results["task1"].metadata.get("can_fail_gracefully") is False
+
     def test_parallel_candidate_optimization(self, engine):
         """Test that parallel_candidate hint optimizes execution order."""
         workflow = {
@@ -3777,6 +3825,36 @@ class TestExecutionStrategies:
         assert "task2" not in group_result.error
         assert llm.call_count == 2
         assert result.metadata["intermediate_outputs"]["task2"] == {"result": "processed"}
+
+    def test_sequential_group_stops_after_critical_member(self, engine, monkeypatch):
+        """critical_for_success overrides can_fail_gracefully in a sequential group."""
+        # The validator rejects both hints; bypass it to check the engine's own rule
+        monkeypatch.setattr(engine._validator, "validate_orchestration_hints", lambda _: (True, []))
+        llm = engine._llm_client.chat.completions.create
+        llm.side_effect = [Exception("Simulated failure"), llm.return_value]
+        workflow = self._sequential_group_workflow(
+            ["inner"],
+            [
+                {
+                    "node_id": "inner",
+                    "node_type": "group",
+                    "group_nodes": ["task1"],
+                    "group_execution": "parallel",
+                    "orchestration_hints": {
+                        "can_fail_gracefully": True,
+                        "critical_for_success": True,
+                    },
+                },
+                {"node_id": "task1"},
+            ],
+        )
+
+        result = engine.execute(workflow, {"text": "test"})
+
+        assert not result.success
+        assert not result.node_results["group1"].success
+        # task2 never ran
+        assert llm.call_count == 1
 
     def test_group_node_with_unknown_strategy_defaults_to_sequential(self, engine):
         """Test group node with unknown strategy defaults to sequential."""

@@ -1,7 +1,7 @@
 """Concrete component implementations for agent-builder framework.
 
 This package contains implementations of specific agent components that
-extend the BaseLLMComponent abstract class.
+extend the PrebuiltAgentComponent class.
 """
 
 from .chain_of_thought_prompt_builder import ChainOfThoughtPromptBuilder
@@ -14,12 +14,14 @@ from .model_recommender import ModelRecommender
 from .react_prompt_builder import ReactPromptBuilder
 from .rice_prompt_builder import RicePromptBuilder
 from .rtf_prompt_builder import RtfPromptBuilder
+from .task_clarifier import TaskClarifier
 from .task_decomposer import TaskDecomposer
 from .tool_selector import ToolSelector
 from .workflow_assembler import WorkflowAssembler
 from .zero_shot_prompt_builder import ZeroShotPromptBuilder
 
 __all__ = [
+    "TaskClarifier",
     "TaskDecomposer",
     "DataContractDesigner",
     "ModelMetadataCurator",

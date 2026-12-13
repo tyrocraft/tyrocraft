@@ -253,7 +253,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -320,7 +320,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -414,7 +414,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -479,7 +479,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -544,7 +544,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -609,7 +609,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -674,7 +674,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -739,7 +739,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -804,7 +804,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -865,7 +865,7 @@
         "max_retries": 3
       },
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": false
       },
@@ -922,7 +922,7 @@
     "workflow_name": "Workflow Builder",
     "version": "3.2.0",
     "environment": "production",
-    "generated_at": "2026-12-10T12:13:59.517789+00:00",
+    "generated_at": "2026-12-13T12:13:54.657861+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

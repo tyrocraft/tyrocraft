@@ -48,7 +48,7 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **4 Execution Strategies**: Sequential, parallel, DAG, and single-task workflows
 - **6 Node Types**: Task, group, aggregator, conditional, switch, and loop nodes
 - **Intelligent Model Selection**: Capability-based model matching with fallback strategies, plus model recommender nodes whose choice is injected into (or templated into) downstream tasks
-- **Graceful Degradation**: Nodes marked `can_fail_gracefully` may fail without failing the workflow
+- **Graceful Degradation**: Nodes marked `can_fail_gracefully` (and not `critical_for_success`) may fail without failing the workflow
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
@@ -155,7 +155,7 @@ To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, sc
 | `support_ticket_triage.json` | Every node type: switch, conditional, group, loop, aggregator |
 | `model_recommender_with_auto_injection.json` | Recommended model and parameters injected into a task |
 | `model_recommender_with_template_strings.json` | The same, mapped explicitly with `${...}` templates |
-| `workflow_builder_template.json` | Reference layout of the builder meta-workflow (validates; see [limitations](#using-the-workflow-builder)) |
+| `workflow_builder_template.json` | Example of an LLM-assembled builder layout (the `WorkflowAssembler` approach); not the real builder (that is `agent_framework/core/workflow_builder_definition.json`, run by `engine.build()`) |
 
 All examples are validated in CI, and the runnable ones are executed against a mock LLM (`agent_framework/tests/test_example_workflows.py`).
 
@@ -390,11 +390,11 @@ print(f"Added model: {curated['model_id']}")
 
 ## Task Clarification
 
-The `TaskClarifier` component transforms vague user requests into well-specified task definitions through an interactive conversation in the terminal (it is imported from its module; it is not exported by `agent_framework.components`):
+The `TaskClarifier` component transforms vague user requests into well-specified task definitions through an interactive conversation in the terminal:
 
 ```python
 from openai import OpenAI
-from agent_framework.components.task_clarifier import TaskClarifier
+from agent_framework.components import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 clarifier = TaskClarifier(llm_client=llm_client, llm_parameters={"model": "my-served-model"})
@@ -682,13 +682,15 @@ Workflow Builder Pipeline:
 | `ModelRecommender` | Selects optimal LLM model for each subtask |
 | `assemble_workflow` (Python, no LLM) | Assembles all outputs into an executable workflow definition and validates it |
 
+`build()` is the supported, deterministic path. The LLM-based `WorkflowAssembler` component is not part of it; use it standalone for experiments or custom builders, and check its output with `engine.validate()` (see [WorkflowAssembler](./agent_framework/docs/README_LLM_COMPONENTS.md#workflowassembler)).
+
 **Example usage:**
 
 ```python
 import json
 from openai import OpenAI
 from agent_framework.core import WorkflowEngine
-from agent_framework.components.task_clarifier import TaskClarifier
+from agent_framework.components import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 
@@ -803,9 +805,9 @@ if result.success:
 ### Failure Semantics
 
 - A node failure is recorded in `result.node_results[node_id]` (with `error`), never raised out of `execute()`.
-- If a failed node has `orchestration_hints.can_fail_gracefully: true`, the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
+- If a failed node has `orchestration_hints.can_fail_gracefully: true` (and not `critical_for_success: true`, which overrides it; validation rejects setting both), the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
 - Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
-- A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` lets the next members run after it fails; the outer group still fails.
+- A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` (and not `critical_for_success`) lets the next members run after it fails; the outer group still fails.
 - Timeouts bound running nodes:
   - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked before every node attempt, including each group member and loop iteration; once it is used up, the workflow fails with a timeout error and no error handling applies.
   - A node's `timeout` (`{"value": 30, "unit": "seconds"}`) and `inherited_constraints.max_node_execution_time_seconds` limit each attempt of a node (the smaller one applies). An attempt that runs past it fails with an error naming the node and goes through the node's `error_handling` like any other failure; a retry gets the full limit again. The free-text form `"max_node_execution_time_seconds: 30"` in `other_constraints` still works but logs a deprecation warning.

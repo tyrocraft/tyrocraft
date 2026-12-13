@@ -248,7 +248,7 @@ class WorkflowBuilder:
             },
             execution_config={"temperature": 0.4, "max_tokens": 4000},
             orchestration_hints={
-                "can_fail_gracefully": True,
+                "can_fail_gracefully": False,
                 "critical_for_success": True,
                 "parallel_candidate": False,
             },
@@ -288,7 +288,7 @@ class WorkflowBuilder:
             },
             execution_config={"temperature": 0.5, "max_tokens": 8000},
             orchestration_hints={
-                "can_fail_gracefully": True,
+                "can_fail_gracefully": False,
                 "critical_for_success": True,
                 "parallel_candidate": False,
             },
@@ -319,7 +319,7 @@ class WorkflowBuilder:
             },
             execution_config={"temperature": 0.3, "max_tokens": 4000},
             orchestration_hints={
-                "can_fail_gracefully": True,
+                "can_fail_gracefully": False,
                 "critical_for_success": True,
                 "parallel_candidate": False,
             },
@@ -351,7 +351,7 @@ class WorkflowBuilder:
             },
             execution_config={"temperature": 0.2, "max_tokens": 3000},
             orchestration_hints={
-                "can_fail_gracefully": True,
+                "can_fail_gracefully": False,
                 "critical_for_success": True,
                 "parallel_candidate": False,
             },

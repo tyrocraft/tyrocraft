@@ -6,22 +6,6 @@ Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details ne
 
 ## Medium Priority
 
-### 4. The `validation` block is ignored
-
-**Issue:** [#116](https://github.com/mn567250/agent-framework/issues/116)
-
-`validation.validate_data_flow`, `validate_dependencies` and `validate_schemas` are accepted by the schema, but every check always runs (verified: a dependency on a missing node is still reported with all three set to `false`). The builder (`rebuild_workflow_builder.py`) and `simple_sequential_workflow.json` set the block.
-
-**Decide:** honor the flags in `WorkflowValidator.validate()` (never skipping the JSON Schema check, which later steps rely on), or remove the block from the schema and the examples. The documentation currently says the flags are ignored.
-
-### 6. `orchestration_hints.critical_for_success` has no effect
-
-**Issue:** [#118](https://github.com/mn567250/agent-framework/issues/118)
-
-Only `can_fail_gracefully` decides whether a failure stops the workflow. A node marked `can_fail_gracefully: true` and `critical_for_success: true` is treated as non-critical.
-
-**Decide:** either make `critical_for_success: true` override `can_fail_gracefully` (and reject the contradictory combination in validation), or document the field as informational in the schema description.
-
 ### 7. `inherited_constraints` are mostly unused
 
 **Issue:** [#119](https://github.com/mn567250/agent-framework/issues/119)
@@ -31,23 +15,6 @@ Of `inherited_constraints`, only `max_node_execution_time_seconds` (a per-attemp
 **To do:** decide which constraints the engine enforces (`token_budget` against `max_tokens` and reported usage; the others could be added to the prompt) and document the rest as descriptive.
 
 ## Low Priority
-
-### 10. Package hygiene
-
-**Issue:** [#122](https://github.com/mn567250/agent-framework/issues/122)
-
-- `TaskClarifier` is not exported from `agent_framework.components` (import it from `agent_framework.components.task_clarifier`).
-- The docstrings of `agent_framework/__init__.py`, `agent_framework/core/__init__.py` and `agent_framework/components/__init__.py` mention the removed `BaseLLMComponent`, `LLMComponent` and `PrebuiltLLMComponent`.
-- `AgentComponent.get_execution_metadata()` returns an `ExecutionMetadata` dataclass, but its docstring (and the `execute()` example) describes a dictionary.
-- `PrebuiltAgentComponent` only accepts the bundled component names, so it can't be used for an application's own file-based components; `AgentComponent` with loaders works instead. Consider accepting any name when custom loaders are given.
-- `pyproject.toml` declares the MIT license while `LICENSE` is Apache 2.0; the README follows `LICENSE`. Make `pyproject.toml` match (confirm the intended license with the maintainer first).
-- The description of `workflow_definition_schema.json` mentions "recursive" execution patterns, which aren't supported.
-
-### 11. `WorkflowAssembler` is unused
-
-**Issue:** [#123](https://github.com/mn567250/agent-framework/issues/123)
-
-`build()` assembles workflows in Python (`workflow_assembly.py`); the LLM-based `WorkflowAssembler` component, its prompt and schemas are kept for direct use only, and `workflow_builder_template.json` still shows the older LLM-assembled layout. Decide whether to keep them (and test them) or remove them.
 
 ### 12. Planned features
 
