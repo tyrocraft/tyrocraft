@@ -1411,6 +1411,47 @@ class TestWorkflowValidatorSingleTask:
         assert validator.validate_single_task(workflow) == (True, [])
 
 
+class TestWorkflowValidatorOrchestrationHints:
+    """can_fail_gracefully and critical_for_success contradict each other (#118)."""
+
+    @pytest.fixture
+    def validator(self):
+        return WorkflowValidator()
+
+    @staticmethod
+    def _workflow(can_fail_gracefully, critical_for_success):
+        workflow = json.loads(TestWorkflowValidatorSingleTask.EXAMPLE.read_text(encoding="utf-8"))
+        workflow["nodes"][0]["orchestration_hints"] = {
+            "can_fail_gracefully": can_fail_gracefully,
+            "critical_for_success": critical_for_success,
+            "parallel_candidate": False,
+        }
+        # The check runs whatever the validation flags say
+        workflow["validation"] = {
+            "validate_dependencies": False,
+            "validate_data_flow": False,
+            "validate_schemas": False,
+        }
+        return workflow
+
+    def test_both_true_is_rejected(self, validator):
+        workflow = self._workflow(True, True)
+        node_id = workflow["nodes"][0]["node_id"]
+
+        is_valid, errors = validator.validate(workflow)
+
+        assert not is_valid
+        assert errors == [
+            f"Node '{node_id}' sets both orchestration_hints can_fail_gracefully and "
+            "critical_for_success to true; a critical node cannot fail gracefully, so set "
+            "at most one of them"
+        ]
+
+    @pytest.mark.parametrize("graceful, critical", [(False, False), (True, False), (False, True)])
+    def test_other_combinations_are_valid(self, validator, graceful, critical):
+        assert validator.validate(self._workflow(graceful, critical)) == (True, [])
+
+
 class TestWorkflowValidatorConfigTemplates:
     """``${...}`` templates in execution_config / selected_model (issue #115)."""
 

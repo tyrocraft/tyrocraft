@@ -952,10 +952,11 @@ class WorkflowEngine:
         Args:
             node_id: The node ID
         Returns:
-            True if the node's orchestration_hints allow it to fail gracefully
+            True if the node's orchestration_hints set can_fail_gracefully and not
+            critical_for_success (which overrides it)
         """
-        node = self._graph.get_node(node_id)
-        return bool(node.get("orchestration_hints", {}).get("can_fail_gracefully", False))
+        hints = self._graph.get_node(node_id).get("orchestration_hints", {})
+        return bool(hints.get("can_fail_gracefully")) and not hints.get("critical_for_success")
 
     def _check_timeout(
         self, timeout: float, start_time: float, current_node: Optional[str] = None

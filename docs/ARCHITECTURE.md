@@ -77,7 +77,7 @@ sequenceDiagram
         X-->>E: NodeExecutionResult
         alt success
             E->>R: store_output(node_id, output)
-        else failure and not can_fail_gracefully
+        else failure and (not can_fail_gracefully or critical_for_success)
             E->>E: stop scheduling new nodes
         end
         E->>E: check timeout

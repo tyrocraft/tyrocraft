@@ -129,7 +129,7 @@ Document the assembly process:
 - Node failure would invalidate the entire workflow
 - Node is on the critical path to final output
 
-**Mark can_fail_gracefully = true when:**
+**Mark can_fail_gracefully = true (never together with critical_for_success = true, which overrides it) when:**
 - Node produces optional enrichment data
 - Fallback behavior is acceptable
 - Workflow can produce valid output without this node

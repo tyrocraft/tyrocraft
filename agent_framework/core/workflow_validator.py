@@ -84,6 +84,8 @@ class WorkflowValidator:
         5. Aggregation source validation (always)
         6. Switch and loop node validation (always)
         7. A single_task workflow has exactly one top-level node (always)
+        8. No node sets both orchestration_hints can_fail_gracefully and
+           critical_for_success to true (always)
 
         A ``validation`` flag that is missing counts as ``true``.
 
@@ -113,6 +115,7 @@ class WorkflowValidator:
             self.validate_switch_nodes,
             self.validate_loop_nodes,
             self.validate_single_task,
+            self.validate_orchestration_hints,
         ]
         all_errors = [error for check in checks for error in check(workflow_definition)[1]]
         return len(all_errors) == 0, all_errors
@@ -695,6 +698,27 @@ class WorkflowValidator:
                 )
             if condition_type == "for_each" and not loop_config.get("iterate_over"):
                 errors.append(f"Loop node '{node_id}' (for_each) has no iterate_over")
+        return len(errors) == 0, errors
+
+    def validate_orchestration_hints(
+        self, workflow_definition: Dict[str, Any]
+    ) -> Tuple[bool, List[str]]:
+        """Reject nodes whose orchestration_hints are both can_fail_gracefully and
+        critical_for_success (contradictory: critical_for_success would override).
+
+        Args:
+            workflow_definition: The workflow definition to validate
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        errors = [
+            f"Node '{node.get('node_id', 'unknown')}' sets both orchestration_hints "
+            "can_fail_gracefully and critical_for_success to true; a critical node "
+            "cannot fail gracefully, so set at most one of them"
+            for node in workflow_definition.get("nodes", [])
+            if (node.get("orchestration_hints") or {}).get("can_fail_gracefully") is True
+            and (node.get("orchestration_hints") or {}).get("critical_for_success") is True
+        ]
         return len(errors) == 0, errors
 
     def validate_and_raise(self, workflow_definition: Dict[str, Any]) -> None:

@@ -424,6 +424,14 @@ class TestAssembleWorkflow:
         definition = assemble_workflow(CLARIFIER_OUTPUT, output)
         assert definition["nodes"][1]["dependencies"] == ["extract_pain_points"]
 
+    def test_critical_subtask_does_not_fail_gracefully(self) -> None:
+        output = _builder_output()
+        hints = output["contracts"]["enriched_subtasks"][0]["orchestration_hints"]
+        hints["can_fail_gracefully"] = True
+        definition = assemble_workflow(CLARIFIER_OUTPUT, output)
+        assert definition["nodes"][0]["orchestration_hints"]["can_fail_gracefully"] is False
+        assert hints["can_fail_gracefully"] is True
+
     def test_mapped_nodes_become_dependencies(self) -> None:
         output = _builder_output()
         output["contracts"]["enriched_subtasks"][1]["dependencies"] = []

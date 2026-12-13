@@ -127,7 +127,7 @@ Groups multiple nodes with a shared execution strategy.
 }
 ```
 
-Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully`.
+Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully` (and not `critical_for_success`).
 
 ### Aggregator Node
 
@@ -554,6 +554,7 @@ It validates but is not the builder that `engine.build()` runs; that one is `age
 - **Component schemas**: agent component `input_schema`/`output_schema` sources are complete and inline schemas are valid JSON Schemas
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
 - **`single_task`**: the workflow has at most one top-level node
+- **Orchestration hints**: no node sets both `can_fail_gracefully` and `critical_for_success` to `true`, e.g. `Node 'fetch' sets both orchestration_hints can_fail_gracefully and critical_for_success to true; a critical node cannot fail gracefully, so set at most one of them`
 - **MCP tools**: nodes only name servers the engine has (checked by the engine)
 
 Not checked before running: whether the path inside an upstream node's output exists (a missing path fails the node at run time unless a default applies).
@@ -576,7 +577,7 @@ The `validation` block switches groups of these checks off; a missing flag (or b
 | `validate_data_flow` | **Data flow** and **Config templates** |
 | `validate_schemas` | **Component schemas**: each agent component `input_schema`/`output_schema` has the field its `source_type` needs (`inline`, `file_path` or `reference`) and an inline schema is a valid draft-07 JSON Schema |
 
-The other checks always run: **Schema** (the definition itself; the other checks rely on it), **Aggregators, switches and loops**, **`single_task`**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. `execute()` refuses missing nodes and cycles even with `validate_dependencies: false` (the error says so), since the scheduler would otherwise run a node before or without what it depends on. A data flow or component schema error that was not checked fails the node when it runs.
+The other checks always run: **Schema** (the definition itself; the other checks rely on it), **Aggregators, switches and loops**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. `execute()` refuses missing nodes and cycles even with `validate_dependencies: false` (the error says so), since the scheduler would otherwise run a node before or without what it depends on. A data flow or component schema error that was not checked fails the node when it runs.
 
 Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 
@@ -690,8 +691,8 @@ Provide hints for runtime optimization:
 ```
 
 - `can_fail_gracefully: true`: the node may fail without failing the workflow (see [Failure Semantics](../../README.md#failure-semantics)).
+- `critical_for_success: true`: a failure of the node always fails the workflow. It overrides `can_fail_gracefully`, so validation rejects a node that sets both to `true`. With neither set, a failure fails the workflow as well.
 - `parallel_candidate: true`: with the `parallel` strategy, such nodes are started first.
-- `critical_for_success` is informational: only `can_fail_gracefully` decides whether a failure stops the workflow.
 
 ## Generating Workflows from a Task
 

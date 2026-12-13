@@ -226,7 +226,7 @@
       ],
       "group_execution": "parallel",
       "orchestration_hints": {
-        "can_fail_gracefully": true,
+        "can_fail_gracefully": false,
         "critical_for_success": true,
         "parallel_candidate": true
       }

@@ -6,14 +6,6 @@ Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details ne
 
 ## Medium Priority
 
-### 6. `orchestration_hints.critical_for_success` has no effect
-
-**Issue:** [#118](https://github.com/mn567250/agent-framework/issues/118)
-
-Only `can_fail_gracefully` decides whether a failure stops the workflow. A node marked `can_fail_gracefully: true` and `critical_for_success: true` is treated as non-critical.
-
-**Decide:** either make `critical_for_success: true` override `can_fail_gracefully` (and reject the contradictory combination in validation), or document the field as informational in the schema description.
-
 ### 7. `inherited_constraints` are mostly unused
 
 **Issue:** [#119](https://github.com/mn567250/agent-framework/issues/119)

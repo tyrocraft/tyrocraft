@@ -64,11 +64,11 @@
       "properties": {
         "can_fail_gracefully": {
           "type": "boolean",
-          "description": "Whether failure can be handled without stopping entire workflow"
+          "description": "Whether failure can be handled without stopping entire workflow (ignored if critical_for_success is true; do not set both to true)"
         },
         "critical_for_success": {
           "type": "boolean",
-          "description": "Whether this subtask is essential for overall success"
+          "description": "Whether this subtask is essential for overall success: if true, its failure always fails the workflow, overriding can_fail_gracefully (do not set both to true)"
         },
         "parallel_candidate": {
           "type": "boolean",

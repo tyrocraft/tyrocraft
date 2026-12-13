@@ -48,7 +48,7 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **4 Execution Strategies**: Sequential, parallel, DAG, and single-task workflows
 - **6 Node Types**: Task, group, aggregator, conditional, switch, and loop nodes
 - **Intelligent Model Selection**: Capability-based model matching with fallback strategies, plus model recommender nodes whose choice is injected into (or templated into) downstream tasks
-- **Graceful Degradation**: Nodes marked `can_fail_gracefully` may fail without failing the workflow
+- **Graceful Degradation**: Nodes marked `can_fail_gracefully` (and not `critical_for_success`) may fail without failing the workflow
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
@@ -803,9 +803,9 @@ if result.success:
 ### Failure Semantics
 
 - A node failure is recorded in `result.node_results[node_id]` (with `error`), never raised out of `execute()`.
-- If a failed node has `orchestration_hints.can_fail_gracefully: true`, the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
+- If a failed node has `orchestration_hints.can_fail_gracefully: true` (and not `critical_for_success: true`, which overrides it; validation rejects setting both), the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
 - Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
-- A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` lets the next members run after it fails; the outer group still fails.
+- A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` (and not `critical_for_success`) lets the next members run after it fails; the outer group still fails.
 - Timeouts bound running nodes:
   - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked before every node attempt, including each group member and loop iteration; once it is used up, the workflow fails with a timeout error and no error handling applies.
   - A node's `timeout` (`{"value": 30, "unit": "seconds"}`) and `inherited_constraints.max_node_execution_time_seconds` limit each attempt of a node (the smaller one applies). An attempt that runs past it fails with an error naming the node and goes through the node's `error_handling` like any other failure; a retry gets the full limit again. The free-text form `"max_node_execution_time_seconds: 30"` in `other_constraints` still works but logs a deprecation warning.
