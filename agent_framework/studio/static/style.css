@@ -21,6 +21,9 @@ header {
 
 .brand { font-weight: 600; font-size: 16px; color: var(--fg); text-decoration: none; }
 .subtitle { color: var(--muted); }
+.live { margin-left: auto; font-size: 12px; }
+.live.on { color: #2b8a3e; }
+.live.offline { color: #e67700; }
 
 main { padding: 16px 24px 48px; max-width: 1280px; }
 
