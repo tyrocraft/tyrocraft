@@ -29,6 +29,11 @@ JSON API (``GET`` unless noted):
   and ``plan`` (the execution plan, for a valid definition)
 - ``POST /api/validate``: the same for a workflow definition sent as the
   request body (``application/json``, at most 2 MiB); stores nothing
+- ``POST /api/workflows/{file}``: saves a workflow definition sent as the
+  request body into the workflows directory, as sent: only a valid one
+  (else 422), only as a new file (an existing one gives 409; nothing is ever
+  overwritten), only under a relative ``*.json`` name inside the directory
+  (else 400)
 
 Validation is :class:`~agent_framework.core.WorkflowValidator`'s, which
 ``WorkflowEngine`` uses for ``validate()`` and before ``execute()``; only
@@ -43,7 +48,7 @@ show up; the UI polls to refresh them.
 import json
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -155,6 +160,57 @@ def unchecked_references(definition: Dict[str, Any]) -> List[Dict[str, str]]:
     return references
 
 
+async def _read_json_body(request: Request) -> Union[bytes, JSONResponse]:
+    """The JSON request body, or the error response for a wrong content type, size or JSON.
+
+    JSON only: a cross-site page can't send it without a CORS preflight, which
+    the studio doesn't answer. At most ``MAX_VALIDATE_BYTES``.
+    """
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type != "application/json":
+        return JSONResponse(
+            {"error": "Send the workflow definition as application/json"}, status_code=415
+        )
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > MAX_VALIDATE_BYTES:
+            return JSONResponse(
+                {"error": f"Larger than {MAX_VALIDATE_BYTES} bytes"}, status_code=413
+            )
+    try:
+        json.loads(bytes(body))
+    except ValueError as e:
+        return JSONResponse({"error": f"Not valid JSON: {e}"}, status_code=400)
+    return bytes(body)
+
+
+def _save_path(root: Path, file: str) -> Optional[Path]:
+    """Where to save ``file`` inside ``root``, or None if the name may not be used.
+
+    The name must be a relative ``/``-separated path ending in ``.json``,
+    without empty, ``.``, ``..`` or hidden (``.``-prefixed) parts or
+    backslashes, and must resolve inside ``root`` (no symlink out of it).
+    """
+    parts = file.split("/")
+    if (
+        "\\" in file
+        or not file.endswith(".json")
+        or any(part in ("", ".", "..") or part.startswith(".") for part in parts)
+    ):
+        return None
+    root = root.resolve()
+    target = (root / Path(*parts)).resolve()
+    return target if target.is_relative_to(root) and target != root else None
+
+
+def _create_file(target: Path, body: bytes) -> None:
+    """Write a new file; raises FileExistsError rather than overwrite one."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "xb") as f:  # exclusive: never replaces an existing file
+        f.write(body)
+
+
 def _diagram(definition: Dict[str, Any], status: Optional[Dict[str, str]] = None) -> Optional[str]:
     """The Mermaid diagram of a definition, or None if it is too malformed to draw."""
     try:
@@ -253,26 +309,42 @@ def create_app(store_path: Path, workflows_dir: Optional[Path] = None) -> Starle
         return JSONResponse({"file": file, **describe(entry)})
 
     async def post_validate(request: Request) -> JSONResponse:
-        # JSON only: a cross-site page can't send it without a CORS preflight,
-        # which this server doesn't answer
-        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
-        if content_type != "application/json":
-            return JSONResponse(
-                {"error": "Send the workflow definition as application/json"}, status_code=415
-            )
-        body = bytearray()
-        async for chunk in request.stream():
-            body.extend(chunk)
-            if len(body) > MAX_VALIDATE_BYTES:
-                return JSONResponse(
-                    {"error": f"Larger than {MAX_VALIDATE_BYTES} bytes"}, status_code=413
-                )
-        try:
-            document = json.loads(bytes(body))
-        except ValueError as e:
-            return JSONResponse({"error": f"Not valid JSON: {e}"}, status_code=400)
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
         # Validation is CPU work: keep it off the event loop
-        return JSONResponse(await run_in_threadpool(describe, _classify(document)))
+        return JSONResponse(await run_in_threadpool(describe, _classify(json.loads(body))))
+
+    async def save_workflow(request: Request) -> JSONResponse:
+        if workflows_dir is None:
+            return JSONResponse({"error": "No workflows directory to save to"}, status_code=404)
+        file = request.path_params["file"]
+        target = _save_path(Path(workflows_dir), file)
+        if target is None:
+            return JSONResponse(
+                {
+                    "error": f"'{file}' is not a file name inside the workflows directory: "
+                    "use a relative path ending in .json, without '..' or hidden parts"
+                },
+                status_code=400,
+            )
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        detail = await run_in_threadpool(describe, _classify(json.loads(body)))
+        if not detail["valid"]:
+            return JSONResponse(
+                {"error": "Only a valid workflow can be saved", "errors": detail["errors"]},
+                status_code=422,
+            )
+        try:
+            await run_in_threadpool(_create_file, target, body)
+        except FileExistsError:
+            return JSONResponse(
+                {"error": f"'{file}' already exists; the studio never overwrites files"},
+                status_code=409,
+            )
+        return JSONResponse({"file": file, **detail}, status_code=201)
 
     return Starlette(
         routes=[
@@ -281,6 +353,7 @@ def create_app(store_path: Path, workflows_dir: Optional[Path] = None) -> Starle
             Route("/api/workflows", list_workflows),
             Route("/api/validate", post_validate, methods=["POST"]),
             Route("/api/workflows/{file:path}", get_workflow),
+            Route("/api/workflows/{file:path}", save_workflow, methods=["POST"]),
             Mount("/", StaticFiles(directory=STATIC_DIR, html=True)),
         ]
     )
