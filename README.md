@@ -864,7 +864,15 @@ failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2
 - **Run documents** (`workflow_runs`) hold: `run_id`, `workflow_id`, `workflow_name`, `version`, `tags`, `status` (`running`, `succeeded` or `failed`), `started_at`, `finished_at`, `duration_ms`, `nodes_executed`, `nodes_failed` and `error`.
 - **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `model`, `endpoint_host`, `total_tokens` and `tool_calls`.
 - **Tool call documents** (`workflow_tool_calls`, via `status.get_tool_calls(run_id)`) hold one record per [MCP tool](#mcp-tools) call: `node_run_id`, `node_id`, `server`, `tool`, `status` (`succeeded`, `failed` or `denied`), `error_type`, `duration_ms`, `argument_chars` and `result_chars`. They never hold the arguments or results.
-- **Metadata only.** Records never contain workflow input, node inputs or node outputs.
+- **Metadata only, unless you capture payloads.** By default records never contain workflow input, node inputs or node outputs. With `WorkflowStatusLogger(capture_payloads=True)` the logger also records the workflow input and output and each node execution's input (a task node's, after `input_mapping`) and output, per loop iteration, in a separate `workflow_payloads` collection (`status.get_payloads(run_id, node_run_id=None)`):
+  - **Redaction.** Values of keys named in `redact_keys` are stored as `"[redacted]"`, case-insensitively and at any depth (default: `password`, `secret`, `token`, `api_key`, `apikey`, `authorization`, `access_token`, `refresh_token`, `private_key`, `credential`, `credentials`).
+  - **Size.** A payload over `max_payload_bytes` of JSON (default 1 MB) is stored truncated: `truncated` is true, `preview` holds its start and `size_bytes` its full size.
+  - **Retention.** Payloads stay until `status.purge_payloads(before=..., run_id=...)` deletes them; run, node and tool call records stay.
+
+```python
+status = WorkflowStatusLogger(store=TinyDBEngine("./data/workflow_status.json"), capture_payloads=True)
+status.purge_payloads(before="2026-12-01")   # or run_id=...
+```
 - **Never breaks a workflow.** A failing store or logger is reported as a warning; the workflow still runs. `result.metadata["run_id"]` is set for every run, with or without a status logger.
 
 ### Workflow Visualization
@@ -897,12 +905,12 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 ```
 
 - **Run list**: workflow, version, status, start, duration and node counts, most recent first, filtered by workflow and status.
-- **Run detail**: the run summary and error; the workflow graph coloured by node status ([Workflow Visualization](#workflow-visualization)); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; and the run's MCP tool calls.
+- **Run detail**: the run summary and error; the workflow graph coloured by node status ([Workflow Visualization](#workflow-visualization)); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; the run's MCP tool calls; and, for runs recorded with `capture_payloads=True`, the workflow input and output and each node execution's input and output.
 - **Workflow list** (*Workflows* in the header): every `*.json` file in `--workflows` (searched recursively) with its workflow ID, name, version, node count and whether it is valid. Files that aren't valid JSON, aren't objects or have no `workflow_id` are listed too, with the reason.
 - **Workflow page**: the summary; every validation error (`WorkflowValidator`); the graph; the execution plan for a valid workflow (stages of nodes that can run in parallel, the nodes each container runs, the critical path and the output nodes, as `execution_plan()` computes them); the nodes with their dependencies and model requirements; and a link to the workflow's runs. Hook and escalation handler names are listed as *checked by your engine*: they name functions your application registers, which the studio can't see.
 - **Graphs need the definition.** Runs store `workflow_id` and `version`, not the definition: the studio draws a run's graph from the file in `--workflows` (searched recursively) with the same `workflow_id` and `version`. Without one, it shows the node executions only.
 - **Live updates.** The store and the workflows directory are read on every request, so runs that another process is recording and files you add or change show up by themselves: the run list and the workflow pages refresh every 5 seconds, and a running run's page every 2 seconds, with running nodes in blue, until the run finishes. Pages redraw only when their data changed, polling pauses while the browser tab is hidden, and the header shows "Live" (or "Reconnecting…" while the server can't be reached).
-- **Local and read-only.** It binds to `127.0.0.1` by default (`--host`, `--port` to change), has no login and changes nothing. Like the status logger, it shows metadata only, never inputs or outputs.
+- **Local and read-only.** It binds to `127.0.0.1` by default (`--host`, `--port` to change), has no login and changes nothing. It shows the inputs and outputs of runs recorded with `capture_payloads=True` (the workflow's and, per node execution, expandable JSON); other runs show metadata only.
 - **Self-contained.** The UI is plain HTML and JavaScript with a bundled [Mermaid](https://mermaid.js.org) (MIT), served by the package: no Node.js and no internet access needed.
 
 `create_app(store_path, workflows_dir)` in `agent_framework.studio` returns the studio as an ASGI app for other servers. Its JSON API: `GET /api/runs?workflow_id=&status=&limit=`, `GET /api/runs/{run_id}` (with `nodes`, `tool_calls`, the Mermaid `diagram` and its `workflow_file`), `GET /api/workflows`, `GET /api/workflows/{file}` (with `definition`, `valid`, `errors`, `unchecked_references`, `diagram` and `plan`) and `POST /api/validate`, which returns the same for a workflow definition sent as the request body (`application/json`, at most 2 MiB) and stores nothing. It serves only files listed in the workflows directory. Its validation is the engine's: `WorkflowValidator.validate()`, which `engine.validate()` and `execute()` use too; only hook and escalation handler names are left to the engine that runs the workflow.
@@ -1161,7 +1169,7 @@ The following features are planned for future releases:
 
 ### Workflow Studio: Next Steps
 
-The [Workflow Studio](#workflow-studio) is a read-only run inspector and workflow viewer with live updates today. Planned next, in steps: node inputs and outputs (opt-in), workflow editing and starting runs, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a read-only run inspector (with captured inputs and outputs) and workflow viewer with live updates today. Planned next, in steps: a Create page to paste, upload, check and save workflows ([#155](https://github.com/mn567250/agent-framework/issues/155)), workflow editing and starting runs, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
