@@ -8,7 +8,6 @@ import copy
 import logging
 import time
 import uuid
-from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -18,7 +17,12 @@ from typing import Any, Callable, Dict, List, Optional, Set, Union
 from openai import OpenAI
 
 from .data_router import DataRouter
-from .dependency_graph import DependencyGraph, collect_child_node_ids, get_child_node_ids
+from .dependency_graph import (
+    DependencyGraph,
+    collect_child_node_ids,
+    get_child_node_ids,
+    upstream_node_ids,
+)
 from .mcp_tools import (
     ApprovalHandler,
     MCPConfigError,
@@ -887,38 +891,9 @@ class WorkflowEngine:
         self._executor.set_upstream_resolver(self._upstream_nodes)
 
     def _upstream_nodes(self, node_id: str) -> List[str]:
-        """The nodes upstream of a node, nearest first.
-
-        Upstream are the node's dependencies, the nodes its input_mapping reads
-        from and the containers that run it (group, loop, conditional, switch,
-        or the node a fallback stands in for), followed transitively. A loop
-        body node is therefore downstream of whatever its loop depends on, but
-        not of a later node in the same body.
-        """
+        """The nodes upstream of a node, nearest first (see ``upstream_node_ids``)."""
         assert self._current_workflow is not None
-        nodes = {n["node_id"]: n for n in self._current_workflow.get("nodes", [])}
-        containers: Dict[str, List[str]] = {}
-        for container in nodes.values():
-            for child in get_child_node_ids(container):
-                if child:
-                    containers.setdefault(child, []).append(container["node_id"])
-
-        order: List[str] = []
-        seen = {node_id}
-        queue = deque([node_id])
-        while queue:
-            node = nodes.get(queue.popleft(), {})
-            neighbors = list(node.get("dependencies", []))
-            for mapping in (node.get("input_mapping") or {}).values():
-                if isinstance(mapping, dict):
-                    neighbors.append(str(mapping.get("from", "")).split(".", 1)[0])
-            neighbors.extend(containers.get(node.get("node_id", ""), []))
-            for neighbor in neighbors:
-                if neighbor in nodes and neighbor not in seen:
-                    seen.add(neighbor)
-                    order.append(neighbor)
-                    queue.append(neighbor)
-        return order
+        return upstream_node_ids(self._current_workflow.get("nodes", []), node_id)
 
     def _cleanup_execution(self) -> None:
         """Clean up execution state."""

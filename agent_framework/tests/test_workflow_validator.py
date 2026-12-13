@@ -1407,3 +1407,109 @@ class TestWorkflowValidatorSingleTask:
         workflow["execution_strategy"] = "parallel"
 
         assert validator.validate_single_task(workflow) == (True, [])
+
+
+class TestWorkflowValidatorConfigTemplates:
+    """``${...}`` templates in execution_config / selected_model (issue #115)."""
+
+    EXAMPLE = TestWorkflowValidatorSingleTask.EXAMPLE
+
+    @pytest.fixture
+    def validator(self):
+        return WorkflowValidator()
+
+    @staticmethod
+    def _task(node_id, dependencies=(), temperature=None, model=None):
+        agent = {"execution_config": {}, "model_requirements": {}}
+        if temperature is not None:
+            agent["execution_config"]["temperature"] = temperature
+        if model is not None:
+            agent["model_requirements"]["selected_model"] = model
+        return {
+            "node_id": node_id,
+            "node_type": "task",
+            "dependencies": list(dependencies),
+            "agent_component": agent,
+        }
+
+    def test_missing_node_fails_full_validation(self, validator):
+        workflow = json.loads(self.EXAMPLE.read_text(encoding="utf-8"))
+        agent = workflow["nodes"][0]["agent_component"]
+        agent.setdefault("execution_config", {})["temperature"] = "${ghost.output.t}"
+
+        is_valid, errors = validator.validate(workflow)
+
+        assert not is_valid
+        assert errors == [
+            "Node 'summarize' execution_config.temperature template '${ghost.output.t}' "
+            "references non-existent node 'ghost'"
+        ]
+
+    def test_existing_node_not_upstream_fails(self, validator):
+        workflow = {
+            "nodes": [
+                self._task("recommend"),
+                self._task("run", model="${recommend.output.recommendation.model_id}"),
+            ]
+        }
+
+        is_valid, errors = validator.validate_config_templates(workflow)
+
+        assert not is_valid
+        assert len(errors) == 1
+        assert "model_requirements.selected_model" in errors[0]
+        assert "node 'recommend' which is not upstream" in errors[0]
+
+    def test_transitive_dependency_and_workflow_input_pass(self, validator):
+        workflow = {
+            "nodes": [
+                self._task("recommend"),
+                self._task("middle", ["recommend"]),
+                self._task(
+                    "run",
+                    ["middle"],
+                    temperature="${recommend.output.t}",
+                    model="${workflow_input.model}",
+                ),
+            ]
+        }
+
+        assert validator.validate_config_templates(workflow) == (True, [])
+
+    def test_container_dependency_counts_as_upstream(self, validator):
+        workflow = {
+            "nodes": [
+                self._task("recommend"),
+                {
+                    "node_id": "grp",
+                    "node_type": "group",
+                    "dependencies": ["recommend"],
+                    "group_nodes": ["run"],
+                },
+                self._task("run", temperature="${recommend.output.t}"),
+            ]
+        }
+
+        assert validator.validate_config_templates(workflow) == (True, [])
+
+    def test_loop_context_reference_passes(self, validator):
+        workflow = {
+            "nodes": [
+                {
+                    "node_id": "lp",
+                    "node_type": "loop",
+                    "loop_config": {"loop_body": ["run"]},
+                },
+                self._task("run", temperature="${lp_current_item.output.t}"),
+            ]
+        }
+
+        assert validator.validate_config_templates(workflow) == (True, [])
+
+    def test_path_without_output_segment_fails(self, validator):
+        workflow = {"nodes": [self._task("a"), self._task("b", ["a"], temperature="${a.t}")]}
+
+        is_valid, errors = validator.validate_config_templates(workflow)
+
+        assert not is_valid
+        assert "must reference 'workflow_input' or '<node_id>.output'" in errors[0]

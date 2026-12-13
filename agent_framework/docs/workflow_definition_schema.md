@@ -547,11 +547,12 @@ It validates but is not the builder that `engine.build()` runs; that one is `age
 - **Data flow**: every `input_mapping` source is `workflow_input...`, a dependency's output, or a loop context reference
   - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
   - Nodes outside the loop may not use these loop-only references
+- **Config templates**: every `${...}` template in `execution_config` or `model_requirements.selected_model` references `workflow_input...` or `<node_id>.output...` of an existing upstream node (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node) or is a loop context reference, e.g. `Node 'summarize' execution_config.temperature template '${ghost.output.t}' references non-existent node 'ghost'`
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
 - **`single_task`**: the workflow has at most one top-level node
 - **MCP tools**: nodes only name servers the engine has (checked by the engine)
 
-Not checked before running: whether `${...}` templates point to existing upstream nodes (a bad path fails the node at run time).
+Not checked before running: whether the path inside an upstream node's output exists (a missing path fails the node at run time unless a default applies).
 
 The `validation` block is accepted for compatibility:
 

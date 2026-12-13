@@ -5,7 +5,8 @@ This module provides validation functionality for workflow definitions.
 
 from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
-from .dependency_graph import collect_child_node_ids
+from .data_router import DataRouter
+from .dependency_graph import collect_child_node_ids, upstream_node_ids
 from .schema_loader import SchemaLoader
 from .schema_validator import SchemaValidator
 from .workflow_exceptions import (
@@ -72,7 +73,8 @@ class WorkflowValidator:
         1. Schema validation against workflow_definition_schema
         2. Node existence validation (all dependencies exist)
         3. Circular dependency detection
-        4. Data flow validation (input sources exist)
+        4. Data flow validation (input sources and ``${...}`` config templates
+           reference existing upstream nodes)
         5. Aggregation source validation
         6. Switch and loop node validation
         7. A single_task workflow has exactly one top-level node
@@ -106,6 +108,9 @@ class WorkflowValidator:
         flow_valid, flow_errors = self.validate_data_flow(workflow_definition)
         if not flow_valid:
             all_errors.extend(flow_errors)
+        template_valid, template_errors = self.validate_config_templates(workflow_definition)
+        if not template_valid:
+            all_errors.extend(template_errors)
         # Step 5: Aggregation source validation
         agg_valid, agg_errors = self.validate_aggregation_sources(workflow_definition)
         if not agg_valid:
@@ -353,6 +358,66 @@ class WorkflowValidator:
                     )
         is_valid = len(errors) == 0
         return is_valid, errors
+
+    def validate_config_templates(
+        self, workflow_definition: Dict[str, Any]
+    ) -> Tuple[bool, List[str]]:
+        """Validate ``${...}`` templates in agent component configurations.
+
+        Templates in ``execution_config`` values and in
+        ``model_requirements.selected_model`` are resolved when the node runs.
+        Each must reference ``workflow_input`` or ``<node_id>.output`` of an
+        existing node upstream of the referencing node (see
+        ``upstream_node_ids``), or be a valid loop context reference.
+
+        Args:
+            workflow_definition: The workflow definition to validate
+        Returns:
+            Tuple of (is_valid, error_messages)
+        """
+        errors: List[str] = []
+        nodes = workflow_definition.get("nodes", [])
+        node_ids = self._get_all_node_ids(nodes)
+        for node in nodes:
+            agent_config = node.get("agent_component")
+            if not isinstance(agent_config, dict):
+                continue
+            node_id = node.get("node_id", "unknown")
+            templates = [
+                (f"execution_config.{key}", value)
+                for key, value in (agent_config.get("execution_config") or {}).items()
+            ]
+            templates.append(
+                (
+                    "model_requirements.selected_model",
+                    (agent_config.get("model_requirements") or {}).get("selected_model"),
+                )
+            )
+            upstream: Optional[List[str]] = None
+            for field, template in templates:
+                if not DataRouter.is_template_string(template):
+                    continue
+                parts = template[2:-1].split(".")
+                prefix = f"Node '{node_id}' {field} template '{template}'"
+                if parts[0] == "workflow_input":
+                    continue
+                if len(parts) < 2 or parts[1] != "output":
+                    errors.append(f"{prefix} must reference 'workflow_input' or '<node_id>.output'")
+                    continue
+                source = parts[0]
+                if self._is_valid_loop_context_reference(node_id, source, nodes):
+                    continue
+                if source not in node_ids:
+                    errors.append(f"{prefix} references non-existent node '{source}'")
+                    continue
+                if upstream is None:
+                    upstream = upstream_node_ids(nodes, node_id)
+                if source not in upstream:
+                    errors.append(
+                        f"{prefix} references node '{source}' which is not upstream of it "
+                        "(not a dependency, directly or transitively)"
+                    )
+        return len(errors) == 0, errors
 
     def validate_aggregation_sources(
         self, workflow_definition: Dict[str, Any]

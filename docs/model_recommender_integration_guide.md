@@ -113,6 +113,16 @@ A template must be the whole value (`"${...}"`); it is not interpolated into lon
 
 Other `model_requirements` fields (capabilities, reasoning depth, ...) are static and do not accept templates.
 
+### Validation
+
+`engine.validate()` (also run by `execute()`) rejects a template whose path does not start with `workflow_input` or `<node_id>.output`, names a node that does not exist, or names a node that is not upstream of the node using it (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node; loop body nodes may also reference `{loop_id}_current_item` and sibling body nodes). For example:
+
+```
+Node 'execute_task' model_requirements.selected_model template '${recommend_model.output.recommendation.selected_model.model_id}' references node 'recommend_model' which is not upstream of it (not a dependency, directly or transitively)
+```
+
+Whether the path inside the upstream output exists is only known at run time.
+
 ### Resolution Rules
 
 Templates are resolved when the node runs, after auto-injection and global defaults are applied:

@@ -16,12 +16,6 @@ Every node is sent to the engine's single `llm_client`. Deployment configs and r
 
 ## Medium Priority
 
-### 5. Template references are not validated
-
-**Issue:** [#115](https://github.com/mn567250/agent-framework/issues/115)
-
-A `${...}` template that names a missing or non-upstream node passes validation and fails at run time. Tracked as item 3 in [Workflow Engine: Remaining Work](./WORKFLOW_ENGINE_GAP_ANALYSIS.md#3--templates-are-not-checked-before-running).
-
 ### 6. No way to turn off automatic injection
 
 **Issue:** [#131](https://github.com/mn567250/agent-framework/issues/131)
