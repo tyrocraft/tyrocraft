@@ -10,8 +10,8 @@ conditionals. Each event is
 - emitted as a Python ``logging`` record on the ``agent_framework.status``
   logger, with the stored document attached as ``record.status_event``.
 
-Records hold metadata only (status, timings, attempts, errors, model, token
-counts), never workflow input, node inputs or node outputs. MCP tool calls are
+Records hold metadata only (status, timings, attempts, errors, model,
+endpoint host, token counts), never workflow input, node inputs or node outputs. MCP tool calls are
 recorded the same way (server, tool, outcome, duration, argument and result
 sizes), never their arguments or results.
 
@@ -207,6 +207,7 @@ class WorkflowStatusLogger:
                     "error": skipped if skipped is not None else result.error,
                     "error_type": metadata.get("error_type"),
                     "model": metadata.get("model"),
+                    "endpoint_host": metadata.get("endpoint_host"),
                     "total_tokens": metadata.get("total_tokens"),
                     "tool_calls": metadata.get("tool_calls"),
                 }

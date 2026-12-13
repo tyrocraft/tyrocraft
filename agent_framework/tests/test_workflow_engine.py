@@ -4423,3 +4423,160 @@ class TestTimeoutEnforcement:
         assert engine.execute(workflow, {}, timeout_seconds=100).success
         [timeout] = self._request_timeouts(client)
         assert 25 < timeout <= 30
+
+
+class TestModelEndpointRouting:
+    """Each task node is sent to its model's endpoint (#128)."""
+
+    URL_A = "http://user:secret@gpu-a:8001/v1"
+
+    @staticmethod
+    def _client(base_url, answer="ok"):
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps({"answer": answer})
+        response.usage = Mock(total_tokens=3)
+        client = Mock(spec=OpenAI)
+        client.base_url = httpx.URL(base_url)
+        client.chat.completions.create.return_value = response
+        return client
+
+    @staticmethod
+    def _workflow(models):
+        def task(index, model):
+            return {
+                "node_id": f"n{index}",
+                "node_type": "task",
+                "dependencies": [f"n{index - 1}"] if index else [],
+                "agent_component": {
+                    "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                    "system_prompt": {
+                        "source_type": "inline",
+                        "inline": "You are a routing test step. Answer with a JSON object.",
+                    },
+                    "model_requirements": {
+                        "required_capabilities": ["json_output"],
+                        "reasoning_depth": "basic",
+                        "selected_model": model,
+                    },
+                },
+                "input_mapping": {},
+                "output_mapping": {"is_workflow_output": True, "consumed_by": []},
+            }
+
+        return {
+            "workflow_id": "routing",
+            "workflow_name": "Routing",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": [task(i, model) for i, model in enumerate(models)],
+        }
+
+    @pytest.fixture
+    def registry_path(self, tmp_path):
+        """A registry where model-a is served at URL_A and model-b has no endpoint."""
+        from agent_framework.core.model_registry import ModelRegistry
+
+        path = str(tmp_path / "models.db")
+        base = {
+            "basic_info": {},
+            "capability_scores": {},
+            "domain_tags": [],
+            "performance_characteristics": {},
+            "constraints": {},
+        }
+        with ModelRegistry(db_path=path) as registry:
+            registry.add_model(
+                {
+                    **base,
+                    "model_id": "model-a",
+                    "deployment_config": {"endpoint_url": self.URL_A, "api_type": "openai"},
+                }
+            )
+            registry.add_model({**base, "model_id": "model-b"})
+            registry.add_model(
+                {
+                    **base,
+                    "model_id": "model-c",
+                    "deployment_config": {"endpoint_url": "http://tgi:9000", "api_type": "tgi"},
+                }
+            )
+        return path
+
+    @staticmethod
+    def _calls(client):
+        return [c.kwargs["model"] for c in client.chat.completions.create.call_args_list]
+
+    def test_registry_endpoint_routing(self, registry_path):
+        """model-a goes to a client for its endpoint_url, created once; others to the engine client."""
+        from agent_framework.core import WorkflowStatusLogger
+
+        engine_client = self._client("http://default:8000/v1")
+        endpoint_client = self._client("http://gpu-a:8001/v1")
+        engine_client.with_options.return_value = endpoint_client
+        status = WorkflowStatusLogger()
+        engine = WorkflowEngine(
+            llm_client=engine_client,
+            default_model="gpt-4",
+            model_registry_path=registry_path,
+            status_logger=status,
+        )
+
+        result = engine.execute(self._workflow(["model-a", "model-b", "model-a", "model-c"]), {})
+
+        assert result.success, result.error
+        assert self._calls(endpoint_client) == ["model-a", "model-a"]
+        assert self._calls(engine_client) == ["model-b", "model-c"]
+        engine_client.with_options.assert_called_once_with(base_url=self.URL_A)
+        hosts = {"n0": "gpu-a:8001", "n1": "default:8000", "n2": "gpu-a:8001", "n3": "default:8000"}
+        assert {n: r.metadata["endpoint_host"] for n, r in result.node_results.items()} == hosts
+        nodes = status.get_node_runs(result.metadata["run_id"])
+        assert {n["node_id"]: n["endpoint_host"] for n in nodes} == hosts
+
+    def test_model_endpoints_override_registry(self, registry_path):
+        """An explicit model_endpoints client wins over the registry's endpoint_url."""
+        engine_client = self._client("http://default:8000/v1")
+        explicit = self._client("http://explicit:7000/v1")
+        engine = WorkflowEngine(
+            llm_client=engine_client,
+            default_model="gpt-4",
+            model_registry_path=registry_path,
+            model_endpoints={"model-a": explicit, "model-b": explicit},
+        )
+
+        result = engine.execute(self._workflow(["model-a", "model-b", "gpt-4"]), {})
+
+        assert result.success, result.error
+        assert self._calls(explicit) == ["model-a", "model-b"]
+        assert self._calls(engine_client) == ["gpt-4"]
+        engine_client.with_options.assert_not_called()
+        assert result.node_results["n0"].metadata["endpoint_host"] == "explicit:7000"
+
+    def test_non_openai_engine_client_falls_back(self, registry_path):
+        """A duck-typed engine client cannot be re-pointed: every node uses it."""
+        inner = self._client("http://default:8000/v1")
+        engine_client = SimpleNamespace(chat=inner.chat)
+        engine = WorkflowEngine(
+            llm_client=engine_client, default_model="gpt-4", model_registry_path=registry_path
+        )
+
+        result = engine.execute(self._workflow(["model-a", "model-b"]), {})
+
+        assert result.success, result.error
+        assert self._calls(inner) == ["model-a", "model-b"]
+        assert "endpoint_host" not in result.node_results["n0"].metadata
+
+    def test_invalid_model_endpoints(self):
+        with pytest.raises(TypeError, match="Invalid llm_client"):
+            WorkflowEngine(
+                llm_client=Mock(spec=OpenAI), default_model="gpt-4", model_endpoints={"m": object()}
+            )
+        with pytest.raises(AssertionError, match="model_endpoints"):
+            WorkflowEngine(
+                llm_client=Mock(spec=OpenAI),
+                default_model="gpt-4",
+                model_endpoints={"": Mock(spec=OpenAI)},
+            )

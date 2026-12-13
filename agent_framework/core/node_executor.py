@@ -7,14 +7,17 @@ import copy
 import importlib
 import logging
 import re
+import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
+from urllib.parse import urlsplit
 
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 from jsonschema import Draft7Validator
+from openai import OpenAI
 
 from .agent_component import AgentComponent, ChatCompletionsClient
 from .data_router import DataRouter
@@ -59,6 +62,21 @@ TIME_UNIT_SECONDS = {"milliseconds": 0.001, "seconds": 1.0, "minutes": 60.0, "ho
 _node_deadline: ContextVar[Optional[Tuple[float, str, str, float]]] = ContextVar(
     "node_deadline", default=None
 )
+
+
+def endpoint_host(client: Any) -> Optional[str]:
+    """The ``host[:port]`` of a client's ``base_url`` (no credentials or path), if it has one."""
+    base_url = getattr(client, "base_url", None)
+    if base_url is None:
+        return None
+    try:
+        parts = urlsplit(str(base_url))
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    return f"{host}:{port}" if port else host
 
 
 def timeout_to_seconds(spec: Any) -> Optional[float]:
@@ -170,6 +188,7 @@ class NodeExecutor:
         mcp_tools: Optional[MCPToolManager] = None,
         tool_approval_handler: Optional[ApprovalHandler] = None,
         default_model: Optional[str] = None,
+        model_endpoints: Optional[Mapping[str, ChatCompletionsClient]] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -195,6 +214,8 @@ class NodeExecutor:
             default_model: Model for task nodes for which nothing else chose one
                 (no selected_model, recommender, registry selection or, without a
                 registry, suggested_model)
+            model_endpoints: Clients by model id; a task node whose model is listed
+                is sent to that client instead of llm_client (see _client_for_model)
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -216,6 +237,10 @@ class NodeExecutor:
         self._mcp_tools = mcp_tools
         self._tool_approval_handler = tool_approval_handler
         self._default_model = default_model
+        self._model_endpoints = dict(model_endpoints or {})
+        # Clients derived from llm_client per registry endpoint_url, for this run
+        self._endpoint_clients: Dict[str, ChatCompletionsClient] = {}
+        self._endpoint_lock = threading.Lock()
         # Initialize model registry for model requirement validation
         self._model_registry = model_registry
         if self._model_registry is None and model_registry_path:
@@ -839,6 +864,47 @@ class NodeExecutor:
             logger.error(f"Node {node_id}: No suitable model found in registry for requirements")
             return None
 
+    def _client_for_model(self, model_id: Optional[str], node_id: str) -> ChatCompletionsClient:
+        """The client to send a node using ``model_id`` to.
+
+        1. The client given for the model in ``model_endpoints``
+        2. A client for the model's registry ``deployment_config.endpoint_url``
+           (``api_type`` ``"openai"`` or missing): derived from the engine's
+           client with ``with_options(base_url=...)``, which keeps its API key,
+           timeout and retry settings, created on first use and reused for the
+           rest of the run. Needs the engine's client to be an ``openai.OpenAI``;
+           otherwise the engine's client is used.
+        3. The engine's client
+        """
+        if not model_id:
+            return self._llm_client
+        if model_id in self._model_endpoints:
+            return self._model_endpoints[model_id]
+        entry = self._model_registry.get_model(model_id) if self._model_registry else None
+        deployment = (entry or {}).get("deployment_config")
+        if not isinstance(deployment, dict) or not deployment.get("endpoint_url"):
+            return self._llm_client
+        url = str(deployment["endpoint_url"])
+        if str(deployment.get("api_type") or "openai").lower() != "openai":
+            logger.info(
+                f"Node {node_id}: endpoint of model {model_id} has api_type "
+                f"{deployment['api_type']!r}; using the engine's client"
+            )
+            return self._llm_client
+        with self._endpoint_lock:
+            client = self._endpoint_clients.get(url)
+            if client is None:
+                if not isinstance(self._llm_client, OpenAI):
+                    logger.info(
+                        f"Node {node_id}: cannot derive a client for the endpoint of model "
+                        f"{model_id} from a {type(self._llm_client).__name__}; using the "
+                        "engine's client"
+                    )
+                    return self._llm_client
+                client = self._llm_client.with_options(base_url=url)
+                self._endpoint_clients[url] = client
+        return client
+
     def _build_llm_parameters(
         self, agent_config: Dict[str, Any], resolved_config: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -1071,6 +1137,7 @@ class NodeExecutor:
         llm_parameters = self._build_llm_parameters(agent_config, resolved_config)
 
         toolbox = self._node_toolbox(node_id, tools, agent_config) if tools else None
+        llm_client = self._client_for_model(model_reqs.get("selected_model"), node_id)
 
         # Create AgentComponent
         max_retries = resolved_config.get("max_retries", 3)
@@ -1078,7 +1145,7 @@ class NodeExecutor:
             input_schema=resolved_config["input_schema"],
             output_schema=resolved_config["output_schema"],
             system_prompt=resolved_config["system_prompt"],
-            llm_client=self._llm_client,
+            llm_client=llm_client,
             llm_parameters=llm_parameters,
             max_retries=max_retries,
             custom_correction_prompt=resolved_config.get("correction_prompt"),
@@ -1101,6 +1168,9 @@ class NodeExecutor:
         }
         if model_reqs.get("selected_model"):
             metadata_dict["model"] = model_reqs["selected_model"]
+        host = endpoint_host(llm_client)
+        if host:
+            metadata_dict["endpoint_host"] = host
         if toolbox is not None:
             metadata_dict["tool_calls"] = exec_metadata.tool_calls
         return NodeExecutionResult(
