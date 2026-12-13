@@ -160,6 +160,11 @@ The common schemas follow a **composition-based architecture** where complex sch
 #### `method_recommendation.json`
 **Purpose**: Prompt method recommendation structures
 
+#### `tools.json`
+**Purpose**: MCP tool descriptions shared by the workflow builder: `tool_id` (`server/tool`), `available_tool(s)` (what the engine's MCP servers offer: description, parameters, side effects) and `selected_tool(s)` (what the tool selector chose for a subtask)
+
+**Used by**: `workflow_builder_input_schema.json`, `tool_selector_*`, `universal_prompt_builder_input_schema.json`, `model_recommender_input_schema.json`
+
 ## Key Design Principles
 
 ### 1. **No Duplication**
@@ -171,7 +176,7 @@ Each field, pattern, or structure is defined **exactly once** in the most atomic
 "id_field": { "pattern": "^[a-z][a-z0-9_]*$" }
 "subtask_id_field": { "pattern": "^[a-z][a-z0-9_]*$" }
 
-// In data_contract_designer_output.json
+// In data_contract_designer_output_schema.json
 "subtask_id": { "pattern": "^[a-z][a-z0-9_]*$" }
 ```
 

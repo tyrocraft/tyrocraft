@@ -17,6 +17,7 @@ A production-ready framework for building, validating, and executing LLM-powered
 - [Workflow Building](#workflow-building)
   - [Workflow Structure](#workflow-structure)
   - [Execution Strategies](#execution-strategies)
+  - [Error Handling](#error-handling)
   - [Node Types](#node-types)
   - [Using the Workflow Builder](#using-the-workflow-builder)
 - [Workflow Execution](#workflow-execution)
@@ -31,6 +32,7 @@ A production-ready framework for building, validating, and executing LLM-powered
   - [Orchestrating Workflows with Prefect](#orchestrating-workflows-with-prefect)
 - [Future Implementations](#future-implementations)
 - [Documentation](#documentation)
+- [License](#license)
 
 ## Overview
 
@@ -48,6 +50,9 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **Intelligent Model Selection**: Capability-based model matching with fallback strategies, plus model recommender nodes whose choice is injected into (or templated into) downstream tasks
 - **Graceful Degradation**: Nodes marked `can_fail_gracefully` may fail without failing the workflow
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
+- **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
+- **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
+- **Run History**: Optional status logging of every run, node execution and tool call
 - **Multi-Engine Support**: vLLM, SGlang, LM Studio, TGI, and OpenAI-compatible APIs
 
 ## Installation
@@ -71,7 +76,7 @@ pip install uv
 
 ```bash
 # Clone the repository
-git clone <repository-url>
+git clone https://github.com/mn567250/agent-framework.git
 cd agent-framework
 
 # Create virtual environment and install dependencies
@@ -90,9 +95,9 @@ uv pip install -e ".[mcp]"
 
 ### Dependencies
 
-- `jsonschema>=4.17.0` - JSON Schema validation
-- `openai>=1.0.0` - LLM client (OpenAI-compatible)
-- `tinydb>=4.8.0` - NoSQL database for model registry
+- `jsonschema>=4.18.0` and `referencing>=0.28.4` - JSON Schema validation and `$ref` resolution
+- `openai>=1.0.0,<2.0.0` - LLM client (OpenAI-compatible)
+- `tinydb>=4.8.0` - NoSQL database for the model registry and status logging
 - `jsonpath-ng>=1.5.3` - JSONPath expression evaluation
 - `mcp>=2.3.0` (optional, `[mcp]` extra) - MCP SDK for [tools in workflow nodes](#mcp-tools)
 
@@ -134,7 +139,9 @@ print(f"Workflow completed: {result.success}")
 print(f"Output: {json.dumps(result.output, indent=2)}")
 ```
 
-To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, schema_loader=SchemaLoader("./my_schemas"), prompt_loader=PromptLoader("./my_prompts"))`. File sources in a workflow (`"file_path": "my_schema.json"`) are relative to these directories.
+**Choosing the model.** A task node calls the model named in `agent_component.model_requirements.selected_model` (or injected by an upstream [model recommender](./docs/model_recommender_integration_guide.md)). Without one, the engine picks a model from the model registry when `model_registry_path` is set. With neither, the request names the model `gpt-4`, which a local vLLM or SGlang server usually doesn't serve, so set `selected_model` on the nodes or configure a registry. The bundled examples set no model.
+
+To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, schema_loader=SchemaLoader(Path("./my_schemas").resolve()), prompt_loader=PromptLoader("./my_prompts"))`. File sources in a workflow (`"file_path": "my_schema.json"`) are relative to these directories. Give `SchemaLoader` an absolute path: with a relative one, resolving a schema currently fails (`relative path can't be expressed as a file URI`).
 
 **Example workflows** in [`agent_framework/examples/workflows/`](./agent_framework/examples/workflows/):
 
@@ -312,7 +319,7 @@ Create JSON files with serving parameters. Store in `examples/model_registry/dep
 
 ### Populating the Registry
 
-Use the population script to process model cards and deployment configs:
+Use the population script to process model cards and deployment configs. It curates each model with an LLM through the `openai` client; for a local server, set `OPENAI_BASE_URL` (for example `http://localhost:8000/v1`) before running it:
 
 ```bash
 python agent_framework/scripts/populate_model_registry.py \
@@ -332,6 +339,7 @@ python agent_framework/scripts/populate_model_registry.py \
 **Programmatic population:**
 
 ```python
+import json
 from pathlib import Path
 from openai import OpenAI
 from agent_framework.core import ModelRegistry
@@ -365,16 +373,16 @@ curated["deployment_config"] = {
 
 # Store in registry
 registry.add_model(curated)
-print(f"Added model: {curated['basic_info']['model_id']}")
+print(f"Added model: {curated['model_id']}")
 ```
 
 ## Task Clarification
 
-The `TaskClarifier` component transforms vague user requests into well-specified task definitions through an interactive conversation:
+The `TaskClarifier` component transforms vague user requests into well-specified task definitions through an interactive conversation in the terminal (it is imported from its module; it is not exported by `agent_framework.components`):
 
 ```python
 from openai import OpenAI
-from agent_framework.components import TaskClarifier
+from agent_framework.components.task_clarifier import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 clarifier = TaskClarifier(llm_client=llm_client)
@@ -633,9 +641,9 @@ The framework includes a workflow builder pipeline that automatically generates 
 ```
 Workflow Builder Pipeline:
 ┌─────────────────────────────────────────────────────────────────────┐
-│ workflow_input → TaskClarifier → TaskDecomposer →                   │
-│ DataContractDesigner → [Loop over subtasks:                         │
-│     MethodRecommender → PromptBuilder (switch) → ModelRecommender]  │
+│ TaskClarifier output → TaskDecomposer → DataContractDesigner →      │
+│ [Loop over subtasks: MethodRecommender → ToolSelector (with MCP) →  │
+│     PromptBuilder (switch) → ModelRecommender]                      │
 │ → assembly in Python (workflow_assembly.py) → workflow_definition   │
 └─────────────────────────────────────────────────────────────────────┘
 ```
@@ -644,10 +652,11 @@ Workflow Builder Pipeline:
 
 | Component | Purpose |
 |-----------|---------|
-| `TaskClarifier` | Clarifies vague user requests into well-specified tasks |
+| `TaskClarifier` | Clarifies vague user requests into well-specified tasks (run before `build()`, interactively) |
 | `TaskDecomposer` | Breaks complex tasks into subtasks with dependencies |
 | `DataContractDesigner` | Designs input/output schemas for data flow |
 | `MethodRecommender` | Selects optimal prompt method for each subtask |
+| `ToolSelector` | Chooses each subtask's MCP tools (only when the engine has MCP servers) |
 | `PromptBuilder` (switch) | Builds prompts based on recommended method (RICE, CoT, etc.) |
 | `ModelRecommender` | Selects optimal LLM model for each subtask |
 | `assemble_workflow` (Python, no LLM) | Assembles all outputs into an executable workflow definition and validates it |
@@ -658,7 +667,7 @@ Workflow Builder Pipeline:
 import json
 from openai import OpenAI
 from agent_framework.core import WorkflowEngine
-from agent_framework.components import TaskClarifier
+from agent_framework.components.task_clarifier import TaskClarifier
 
 llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 
@@ -881,6 +890,8 @@ CI (`.github/workflows/ci.yml`) runs the lint job and the tests on Python 3.11�
 For production deployments, store workflow definitions in a NoSQL database for versioning, querying, and management:
 
 ```python
+from datetime import datetime, timezone
+
 from agent_framework.core import TinyDBEngine
 
 # Initialize NoSQL engine
@@ -928,7 +939,7 @@ def save_workflow_version(engine, workflow):
         "workflow_id": workflow["workflow_id"],
         "version": workflow["version"],
         "definition": workflow,
-        "created_at": datetime.utcnow().isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "status": "active"
     })
 ```
@@ -960,10 +971,8 @@ from prefect import flow, task
 from prefect.task_runners import ConcurrentTaskRunner
 from agent_framework.core import WorkflowEngine
 
-# Initialize engine once
+# Initialize engine once (bundled schemas and prompts are used by default)
 engine = WorkflowEngine(
-    schema_directory="./agent_framework/schemas",
-    prompt_directory="./agent_framework/prompts",
     llm_client=get_llm_client(),  # Your LLM client factory
     model_registry_path="./data/model_registry.db"
 )
@@ -1118,14 +1127,21 @@ Code can already be run through an [MCP tool](#mcp-tools) backed by a sandboxed 
 For detailed technical documentation, see:
 
 - [Architecture](./docs/ARCHITECTURE.md) - Component and sequence diagrams
+- [Workflow Definition Schema](./agent_framework/docs/workflow_definition_schema.md) - Workflow JSON reference
 - [Model Recommender Integration Guide](./docs/model_recommender_integration_guide.md) - Auto-injection, templates and parameter precedence
-- [Infrastructure Guide](./docs/INFRASTRUCTURE_GUIDE.md) - Architecture and deployment
-- [Schema Design Guide](./docs/SCHEMA_DESIGN_GUIDE.md) - JSON Schema best practices
+- [Infrastructure Guide](./docs/INFRASTRUCTURE_GUIDE.md) - Schemas, prompts, components, NoSQL storage and the model registry
+- [LLM Components Guide](./agent_framework/docs/README_LLM_COMPONENTS.md) - `AgentComponent`, `PrebuiltAgentComponent` and the bundled components
+- [Schema Management](./agent_framework/docs/SCHEMA_MANAGEMENT.md) - `SchemaLoader`, `SchemaValidator`, `SchemaComparator` and schema utilities
+- [Schema Design Guide](./docs/SCHEMA_DESIGN_GUIDE.md) - Schema dependency rules and composition patterns
+- [Schema Architecture](./agent_framework/schemas/common/README.md) - The common schemas
 - [Prompt Design Guide](./docs/PROMPT_DESIGN_GUIDE.md) - Prompt engineering patterns
-- [Workflow Definition Schema](./agent_framework/docs/workflow_definition_schema.md) - Complete schema reference
-- [LLM Components Guide](./agent_framework/docs/README_LLM_COMPONENTS.md) - Component documentation
-- [Schema Architecture](./agent_framework/schemas/common/README.md) - Schema composition patterns
+- [Examples](./examples/README.md) - Runnable scripts, most of them offline
+
+Known gaps and planned work:
+
+- [Workflow Engine: Remaining Work](./docs/WORKFLOW_ENGINE_GAP_ANALYSIS.md)
+- [LLM Parameters and Model Selection: Remaining Work](./docs/llm_parameters_gap_analysis.md)
 
 ## License
 
-[Add license information]
+Apache License 2.0; see [LICENSE](./LICENSE).

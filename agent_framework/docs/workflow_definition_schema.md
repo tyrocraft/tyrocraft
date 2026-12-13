@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in the agent-framework. It supports sequential, parallel, DAG (Directed Acyclic Graph), and recursive execution patterns, enabling complex multi-step task orchestration with well-defined data contracts between AgentComponents.
+The Workflow Definition Schema provides a comprehensive specification for defining agent workflows in the agent-framework. It supports sequential, parallel, DAG (Directed Acyclic Graph) and single-task execution, enabling complex multi-step task orchestration with well-defined data contracts between AgentComponents.
 
 **Schema Location:** `agent_framework/schemas/workflow_definition_schema.json`
 
@@ -17,6 +17,9 @@ The Workflow Definition Schema provides a comprehensive specification for defini
 - **Result Aggregation**: Multiple strategies for combining parallel outputs
 - **AgentComponent Integration**: Full configuration for runtime component instantiation
 - **Schema Reuse**: Extensive use of `$ref` to existing common definitions
+- **MCP Tools**: Task nodes can list tools from MCP servers configured on the engine
+
+The [README](../../README.md#workflow-building) describes how the engine runs these definitions (error handling, failure semantics, intermediate outputs, MCP tools); this page is the field reference.
 
 ## Schema Structure
 
@@ -34,8 +37,8 @@ The Workflow Definition Schema provides a comprehensive specification for defini
 | `nodes` | array | Yes | Array of workflow nodes |
 | `global_config` | object | No | Default configuration for all nodes |
 | `inherited_constraints` | object | No | Constraints applied to all nodes |
-| `validation` | object | No | Workflow validation configuration |
-| `hooks` | object | No | Lifecycle event hooks |
+| `validation` | object | No | Accepted for compatibility; every check always runs (see [Validation](#validation)) |
+| `hooks` | object | No | Lifecycle event hooks (see [Lifecycle Hooks](#lifecycle-hooks)) |
 | `metadata` | object | No | Workflow tracking metadata |
 | `tags` | array | No | Categorization tags |
 
@@ -64,14 +67,14 @@ Both `workflow_input` and `workflow_output` follow the same pattern with a `sche
 
 **Schema Source Types:**
 - `inline`: Embed JSON Schema directly
-- `file`: Reference external schema file (path relative to the schema directory, e.g. `"file_path": "my_schema.json"`)
+- `file`: Reference external schema file (path relative to the engine's schema directory, e.g. `"file_path": "my_schema.json"`)
 - `reference`: Use JSON Schema `$ref` (e.g., `"reference": "common/subtask.json#/$defs/subtask_package"`)
 
 ## Node Types
 
 ### Task Node
 
-Represents a single AgentComponent execution.
+Represents a single AgentComponent execution. Every node type also accepts `dependencies`, `error_handling` (see [Error Handling](#4-error-handling)) and `orchestration_hints`; `timeout` is accepted by the schema but not enforced yet.
 
 ```json
 {
@@ -143,11 +146,12 @@ Combines outputs from multiple source nodes.
 ```
 
 **Aggregation Strategies:**
-- `merge`: Combine all outputs into a single object
+- `merge`: Deep merge of all outputs (lists are concatenated); `merge_fields` limits it to those top-level fields
 - `first_success`: Use the first successful result
 - `all_required`: Require all sources to succeed
-- `best_score`: Select result with highest score
+- `best_score`: Select result with highest `score_field`
 - `concat`: Concatenate array outputs
+- `custom`: Call the function registered as `custom_aggregator` with `engine.register_custom_aggregator(name, fn)`; it receives the list of source outputs
 
 ### Loop Node
 
@@ -170,10 +174,12 @@ Iterates over items or repeats until a condition is met.
 ```
 
 **Loop Condition Types:**
-- `count`: Fixed number of iterations
-- `until_success`: Repeat until success condition met
-- `until_condition`: Repeat until JSONPath condition is true
-- `for_each`: Iterate over each item in an array
+- `count`: Run the body `count` times (at most `max_iterations`)
+- `until_success`: Repeat until every body node succeeds in an iteration
+- `until_condition`: Repeat until `success_condition` is true (checked before each iteration)
+- `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see the [README](../../README.md#node-types))
+
+`max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output.
 
 **Loop Context and Data Flow:**
 
@@ -182,7 +188,7 @@ When using `for_each` loops, nodes within the `loop_body` can access special loo
 1. **Current Item Reference**: `{loop_node_id}_current_item`
    - Available to all nodes in the loop body
    - Provides access to the current iteration's item
-   - Example: `"from": "process_items_current_item.output.data"`
+   - Example: `"from": "process_items_current_item.output"` (the item itself) or `"process_items_current_item.output.data"` (its `data` field)
 
 2. **Sibling Node References**: Nodes in the same `loop_body`
    - Can reference each other without explicit dependencies
@@ -240,7 +246,7 @@ Branches execution based on a condition.
   "node_type": "conditional",
   "name": "Type Check",
   "conditional_config": {
-    "condition": "$.input.document_type == 'contract'",
+    "condition": "$.workflow_input.document_type == 'contract'",
     "if_true": "contract_analysis",
     "if_false": "general_analysis"
   }
@@ -249,7 +255,7 @@ Branches execution based on a condition.
 
 ### Switch Node
 
-Routes execution to one of multiple branches based on a string value. This is ideal for multi-way routing scenarios like selecting prompt builders based on method recommendations.
+Routes execution to one of multiple branches based on a string value. This is ideal for multi-way routing scenarios like selecting prompt builders based on method recommendations (as the bundled workflow builder does).
 
 ```json
 {
@@ -258,14 +264,14 @@ Routes execution to one of multiple branches based on a string value. This is id
   "name": "Prompt Method Router",
   "dependencies": ["method_recommender"],
   "switch_config": {
-    "switch_field": "method_recommender.output.recommended_method",
+    "switch_field": "method_recommender.output.recommendation.primary_method",
     "cases": {
       "RICE": "rice_prompt_builder",
       "CREATE": "create_prompt_builder",
-      "Chain-of-Thought": "cot_prompt_builder",
+      "Chain-of-Thought": "chain_of_thought_prompt_builder",
       "Few-Shot": "few_shot_prompt_builder",
       "RTF": "rtf_prompt_builder",
-      "Zero-Shot": "zero_shot_prompt_builder",
+      "Zero-Shot Direct": "zero_shot_prompt_builder",
       "ReAct": "react_prompt_builder"
     },
     "default": "zero_shot_prompt_builder"
@@ -307,11 +313,13 @@ Maps data sources to node inputs:
     },
     "settings": {
       "from": "workflow_input.settings",
-      "transform": "$.analysis_level"
+      "transform": "analysis_level"
     }
   }
 }
 ```
+
+`transform` is applied to the resolved value: a dot path into it (`analysis_level`, `items.0`), or `length`, `keys` or `values`. An unresolvable source fails the node unless the mapping is `optional` (then `default` is used).
 
 **Source Path Patterns:**
 - `workflow_input` - Direct workflow input
@@ -319,6 +327,7 @@ Maps data sources to node inputs:
 - `{node_id}.output` - Complete output from a node
 - `{node_id}.output.field` - Specific field from node output
 - `{node_id}.output.field.nested` - Nested field access
+- `{loop_node_id}_current_item.output` - The current item of a `for_each` loop (inside its `loop_body`)
 
 ### Output Mapping
 
@@ -333,6 +342,8 @@ Defines how node outputs are consumed:
   }
 }
 ```
+
+The workflow output is built from the nodes with `is_workflow_output: true` (or, if none is marked, the leaf nodes): each output goes under its `workflow_output_field`, or is merged in when the field isn't set.
 
 ## AgentComponent Configuration
 
@@ -354,7 +365,8 @@ Each task node contains an `agent_component` configuration:
       "component": "task_decomposer"
     },
     "model_requirements": {
-      "suggested_model": "gpt-4",
+      "selected_model": "qwen-2.5-72b-instruct-q4",
+      "suggested_model": "llama-3.1-70b-instruct",
       "required_capabilities": ["reasoning", "json_output"],
       "optional_capabilities": ["code_generation"],
       "reasoning_depth": "advanced",
@@ -370,17 +382,24 @@ Each task node contains an `agent_component` configuration:
     "max_retries": 3,
     "correction_prompt": {
       "source_type": "file",
-      "file_path": "prompts/my_component/correction.md"
-    }
+      "file_path": "my_component/correction.md"
+    },
+    "tools": [{"server": "crm", "tool": "lookup_customer"}],
+    "max_tool_calls": 10
   }
 }
 ```
 
+- `model_requirements.selected_model`: the model to call (a model id or a `${...}` template). Without it, the engine selects one from the model registry if it has one: `suggested_model` when that model meets the requirements, else the best-scoring registry model. With neither, the request names `gpt-4`. See the [Model Recommender Integration Guide](../../docs/model_recommender_integration_guide.md) for injection, templates and precedence.
+- `execution_config`: `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences`; each may be a `${...}` template.
+- `max_retries`: total LLM attempts per execution, with escalating schema guidance and correction (default 3). Separate from `error_handling.max_retries`, which re-runs the whole node.
+- `tools` / `max_tool_calls`: MCP tools the node may call and its call budget; see [MCP Tools](../../README.md#mcp-tools).
+
 ### Prompt Source Types
 
 - **inline**: Direct text in the schema
-- **file**: External markdown/text file
-- **component**: Reference to a PrebuiltAgentComponent (auto-loads from `prompts/{component}/system.md`)
+- **file**: External markdown/text file (path relative to the engine's prompt directory)
+- **component**: The system prompt of a component directory (loads `prompts/{component}/system.md`)
 
 ## Global Configuration
 
@@ -410,6 +429,12 @@ Set defaults for all nodes:
   }
 }
 ```
+
+- Node values take precedence over these defaults, key by key.
+- `max_parallel_nodes` overrides the engine's `max_parallel` for this workflow.
+- `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked between nodes, so a running LLM call is not interrupted.
+- `default_model_requirements.suggested_model` is tried after a node's own `suggested_model`, only when a model registry is configured.
+- `preserve_intermediate_outputs`: see [Intermediate Outputs](../../README.md#intermediate-outputs).
 
 ## Execution Strategies
 
@@ -441,6 +466,10 @@ Complex dependency patterns:
               └─→ [validate] ────────────────────────┘
 ```
 
+### Single Task
+
+For one-step workflows and testing: runs the first top-level node in execution order. Any other top-level nodes are not run (and not reported), so give such workflows one top-level node.
+
 ## Schema References
 
 The workflow schema extensively references existing common definitions:
@@ -466,9 +495,11 @@ The workflow schema extensively references existing common definitions:
 
 ## Example Workflows
 
+All in [`agent_framework/examples/workflows/`](../examples/workflows/); the README has the [full list](../../README.md#quick-start).
+
 ### 1. Sequential Pipeline (Inline Mode)
 
-**File:** `examples/workflows/simple_sequential_workflow.json`
+**File:** `simple_sequential_workflow.json`
 
 A 3-step customer feedback analysis pipeline demonstrating:
 - Sequential execution strategy
@@ -478,7 +509,7 @@ A 3-step customer feedback analysis pipeline demonstrating:
 
 ### 2. Parallel Analysis (DAG Mode)
 
-**File:** `examples/workflows/parallel_analysis_workflow.json`
+**File:** `parallel_analysis_workflow.json`
 
 A multi-perspective document analysis demonstrating:
 - DAG execution with parallel branches
@@ -486,20 +517,40 @@ A multi-perspective document analysis demonstrating:
 - Result aggregation from parallel sources
 - Complex input/output mappings
 
-### 3. Meta-Workflow Builder (File-Based Mode)
+### 3. Every Node Type
 
-**File:** `examples/workflows/workflow_builder_template.json`
+**File:** `support_ticket_triage.json`
 
-A meta-workflow that builds other workflows, demonstrating:
+Switch, conditional, group, loop and aggregator nodes in one workflow.
+
+### 4. Meta-Workflow Builder (File-Based Mode)
+
+**File:** `workflow_builder_template.json`
+
+A reference layout of a workflow-building meta-workflow, demonstrating:
 - File-based schema references
-- PrebuiltAgentComponent prompt sources
-- Group nodes with parallel execution
-- Loop nodes for iteration
+- Component prompt sources
+- Group and loop nodes
 - Complex dependency graphs
+
+It validates but is not the builder that `engine.build()` runs; that one is `agent_framework/core/workflow_builder_definition.json`.
 
 ## Validation
 
-The schema supports built-in validation:
+`engine.validate(definition)` (also run by `execute()`) returns `(is_valid, errors)`. It checks:
+
+- **Schema**: the definition against `workflow_definition_schema.json` (unknown keys, types, ranges, `error_handling` and template syntax)
+- **References**: dependencies, `consumed_by`, group members, conditional and switch branches and fallback nodes name existing nodes
+- **Cycles**: no circular dependencies
+- **Data flow**: every `input_mapping` source is `workflow_input...`, a dependency's output, or a loop context reference
+  - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
+  - Nodes outside the loop may not use these loop-only references
+- **Aggregators, switches and loops**: their sources, cases and configuration are valid
+- **MCP tools**: nodes only name servers the engine has (checked by the engine)
+
+Not checked before running: whether `${...}` templates point to existing upstream nodes (a bad path fails the node at run time).
+
+The `validation` block is accepted for compatibility:
 
 ```json
 {
@@ -511,44 +562,35 @@ The schema supports built-in validation:
 }
 ```
 
-**Validation Checks:**
-- **Data Flow**: All input sources exist and are valid
-  - Validates standard node references in `input_mapping`
-  - Validates `workflow_input` references
-  - **Loop Context Validation**: Automatically validates loop-specific references:
-    - `{loop_node_id}_current_item` references for nodes in `loop_body`
-    - Sibling node references within the same `loop_body`
-    - Ensures loop context references are only used by nodes inside the loop
-- **Dependencies**: No circular dependencies
-- **Schemas**: Output schemas match downstream input requirements
-
-**Loop Context Validation:**
-
-The validator understands loop execution context and allows:
-1. Nodes in `loop_body` to reference `{loop_node_id}_current_item` without it being a real node
-2. Nodes in `loop_body` to reference sibling nodes without explicit dependencies
-3. Prevents nodes outside loops from referencing loop-specific virtual nodes
-
-This enables workflows with `for_each` loops to work correctly without false validation errors.
-
-**Note**: Custom validators are not supported. The workflow engine provides comprehensive built-in validation, and additional validation or conditional execution logic can be implemented using conditional nodes, orchestration hints, and error handling strategies.
+Its flags are currently ignored: every check always runs. Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 
 ## Lifecycle Hooks
 
-Hook into workflow execution events:
+Hook into workflow execution events. Each value is the import path of a Python function (`module.function`), called with one context dict:
 
 ```json
 {
   "hooks": {
-    "on_start": "hooks.workflow.on_start",
-    "on_node_start": "hooks.workflow.on_node_start",
-    "on_node_complete": "hooks.workflow.on_node_complete",
-    "on_node_error": "hooks.workflow.on_node_error",
-    "on_complete": "hooks.workflow.on_complete",
-    "on_error": "hooks.workflow.on_error"
+    "on_start": "my_hooks.workflow.on_start",
+    "on_node_start": "my_hooks.workflow.on_node_start",
+    "on_node_complete": "my_hooks.workflow.on_node_complete",
+    "on_node_error": "my_hooks.workflow.on_node_error",
+    "on_complete": "my_hooks.workflow.on_complete",
+    "on_error": "my_hooks.workflow.on_error"
   }
 }
 ```
+
+| Hook | Context |
+|------|---------|
+| `on_start` | `workflow_id`, `workflow_input`, `timestamp` |
+| `on_complete` | `workflow_id`, `result`, `execution_time_ms`, `nodes_executed`, `nodes_failed`, `timestamp` |
+| `on_error` | `workflow_id`, `error`, `error_type`, `execution_time_ms`, `timestamp` |
+| `on_node_start` | `node_id`, `node_type`, `workflow_id`, `timestamp` |
+| `on_node_complete` | `node_id`, `node_type`, `workflow_id`, `output`, `execution_time_ms`, `success`, `timestamp` |
+| `on_node_error` | `node_id`, `node_type`, `workflow_id`, `error`, `error_type`, `execution_time_ms`, `timestamp` |
+
+A hook that fails doesn't fail the workflow; a warning is printed. Hooks (like `escalation_handler`) import code named by the definition, so only run definitions you trust. For run history without code, use a [`WorkflowStatusLogger`](../../README.md#workflow-status-logging).
 
 ## Best Practices
 
@@ -604,12 +646,15 @@ Define error handling at both node and global levels:
       "node_id": "critical_task",
       "error_handling": {
         "strategy": "escalate",
-        "max_retries": 5
+        "max_retries": 5,
+        "escalation_handler": "my_app.alerts.page_on_call"
       }
     }
   ]
 }
 ```
+
+Strategies: `retry` (default), `skip`, `fallback` (with `fallback_node`), `escalate` (with `escalation_handler`) and `fail`. `max_retries` (0-5, default 2) counts re-runs after the first attempt; every strategy except `fail` retries first. See [Error Handling](../../README.md#error-handling).
 
 ### 5. Orchestration Hints
 
@@ -625,23 +670,20 @@ Provide hints for runtime optimization:
 }
 ```
 
-## Migration from Task Decomposer Output
+- `can_fail_gracefully: true`: the node may fail without failing the workflow (see [Failure Semantics](../../README.md#failure-semantics)).
+- `parallel_candidate: true`: with the `parallel` strategy, such nodes are started first.
+- `critical_for_success` is informational: only `can_fail_gracefully` decides whether a failure stops the workflow.
 
-The workflow definition schema is designed to consume outputs from the existing `task_decomposer` component. The mapping is:
+## Generating Workflows from a Task
 
-| Task Decomposer Output | Workflow Definition |
-|------------------------|---------------------|
-| `execution_plan.type` | `execution_strategy` |
-| `execution_plan.subtasks[].subtask` | `nodes[].subtask` |
-| `execution_plan.subtasks[].context.dependencies` | `nodes[].dependencies` |
-| `execution_plan.subtasks[].orchestration_hints` | `nodes[].orchestration_hints` |
+`WorkflowEngine.build()` turns task clarifier output into a workflow definition: one task node per decomposed subtask (`node_id` = `subtask_id`, with its dependencies, data contracts, generated prompt, model and tools). See [Using the Workflow Builder](../../README.md#using-the-workflow-builder).
 
 ## Runtime Execution
 
 At runtime, the workflow engine:
 
-1. **Validates** the workflow definition against this schema
-2. **Resolves** all schema references and file paths
+1. **Validates** the workflow definition (see [Validation](#validation))
+2. **Resolves** schema and prompt sources when each node runs
 3. **Builds** a dependency graph from node dependencies
 4. **Schedules** nodes based on execution strategy and dependencies
 5. **Instantiates** AgentComponents for each task node

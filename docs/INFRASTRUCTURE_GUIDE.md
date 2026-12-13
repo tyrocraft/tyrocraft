@@ -17,6 +17,8 @@ The framework provides six core infrastructure components:
 5. **NoSQLEngine**: Generic database interface for persistent storage of JSON data
 6. **ModelRegistry**: Intelligent model metadata storage and capability-based querying
 
+This guide covers these building blocks. Workflows (the `WorkflowEngine`, node types, MCP tools, the workflow builder and status logging) are described in the [README](../README.md) and the [Workflow Definition Schema](../agent_framework/docs/workflow_definition_schema.md); [Architecture](./ARCHITECTURE.md) shows how the pieces fit together.
+
 ### Design Philosophy
 
 - **Convention over Configuration**: Components follow standard naming patterns, eliminating custom boilerplate
@@ -30,70 +32,43 @@ The framework provides six core infrastructure components:
 
 ```
 agent_framework/
-├── core/
-│   ├── __init__.py
-│   ├── schema_loader.py        # Schema loading with $ref resolution
-│   ├── schema_validator.py     # Schema validation and constraint extraction
-│   ├── schema_comparator.py    # Schema comparison for transformations
-│   ├── schema_utils.py         # Schema utility functions
-│   ├── schema_guidance.py      # Human-readable schema guidance generation
-│   ├── prompt_loader.py        # Prompt template management
-│   ├── base_component.py       # Base class for LLM components
-│   ├── nosql_engine.py         # Generic NoSQL database interface
-│   └── model_registry.py       # Model metadata registry with capability matching
-├── schemas/                    # JSON schema library (using $ref for composition)
-│   ├── common/                 # Reusable schema components
-│   │   ├── enums.json          # Common enumerations (complexity, methods, capabilities)
-│   │   ├── confidence.json     # Confidence and reasoning patterns
-│   │   ├── metadata.json       # Metadata patterns (timestamps, versions, workflow tracking)
-│   │   ├── subtask.json        # Subtask specification schema
-│   │   ├── data_contract.json  # Data contract patterns (input/output contracts)
-│   │   ├── orchestration.json  # Orchestration configuration (model requirements, execution config)
-│   │   └── method_recommendation.json  # Method recommendation patterns
+├── core/                          # Infrastructure and workflow engine
+│   ├── schema_loader.py           # Schema loading with $ref resolution
+│   ├── schema_validator.py        # Schema validation and constraint extraction
+│   ├── schema_comparator.py       # Schema comparison for transformations
+│   ├── schema_utils.py            # Schema utility functions
+│   ├── schema_guidance.py         # Human-readable schema guidance generation
+│   ├── prompt_loader.py           # Prompt template management
+│   ├── agent_component.py         # AgentComponent: one validated LLM call (with optional tools)
+│   ├── prebuilt_agent_component.py  # PrebuiltAgentComponent: bundled schemas and prompts by name
+│   ├── core_exceptions.py         # InputValidationError, OutputValidationError, LLMError
+│   ├── nosql_engine.py            # NoSQLEngine interface and TinyDBEngine
+│   ├── model_registry.py          # Model metadata registry with capability matching
+│   ├── workflow_engine.py         # WorkflowEngine: validate, build and execute workflows
+│   ├── workflow_validator.py, dependency_graph.py, data_router.py,
+│   ├── node_executor.py, result_aggregator.py, schema_resolver.py,
+│   ├── workflow_exceptions.py     # Workflow execution internals
+│   ├── workflow_assembly.py       # Deterministic assembly of built workflows
+│   ├── workflow_builder_definition.json  # The builder meta-workflow used by build()
+│   ├── mcp_tools.py               # MCP server connections and node toolboxes
+│   └── status_logger.py           # WorkflowStatusLogger (run history)
+├── components/                    # Bundled components (subclasses of PrebuiltAgentComponent)
+│   ├── task_clarifier.py, task_decomposer.py, data_contract_designer.py,
+│   ├── method_recommender.py, tool_selector.py, model_recommender.py,
+│   ├── model_metadata_curator.py, workflow_assembler.py
+│   └── rice_, create_, chain_of_thought_, few_shot_, rtf_, zero_shot_, react_prompt_builder.py
+├── schemas/                       # JSON schema library (using $ref for composition)
+│   ├── common/                    # Reusable schema components (see common/README.md)
+│   ├── {component}_input_schema.json / {component}_output_schema.json
 │   ├── universal_prompt_builder_input_schema.json  # Shared by all prompt builders
-│   ├── task_decomposer_input.json
-│   ├── task_decomposer_output.json
-│   ├── rice_prompt_builder_input_schema.json       # $ref to universal
-│   ├── rice_output_schema.json
-│   └── ...
-├── prompts/                    # Prompt template library
-│   ├── task_decomposer/
-│   │   └── system.md
-│   ├── data_contract_designer/
-│   │   └── system.md
-│   ├── rice_prompt_builder/
-│   │   └── system.md
-│   └── ...
-├── components/                 # Concrete component implementations
-│   ├── __init__.py
-│   ├── task_decomposer.py
-│   ├── data_contract_designer.py
-│   ├── model_metadata_curator.py
-│   ├── model_recommender.py
-│   ├── method_recommender.py
-│   ├── base_prompt_builder.py          # Base class for all prompt builders
-│   ├── rice_prompt_builder.py          # Individual prompt builder files
-│   ├── create_prompt_builder.py
-│   ├── chain_of_thought_prompt_builder.py
-│   ├── few_shot_prompt_builder.py
-│   ├── rtf_prompt_builder.py
-│   ├── zero_shot_prompt_builder.py
-│   └── react_prompt_builder.py
-├── scripts/                    # Utility scripts
-│   ├── __init__.py
-│   └── populate_model_registry.py  # Populate registry from model cards
-├── tests/                      # Comprehensive test suite
-│   ├── test_schema_loader.py
-│   ├── test_schema_validator.py
-│   ├── test_schema_comparator.py
-│   ├── test_schema_utils.py
-│   ├── test_schema_guidance.py
-│   ├── test_prompt_loader.py
-│   ├── test_base_component.py
-│   ├── test_nosql_engine.py
-│   └── test_model_registry.py
-├── pyproject.toml             # Package configuration and dependencies
-└── README.md
+│   └── workflow_definition_schema.json
+├── prompts/{component}/system.md  # System prompt of each bundled component
+├── examples/workflows/            # Example workflow definitions
+├── scripts/
+│   ├── populate_model_registry.py   # Populate the registry from model cards
+│   └── rebuild_workflow_builder.py  # Regenerate workflow_builder_definition.json
+├── docs/                          # Workflow schema, LLM components and schema management docs
+└── tests/                         # Test suite (pytest)
 ```
 
 ## Installation
@@ -135,7 +110,7 @@ from agent_framework.core import SchemaLoader, SchemaValidator
 schema_loader = SchemaLoader("./agent_framework/schemas")
 
 # Load and resolve a schema
-schema = schema_loader.get_resolved_schema("task_decomposer_output")
+schema = schema_loader.get_resolved_schema("task_decomposer_output_schema")
 
 # Validate data
 data = {
@@ -168,7 +143,7 @@ prompt_loader = PromptLoader("./agent_framework/prompts")
 system_prompt = prompt_loader.load_prompt("task_decomposer", "system")
 
 # Load and render template
-template = prompt_loader.load_prompt("task_decomposer", "user_template")
+template = prompt_loader.load_prompt("my_component", "user_template")  # prompts/my_component/user_template.md
 user_prompt = prompt_loader.render_prompt(template, {
     "task_description": "Analyze Q4 sales data",
     "user_context": "E-commerce company"
@@ -203,8 +178,8 @@ llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
 
 # Create and execute component in one go!
 component = AgentComponent(
-    component_name="data_analyzer",
     llm_client=llm_client,
+    llm_parameters={"model": "my-served-model", "temperature": 0.3},
     input_schema={
         "type": "object",
         "required": ["data"],
@@ -232,51 +207,60 @@ print(result["insights"])
 - Ideal for executing agent-generated subtasks
 - Full access to all AgentComponent features (validation, retry, etc.)
 
-#### Option B: PrebuiltAgentComponent (Recommended for Reusable Components)
+#### Option B: Bundled Components and PrebuiltAgentComponent
 
-For components you'll use repeatedly, use PrebuiltAgentComponent:
+The framework's own components (task decomposer, prompt builders, model recommender, ...) are `PrebuiltAgentComponent` subclasses that load their schemas and prompt by name:
 
 ```python
-from typing import Any
-from agent_framework.core import SchemaLoader, PromptLoader, PrebuiltAgentComponent
+from typing import Optional
+from openai import OpenAI
+from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
 
 
 class TaskDecomposer(PrebuiltAgentComponent):
-    """Decomposes complex tasks into subtask workflows.
-
-    Follows standard conventions:
-    - Input schema: task_decomposer_input_schema.json
-    - Output schema: task_decomposer_output_schema.json
-    - System prompt: prompts/task_decomposer/system.md
-    """
+    """Loads task_decomposer_input_schema.json, task_decomposer_output_schema.json,
+    prompts/task_decomposer/system.md and, if present, prompts/task_decomposer/correction.md."""
 
     def __init__(
-            self,
-            llm_client: Any,
-            schema_loader: SchemaLoader = SchemaLoader(),
-            prompt_loader: PromptLoader = PromptLoader(),
-            max_retries: int = 3
+        self,
+        llm_client: OpenAI,
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
+        max_retries: int = 3,
     ):
         super().__init__(
             component_name="task_decomposer",
             schema_loader=schema_loader,
             prompt_loader=prompt_loader,
             llm_client=llm_client,
-            max_retries=max_retries
+            max_retries=max_retries,
         )
 ```
 
-**Key Features:**
-- Convention-based: automatically loads schemas and prompts
-- Uses SchemaLoader directly for schema management
-- Simple and consistent API
-- Full validation and retry logic included
+`component_name` must be one of the bundled components (`task_clarifier`, `task_decomposer`, `data_contract_designer`, `method_recommender`, `tool_selector`, `model_recommender`, `model_metadata_curator`, `workflow_assembler` and the seven `*_prompt_builder`s); any other name raises `AssertionError`. For your own file-based component, load the files and pass them to `AgentComponent`:
+
+```python
+from agent_framework.core import AgentComponent, PromptLoader, SchemaLoader
+
+schemas = SchemaLoader("./my_schemas")
+prompts = PromptLoader("./my_prompts")
+
+analyzer = AgentComponent(
+    input_schema=schemas.get_resolved_schema("task_analyzer_input_schema"),
+    output_schema=schemas.get_resolved_schema("task_analyzer_output_schema"),
+    system_prompt=prompts.load_prompt("task_analyzer", "system"),
+    llm_client=llm_client,
+    llm_parameters={"model": "my-served-model"},
+)
+```
+
+**Choosing the model.** The model comes from `llm_parameters["model"]`; without it the request names `gpt-4`. The bundled component classes (`TaskDecomposer(llm_client)`, ...) don't take `llm_parameters`, so to run one against a local server with another model name, create it as `PrebuiltAgentComponent("task_decomposer", llm_client, llm_parameters={"model": "..."})`. In workflows the engine sets the model per node.
 
 ### 4. Using Components
 
 ```python
-from agent_framework.components import TaskDecomposer
 from openai import OpenAI
+from agent_framework.core import InputValidationError, OutputValidationError, PrebuiltAgentComponent
 
 # Configure LLM client (LM Studio with OpenAI-compatible API)
 llm_client = OpenAI(
@@ -285,7 +269,9 @@ llm_client = OpenAI(
 )
 
 # Create component (automatically loads schemas and prompts)
-decomposer = TaskDecomposer(llm_client)
+decomposer = PrebuiltAgentComponent(
+    "task_decomposer", llm_client, llm_parameters={"model": "local-model"}
+)
 
 # Execute with automatic validation
 input_data = {
@@ -295,12 +281,12 @@ input_data = {
 
 try:
     result = decomposer.execute(input_data)
-    metadata = decomposer.get_execution_metadata()
+    metadata = decomposer.get_execution_metadata()  # an ExecutionMetadata dataclass
 
-    print(f"Success! Confidence: {metadata['confidence']}")
-    print(f"Attempts: {metadata['attempts']}")
+    print(f"Success! Confidence: {metadata.confidence}")
+    print(f"Attempts: {metadata.attempts}")
 
-    if metadata['requires_human_review']:
+    if metadata.requires_human_review:
         print("⚠️  Low confidence - human review recommended")
 
     # Use result
@@ -331,6 +317,8 @@ The schema management system has been refactored with clear separation of concer
 - Automatic $ref resolution for schema composition
 - Support for nested and external schema references
 
+Pass the directory as an absolute path (`SchemaLoader(Path("./schemas").resolve())`): with a relative path, `get_resolved_schema()` currently fails with `ValueError: relative path can't be expressed as a file URI`. The examples in this guide use relative paths for brevity; without an argument the bundled schemas are used.
+
 **Methods**:
 - `load_schema(name)`: Load raw schema from file
 - `get_resolved_schema(name)`: Get fully resolved schema (all `$ref` expanded)
@@ -342,8 +330,8 @@ The schema management system has been refactored with clear separation of concer
 from agent_framework.core import SchemaLoader
 
 loader = SchemaLoader("./schemas")
-raw_schema = loader.load_schema("task_decomposer_output")
-resolved_schema = loader.get_resolved_schema("task_decomposer_output")
+raw_schema = loader.load_schema("task_decomposer_output_schema")
+resolved_schema = loader.get_resolved_schema("task_decomposer_output_schema")
 ```
 
 #### SchemaValidator
@@ -597,7 +585,6 @@ Return ONLY valid JSON matching these requirements.
 """
 
 component = AgentComponent(
-    component_name="analyzer",
     llm_client=llm_client,
     input_schema=input_schema,
     output_schema=output_schema,
@@ -679,9 +666,9 @@ The PromptLoader class provides instance-based prompt management with thread-saf
 ```
 prompts/
 ├── component_name/
-│   ├── system.md          # System prompt
-│   ├── user_template.md   # User prompt template
-│   └── ...
+│   ├── system.md          # System prompt (required by components)
+│   ├── correction.md      # Optional: extra guidance used from the 3rd correction on
+│   └── user_template.md   # Any other prompt type you load yourself
 ```
 
 **Example**:
@@ -693,7 +680,7 @@ loader = PromptLoader("./prompts")
 
 # Load prompts
 system_prompt = loader.load_prompt("task_decomposer", "system")
-template = loader.load_prompt("task_decomposer", "user_template")
+template = loader.load_prompt("my_component", "user_template")
 
 # Render template with variables
 rendered = loader.render_prompt(template, {
@@ -716,9 +703,9 @@ if not is_valid:
 
 ### AgentComponent
 
-**Runtime-configurable base class** providing validation pipeline and retry logic with dynamic schema and prompt configuration.
+**Runtime-configurable component** providing the validation pipeline and retry logic with schemas and prompt passed in directly.
 
-**Key Feature**: AgentComponent is designed for runtime configuration without file dependencies, making it perfect for executing agent workflows by chaining multiple instances with different data contracts and prompts.
+**Key Feature**: AgentComponent needs no files, which makes it suitable for executing agent workflows by chaining instances with different data contracts and prompts. The `WorkflowEngine` creates one per task node.
 
 **Instantiation**:
 
@@ -727,11 +714,13 @@ from agent_framework.core import AgentComponent
 
 # Define schemas and prompt directly
 component = AgentComponent(
-    component_name="data_processor",
+    input_schema={"type": "object", "required": ["data"], "properties": {"data": {"type": "string"}}},
+    output_schema={"type": "object", "required": ["result"], "properties": {"result": {"type": "string"}}},
+    system_prompt="Process the input data and return structured results.",
     llm_client=llm_client,
-    input_schema={"type": "object", "required": ["data"]},
-    output_schema={"type": "object", "required": ["result"]},
-    system_prompt="Process the input data and return structured results."
+    llm_parameters={"model": "my-served-model", "temperature": 0.2},  # sent with every request
+    max_retries=4,                     # total attempts (default 4)
+    custom_correction_prompt=None,     # extra guidance for the 4th and later attempts
 )
 
 # Execute immediately - no file dependencies!
@@ -743,137 +732,83 @@ result = component.execute({"data": "..."})
 - Multi-step validation of inputs and outputs
 - Progressive retry strategy with escalating schema guidance
 - Derived field validation using SchemaComparator
-- Strict response structure enforcement
-- Comprehensive execution metadata tracking
-
-**Automatic Behavior**:
-- Input/output validation against specified schemas
-- Automatic retry with correction prompts on validation failure
-- Progressive schema guidance (simple → enhanced → full)
-- JSON response parsing and validation
+- Strict response structure enforcement (`response_format` with the output schema)
+- Optional tool calls: with a toolbox (set by the engine for nodes with MCP tools), the model may call tools before it answers
+- Execution metadata tracking
 
 **Execution Pipeline**:
-1. Validate input (fail fast if invalid)
-2. Prepare prompts via `prepare_prompt()`
-3. Call LLM with prompts
-4. Parse response to JSON
-5. Validate output against schema
-6. **If validation fails**: Retry with correction prompt (up to max_retries)
-7. Return validated output with metadata
+1. Validate input (fail fast with `InputValidationError`)
+2. Build the instruction: system prompt, input data and schema guidance
+3. Call the LLM (`chat.completions.create`)
+4. Parse the response as JSON
+5. Validate the output against the schema, required fields and derived fields
+6. **If validation fails**: try again with more guidance, up to `max_retries` attempts in total
+7. Return the validated output; raise `OutputValidationError` if no attempt was valid
 
 **Retry Strategy**:
-- **Attempt 1**: Use component's prompts
-- **Attempts 2-N**: Use correction prompt with validation errors and schema
-- **Confidence scoring**: 1.0 - (attempts - 1) × 0.2
-- **Human review flag**: Triggered when confidence < 0.7
+- **Attempt 1**: simple schema guidance (constraints only)
+- **Attempt 2**: enhanced guidance (types, required/optional)
+- **Attempt 3**: full guidance (paths and descriptions)
+- **Attempt 4+**: correction prompt with the previous answer and its validation errors (plus `custom_correction_prompt`, if set)
+- **Confidence**: `1.0 - (attempts - 1) × 0.2`
+- **Human review flag**: set when confidence < 0.7
 
-**Execution Metadata**:
+**Execution Metadata** (`component.get_execution_metadata()` returns an `ExecutionMetadata` dataclass; read its attributes, e.g. `metadata.confidence`):
 ```python
-{
-    "component": "task_decomposer",
-    "attempts": 2,
-    "confidence": 0.8,
-    "validation_errors": [...],
-    "input_valid": true,
-    "output_valid": true,
-    "requires_human_review": false,
-    "total_tokens": 2847,
-    "execution_time_ms": 1523
-}
+ExecutionMetadata(
+    attempts=2,
+    confidence=0.8,
+    validation_errors=[...],
+    input_valid=True,
+    output_valid=True,
+    requires_human_review=False,
+    total_tokens=2847,
+    execution_time_ms=1523,
+    tool_calls=0,
+)
 ```
 
-### Custom Correction Methods (Output-Transformer Pattern)
+### Extending AgentComponent
 
-The `AgentComponent` includes a powerful **Output-Transformer pattern** that allows components to customize how invalid outputs are corrected through progressive schema guidance:
-
-#### Progressive Schema Guidance
-
-AgentComponent automatically escalates schema guidance detail across retry attempts:
-
-- **Attempt 1**: Simple guidance (constraints only)
-- **Attempt 2**: Enhanced guidance (with types and required/optional flags)
-- **Attempt 3+**: Full guidance (complete field documentation)
-
-#### Custom Correction Logic
-
-For specialized correction needs, you can extend AgentComponent with custom retry logic:
+For custom pre- or post-processing, subclass `AgentComponent` and wrap `execute()`:
 
 ```python
 from agent_framework.core import AgentComponent
 
 class MyCustomComponent(AgentComponent):
     def execute(self, input_data):
-        # Custom pre-processing
         processed_input = self.preprocess(input_data)
-
-        # Use parent execution with automatic retries
-        result = super().execute(processed_input)
-
-        # Custom post-processing
+        result = super().execute(processed_input)  # validation and retries
         return self.postprocess(result)
 
     def preprocess(self, data):
-        # Custom input transformation
         return data
 
     def postprocess(self, data):
-        # Custom output transformation
         return data
 ```
 
 **Benefits**:
 - **Progressive guidance**: Automatic escalation of schema detail
 - **Token efficiency**: Simple guidance first, detailed only when needed
-- **Flexible extension**: Override methods for custom behavior
 - **Consistent pipeline**: All components use the same retry strategy
 
-### PrebuiltAgentComponent: Convention-Based Approach
+### PrebuiltAgentComponent: Convention-Based Loading
 
-The `PrebuiltAgentComponent` follows a strict **convention over configuration** approach for file-based components:
-
-#### Minimal Component Implementation
-
-Components that use file-based schemas and prompts need minimal code:
-
-```python
-from typing import Any
-from agent_framework.core import PrebuiltAgentComponent
-
-class MyComponent(PrebuiltAgentComponent):
-    """Example minimal component with file-based configuration."""
-
-    def __init__(self, llm_client: Any, **kwargs):
-        super().__init__(
-            component_name="my_component",
-            llm_client=llm_client,
-            **kwargs
-        )
-
-    # That's all you need! The framework automatically:
-    # - Loads input schema from schemas/my_component_input_schema.json
-    # - Loads output schema from schemas/my_component_output_schema.json
-    # - Loads system prompt from prompts/my_component/system.md
-    # - Validates input and output against schemas
-    # - Handles retries with progressive schema guidance
-```
-
-#### File Structure Convention
+`PrebuiltAgentComponent(component_name, llm_client, schema_loader=None, prompt_loader=None, llm_parameters=None, max_retries=3)` loads, for a bundled component name:
 
 ```
 agent_framework/
 ├── schemas/
-│   ├── my_component_input_schema.json
-│   └── my_component_output_schema.json
+│   ├── {component_name}_input_schema.json
+│   └── {component_name}_output_schema.json
 └── prompts/
-    └── my_component/
-        └── system.md
+    └── {component_name}/
+        ├── system.md
+        └── correction.md   # optional, used as custom_correction_prompt
 ```
 
-**Key Benefits**:
-- **Minimal code**: Just specify component name
-- **Consistency**: All components follow the same file structure
-- **Maintainability**: Update schemas/prompts without touching code
-- **Reusability**: Components are self-contained and easy to share
+Pass your own `SchemaLoader`/`PromptLoader` to load a bundled component's files from other directories. Only the bundled component names are accepted (see [Option B](#option-b-bundled-components-and-prebuiltagentcomponent)).
 
 ### NoSQLEngine
 
@@ -1270,25 +1205,31 @@ Models are returned in `ModelRecommender` input format (available_models):
 Use the provided script to populate the registry from model cards and deployment configs:
 
 ```bash
+# For a local OpenAI-compatible server; omit to use api.openai.com
+export OPENAI_BASE_URL=http://localhost:8000/v1
+
 python agent_framework/scripts/populate_model_registry.py \
-    --model-cards-dir ./data/model_cards \
-    --deployment-configs-dir ./data/deployment_configs \
+    --model-cards-dir ./examples/model_registry/model_cards \
+    --deployment-configs-dir ./examples/model_registry/deployment_configs \
     --registry-db ./data/model_registry.db \
     --llm-client openai \
     --api-key YOUR_API_KEY
 ```
 
-**Directory Structure for Population**:
+`--dry-run` curates without writing to the registry; `--verbose` enables debug logging. The script has no option for the model name: curation requests name the model `gpt-4`, so the server must serve a model under that name.
+
+**Directory Structure for Population** (see [`examples/model_registry/`](../examples/model_registry/README.md)):
 ```
-data/
+examples/model_registry/
 ├── model_cards/                     # Markdown model cards
-│   ├── qwen-2.5-72b-q4.md
-│   └── llama-3.1-70b.md
-├── deployment_configs/              # JSON deployment configs
-│   ├── qwen-2.5-72b-q4.json
-│   └── llama-3.1-70b.json
-└── model_registry.db                # TinyDB database (created automatically)
+│   ├── qwen-2.5-72b-instruct-q4.md
+│   └── llama-3.1-70b-instruct.md
+└── deployment_configs/              # JSON deployment configs
+    ├── qwen-2.5-72b-instruct-q4.json
+    └── llama-3.1-70b-instruct.json
 ```
+
+The registry database (`--registry-db`) is created automatically.
 
 **File Naming Convention**:
 - Model cards: `{model_id}.md`
@@ -1320,17 +1261,15 @@ from agent_framework.components import ModelRecommender
 # Initialize components
 registry = ModelRegistry(db_path="./data/model_registry.db")
 
-# Get requirements from task decomposition
+# Requirements, normally the `orchestration` block of a prompt builder's output
 orchestration_requirements = {
     "model_requirements": {
         "required_capabilities": ["reasoning", "json_output"],
         "reasoning_depth": "advanced",
         "min_context_window": 16000
     },
-    "execution_parameters": {
-        "temperature": {"minimum": 0.0, "maximum": 0.8},
-        "estimated_tokens": {"minimum": 500, "maximum": 2000}
-    }
+    "execution_config": {"temperature": 0.3, "max_tokens": 2000},
+    "metadata": {"prompt_version": "1.0.0", "method": "RICE", "estimated_tokens": 1500}
 }
 
 # Query registry for matching models
@@ -1339,7 +1278,7 @@ available_models = registry.query_models(
     top_n=5
 )
 
-# Use ModelRecommender to select optimal model
+# Use ModelRecommender to select optimal model (it may only choose from available_models)
 recommender = ModelRecommender(llm_client)
 recommendation = recommender.execute({
     "subtask_id": "task_1",
@@ -1447,227 +1386,87 @@ print(f"Capabilities: {model['capability_scores']}")
 
 ## Integrated Agent-Builder Components
 
-The framework includes a complete set of agent-builder components that transform vague tasks into production-ready agent prompts. All components follow the same `BaseLLMComponent` pattern with automatic validation and retry logic.
+The framework includes the components that `WorkflowEngine.build()` chains to turn a clarified task into a workflow definition. Each is a `PrebuiltAgentComponent` with its own input/output schema (`agent_framework/schemas/{name}_input_schema.json`, `..._output_schema.json`) and system prompt, so each validates its input, validates and corrects its output and reports execution metadata.
 
-### Available Components
+Their inputs are the outputs of the previous step, so the easiest way to run them together is `engine.build()` (see the [README](../README.md#using-the-workflow-builder)). To call one directly, pass input that matches its input schema:
 
-#### 1. TaskDecomposer
+| Component (`agent_framework.components`) | Required input | Produces |
+|---|---|---|
+| `TaskClarifier` (import from `agent_framework.components.task_clarifier`) | `user` (the request); run interactively with `execute_conversation()` | `task_specification`, `readiness_assessment`, `metadata` |
+| `TaskDecomposer` | `task_description` (optional `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks), `dependency_graph`, `metadata` |
+| `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) | `workflow_id`, `enriched_subtasks`, `data_contracts`, `validation_report` |
+| `MethodRecommender` | `subtask_specification`: an enriched subtask from the designer | `analysis`, `recommendation` (`primary_method`, alternatives), `implementation_guidance`, `metadata` |
+| `ToolSelector` | `subtask`, `method_recommendation`, `available_tools` | `subtask_id`, `selected_tools`, `max_tool_calls`, `selection_reasoning` |
+| Prompt builders (`RicePromptBuilder`, `CreatePromptBuilder`, `ChainOfThoughtPromptBuilder`, `FewShotPromptBuilder`, `RtfPromptBuilder`, `ZeroShotPromptBuilder`, `ReactPromptBuilder`) | `subtask` (enriched subtask), `method_recommendation` (the whole method recommender output); optional `selected_tools`, `business_context`, ... | the prompt (structured `system_message`) and an `orchestration` block (model requirements, execution config, metadata) |
+| `ModelRecommender` | `subtask_id`, `orchestration_requirements` (a prompt builder's `orchestration`), `available_models` (e.g. `ModelRegistry.list_models_for_recommender()`) | `recommendation` (`selected_model`, `execution_parameters`, reasoning) |
+| `ModelMetadataCurator` | `model_id`, `raw_model_card`, `deployment_config` (optional `huggingface_id`) | curated registry entry (`capability_scores`, `basic_info`, `review_flags`, ...) |
+| `WorkflowAssembler` | `workflow_context`, `subtask_packages` | an LLM-assembled `workflow_definition`. Not used by `build()`, which assembles in Python (`core/workflow_assembly.py`) |
 
-**Purpose**: Analyzes complex tasks and determines whether decomposition into subtasks would improve execution.
+All prompt builders share one input schema (`universal_prompt_builder_input_schema.json`, referenced by each `{method}_prompt_builder_input_schema.json`).
 
-**Input**: Task description and user context
-**Output**: Decomposition analysis with execution plan and subtask specifications
+**Prompt methods** (the method recommender's `primary_method` selects the builder):
 
-```python
-from agent_framework.components import TaskDecomposer
-
-decomposer = TaskDecomposer(llm_client)
-result = decomposer.execute({
-    "task_description": "Analyze Q4 sales and create executive report",
-    "user_context": "E-commerce company"
-})
-```
-
-#### 2. DataContractDesigner
-
-**Purpose**: Designs comprehensive data contracts and schemas for agent inputs/outputs.
-
-**Input**: Task description and data requirements
-**Output**: Complete data contract with input/output schemas and validation rules
-
-```python
-from agent_framework.components import DataContractDesigner
-
-designer = DataContractDesigner(llm_client)
-result = designer.execute({
-    "task_description": "Process customer orders",
-    "data_requirements": {
-        "inputs": ["customer_id", "items", "payment_method"],
-        "outputs": ["order_id", "confirmation"]
-    }
-})
-```
-
-#### 3. ModelMetadataCurator
-
-**Purpose**: Enriches and curates metadata for AI models, ensuring standardized documentation.
-
-**Input**: Model name, provider, and known capabilities
-**Output**: Comprehensive model metadata with capabilities, limitations, and use cases
-
-```python
-from agent_framework.components import ModelMetadataCurator
-
-curator = ModelMetadataCurator(llm_client)
-result = curator.execute({
-    "model_name": "gpt-4",
-    "provider": "openai",
-    "known_capabilities": ["text generation", "reasoning"]
-})
-```
-
-#### 4. ModelRecommender
-
-**Purpose**: Selects the optimal LLM model for task execution based on requirements.
-
-**Input**: Subtask requirements and available models
-**Output**: Model recommendation with configuration parameters
-
-```python
-from agent_framework.components import ModelRecommender
-
-recommender = ModelRecommender(llm_client)
-result = recommender.execute({
-    "subtask_id": "task_1",
-    "orchestration_requirements": {...},
-    "available_models": [...]
-})
-```
-
-#### 5. MethodRecommender
-
-**Purpose**: Selects the optimal prompt engineering method for a given task.
-
-**Input**: Subtask specification
-**Output**: Method recommendation (RICE, CREATE, CoT, Few-Shot, RTF, Zero-Shot, or ReAct)
-
-```python
-from agent_framework.components import MethodRecommender
-
-recommender = MethodRecommender(llm_client)
-result = recommender.execute({
-    "subtask_specification": {
-        "description": "Extract key findings from research papers",
-        "operation_type": "extraction"
-    }
-})
-```
-
-#### 6. Prompt Builders (7 Components)
-
-**Purpose**: Generate production-ready prompts based on specific prompt engineering methods.
-
-**Architecture**: Each prompt builder is now in its own file, all inheriting from `BasePromptBuilder`:
-- `rice_prompt_builder.py`
-- `create_prompt_builder.py`
-- `chain_of_thought_prompt_builder.py`
-- `few_shot_prompt_builder.py`
-- `rtf_prompt_builder.py`
-- `zero_shot_prompt_builder.py`
-- `react_prompt_builder.py`
-
-All prompt builders:
-- Share the same input schema via `$ref` to `universal_prompt_builder_input_schema`
-- Have individual input schema files (e.g., `rice_prompt_builder_input_schema.json`)
-- Output method-specific structured prompts
-- Follow the same convention-based approach
-
-**Available Builders**:
-
-1. **RicePromptBuilder** - RICE (Role, Instructions, Context, Examples)
-   - Best for: Structured extraction, transformation, classification
-
-2. **CreatePromptBuilder** - CREATE (Character, Request, Examples, Adjustments, Type, Extras)
-   - Best for: Complex generation, analysis, comprehensive outputs
-
-3. **ChainOfThoughtPromptBuilder**
-   - Best for: Multi-step reasoning, logical deduction, transparent reasoning
-
-4. **FewShotPromptBuilder**
-   - Best for: Pattern matching, style replication, example-driven tasks
-
-5. **RtfPromptBuilder** - RTF (Role, Task, Format)
-   - Best for: Straightforward tasks with clear requirements
-
-6. **ZeroShotPromptBuilder**
-   - Best for: Simple, common, self-explanatory tasks
-
-7. **ReactPromptBuilder** - ReAct (Reasoning + Acting)
-   - Best for: Tool-using agents, iterative problem-solving
-
-```python
-from agent_framework.components import (
-    RicePromptBuilder,
-    CreatePromptBuilder,
-    ChainOfThoughtPromptBuilder,
-    FewShotPromptBuilder,
-    RtfPromptBuilder,
-    ZeroShotPromptBuilder,
-    ReactPromptBuilder
-)
-
-# Example: Using RICE prompt builder
-rice_builder = RicePromptBuilder(llm_client)
-result = rice_builder.execute({
-    "subtask_specification": {
-        "description": "Extract customer sentiment from reviews",
-        "operation_type": "extraction"
-    },
-    "method_recommendation": {
-        "recommended_method": "rice"
-    }
-})
-```
+1. **RICE** (Role, Instructions, Context, Examples) - structured extraction, transformation, classification
+2. **CREATE** (Character, Request, Examples, Adjustments, Type, Extras) - complex generation, analysis
+3. **Chain-of-Thought** - multi-step reasoning, transparent reasoning
+4. **Few-Shot** - pattern matching, style replication, example-driven tasks
+5. **RTF** (Role, Task, Format) - straightforward tasks with clear requirements
+6. **Zero-Shot Direct** - simple, common, self-explanatory tasks
+7. **ReAct** (Reasoning + Acting) - tool-using agents, iterative problem-solving
 
 ### Component Integration Example
 
-Here's how to use multiple components together to build a complete agent workflow:
+Running the first steps by hand (each output feeds the next input):
 
 ```python
-from agent_framework.components import (
-    TaskDecomposer,
-    MethodRecommender,
-    CreatePromptBuilder
-)
 from openai import OpenAI
+from agent_framework.core import PrebuiltAgentComponent
 
-# Setup
 llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
+params = {"model": "local-model"}
+
+def component(name):
+    return PrebuiltAgentComponent(name, llm_client, llm_parameters=params)
 
 # Step 1: Decompose the task
-decomposer = TaskDecomposer(llm_client)
-decomposition = decomposer.execute({
+decomposition = component("task_decomposer").execute({
     "task_description": "Analyze customer feedback and create report",
     "user_context": "E-commerce company"
 })
 
-# Step 2: For each subtask, recommend a method
-method_recommender = MethodRecommender(llm_client)
+# Step 2: Design data contracts; this enriches each subtask
+contracts = component("data_contract_designer").execute({
+    "execution_plan": decomposition["execution_plan"],
+    "task_context": {
+        "task_name": "Feedback report",
+        "task_description": "Analyze customer feedback and create report",
+        "clarification_history": []
+    }
+})
 
-for subtask in decomposition["execution_plan"]["subtasks"]:
-    # Get method recommendation
-    recommendation = method_recommender.execute({
-        "subtask_specification": subtask
-    })
-
-    # Step 3: Build the prompt using recommended method
-    if recommendation["recommended_method"] == "create":
-        builder = CreatePromptBuilder(llm_client)
-        prompt = builder.execute({
-            "subtask_specification": subtask,
-            "method_recommendation": recommendation
-        })
-
-        print(f"Generated {recommendation['recommended_method'].upper()} prompt")
-        print(f"Confidence: {builder.get_execution_metadata()['confidence']}")
+# Step 3: Per subtask, recommend a method and build the prompt
+builders = {"RICE": "rice_prompt_builder", "CREATE": "create_prompt_builder"}
+for subtask in contracts["enriched_subtasks"]:
+    method = component("method_recommender").execute({"subtask_specification": subtask})
+    primary = method["recommendation"]["primary_method"]
+    builder = component(builders.get(primary, "zero_shot_prompt_builder"))
+    prompt = builder.execute({"subtask": subtask, "method_recommendation": method})
+    print(subtask["subtask_id"], primary, builder.get_execution_metadata().confidence)
 ```
 
 ### Component Metadata
 
-All components inherit automatic metadata tracking from `BaseLLMComponent`:
+Every component tracks metadata of its last execution:
 
 ```python
-component = TaskDecomposer(llm_client)
-result = component.execute(input_data)
 metadata = component.get_execution_metadata()
 
-print(f"Component: {metadata['component']}")
-print(f"Attempts: {metadata['attempts']}")
-print(f"Confidence: {metadata['confidence']}")
-print(f"Tokens used: {metadata['total_tokens']}")
-print(f"Execution time: {metadata['execution_time_ms']}ms")
+print(f"Attempts: {metadata.attempts}")
+print(f"Confidence: {metadata.confidence}")
+print(f"Tokens used: {metadata.total_tokens}")
+print(f"Execution time: {metadata.execution_time_ms}ms")
 
-if metadata['requires_human_review']:
+if metadata.requires_human_review:
     print("⚠️  Low confidence - human review recommended")
 ```
 
@@ -1923,7 +1722,7 @@ You MUST respond with ONLY valid JSON matching this schema:
 
 ### User Templates
 
-Provide context with variable substitution:
+Components send the system prompt, the input data and the schema guidance; they don't use user templates. For your own calls, render a template with `PromptLoader.render_prompt(template, variables)`:
 
 ```markdown
 Task Description:
@@ -1950,49 +1749,54 @@ Please analyze this task and provide your response in JSON format.
 # Ensure development dependencies are installed
 uv pip install -e ".[dev]"
 
-# Run all tests
-uv run pytest
-
-# Run with coverage
-uv run pytest --cov=agent_framework --cov-report=html
+# Run all tests (pyproject.toml adds -v and coverage reports)
+pytest
 
 # Run specific test file
-uv run pytest agent_framework/tests/test_schema_manager.py
+pytest agent_framework/tests/test_schema_loader.py
 
-# Run with verbose output
-uv run pytest -v
+# Without coverage, quieter
+pytest -q --no-cov
 ```
 
 ### Writing Tests for Components
 
+`AgentComponent` requires an `openai.OpenAI` instance, so mock its `chat.completions.create` rather than passing a bare `Mock()`:
+
 ```python
-import pytest
-from unittest.mock import Mock
-from agent_framework.core import SchemaLoader
-from agent_framework.components import YourComponent
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
-@pytest.fixture
-def schema_loader():
-    return SchemaLoader("./agent_framework/schemas")
+from openai import OpenAI
+from agent_framework.core import AgentComponent
 
-@pytest.fixture
-def mock_llm_client():
-    client = Mock()
-    # Configure mock responses
-    response = Mock()
-    response.choices[0].message.content = '{"result": "test"}'
+
+def make_client(reply: dict) -> OpenAI:
+    client = OpenAI(base_url="http://localhost:1/v1", api_key="test")
+    message = SimpleNamespace(content=json.dumps(reply), tool_calls=None)
+    response = SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+    client.chat = MagicMock()
     client.chat.completions.create.return_value = response
     return client
 
-def test_component_execution(schema_loader, mock_llm_client):
-    component = YourComponent(schema_loader, mock_llm_client)
-    result = component.execute({"input": "test"})
-    assert result["result"] == "test"
+
+def test_component_execution():
+    component = AgentComponent(
+        input_schema={"type": "object", "properties": {"input": {"type": "string"}}},
+        output_schema={"type": "object", "required": ["result"],
+                       "properties": {"result": {"type": "string"}}},
+        system_prompt="Return the result.",
+        llm_client=make_client({"result": "test"}),
+    )
+    assert component.execute({"input": "test"}) == {"result": "test"}
 ```
+
+[`examples/fake_llm.py`](../examples/fake_llm.py) has reusable stand-ins (`scripted_llm`, `schema_llm`) for whole workflows.
 
 ## Agent Workflow Execution
 
-The `AgentComponent` enables powerful agent workflow execution by chaining multiple component instances with different data contracts and prompts:
+`AgentComponent` instances with different data contracts and prompts can be chained by hand. For dependencies, branching, parallelism, error handling and run history, define a workflow and run it with the `WorkflowEngine` instead (see the [README](../README.md#workflow-execution)). Pass `llm_parameters={"model": ...}` to each component to choose the model; the example leaves it out for brevity.
 
 ### Workflow Chaining Example
 
@@ -2005,7 +1809,6 @@ llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
 
 # Step 1: Extract entities from text
 extractor = AgentComponent(
-    component_name="entity_extractor",
     llm_client=llm_client,
     input_schema={
         "type": "object",
@@ -2034,7 +1837,6 @@ extractor = AgentComponent(
 
 # Step 2: Classify entities
 classifier = AgentComponent(
-    component_name="entity_classifier",
     llm_client=llm_client,
     input_schema={
         "type": "object",
@@ -2066,7 +1868,6 @@ classifier = AgentComponent(
 
 # Step 3: Generate summary
 summarizer = AgentComponent(
-    component_name="summarizer",
     llm_client=llm_client,
     input_schema={
         "type": "object",
@@ -2092,9 +1893,9 @@ summary_result = summarizer.execute(classification_result)
 print(f"Final summary: {summary_result['summary']}")
 
 # Check confidence at each step
-print(f"Extraction confidence: {extractor.metadata.confidence}")
-print(f"Classification confidence: {classifier.metadata.confidence}")
-print(f"Summary confidence: {summarizer.metadata.confidence}")
+print(f"Extraction confidence: {extractor.get_execution_metadata().confidence}")
+print(f"Classification confidence: {classifier.get_execution_metadata().confidence}")
+print(f"Summary confidence: {summarizer.get_execution_metadata().confidence}")
 ```
 
 ### Benefits for Agent Workflows
@@ -2108,31 +1909,7 @@ print(f"Summary confidence: {summarizer.metadata.confidence}")
 
 ### Dynamic Workflow Generation
 
-You can generate workflows dynamically from task decomposition:
-
-```python
-# Get subtasks from TaskDecomposer
-decomposition = task_decomposer.execute({
-    "task_description": "Analyze customer feedback and create report"
-})
-
-# For each subtask, create a component instance
-for subtask in decomposition["execution_plan"]["subtasks"]:
-    # Create component with subtask's data contract
-    component = AgentComponent(
-        component_name=subtask["task_id"],
-        llm_client=llm_client,
-        input_schema=subtask["data_contract"]["input_schema"],
-        output_schema=subtask["data_contract"]["output_schema"],
-        system_prompt=subtask["generated_prompt"]["system_prompt"]
-    )
-
-    # Execute with data from previous step
-    result = component.execute(input_data)
-
-    # Pass result to next step
-    input_data = result
-```
+To generate a workflow from a task description, use the workflow builder rather than wiring components by hand: `engine.build(clarified_task)` decomposes the task, designs data contracts, picks a prompt method, tools and model per subtask, and returns a validated workflow definition that `engine.execute()` can run. See [Using the Workflow Builder](../README.md#using-the-workflow-builder) and [`examples/build_workflow.py`](../examples/build_workflow.py).
 
 ## Advanced Usage
 
@@ -2167,26 +1944,7 @@ class CustomComponent(AgentComponent):
 
 ### Custom LLM Integration
 
-AgentComponent works with any LLM client that has a compatible interface:
-
-```python
-class CustomLLMClient:
-    """Custom LLM client wrapper."""
-
-    def chat_completions_create(self, messages, **kwargs):
-        # Your custom LLM integration
-        # Must return object with: choices[0].message.content
-        pass
-
-# Use with AgentComponent
-component = AgentComponent(
-    component_name="my_component",
-    llm_client=CustomLLMClient(),
-    input_schema=input_schema,
-    output_schema=output_schema,
-    system_prompt=system_prompt
-)
-```
+`AgentComponent` (and the `WorkflowEngine`) require an `openai.OpenAI` instance and talk to the server through `chat.completions.create`. Any server with an OpenAI-compatible API works by pointing the client at it (`OpenAI(base_url=..., api_key=...)`); for other APIs, put an OpenAI-compatible proxy in front of them.
 
 ## Integration with LM Studio
 
@@ -2214,14 +1972,19 @@ print(response.choices[0].message.content)
 
 ### Model Configuration
 
-For 20k context window optimization:
+Name the loaded model and limit the response length through `llm_parameters`, for example for a 20k context window:
 
 ```python
-component = TaskDecomposer(
-    schema_manager=schema_manager,
-    llm_client=llm_client,
-    llm_temperature=0.7,      # Balanced creativity
-    llm_max_tokens=4096       # Limit response length
+from agent_framework.core import PrebuiltAgentComponent
+
+component = PrebuiltAgentComponent(
+    "task_decomposer",
+    llm_client,
+    llm_parameters={
+        "model": "local-model",   # the model identifier shown by LM Studio
+        "temperature": 0.7,       # Balanced creativity
+        "max_tokens": 4096,       # Limit response length
+    },
 )
 ```
 
@@ -2277,9 +2040,9 @@ Preload schemas at startup:
 ```python
 schema_loader = SchemaLoader("./agent_framework/schemas")
 schema_loader.preload_schemas([
-    "task_decomposer_input",
-    "task_decomposer_output",
-    "task_clarifier_output"
+    "task_decomposer_input_schema",
+    "task_decomposer_output_schema",
+    "task_clarifier_output_schema"
 ])
 ```
 
@@ -2298,13 +2061,13 @@ loader.clear_cache()
 
 ### Concurrent Execution
 
-Components are stateless and thread-safe:
+Components keep no state between executions except the metadata of the last one, so create one instance per thread (or per call) to keep that metadata separate:
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
 
 def process_task(task_data):
-    decomposer = TaskDecomposer(llm_client)
+    decomposer = PrebuiltAgentComponent("task_decomposer", llm_client, llm_parameters=params)
     return decomposer.execute(task_data)
 
 with ThreadPoolExecutor(max_workers=4) as executor:
@@ -2350,24 +2113,27 @@ with ThreadPoolExecutor(max_workers=4) as executor:
 
 ### Adding New Components
 
-1. Create input/output schemas in `schemas/`
-2. Create system prompt in `prompts/component_name/`
-3. Implement component extending `BaseLLMComponent`
-4. Write tests in `tests/test_component_name.py`
-5. Update `components/__init__.py` to export component
+A new bundled component needs:
+
+1. Input/output schemas `schemas/{name}_input_schema.json` and `schemas/{name}_output_schema.json`
+2. A system prompt `prompts/{name}/system.md` (optionally `correction.md`)
+3. The name added to `AvailablePrebuiltComponents` in `core/prebuilt_agent_component.py`
+4. A `PrebuiltAgentComponent` subclass in `components/{name}.py`, exported from `components/__init__.py`
+5. Tests in `tests/`
+
+For a component that only your application uses, `AgentComponent` with your own schemas and prompt is enough (see [Option B](#option-b-bundled-components-and-prebuiltagentcomponent)).
 
 ### Code Quality Standards
 
-- Follow PEP 8 style guidelines
-- Use type hints throughout
-- Write comprehensive docstrings (Google style)
-- Maintain >80% test coverage
-- Document design decisions in code comments
+- `ruff check . && ruff format --check .` must pass (lint and formatting, line length 100)
+- `mypy agent_framework` must pass (strict type checking)
+- Write docstrings (Google style)
+- Add tests for new behavior; CI runs the suite on Python 3.11–3.14
 
 ## License
 
-[Your License Here]
+Apache License 2.0; see [LICENSE](../LICENSE).
 
 ## Support
 
-For issues, questions, or contributions, please [file an issue](link-to-issues) or contact the development team.
+For issues, questions, or contributions, please [file an issue](https://github.com/mn567250/agent-framework/issues).
