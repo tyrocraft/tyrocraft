@@ -4,16 +4,6 @@ Open gaps between the workflow definition schema, the documentation and the impl
 
 Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details needed to implement it; close the issue and remove the item when it is done.
 
-## High Priority
-
-### 3. `${...}` templates are not checked before running
-
-**Issue:** [#115](https://github.com/mn567250/agent-framework/issues/115)
-
-`execution_config` values and `model_requirements.selected_model` may be `${node_id.output.path}` templates. Validation only checks their syntax; a template naming a missing node, or a node that is not upstream, passes `engine.validate()` and fails the node at run time with a `DataRoutingError`. Verified: a workflow whose template names a non-existent node validates as `(True, [])`.
-
-**To do:** in `WorkflowValidator.validate_data_flow`, check that every template's node exists and is upstream (a dependency, or reachable through dependencies or the node's container), as `input_mapping` sources already are.
-
 ## Medium Priority
 
 ### 4. The `validation` block is ignored

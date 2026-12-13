@@ -108,7 +108,8 @@ import json
 from openai import OpenAI
 from agent_framework.core import WorkflowEngine
 
-# Initialize LLM client (OpenAI-compatible endpoint)
+# Initialize LLM client (OpenAI-compatible endpoint). Any client with an
+# OpenAI SDK-compatible chat.completions.create works: OpenAI, AzureOpenAI, wrappers.
 llm_client = OpenAI(
     base_url="http://localhost:8000/v1",  # Your vLLM/SGlang endpoint
     api_key="not-needed"  # Local deployments typically don't need API keys
@@ -797,7 +798,7 @@ if result.success:
     print(json.dumps(result.output, indent=2))
 ```
 
-`engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything.
+`engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything. Like the scheduler, it covers only top-level nodes: the children of group, loop, conditional and switch nodes and fallback nodes run inside their container, so they are listed under `contained_nodes` (`{container_id: [direct child ids]}`, in definition order) instead, and a dependency on such a child counts as one on its top-level container. The plan's keys are `valid`, `workflow_id`, `execution_strategy`, `execution_order`, `parallel_groups`, `root_nodes`, `leaf_nodes`, `output_nodes`, `critical_path`, `contained_nodes` and `total_nodes` (all nodes, contained ones included); an invalid workflow returns `{"valid": false, "errors": [...]}`.
 
 ### Failure Semantics
 

@@ -112,6 +112,11 @@
           "$ref": "#/$defs/node_execution_config",
           "description": "LLM execution parameters"
         },
+        "inject_recommendation": {
+          "type": "boolean",
+          "description": "Whether the model and execution parameters recommended by an upstream model recommender are injected for keys the node does not set (default: global_config.default_inject_recommendation, else true). ${...} templates resolve either way.",
+          "default": true
+        },
         "max_retries": {
           "type": "integer",
           "description": "Maximum retry attempts on failure",
@@ -207,6 +212,13 @@
             {"$ref": "#/$defs/template_string"}
           ],
           "description": "Sequences that stop generation"
+        },
+        "seed": {
+          "anyOf": [
+            {"type": "integer"},
+            {"$ref": "#/$defs/template_string"}
+          ],
+          "description": "Random seed for (best-effort) deterministic sampling"
         }
       },
       "additionalProperties": false
@@ -496,6 +508,11 @@
         "default_error_handling": {
           "$ref": "orchestration.json#/$defs/error_handling_config",
           "description": "Default error handling strategy"
+        },
+        "default_inject_recommendation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Default for agent_component.inject_recommendation: whether task nodes get the model and execution parameters of an upstream model recommender injected"
         },
         "max_parallel_nodes": {
           "type": "integer",

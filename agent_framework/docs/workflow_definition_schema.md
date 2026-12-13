@@ -393,7 +393,8 @@ Each task node contains an `agent_component` configuration:
 ```
 
 - `model_requirements.selected_model`: the model to call (a model id or a `${...}` template). Without it, the engine selects one from the model registry if it has one: `suggested_model` when that model meets the requirements, else the best-scoring registry model. Without a registry, the node's `suggested_model` (else the global one) is used as is, unchecked against the requirements. Otherwise the engine's `default_model` is used; with none of these the node fails with an error naming it. See the [Model Recommender Integration Guide](../../docs/model_recommender_integration_guide.md) for injection, templates and precedence.
-- `execution_config`: `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences`; each may be a `${...}` template.
+- `execution_config`: `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences` (sent as `stop`), `seed` (integer, for best-effort reproducible sampling); each may be a `${...}` template. Server-specific parameters such as vLLM's `top_k`, `repetition_penalty` and `min_p` are not supported yet.
+- `inject_recommendation`: whether the model and execution parameters of an upstream model recommender are injected for keys the node doesn't set (default `true`, or `global_config.default_inject_recommendation`). With `false`, nothing is injected; `${...}` templates still resolve.
 - `max_retries`: total LLM attempts per execution, with escalating schema guidance and correction (default 3). Separate from `error_handling.max_retries`, which re-runs the whole node.
 - `tools` / `max_tool_calls`: MCP tools the node may call and its call budget; see [MCP Tools](../../README.md#mcp-tools).
 
@@ -422,6 +423,7 @@ Set defaults for all nodes:
       "strategy": "retry",
       "max_retries": 3
     },
+    "default_inject_recommendation": true,
     "max_parallel_nodes": 10,
     "workflow_timeout": {
       "value": 15,
@@ -436,6 +438,7 @@ Set defaults for all nodes:
 - `max_parallel_nodes` overrides the engine's `max_parallel` for this workflow.
 - `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked before every node attempt (also inside groups and loops), and each LLM request gets the time left as its timeout.
 - `default_model_requirements.suggested_model` is used when a node has no `suggested_model` of its own: with a model registry only if it meets the requirements, without one as is (it takes precedence over the engine's `default_model`).
+- `default_inject_recommendation`: default for `agent_component.inject_recommendation` (default `true`); a node's own value overrides it.
 - `preserve_intermediate_outputs`: see [Intermediate Outputs](../../README.md#intermediate-outputs).
 
 ## Execution Strategies
@@ -547,11 +550,12 @@ It validates but is not the builder that `engine.build()` runs; that one is `age
 - **Data flow**: every `input_mapping` source is `workflow_input...`, a dependency's output, or a loop context reference
   - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
   - Nodes outside the loop may not use these loop-only references
+- **Config templates**: every `${...}` template in `execution_config` or `model_requirements.selected_model` references `workflow_input...` or `<node_id>.output...` of an existing upstream node (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node) or is a loop context reference, e.g. `Node 'summarize' execution_config.temperature template '${ghost.output.t}' references non-existent node 'ghost'`
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
 - **`single_task`**: the workflow has at most one top-level node
 - **MCP tools**: nodes only name servers the engine has (checked by the engine)
 
-Not checked before running: whether `${...}` templates point to existing upstream nodes (a bad path fails the node at run time).
+Not checked before running: whether the path inside an upstream node's output exists (a missing path fails the node at run time unless a default applies).
 
 The `validation` block is accepted for compatibility:
 

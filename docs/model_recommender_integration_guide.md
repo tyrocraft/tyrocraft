@@ -109,9 +109,19 @@ A template must be the whole value (`"${...}"`); it is not interpolated into lon
 | Field | Allowed values |
 |-------|----------------|
 | `model_requirements.selected_model` | model id string or template |
-| `execution_config.temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences` | typed value (range-checked by the schema) or template |
+| `execution_config.temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences`, `seed` | typed value (range-checked by the schema) or template |
 
 Other `model_requirements` fields (capabilities, reasoning depth, ...) are static and do not accept templates.
+
+### Validation
+
+`engine.validate()` (also run by `execute()`) rejects a template whose path does not start with `workflow_input` or `<node_id>.output`, names a node that does not exist, or names a node that is not upstream of the node using it (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node; loop body nodes may also reference `{loop_id}_current_item` and sibling body nodes). For example:
+
+```
+Node 'execute_task' model_requirements.selected_model template '${recommend_model.output.recommendation.selected_model.model_id}' references node 'recommend_model' which is not upstream of it (not a dependency, directly or transitively)
+```
+
+Whether the path inside the upstream output exists is only known at run time.
 
 ### Resolution Rules
 
@@ -122,7 +132,7 @@ Templates are resolved when the node runs, after auto-injection and global defau
 3. Otherwise the node fails with a `DataRoutingError` naming the field (for example `execution_config.temperature`).
 4. The resolved `execution_config` is validated against the schema (types and ranges); an out-of-range value from upstream fails the node with a clear error instead of reaching the LLM API.
 
-`stop_sequences` is sent to the OpenAI API as `stop`.
+`stop_sequences` is sent to the OpenAI API as `stop`; the other keys are sent as-is. Server-specific sampling parameters such as vLLM's `top_k`, `repetition_penalty` and `min_p` are not supported yet (the schema rejects them, and a recommender's `additional_params` are not injected).
 
 > Sibling `"default"` / `"optional"` keys next to a template (as in earlier drafts of this guide) are **not** supported and are rejected by the schema. Use `global_config.default_execution_config` for fallbacks.
 
@@ -134,7 +144,7 @@ The framework can automatically detect model recommender output and inject param
 
 ### How It Works
 
-1. When a task node is executed, the framework searches its upstream nodes (see [Detection Logic](#detection-logic)) for model recommender output
+1. When a task node is executed (and injection is not switched off, see [Turning Injection Off](#turning-injection-off)), the framework searches its upstream nodes (see [Detection Logic](#detection-logic)) for model recommender output
 2. If found, the framework automatically injects:
    - `model_requirements.selected_model` from `recommendation.selected_model.model_id`
    - `execution_config` from `recommendation.execution_parameters`, limited to the parameters a node's `execution_config` supports (others, such as `additional_params`, are skipped and logged at DEBUG)
@@ -200,13 +210,35 @@ Injection works per key, so explicit values always win:
 | Explicit `selected_model` only | Execution parameters injected, explicit model kept |
 | Some explicit `execution_config` keys | Missing keys injected, explicit keys kept |
 | Everything explicit | Nothing injected |
+| `inject_recommendation: false` | Nothing injected |
+
+### Turning Injection Off
+
+Injection is on by default. Set `agent_component.inject_recommendation: false` on a task node to keep it from receiving the recommended model and execution parameters, even when a model recommender is upstream; the node then gets its values from the remaining sources in [Parameter Precedence Rules](#parameter-precedence-rules). Template strings still resolve, so the node can take individual values from the recommender explicitly.
+
+`global_config.default_inject_recommendation` sets the default for all task nodes; a node's own `inject_recommendation` overrides it. For example, to inject only into one node:
+
+```json
+{
+  "global_config": {"default_inject_recommendation": false},
+  "nodes": [
+    {
+      "node_id": "execute_task",
+      "dependencies": ["recommend_model"],
+      "agent_component": {
+        "inject_recommendation": true
+      }
+    }
+  ]
+}
+```
 
 ## Parameter Precedence Rules
 
 For each `execution_config` key and for `selected_model`, the first source that provides a value wins:
 
 1. **Node-level configuration** (`agent_component.execution_config` / `model_requirements.selected_model`), including template strings, which are resolved in place
-2. **Auto-injection** from an upstream model recommender
+2. **Auto-injection** from an upstream model recommender, unless `inject_recommendation` is `false`
 3. **Global defaults** (`global_config.default_execution_config`)
 4. **Model registry selection** or **suggested model**: only when no model has been chosen by 1–3. With a model registry: the node's `suggested_model`, else the global `suggested_model`, if it meets the requirements, else the best-fitting registry model. Without a registry: the node's `suggested_model`, else the global one, used unvalidated (logged at INFO)
 5. **Engine default** (`WorkflowEngine(default_model=...)`): only for `selected_model`, when 1–4 chose no model. With no model at all the node fails with an error naming it; there is no implicit default

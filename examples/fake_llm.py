@@ -1,6 +1,6 @@
 """A stand-in for an OpenAI-compatible LLM server, so the examples run without one.
 
-``WorkflowEngine`` only accepts an ``openai.OpenAI`` client, so the stand-in is a
+``WorkflowEngine`` accepts any client with ``chat.completions.create``; the stand-in is a
 ``Mock(spec=OpenAI)`` whose ``chat.completions.create`` replays scripted replies.
 A reply is either a message (``tool_call(...)`` or ``answer(...)``) or a function
 that receives the request and returns one, to react to what the "model" was sent.

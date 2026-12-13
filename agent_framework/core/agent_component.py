@@ -10,8 +10,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, cast
 
-from openai import OpenAI
-
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
@@ -28,6 +26,33 @@ TOOL_BUDGET_EXHAUSTED = (
     "You have used all your tool calls. Answer now with the final JSON object, "
     "based on what you have found."
 )
+
+
+class ChatCompletionsClient(Protocol):
+    """An LLM client with the OpenAI SDK's ``chat.completions.create`` interface.
+
+    ``openai.OpenAI``, ``openai.AzureOpenAI`` and wrappers around them (retries,
+    caching, tracing) or test doubles all qualify; see validate_llm_client.
+    """
+
+    @property
+    def chat(self) -> Any: ...
+
+
+def validate_llm_client(llm_client: Any) -> None:
+    """Check that ``llm_client.chat.completions.create`` is callable.
+
+    Raises:
+        TypeError: If it is not
+    """
+    create = getattr(
+        getattr(getattr(llm_client, "chat", None), "completions", None), "create", None
+    )
+    if not callable(create):
+        raise TypeError(
+            f"Invalid llm_client: {type(llm_client).__name__}. Must provide a callable "
+            "chat.completions.create compatible with the OpenAI SDK (e.g. openai.OpenAI)."
+        )
 
 
 class Toolbox(Protocol):
@@ -114,7 +139,7 @@ class AgentComponent:
         input_schema: Dict[str, Any],
         output_schema: Dict[str, Any],
         system_prompt: str,
-        llm_client: OpenAI,
+        llm_client: ChatCompletionsClient,
         llm_parameters: Optional[Dict[str, Any]] = None,
         max_retries: int = 4,
         custom_correction_prompt: Optional[str] = None,
@@ -139,13 +164,11 @@ class AgentComponent:
                 that would start after it fails with LLMError.
 
         Raises:
+            TypeError: If llm_client lacks a callable chat.completions.create
             AssertionError: If parameters are not valid and class is not instanciable
             ValueError: If schemas are invalid or required parameters are missing
         """
-        if not isinstance(llm_client, OpenAI):
-            raise AssertionError(
-                f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance."
-            )
+        validate_llm_client(llm_client)
         if not isinstance(input_schema, dict):
             raise AssertionError(f"Invalid input_schema: {type(input_schema)}. Must be dict-type.")
         if not isinstance(output_schema, dict):

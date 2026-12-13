@@ -1,6 +1,7 @@
 """Tests for LLMComponent class."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -126,13 +127,24 @@ class TestLLMComponent:
 
     def test_init_missing_llm_client(self, simple_input_schema, simple_output_schema):
         """Test initialization fails without LLM client."""
-        with pytest.raises(AssertionError, match="Invalid llm_client"):
+        with pytest.raises(TypeError, match="Invalid llm_client"):
             AgentComponent(
                 input_schema=simple_input_schema,
                 output_schema=simple_output_schema,
                 system_prompt="Test",
                 llm_client=None,
             )
+
+    def test_init_accepts_duck_typed_llm_client(self, simple_input_schema, simple_output_schema):
+        """Any object with a callable chat.completions.create is accepted (#111)."""
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=print)))
+        component = AgentComponent(
+            input_schema=simple_input_schema,
+            output_schema=simple_output_schema,
+            system_prompt="Test",
+            llm_client=client,
+        )
+        assert component.llm_client is client
 
     def test_init_invalid_input_schema(self, simple_output_schema, mock_llm_client):
         """Test initialization fails with invalid input schema."""

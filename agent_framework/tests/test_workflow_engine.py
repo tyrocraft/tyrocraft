@@ -5,6 +5,7 @@ import logging
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
@@ -288,6 +289,53 @@ class TestWorkflowEngineExecutionPlan:
 
         assert plan["leaf_nodes"] == ["d"]
 
+    def test_get_execution_plan_excludes_contained_nodes(self, engine):
+        """Group and loop children are listed under their container, not scheduled."""
+
+        workflow = {
+            "workflow_id": "test",
+            "workflow_name": "Test",
+            "version": "1.0.0",
+            "execution_strategy": "dag",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {"node_id": "start", "node_type": "task", "dependencies": []},
+                {
+                    "node_id": "group",
+                    "node_type": "group",
+                    "dependencies": ["start"],
+                    "group_nodes": ["g1", "g2"],
+                },
+                {"node_id": "g1", "node_type": "task", "dependencies": []},
+                {"node_id": "g2", "node_type": "task", "dependencies": []},
+                {
+                    "node_id": "loop",
+                    "node_type": "loop",
+                    "dependencies": [],
+                    "loop_config": {
+                        "condition_type": "fixed_count",
+                        "max_iterations": 2,
+                        "loop_body": ["body"],
+                    },
+                },
+                {"node_id": "body", "node_type": "task", "dependencies": []},
+                # Depends on a group member: runs once the group is done
+                {"node_id": "end", "node_type": "task", "dependencies": ["g2", "loop"]},
+            ],
+        }
+
+        plan = engine.get_execution_plan(workflow)
+
+        assert plan["valid"], plan.get("errors")
+        assert plan["parallel_groups"] == [["start", "loop"], ["group"], ["end"]]
+        assert plan["execution_order"] == ["start", "loop", "group", "end"]
+        assert plan["root_nodes"] == ["start", "loop"]
+        assert plan["leaf_nodes"] == ["end"]
+        assert plan["critical_path"] == ["start", "group", "end"]
+        assert plan["contained_nodes"] == {"group": ["g1", "g2"], "loop": ["body"]}
+        assert plan["total_nodes"] == 7
+
     def test_get_execution_plan_invalid(self, engine):
         """Test getting execution plan for invalid workflow."""
 
@@ -445,6 +493,100 @@ class TestWorkflowEngineExecution:
         assert result.success
 
         assert result.nodes_executed == 1
+
+    @staticmethod
+    def _run_single_task(temp_dirs, llm_client):
+        """Run a one-node workflow with the given LLM client."""
+
+        schema_dir, prompt_dir = temp_dirs
+        engine = WorkflowEngine(
+            default_model="gpt-4",
+            schema_loader=SchemaLoader(schema_dir),
+            prompt_loader=PromptLoader(prompt_dir),
+            llm_client=llm_client,
+        )
+        inline_object = {"source_type": "inline", "inline": {"type": "object"}}
+        workflow = {
+            "workflow_id": "single_task",
+            "workflow_name": "Single Task",
+            "version": "1.0.0",
+            "nodes": [
+                {
+                    "node_id": "task_1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "output_mapping": {"is_workflow_output": True},
+                    "agent_component": {
+                        "input_schema": inline_object,
+                        "output_schema": inline_object,
+                        "system_prompt": {"source_type": "inline", "inline": "Process."},
+                    },
+                }
+            ],
+        }
+        return engine.execute(workflow, {})
+
+    def test_execute_with_duck_typed_client(self, temp_dirs):
+        """Any object with a callable chat.completions.create runs a workflow (#111)."""
+
+        requests = []
+
+        def create(**request):
+            requests.append(request)
+            message = SimpleNamespace(content=json.dumps({"result": "ok"}), tool_calls=None)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message)],
+                usage=SimpleNamespace(total_tokens=1),
+            )
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+        result = self._run_single_task(temp_dirs, client)
+
+        assert result.success, result.error
+        assert len(requests) == 1
+
+    def test_execute_with_wrapper_client(self, temp_dirs, mock_llm_client):
+        """A wrapper delegating to another client is accepted (#111)."""
+
+        class CountingClient:
+            def __init__(self, inner):
+                self.calls = 0
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+                self._inner = inner
+
+            def _create(self, **request):
+                self.calls += 1
+                return self._inner.chat.completions.create(**request)
+
+        client = CountingClient(mock_llm_client)
+
+        result = self._run_single_task(temp_dirs, client)
+
+        assert result.success, result.error
+        assert client.calls == 1
+        assert mock_llm_client.chat.completions.create.call_count == 1
+
+    @pytest.mark.parametrize(
+        "llm_client",
+        [
+            None,
+            object(),
+            SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace())),
+            SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create="x"))),
+        ],
+    )
+    def test_invalid_llm_client_raises_type_error(self, temp_dirs, llm_client):
+        """A client without a callable chat.completions.create is rejected (#111)."""
+
+        schema_dir, prompt_dir = temp_dirs
+        with pytest.raises(TypeError, match="chat.completions.create"):
+            WorkflowEngine(
+                default_model="gpt-4",
+                schema_loader=SchemaLoader(schema_dir),
+                prompt_loader=PromptLoader(prompt_dir),
+                llm_client=llm_client,
+            )
 
     def test_execute_sequential_workflow(self, engine):
         """Test executing a sequential workflow."""
@@ -627,6 +769,12 @@ class TestWorkflowEngineLLMClient:
         engine.set_llm_client(mock_client)
 
         assert engine._llm_client == mock_client
+
+    def test_set_llm_client_rejects_invalid_client(self, engine):
+        """set_llm_client applies the same check as __init__ (#111)."""
+
+        with pytest.raises(TypeError, match="Invalid llm_client"):
+            engine.set_llm_client(object())
 
 
 class TestWorkflowExecutionResult:

@@ -6,6 +6,7 @@ Tools:
 - ``list_workflows``: the bundled example workflows
 - ``validate_workflow``: validate a workflow definition, without running it
 - ``get_execution_plan``: execution order, parallel groups and critical path
+  of the top-level nodes, plus the nodes each container runs
 - ``execute_workflow``: run a workflow and return its output and per-node results
 
 A ``workflow`` argument is either the name of a bundled example (e.g.

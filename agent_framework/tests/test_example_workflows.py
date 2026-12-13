@@ -193,3 +193,30 @@ def test_triage_takes_only_the_selected_branches(
     assert ("standard support SLA" in prompts) == (note == "standard_sla")
     # one summary per history message
     assert prompts.count("Summarize this single customer message") == 2
+
+
+def test_triage_execution_plan_lists_only_top_level_nodes() -> None:
+    workflow = _load(EXAMPLES_DIR / "support_ticket_triage.json")
+    engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
+    plan = engine.get_execution_plan(workflow)
+
+    assert plan["valid"], plan.get("errors")
+    assert plan["parallel_groups"] == [
+        ["classify_ticket", "summarize_history"],
+        ["route_by_category", "check_urgency", "gather_context"],
+        ["assemble_context"],
+        ["compose_reply"],
+    ]
+    order = plan["execution_order"]
+    assert order.index("classify_ticket") < order.index("route_by_category")
+    assert plan["root_nodes"] == ["classify_ticket", "summarize_history"]
+    assert plan["leaf_nodes"] == ["compose_reply"]
+    assert plan["contained_nodes"] == {
+        "route_by_category": ["handle_billing", "handle_technical", "handle_general"],
+        "check_urgency": ["escalate", "standard_sla"],
+        "gather_context": ["find_articles", "account_hints"],
+        "summarize_history": ["summarize_message"],
+    }
+    contained = {child for children in plan["contained_nodes"].values() for child in children}
+    assert not contained & set(order + plan["critical_path"])
+    assert plan["total_nodes"] == len(workflow["nodes"])

@@ -43,6 +43,46 @@ def get_child_node_ids(node: Dict[str, Any]) -> List[str]:
     return [child for child in children if isinstance(child, str)]
 
 
+def upstream_node_ids(nodes: List[Dict[str, Any]], node_id: str) -> List[str]:
+    """The nodes upstream of a node, nearest first.
+
+    Upstream are the node's dependencies, the nodes its input_mapping reads
+    from and the containers that run it (group, loop, conditional, switch,
+    or the node a fallback stands in for), followed transitively. A loop
+    body node is therefore downstream of whatever its loop depends on, but
+    not of a later node in the same body.
+
+    Args:
+        nodes: All node definitions of the workflow
+        node_id: The node ID
+    Returns:
+        Upstream node IDs, nearest first
+    """
+    by_id = {n["node_id"]: n for n in nodes if n.get("node_id")}
+    containers: Dict[str, List[str]] = {}
+    for container in by_id.values():
+        for child in get_child_node_ids(container):
+            if child:
+                containers.setdefault(child, []).append(container["node_id"])
+
+    order: List[str] = []
+    seen = {node_id}
+    queue = deque([node_id])
+    while queue:
+        node = by_id.get(queue.popleft(), {})
+        neighbors = list(node.get("dependencies", []))
+        for mapping in (node.get("input_mapping") or {}).values():
+            if isinstance(mapping, dict):
+                neighbors.append(str(mapping.get("from", "")).split(".", 1)[0])
+        neighbors.extend(containers.get(node.get("node_id", ""), []))
+        for neighbor in neighbors:
+            if neighbor in by_id and neighbor not in seen:
+                seen.add(neighbor)
+                order.append(neighbor)
+                queue.append(neighbor)
+    return order
+
+
 def collect_child_node_ids(workflow_definition: Dict[str, Any]) -> Set[str]:
     """Collect all node IDs that are executed by a container node.
 

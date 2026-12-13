@@ -74,7 +74,7 @@ print(f"Confidence: {metadata.confidence}")
 |-----------|-------------|
 | `input_schema`, `output_schema` | JSON Schemas (dicts); both are checked to be valid schemas |
 | `system_prompt` | System prompt text |
-| `llm_client` | An `openai.OpenAI` instance (other objects are rejected) |
+| `llm_client` | Any client with an OpenAI SDK-compatible `chat.completions.create` (`openai.OpenAI`, `openai.AzureOpenAI`, wrappers); other objects raise `TypeError` |
 | `llm_parameters` | Sent with every request: `model` (required, no default), `temperature`, `max_tokens`, ... |
 | `max_retries` | Total attempts, including the first (default 4) |
 | `custom_correction_prompt` | Extra guidance added to correction prompts (4th attempt on) |

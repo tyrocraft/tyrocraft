@@ -8,17 +8,20 @@ import copy
 import logging
 import time
 import uuid
-from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Union
 
-from openai import OpenAI
-
+from .agent_component import ChatCompletionsClient, validate_llm_client
 from .data_router import DataRouter
-from .dependency_graph import DependencyGraph, collect_child_node_ids, get_child_node_ids
+from .dependency_graph import (
+    DependencyGraph,
+    collect_child_node_ids,
+    get_child_node_ids,
+    upstream_node_ids,
+)
 from .mcp_tools import (
     ApprovalHandler,
     MCPConfigError,
@@ -118,7 +121,7 @@ class WorkflowEngine:
 
     def __init__(
         self,
-        llm_client: OpenAI,
+        llm_client: ChatCompletionsClient,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_parallel: int = 10,
@@ -159,12 +162,10 @@ class WorkflowEngine:
                 definitions you trust.
 
         Raises:
+            TypeError: If llm_client lacks a callable chat.completions.create
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
         """
-        if not isinstance(llm_client, OpenAI):
-            raise AssertionError(
-                f"Invalid llm_client: {type(llm_client)}. Must be openai.OpenAI-instance."
-            )
+        validate_llm_client(llm_client)
         if schema_loader is not None and not isinstance(schema_loader, SchemaLoader):
             raise AssertionError(
                 f"Invalid schema_loader: {type(schema_loader)}. Must be SchemaLoader-instance."
@@ -887,38 +888,9 @@ class WorkflowEngine:
         self._executor.set_upstream_resolver(self._upstream_nodes)
 
     def _upstream_nodes(self, node_id: str) -> List[str]:
-        """The nodes upstream of a node, nearest first.
-
-        Upstream are the node's dependencies, the nodes its input_mapping reads
-        from and the containers that run it (group, loop, conditional, switch,
-        or the node a fallback stands in for), followed transitively. A loop
-        body node is therefore downstream of whatever its loop depends on, but
-        not of a later node in the same body.
-        """
+        """The nodes upstream of a node, nearest first (see ``upstream_node_ids``)."""
         assert self._current_workflow is not None
-        nodes = {n["node_id"]: n for n in self._current_workflow.get("nodes", [])}
-        containers: Dict[str, List[str]] = {}
-        for container in nodes.values():
-            for child in get_child_node_ids(container):
-                if child:
-                    containers.setdefault(child, []).append(container["node_id"])
-
-        order: List[str] = []
-        seen = {node_id}
-        queue = deque([node_id])
-        while queue:
-            node = nodes.get(queue.popleft(), {})
-            neighbors = list(node.get("dependencies", []))
-            for mapping in (node.get("input_mapping") or {}).values():
-                if isinstance(mapping, dict):
-                    neighbors.append(str(mapping.get("from", "")).split(".", 1)[0])
-            neighbors.extend(containers.get(node.get("node_id", ""), []))
-            for neighbor in neighbors:
-                if neighbor in nodes and neighbor not in seen:
-                    seen.add(neighbor)
-                    order.append(neighbor)
-                    queue.append(neighbor)
-        return order
+        return upstream_node_ids(self._current_workflow.get("nodes", []), node_id)
 
     def _cleanup_execution(self) -> None:
         """Clean up execution state."""
@@ -1328,17 +1300,59 @@ class WorkflowEngine:
         """Get the execution plan for a workflow without executing.
         Useful for understanding how a workflow will be executed.
 
+        Like the scheduler, the plan covers only top-level nodes: the children
+        of group, loop, conditional and switch nodes and fallback nodes run
+        inside their container, so they are left out of ``execution_order``,
+        ``parallel_groups``, ``root_nodes``, ``leaf_nodes`` and ``critical_path``
+        and listed under ``contained_nodes`` instead. A dependency on such a
+        child counts as a dependency on its top-level container.
+
         Args:
             workflow_definition: The workflow definition
         Returns:
-            Execution plan with order, parallel groups, and dependencies
+            Execution plan with order, parallel groups, and dependencies.
+            ``contained_nodes`` maps each container to its direct children (in
+            definition order); ``total_nodes`` counts all nodes, contained ones
+            included.
         """
         # Validate first
         is_valid, errors = self.validate(workflow_definition)
         if not is_valid:
             return {"valid": False, "errors": errors}
-        # Build dependency graph
-        graph = DependencyGraph(workflow_definition)
+        nodes = workflow_definition.get("nodes", [])
+        child_ids = collect_child_node_ids(workflow_definition)
+        contained = {
+            node["node_id"]: list(dict.fromkeys(children))
+            for node in nodes
+            if (children := get_child_node_ids(node))
+        }
+        # Map every contained node to the top-level container that runs it
+        owner: Dict[str, str] = {}
+        for node in nodes:
+            if node["node_id"] in child_ids:
+                continue
+            pending = list(contained.get(node["node_id"], []))
+            while pending:
+                child = pending.pop()
+                if child not in owner:
+                    owner[child] = node["node_id"]
+                    pending.extend(contained.get(child, []))
+        top_level_nodes = [
+            {
+                **node,
+                "dependencies": [
+                    dep
+                    for dep in dict.fromkeys(
+                        owner.get(dep, dep) for dep in node.get("dependencies", [])
+                    )
+                    if dep != node["node_id"]
+                ],
+            }
+            for node in nodes
+            if node["node_id"] not in child_ids
+        ]
+        full_graph = DependencyGraph(workflow_definition)
+        graph = DependencyGraph({**workflow_definition, "nodes": top_level_nodes})
         return {
             "valid": True,
             "workflow_id": workflow_definition.get("workflow_id"),
@@ -1347,9 +1361,10 @@ class WorkflowEngine:
             "parallel_groups": graph.get_parallel_groups(),
             "root_nodes": graph.get_root_nodes(),
             "leaf_nodes": graph.get_leaf_nodes(),
-            "output_nodes": graph.get_workflow_output_nodes(),
+            "output_nodes": full_graph.get_workflow_output_nodes(exclude=child_ids),
             "critical_path": graph.get_critical_path(),
-            "total_nodes": len(graph),
+            "contained_nodes": contained,
+            "total_nodes": len(full_graph),
         }
 
     def register_custom_aggregator(
@@ -1381,12 +1396,16 @@ class WorkflowEngine:
         """
         self._escalation_handlers[name] = handler
 
-    def set_llm_client(self, llm_client: Any) -> None:
+    def set_llm_client(self, llm_client: ChatCompletionsClient) -> None:
         """Set or update the LLM client.
 
         Args:
             llm_client: LLM client instance
+
+        Raises:
+            TypeError: If llm_client lacks a callable chat.completions.create
         """
+        validate_llm_client(llm_client)
         self._llm_client = llm_client
 
     def get_workflow_schema(self) -> Dict[str, Any]:

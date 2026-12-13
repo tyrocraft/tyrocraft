@@ -5,9 +5,12 @@ Best for: Pattern matching, style replication, example-driven tasks.
 
 from typing import Any, Dict, Optional
 
-from openai import OpenAI
-
-from agent_framework.core import PrebuiltAgentComponent, PromptLoader, SchemaLoader
+from agent_framework.core import (
+    ChatCompletionsClient,
+    PrebuiltAgentComponent,
+    PromptLoader,
+    SchemaLoader,
+)
 
 
 class FewShotPromptBuilder(PrebuiltAgentComponent):
@@ -29,7 +32,7 @@ class FewShotPromptBuilder(PrebuiltAgentComponent):
 
     def __init__(
         self,
-        llm_client: OpenAI,
+        llm_client: ChatCompletionsClient,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_retries: int = 3,

@@ -101,7 +101,7 @@ sequenceDiagram
     participant L as LLM
 
     X->>X: copy agent_component config
-    X->>R: inject recommender parameters (missing keys only)
+    X->>R: inject recommender parameters (missing keys only, unless inject_recommendation is false)
     X->>X: apply global defaults (missing keys only)
     X->>R: resolve ${...} templates
     X->>X: validate resolved execution_config
@@ -120,7 +120,7 @@ sequenceDiagram
     A-->>X: output + execution metadata
 ```
 
-Parameter precedence per key: explicit node value (including templates) > injected recommender value > global default; the registry only picks a model when none was chosen.
+Parameter precedence per key: explicit node value (including templates) > injected recommender value (unless `inject_recommendation` is `false`) > global default; the registry only picks a model when none was chosen.
 
 ## Node types
 
