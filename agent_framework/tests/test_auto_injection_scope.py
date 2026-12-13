@@ -137,7 +137,7 @@ class TestEngine:
     def test_unsupported_recommended_parameters_are_not_injected(self) -> None:
         recommendation = _recommendation()
         recommendation["recommendation"]["execution_parameters"].update(
-            {"max_tokens": 321, "additional_params": {"seed": 1}}
+            {"max_tokens": 321, "additional_params": {"top_k": 1}}
         )
         recorder = _run(
             _workflow(_node("recommend", [], recommender=True), _node("downstream", ["recommend"])),
@@ -145,7 +145,7 @@ class TestEngine:
         )
         [call] = recorder.calls["downstream"]
         assert (call["model"], call["temperature"], call["max_tokens"]) == (RECOMMENDED, 0.11, 321)
-        assert "additional_params" not in call and "seed" not in call
+        assert "additional_params" not in call and "top_k" not in call
 
     def test_input_mapping_makes_a_node_downstream(self) -> None:
         reader = _node("reader", [])

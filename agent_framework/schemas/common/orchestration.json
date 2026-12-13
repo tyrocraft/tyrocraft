@@ -81,6 +81,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Random seed for (best-effort) deterministic sampling"
         }
       },
       "additionalProperties": false

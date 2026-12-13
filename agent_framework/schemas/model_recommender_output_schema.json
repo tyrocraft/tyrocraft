@@ -89,6 +89,10 @@
                 "type": "string"
               }
             },
+            "seed": {
+              "type": "integer",
+              "description": "Random seed for (best-effort) deterministic sampling (optional)"
+            },
             "additional_params": {
               "type": "object",
               "description": "Model-specific additional parameters",

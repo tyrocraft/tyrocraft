@@ -109,7 +109,7 @@ A template must be the whole value (`"${...}"`); it is not interpolated into lon
 | Field | Allowed values |
 |-------|----------------|
 | `model_requirements.selected_model` | model id string or template |
-| `execution_config.temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences` | typed value (range-checked by the schema) or template |
+| `execution_config.temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences`, `seed` | typed value (range-checked by the schema) or template |
 
 Other `model_requirements` fields (capabilities, reasoning depth, ...) are static and do not accept templates.
 
@@ -132,7 +132,7 @@ Templates are resolved when the node runs, after auto-injection and global defau
 3. Otherwise the node fails with a `DataRoutingError` naming the field (for example `execution_config.temperature`).
 4. The resolved `execution_config` is validated against the schema (types and ranges); an out-of-range value from upstream fails the node with a clear error instead of reaching the LLM API.
 
-`stop_sequences` is sent to the OpenAI API as `stop`.
+`stop_sequences` is sent to the OpenAI API as `stop`; the other keys are sent as-is. Server-specific sampling parameters such as vLLM's `top_k`, `repetition_penalty` and `min_p` are not supported yet (the schema rejects them, and a recommender's `additional_params` are not injected).
 
 > Sibling `"default"` / `"optional"` keys next to a template (as in earlier drafts of this guide) are **not** supported and are rejected by the schema. Use `global_config.default_execution_config` for fallbacks.
 

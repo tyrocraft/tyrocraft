@@ -879,7 +879,12 @@ class TestRecommenderParameters:
         "subtask_id": "analyze",
         "recommendation": {
             "selected_model": {"model_id": "recommended-model"},
-            "execution_parameters": {"temperature": 0.2, "max_tokens": 1500, "top_p": 0.8},
+            "execution_parameters": {
+                "temperature": 0.2,
+                "max_tokens": 1500,
+                "top_p": 0.8,
+                "seed": 7,
+            },
         },
     }
 
@@ -1012,6 +1017,43 @@ class TestRecommenderParameters:
         assert call["temperature"] == 0.2  # injected from the recommender
         assert call["top_p"] == 0.8  # injected from the recommender
         assert call["stop"] == ["END"]  # global default
+
+    def test_seed_from_execution_config(self, engine, mock_llm_client):
+        workflow = self._workflow({"execution_config": {"seed": 42}})
+        assert engine.validate(workflow) == (True, [])
+
+        result = engine.execute(workflow, {})
+
+        assert result.success is True, result.error
+        assert self._task_call(mock_llm_client)["seed"] == 42  # explicit beats injected
+
+    def test_seed_from_template(self, engine, mock_llm_client):
+        workflow = self._workflow(
+            {
+                "inject_recommendation": False,
+                "execution_config": {
+                    "seed": "${recommend_model.output.recommendation.execution_parameters.seed}"
+                },
+            }
+        )
+        assert engine.validate(workflow) == (True, [])
+
+        result = engine.execute(workflow, {})
+
+        assert result.success is True, result.error
+        call = self._task_call(mock_llm_client)
+        assert call["seed"] == 7
+        assert "top_p" not in call  # injection is off: the seed came from the template
+
+    def test_seed_from_recommender_injection(self, engine, mock_llm_client):
+        result = engine.execute(self._workflow(), {})
+
+        assert result.success is True, result.error
+        assert self._task_call(mock_llm_client)["seed"] == 7
+
+    def test_non_integer_seed_is_rejected(self, engine):
+        valid, errors = engine.validate(self._workflow({"execution_config": {"seed": 1.5}}))
+        assert valid is False and errors
 
     def test_unresolvable_template_uses_global_default(self, engine, mock_llm_client):
         workflow = self._workflow(

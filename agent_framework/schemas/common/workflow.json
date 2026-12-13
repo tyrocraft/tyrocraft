@@ -212,6 +212,13 @@
             {"$ref": "#/$defs/template_string"}
           ],
           "description": "Sequences that stop generation"
+        },
+        "seed": {
+          "anyOf": [
+            {"type": "integer"},
+            {"$ref": "#/$defs/template_string"}
+          ],
+          "description": "Random seed for (best-effort) deterministic sampling"
         }
       },
       "additionalProperties": false

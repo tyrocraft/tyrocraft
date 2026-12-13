@@ -1640,7 +1640,7 @@ Runtime execution configuration with unified model requirements:
   - `domain_tags`: Relevant domain tags for model filtering
 
 **Other Definitions**:
-- `execution_config`: Temperature, max_tokens, stop_sequences
+- `execution_config`: Temperature, max_tokens, stop_sequences, seed
 - `validation_rule`: Runtime validation rules
 - `error_handling_config`: Strategy, max retries (after the first attempt), fallback node, escalation handler
 - `quality_requirements`: Validation rules + error handling

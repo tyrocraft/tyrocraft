@@ -13,13 +13,3 @@ Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details ne
 Every node is sent to the engine's single `llm_client`. Deployment configs and registry entries carry an `endpoint_url` (the bundled examples use two different hosts), but the engine never reads it, so a workflow whose nodes are assigned models on different servers sends all requests to one server.
 
 **To do:** route each node to the endpoint of its selected model (a client per `deployment_config.endpoint_url`, created lazily and cached per run), with the engine's client as the default.
-
-## Low Priority
-
-### 8. Fixed set of execution parameters
-
-**Issue:** [#133](https://github.com/mn567250/agent-framework/issues/133)
-
-`execution_config` accepts `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty` and `stop_sequences`. Parameters that OpenAI-compatible servers support, such as `seed` (reproducible runs), can't be set per node (the request timeout follows the node's `timeout`, see the README's Failure Semantics).
-
-**To do:** add the parameters that are worth supporting (at least `seed`) to `node_execution_config` and to the recommender's `execution_parameters`, with ranges.

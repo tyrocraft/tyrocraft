@@ -393,7 +393,7 @@ Each task node contains an `agent_component` configuration:
 ```
 
 - `model_requirements.selected_model`: the model to call (a model id or a `${...}` template). Without it, the engine selects one from the model registry if it has one: `suggested_model` when that model meets the requirements, else the best-scoring registry model. Without a registry, the node's `suggested_model` (else the global one) is used as is, unchecked against the requirements. Otherwise the engine's `default_model` is used; with none of these the node fails with an error naming it. See the [Model Recommender Integration Guide](../../docs/model_recommender_integration_guide.md) for injection, templates and precedence.
-- `execution_config`: `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences`; each may be a `${...}` template.
+- `execution_config`: `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences` (sent as `stop`), `seed` (integer, for best-effort reproducible sampling); each may be a `${...}` template. Server-specific parameters such as vLLM's `top_k`, `repetition_penalty` and `min_p` are not supported yet.
 - `inject_recommendation`: whether the model and execution parameters of an upstream model recommender are injected for keys the node doesn't set (default `true`, or `global_config.default_inject_recommendation`). With `false`, nothing is injected; `${...}` templates still resolve.
 - `max_retries`: total LLM attempts per execution, with escalating schema guidance and correction (default 3). Separate from `error_handling.max_retries`, which re-runs the whole node.
 - `tools` / `max_tool_calls`: MCP tools the node may call and its call budget; see [MCP Tools](../../README.md#mcp-tools).
