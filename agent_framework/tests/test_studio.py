@@ -337,7 +337,8 @@ def test_hook_and_handler_names_are_reported_as_unchecked(store_path: Path, tmp_
     ]
 
 
-def test_a_dependency_cycle_with_checks_off_has_no_plan(store_path: Path, tmp_path: Path) -> None:
+def test_a_dependency_cycle_with_checks_off_is_invalid(store_path: Path, tmp_path: Path) -> None:
+    """The engine can't run it, so the studio doesn't call it valid (#153)."""
     workflow = _load("simple_sequential_workflow")
     workflow["validation"] = {"validate_dependencies": False}
     workflow["nodes"][0]["dependencies"] = ["generate_report"]
@@ -347,7 +348,8 @@ def test_a_dependency_cycle_with_checks_off_has_no_plan(store_path: Path, tmp_pa
     with _workflows_client(store_path, tmp_path / "workflows") as client:
         detail = client.get("/api/workflows/cycle.json").json()
 
-    assert detail["valid"] and detail["plan"] is None
+    assert not detail["valid"] and detail["plan"] is None
+    assert any("Circular dependency detected" in error for error in detail["errors"])
 
 
 def test_files_added_after_start_show_up(store_path: Path, tmp_path: Path) -> None:
@@ -366,3 +368,66 @@ def test_files_added_after_start_show_up(store_path: Path, tmp_path: Path) -> No
 def test_no_workflows_directory(store_path: Path) -> None:
     with _workflows_client(store_path, None) as client:  # type: ignore[arg-type]
         assert client.get("/api/workflows").json() == {"directory": None, "workflows": []}
+
+
+# ------------------------------------------------------------ POST /api/validate
+
+
+def _post(client: TestClient, document: Any) -> Any:
+    return client.post("/api/validate", json=document)
+
+
+def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None:
+    posted = _post(client, _load("support_ticket_triage"))
+
+    assert posted.status_code == 200
+    from_file = client.get("/api/workflows/support_ticket_triage.json").json()
+    assert posted.json() == {k: v for k, v in from_file.items() if k != "file"}
+    assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
+
+
+def test_validate_endpoint_uses_the_engines_validation(client: TestClient) -> None:
+    from agent_framework.tests.test_workflow_validator import TestRunCycles
+
+    cases = TestRunCycles()._cases()
+    engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock())
+    for name, workflow in cases.items():
+        detail = _post(client, workflow).json()
+        assert detail["valid"] is False and detail["plan"] is None, name
+        assert detail["errors"] == engine.validate(workflow)[1], name
+        assert any("Nodes run each other in a cycle" in e for e in detail["errors"]), name
+
+
+def test_validate_endpoint_reports_what_is_not_a_workflow(client: TestClient) -> None:
+    assert _post(client, []).json()["errors"] == ["Not a JSON object"]
+    assert _post(client, {"nodes": []}).json()["errors"] == ["No workflow_id"]
+    broken = client.post(
+        "/api/validate", content=b"{", headers={"content-type": "application/json"}
+    )
+    assert broken.status_code == 400
+    assert broken.json()["error"].startswith("Not valid JSON")
+
+
+def test_validate_endpoint_needs_json_and_a_size_limit(client: TestClient) -> None:
+    from agent_framework.studio import MAX_VALIDATE_BYTES
+
+    as_form = client.post("/api/validate", data={"workflow": "{}"})
+    assert as_form.status_code == 415
+    as_text = client.post("/api/validate", content=b"{}", headers={"content-type": "text/plain"})
+    assert as_text.status_code == 415
+    too_big = client.post(
+        "/api/validate",
+        content=b'{"x": "' + b"a" * MAX_VALIDATE_BYTES + b'"}',
+        headers={"content-type": "application/json; charset=utf-8"},
+    )
+    assert too_big.status_code == 413
+    assert client.get("/api/validate").status_code == 404  # POST only (falls to static files)
+
+
+def test_validate_endpoint_stores_nothing(store_path: Path, tmp_path: Path) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    with _workflows_client(store_path, workflows) as client:
+        assert _post(client, _load("single_task_summary")).json()["valid"]
+        assert client.get("/api/workflows").json()["workflows"] == []
+    assert list(workflows.iterdir()) == []

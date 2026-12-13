@@ -1608,12 +1608,20 @@ class TestWorkflowValidatorFlags:
         flags = dict(validate_data_flow=True, validate_dependencies=True, validate_schemas=True)
         assert not validator.validate(self._missing_dependency(**flags))[0]
 
-    def test_validate_dependencies_false_skips_references_and_cycles(self, validator):
+    def test_validate_dependencies_false_still_reports_references_and_cycles(self, validator):
+        """execute() can't run them, so validate() says so whatever the flag (#153)."""
         workflow = self._missing_dependency(validate_dependencies=False)
-        assert validator.validate(workflow) == (True, [])
+        is_valid, errors = validator.validate(workflow)
+        assert not is_valid
+        assert any(
+            "non-existent node 'ghost'" in e and "validation.validate_dependencies false" in e
+            for e in errors
+        ), errors
         cycle = self._workflow(validate_dependencies=False)
         cycle["nodes"][0]["dependencies"] = ["summarize"]
-        assert validator.validate(cycle) == (True, [])
+        is_valid, errors = validator.validate(cycle)
+        assert not is_valid
+        assert any("Circular dependency detected" in e for e in errors), errors
         # Other checks still run
         assert not validator.validate(self._bad_input_source(validate_dependencies=False))[0]
 
@@ -1650,7 +1658,7 @@ class TestWorkflowValidatorFlags:
     def test_execute_refuses_missing_node_and_cycle_with_flag_off(self):
         engine = WorkflowEngine(llm_client=MagicMock(), default_model="gpt-4")
         workflow = self._missing_dependency(validate_dependencies=False)
-        assert engine.validate(workflow) == (True, [])
+        assert engine.validate(workflow)[0] is False  # agrees with execute() (#153)
 
         result = engine.execute(workflow, {"text": "hello"})
 
@@ -1663,3 +1671,177 @@ class TestWorkflowValidatorFlags:
         result = engine.execute(cycle, {"text": "hello"})
         assert not result.success
         assert "Circular dependency detected" in result.error
+
+
+class TestRunCycles:
+    """Nodes must not run each other in a cycle: containers and fallbacks (#153)."""
+
+    @pytest.fixture
+    def validator(self):
+        return WorkflowValidator()
+
+    @staticmethod
+    def _task(node_id, **extra):
+        from agent_framework.tests.test_status_logger import _task
+
+        node = _task(node_id, [], **extra)
+        node.pop("output_mapping")
+        return node
+
+    @staticmethod
+    def _group(node_id, members):
+        return {
+            "node_id": node_id,
+            "node_type": "group",
+            "group_nodes": members,
+            "group_execution": "sequential",
+        }
+
+    @staticmethod
+    def _fallback(node_id):
+        return {"error_handling": {"strategy": "fallback", "fallback_node": node_id}}
+
+    def _workflow(self, nodes, **extra):
+        return {
+            "workflow_id": "run_cycles",
+            "workflow_name": "Run Cycles",
+            "version": "1.0.0",
+            "execution_strategy": "dag",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": nodes,
+            **extra,
+        }
+
+    def _cases(self):
+        return {
+            "groups_run_each_other": self._workflow(
+                [
+                    self._group("group_a", ["group_b"]),
+                    self._group("group_b", ["group_a"]),
+                    self._task("entry_step"),
+                ]
+            ),
+            "group_runs_itself": self._workflow(
+                [self._group("group_a", ["group_a"]), self._task("entry_step")]
+            ),
+            "cycle_below_a_top_level_group": self._workflow(
+                [
+                    self._group("outer", ["group_a"]),
+                    self._group("group_a", ["group_b"]),
+                    self._group("group_b", ["group_a"]),
+                ]
+            ),
+            "mutual_fallback": self._workflow(
+                [
+                    self._task("first_step", **self._fallback("second_step")),
+                    self._task("second_step", **self._fallback("first_step")),
+                ]
+            ),
+            "fallback_into_a_cycle": self._workflow(
+                [
+                    self._task("entry_step", **self._fallback("first_step")),
+                    self._task("first_step", **self._fallback("second_step")),
+                    self._task("second_step", **self._fallback("first_step")),
+                ]
+            ),
+            "default_fallback_falls_back_to_itself": self._workflow(
+                [self._task("entry_step"), self._task("rescue_step")],
+                global_config={
+                    "default_error_handling": {
+                        "strategy": "fallback",
+                        "fallback_node": "rescue_step",
+                    }
+                },
+            ),
+        }
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "groups_run_each_other",
+            "group_runs_itself",
+            "cycle_below_a_top_level_group",
+            "mutual_fallback",
+            "fallback_into_a_cycle",
+            "default_fallback_falls_back_to_itself",
+        ],
+    )
+    def test_run_cycle_is_rejected_and_never_executed(self, validator, case):
+        workflow = self._cases()[case]
+
+        is_valid, errors = validator.validate(workflow)
+
+        assert not is_valid
+        assert any(e.startswith("Nodes run each other in a cycle: ") for e in errors), errors
+        llm = MagicMock()
+        engine = WorkflowEngine(llm_client=llm, default_model="gpt-4")
+        assert engine.validate(workflow)[0] is False
+        result = engine.execute(workflow, {})
+        assert not result.success
+        assert "Nodes run each other in a cycle" in result.error
+        llm.chat.completions.create.assert_not_called()
+
+    def test_cycle_path_names_the_nodes(self, validator):
+        errors = validator.validate_run_cycles(self._cases()["fallback_into_a_cycle"])[1]
+
+        assert errors == [
+            "Nodes run each other in a cycle: first_step -> second_step -> first_step "
+            "(through group_nodes, loop_body, conditional/switch branches or fallback_node); "
+            "it cannot execute"
+        ]
+
+    def test_default_fallback_cycle_names_the_default(self, validator):
+        errors = validator.validate_run_cycles(
+            self._cases()["default_fallback_falls_back_to_itself"]
+        )[1]
+
+        assert errors[0].startswith("Nodes run each other in a cycle: rescue_step -> rescue_step")
+
+    def test_own_error_handling_breaks_the_default_fallback_cycle(self, validator):
+        workflow = self._cases()["default_fallback_falls_back_to_itself"]
+        workflow["nodes"][1]["error_handling"] = {"strategy": "retry"}
+
+        assert validator.validate(workflow) == (True, [])
+
+    def test_explicit_self_fallback_keeps_its_own_message(self, validator):
+        workflow = self._workflow([self._task("broken_step", **self._fallback("broken_step"))])
+
+        errors = validator.validate(workflow)[1]
+
+        assert errors == ["Node 'broken_step' uses itself as fallback_node"]
+
+    def test_fallback_chains_and_shared_children_are_fine(self, validator):
+        workflow = self._workflow(
+            [
+                self._task("entry_step", **self._fallback("first_step")),
+                self._task("first_step", **self._fallback("second_step")),
+                self._task("second_step"),
+                self._group("group_a", ["shared_step"]),
+                self._group("group_b", ["shared_step"]),
+                self._task("shared_step"),
+            ]
+        )
+
+        assert validator.validate_run_cycles(workflow) == (True, [])
+
+    def test_checked_whatever_the_validation_flags_say(self, validator):
+        workflow = self._cases()["mutual_fallback"]
+        workflow["validation"] = {
+            "validate_dependencies": False,
+            "validate_data_flow": False,
+            "validate_schemas": False,
+        }
+
+        assert not validator.validate(workflow)[0]
+
+
+class TestValidateAgreesWithExecute:
+    """WorkflowEngine.validate() reports what execute() refuses (#153)."""
+
+    def test_bundled_examples_stay_valid(self):
+        from agent_framework.tests.test_example_workflows import ALL_WORKFLOWS, _load
+
+        engine = WorkflowEngine(llm_client=MagicMock(), default_model="gpt-4")
+        for path in ALL_WORKFLOWS:
+            assert engine.validate(_load(Path(path))) == (True, []), path.name

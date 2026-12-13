@@ -564,11 +564,12 @@ It validates but is not the builder that `engine.build()` runs; that one is `age
 
 ## Validation
 
-`engine.validate(definition)` (also run by `execute()`) returns `(is_valid, errors)`. It checks:
+`engine.validate(definition)` (also run by `execute()`) returns `(is_valid, errors)`. The definition checks are `WorkflowValidator.validate()`, the single place `validate()`, `execute()`, `get_execution_plan()` and the [Workflow Studio](../../README.md#workflow-studio) all use; the engine adds only the hook and escalation handler names it has registered. It checks:
 
 - **Schema**: the definition against `workflow_definition_schema.json` (unknown keys, types, ranges, `error_handling` and template syntax)
 - **References**: dependencies, `consumed_by`, group members, conditional and switch branches and fallback nodes name existing nodes
 - **Cycles**: no circular dependencies
+- **Run cycles**: nodes don't run each other in a cycle through `group_nodes`, `loop_body`, conditional or switch branches or fallbacks. A node's fallback is its effective one: its `error_handling` over `global_config.default_error_handling`, so a default fallback node needs its own `error_handling` if it would otherwise fall back to itself. Such a cycle never runs (each of its nodes counts as contained) or recurses, calling the model each time, e.g. `Nodes run each other in a cycle: first_step -> second_step -> first_step (...); it cannot execute`
 - **Data flow**: every `input_mapping` source is `workflow_input...`, a dependency's output, or a loop context reference
   - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
   - Nodes outside the loop may not use these loop-only references
@@ -595,11 +596,11 @@ The `validation` block switches groups of these checks off; a missing flag (or b
 
 | Flag | When `false`, skips |
 |------|---------------------|
-| `validate_dependencies` | **References** and **Cycles** |
+| `validate_dependencies` | nothing any more: **References** and **Cycles** are still checked, since the engine can't run a node before or without what it depends on, and their errors say they were checked anyway |
 | `validate_data_flow` | **Data flow** and **Config templates** |
 | `validate_schemas` | **Component schemas**: each agent component `input_schema`/`output_schema` has the field its `source_type` needs (`inline`, `file_path` or `reference`) and an inline schema is a valid draft-07 JSON Schema |
 
-The other checks always run: **Schema** (the definition itself; the other checks rely on it), **Aggregators, switches and loops**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. `execute()` refuses missing nodes and cycles even with `validate_dependencies: false` (the error says so), since the scheduler would otherwise run a node before or without what it depends on. A data flow or component schema error that was not checked fails the node when it runs.
+The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
 
 Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 
