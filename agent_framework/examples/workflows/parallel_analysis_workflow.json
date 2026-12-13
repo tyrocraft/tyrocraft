@@ -838,10 +838,6 @@
     "validate_dependencies": true,
     "validate_schemas": true
   },
-  "hooks": {
-    "on_node_complete": "hooks.document_analysis.log_perspective_complete",
-    "on_complete": "hooks.document_analysis.on_complete"
-  },
   "metadata": {
     "workflow_id": "multi_perspective_document_analysis",
     "workflow_name": "Multi-Perspective Document Analysis",

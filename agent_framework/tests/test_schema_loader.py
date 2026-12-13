@@ -241,6 +241,14 @@ class TestReferenceResolution:
         assert resolved["properties"]["members"]["items"]["properties"]["name"] == name
         assert "$ref" not in json.dumps(resolved)
 
+    def test_relative_directory(self, schema_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(schema_dir.parent)
+        loader = SchemaLoader(Path(schema_dir.name))
+        assert loader.schema_directory == schema_dir.resolve()
+        resolved = loader.get_resolved_schema("team")
+        assert resolved["properties"]["lead"]["properties"]["name"]["minLength"] == 1
+        assert "$ref" not in json.dumps(resolved)
+
     def test_missing_file_raises_reference_error(self, schema_dir: Path) -> None:
         self._write(schema_dir / "broken.json", {"properties": {"x": {"$ref": "nope.json"}}})
         with pytest.raises(SchemaReferenceError, match="broken"):

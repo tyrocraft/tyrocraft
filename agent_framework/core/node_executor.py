@@ -218,8 +218,9 @@ class NodeExecutor:
             hook_func(context)
         except Exception as e:
             # Log hook errors but don't fail the node execution
-            # In a production system, this should use proper logging
-            print(f"Warning: Hook '{hook_name}' failed: {e}")
+            logger.warning(
+                "Hook '%s' failed: %s", hook_name, e, exc_info=logger.isEnabledFor(logging.DEBUG)
+            )
 
     def execute_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a single workflow node.

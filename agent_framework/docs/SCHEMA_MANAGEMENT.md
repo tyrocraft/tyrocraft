@@ -15,8 +15,6 @@ Handles loading and resolving JSON schemas from disk.
 - Caching loaded and resolved schemas
 - Thread-safe operations
 
-Pass the directory as an absolute path (`SchemaLoader(Path("./schemas").resolve())`): with a relative path, `get_resolved_schema()` currently fails with `ValueError: relative path can't be expressed as a file URI`. The examples below use relative paths for brevity.
-
 **Key Methods:**
 - `load_schema(schema_name)` - Load raw schema from file
 - `get_resolved_schema(schema_name)` - Get fully resolved schema with all $refs expanded

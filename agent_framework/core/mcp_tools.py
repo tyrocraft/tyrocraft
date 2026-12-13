@@ -291,6 +291,14 @@ class ToolResult:
     is_error: bool
 
 
+def _describe_error(error: BaseException) -> str:
+    """``Type: message`` of an exception; exception groups (the MCP SDK's task groups) are
+    unwrapped to their leaf exceptions, joined with ``; ``, so the actual cause shows."""
+    if isinstance(error, BaseExceptionGroup):
+        return "; ".join(_describe_error(leaf) for leaf in error.exceptions)
+    return f"{type(error).__name__}: {error}"
+
+
 def _result_text(result: Any) -> str:
     """Flatten an MCP CallToolResult into text."""
     parts: List[str] = []
@@ -406,10 +414,15 @@ class _Connection:
 
 
 def _merged_env(env: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    """The subprocess environment: PATH and friends plus the configured variables."""
+    """The subprocess environment: the MCP SDK defaults (PATH, HOME, ...) plus ``env``.
+
+    Other variables of the engine's environment are not inherited, so secrets reach
+    a server only when listed in its ``env``.
+    """
     if env is None:
         return None
-    return {**os.environ, **env}
+    stdio = importlib.import_module("mcp.client.stdio")
+    return {**stdio.get_default_environment(), **env}
 
 
 class MCPToolManager:
@@ -469,7 +482,7 @@ class MCPToolManager:
             except BaseException as e:
                 self._connections.pop(server, None)
                 raise ToolConnectionError(
-                    f"Cannot connect to MCP server '{server}': {type(e).__name__}: {e}"
+                    f"Cannot connect to MCP server '{server}': {_describe_error(e)}"
                 ) from e
             return connection
 
@@ -544,7 +557,7 @@ class MCPToolManager:
             return ToolResult(text=f"The tool call timed out after {timeout:g}s", is_error=True)
         except Exception as e:
             raise ToolConnectionError(
-                f"MCP server '{spec.server}' failed during '{spec.name}': {type(e).__name__}: {e}"
+                f"MCP server '{spec.server}' failed during '{spec.name}': {_describe_error(e)}"
             ) from e
 
     def close(self) -> None:

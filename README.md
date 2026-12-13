@@ -141,7 +141,7 @@ print(f"Output: {json.dumps(result.output, indent=2)}")
 
 **Choosing the model.** A task node calls the model named in `agent_component.model_requirements.selected_model` (or injected by an upstream [model recommender](./docs/model_recommender_integration_guide.md)). Without one, the engine picks a model from the model registry when `model_registry_path` is set. With neither, the request names the model `gpt-4`, which a local vLLM or SGlang server usually doesn't serve, so set `selected_model` on the nodes or configure a registry. The bundled examples set no model.
 
-To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, schema_loader=SchemaLoader(Path("./my_schemas").resolve()), prompt_loader=PromptLoader("./my_prompts"))`. File sources in a workflow (`"file_path": "my_schema.json"`) are relative to these directories. Give `SchemaLoader` an absolute path: with a relative one, resolving a schema currently fails (`relative path can't be expressed as a file URI`).
+To use your own schemas or prompts, pass loaders: `WorkflowEngine(llm_client, schema_loader=SchemaLoader("./my_schemas"), prompt_loader=PromptLoader("./my_prompts"))`. File sources in a workflow (`"file_path": "my_schema.json"`) are relative to these directories.
 
 **Example workflows** in [`agent_framework/examples/workflows/`](./agent_framework/examples/workflows/):
 
@@ -839,7 +839,7 @@ engine = WorkflowEngine(
 ```
 
 - **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
-- **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration.
+- **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
 - **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
 - **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run. A node with such tools fails if no approval handler is configured.
 

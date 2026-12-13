@@ -501,12 +501,6 @@
     "validate_dependencies": true,
     "validate_schemas": true
   },
-  "hooks": {
-    "on_start": "hooks.workflow_builder.on_start",
-    "on_node_complete": "hooks.workflow_builder.on_node_complete",
-    "on_complete": "hooks.workflow_builder.on_complete",
-    "on_error": "hooks.workflow_builder.on_error"
-  },
   "metadata": {
     "workflow_id": "workflow_builder_meta",
     "workflow_name": "Workflow Builder Meta-Workflow",

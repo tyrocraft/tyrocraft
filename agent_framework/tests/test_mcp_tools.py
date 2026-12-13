@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from openai import OpenAI
 
@@ -30,6 +31,8 @@ from agent_framework.core.mcp_tools import (
     MAX_TOOL_RESULT_CHARS,
     NodeToolbox,
     ToolSpec,
+    _Connection,
+    _describe_error,
     resolve_approval_handler,
 )
 from agent_framework.tests.mcp_test_server import build_server
@@ -384,6 +387,27 @@ class TestTransports:
             env_value = manager.resolve([{"server": "local", "tool": "env_value"}])[0]
             assert manager.call(env_value, {"name": "PASSED"}).text == "value=s3cret"
 
+    def test_stdio_environment_does_not_inherit_unlisted_variables(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("AF_TEST_SECRET", "s3cret")
+        monkeypatch.setenv("AF_TEST_LISTED", "listed")
+        servers = load_mcp_config(
+            {
+                "local": {
+                    "command": TEST_SERVER[0],
+                    "args": TEST_SERVER[1:],
+                    "cwd": str(REPO_ROOT),
+                    "env": {"AF_TEST_LISTED": "${AF_TEST_LISTED}"},
+                }
+            }
+        )
+        with MCPToolManager(servers) as manager:
+            env_value = manager.resolve([{"server": "local", "tool": "env_value"}])[0]
+            assert manager.call(env_value, {"name": "AF_TEST_SECRET"}).text == ""
+            assert manager.call(env_value, {"name": "AF_TEST_LISTED"}).text == "listed"
+            assert manager.call(env_value, {"name": "PATH"}).text != ""
+
     def test_streamable_http_with_headers(
         self, http_server: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -405,6 +429,50 @@ class TestTransports:
         with MCPToolManager(servers) as manager:
             with pytest.raises(ToolConnectionError, match="Cannot connect to MCP server 'broken'"):
                 manager.list_tools("broken")
+
+    def test_server_that_exits_at_startup_names_the_cause(self) -> None:
+        servers = load_mcp_config(
+            {"broken": {"command": sys.executable, "args": ["-c", "import sys; sys.exit(1)"]}}
+        )
+        with MCPToolManager(servers) as manager:
+            with pytest.raises(ToolConnectionError) as info:
+                manager.list_tools("broken")
+        message = str(info.value)
+        assert message.startswith("Cannot connect to MCP server 'broken': ")
+        assert "Connection closed" in message
+        assert "TaskGroup" not in message
+
+    def test_http_error_inside_exception_group_is_unwrapped(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        url = f"http://127.0.0.1:{_free_port()}/mcp"
+        response = httpx.Response(401, request=httpx.Request("POST", url))
+        error = httpx.HTTPStatusError(
+            f"Client error '401 Unauthorized' for url '{url}'",
+            request=response.request,
+            response=response,
+        )
+
+        async def fail(self: Any) -> None:
+            raise ExceptionGroup("unhandled errors in a TaskGroup", [error])
+
+        monkeypatch.setattr(_Connection, "wait_ready", fail)
+        servers = load_mcp_config({"shop": {"url": url}})
+        with MCPToolManager(servers) as manager:
+            with pytest.raises(ToolConnectionError) as info:
+                manager.list_tools("shop")
+        assert str(info.value) == (
+            "Cannot connect to MCP server 'shop': HTTPStatusError: "
+            f"Client error '401 Unauthorized' for url '{url}'"
+        )
+
+    def test_describe_error_unwraps_nested_groups(self) -> None:
+        nested = ExceptionGroup(
+            "outer",
+            [ValueError("bad"), ExceptionGroup("inner", [KeyError("k"), OSError("down")])],
+        )
+        assert _describe_error(nested) == "ValueError: bad; KeyError: 'k'; OSError: down"
+        assert _describe_error(RuntimeError("plain")) == "RuntimeError: plain"
 
     def test_lost_connection_fails_and_reconnects(self) -> None:
         servers = load_mcp_config(
