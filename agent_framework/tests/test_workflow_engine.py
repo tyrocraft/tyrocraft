@@ -1424,9 +1424,8 @@ class TestLifecycleHooks:
 
             yield schema_dir, prompt_dir
 
-    @pytest.fixture
-    def engine(self, temp_dirs):
-        """Create a WorkflowEngine instance."""
+    @staticmethod
+    def _make_engine(temp_dirs, **kwargs):
         schema_dir, prompt_dir = temp_dirs
         mock_llm = Mock(spec=OpenAI)
         response = Mock()
@@ -1441,7 +1440,110 @@ class TestLifecycleHooks:
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
+            **kwargs,
         )
+
+    @pytest.fixture
+    def engine(self, temp_dirs):
+        """An engine that imports hooks given as module.function paths."""
+        return self._make_engine(temp_dirs, allow_import_hooks=True)
+
+    @pytest.fixture
+    def strict_engine(self, temp_dirs):
+        """An engine with the default: only registered hooks."""
+        return self._make_engine(temp_dirs)
+
+    @staticmethod
+    def _hook_workflow(hooks):
+        return {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": hooks,
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+    def test_registered_hooks_are_called(self, strict_engine):
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+        strict_engine.register_hook("start", test_hooks.on_start)
+        strict_engine.register_hook("node_start", test_hooks.on_node_start)
+        workflow = self._hook_workflow({"on_start": "start", "on_node_start": "node_start"})
+
+        assert strict_engine.validate(workflow) == (True, [])
+        assert strict_engine.execute(workflow, {"text": "test"}).success
+        assert [name for name, _ in test_hooks.hook_calls] == ["on_start", "on_node_start"]
+
+    def test_registered_name_wins_over_import_path(self, engine):
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+        calls = []
+        engine.register_hook("agent_framework.tests.test_hooks.on_start", calls.append)
+        workflow = self._hook_workflow({"on_start": "agent_framework.tests.test_hooks.on_start"})
+
+        assert engine.execute(workflow, {"text": "test"}).success
+        assert len(calls) == 1
+        assert test_hooks.hook_calls == []
+
+    def test_import_path_rejected_without_opt_in(self, strict_engine, caplog):
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+        workflow = self._hook_workflow(
+            {
+                "on_start": "agent_framework.tests.test_hooks.on_start",
+                "on_node_start": "agent_framework.tests.test_hooks.on_node_start",
+            }
+        )
+        with caplog.at_level(logging.WARNING):
+            result = strict_engine.execute(workflow, {"text": "test"})
+
+        assert result.success
+        assert test_hooks.hook_calls == []
+        messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        for hook_name in ("on_start", "on_node_start"):
+            assert any(
+                m.startswith(f"Hook '{hook_name}' failed") and "not a registered function" in m
+                for m in messages
+            )
+
+    def test_validate_reports_unknown_hooks(self, strict_engine, engine):
+        workflow = self._hook_workflow(
+            {"on_start": "agent_framework.tests.test_hooks.on_start", "on_complete": "missing"}
+        )
+
+        is_valid, errors = strict_engine.validate(workflow)
+        assert not is_valid
+        assert errors == [
+            "Hook 'on_start' references unknown function "
+            "'agent_framework.tests.test_hooks.on_start' (register it with register_hook)",
+            "Hook 'on_complete' references unknown function 'missing' "
+            "(register it with register_hook)",
+        ]
+        # With the opt-in, module.function paths are accepted (not imported)
+        is_valid, errors = engine.validate(workflow)
+        assert not is_valid
+        assert errors == [
+            "Hook 'on_complete' references unknown function 'missing' "
+            "(register it with register_hook)"
+        ]
 
     def test_on_start_hook(self, engine):
         """Test that on_start hook is called at workflow start."""
@@ -2009,6 +2111,7 @@ class TestErrorHandlingStrategies:
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
+            allow_import_hooks=True,
         )
 
     def test_retry_strategy_success_first_attempt(self, engine):

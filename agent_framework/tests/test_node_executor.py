@@ -809,6 +809,7 @@ class TestLifecycleHooks:
             data_router=data_router,
             workflow_id="test_workflow",
             hooks={"on_node_start": "test_module.on_node_start"},
+            allow_import_hooks=True,
         )
 
         return executor

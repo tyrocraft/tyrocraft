@@ -509,10 +509,19 @@ A node's `error_handling` (or `global_config.default_error_handling` for nodes w
 | `retry` (default) | The node fails |
 | `skip` | The node succeeds with an empty output; `metadata.skipped_due_to_error` holds the error |
 | `fallback` | `fallback_node` runs in its place (required; it must be another node in the workflow and only runs as a fallback) |
-| `escalate` | `escalation_handler` (a `module.function` path) is called with the error context, then the node fails |
+| `escalate` | `escalation_handler` (a registered name, see below) is called with the error context, then the node fails |
 | `fail` | Never retries: the first error fails the node |
 
 Unknown keys, unknown strategies and fallback references to missing nodes are rejected when the workflow is validated.
+
+Escalation handlers and [lifecycle hooks](agent_framework/docs/workflow_definition_schema.md#lifecycle-hooks) name functions registered on the engine, as custom aggregators do:
+
+```python
+engine.register_escalation_handler("page_on_call", page_on_call)  # called with the error context
+engine.register_hook("audit_node", audit_node)                    # "hooks": {"on_node_complete": "audit_node"}
+```
+
+A definition cannot import code: a name that isn't registered is not called (a hook is skipped with a warning; an escalation handler is logged as failed and the node fails as usual), and `engine.validate()` reports it. To also accept `module.function` import paths for unregistered names, create the engine with `WorkflowEngine(..., allow_import_hooks=True)`; only do this for definitions you trust, never for ones from users or `build()`. Validation then accepts any dotted path without importing it.
 
 ### Node Types
 

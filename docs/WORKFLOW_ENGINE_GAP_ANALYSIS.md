@@ -52,12 +52,6 @@ Of `inherited_constraints`, only the free-text time limit (item 2) has an effect
 
 ## Low Priority
 
-### 9. Hooks and escalation handlers
-
-**Issue:** [#121](https://github.com/mn567250/agent-framework/issues/121)
-
-- Hooks and `escalation_handler` are `module.function` paths imported from the workflow definition, so a definition can run any importable function. Consider an allowlist (for example, functions registered on the engine, as for custom aggregators) for definitions that come from users or from `build()`. ([#121](https://github.com/mn567250/agent-framework/issues/121))
-
 ### 10. Package hygiene
 
 **Issue:** [#122](https://github.com/mn567250/agent-framework/issues/122)

@@ -569,20 +569,23 @@ Its flags are currently ignored: every check always runs. Custom validators are 
 
 ## Lifecycle Hooks
 
-Hook into workflow execution events. Each value is the import path of a Python function (`module.function`), called with one context dict:
+Hook into workflow execution events. Each value names a function registered with `engine.register_hook(name, fn)`, called with one context dict:
+
+```python
+engine.register_hook("log_start", log_start)
+engine.register_hook("audit_node", audit_node)
+```
 
 ```json
 {
   "hooks": {
-    "on_start": "my_hooks.workflow.on_start",
-    "on_node_start": "my_hooks.workflow.on_node_start",
-    "on_node_complete": "my_hooks.workflow.on_node_complete",
-    "on_node_error": "my_hooks.workflow.on_node_error",
-    "on_complete": "my_hooks.workflow.on_complete",
-    "on_error": "my_hooks.workflow.on_error"
+    "on_start": "log_start",
+    "on_node_complete": "audit_node"
   }
 }
 ```
+
+The hooks are `on_start`, `on_node_start`, `on_node_complete`, `on_node_error`, `on_complete` and `on_error`.
 
 | Hook | Context |
 |------|---------|
@@ -593,7 +596,7 @@ Hook into workflow execution events. Each value is the import path of a Python f
 | `on_node_complete` | `node_id`, `node_type`, `workflow_id`, `output`, `execution_time_ms`, `success`, `timestamp` |
 | `on_node_error` | `node_id`, `node_type`, `workflow_id`, `error`, `error_type`, `execution_time_ms`, `timestamp` |
 
-A hook that fails doesn't fail the workflow; a warning is printed. Hooks (like `escalation_handler`) import code named by the definition, so only run definitions you trust. For run history without code, use a [`WorkflowStatusLogger`](../../README.md#workflow-status-logging).
+A hook that fails doesn't fail the workflow; a warning is logged. A hook (or `escalation_handler`) name that isn't registered is not called: it is skipped with a warning, and `engine.validate()` reports it. Only an engine created with `allow_import_hooks=True` imports unregistered names as `module.function` paths (validation then accepts any dotted path without importing it); use it only for definitions you trust, never for ones from users or `build()`. For run history without code, use a [`WorkflowStatusLogger`](../../README.md#workflow-status-logging).
 
 ## Best Practices
 
@@ -650,14 +653,14 @@ Define error handling at both node and global levels:
       "error_handling": {
         "strategy": "escalate",
         "max_retries": 5,
-        "escalation_handler": "my_app.alerts.page_on_call"
+        "escalation_handler": "page_on_call"
       }
     }
   ]
 }
 ```
 
-Strategies: `retry` (default), `skip`, `fallback` (with `fallback_node`), `escalate` (with `escalation_handler`) and `fail`. `max_retries` (0-5, default 2) counts re-runs after the first attempt; every strategy except `fail` retries first. See [Error Handling](../../README.md#error-handling).
+Strategies: `retry` (default), `skip`, `fallback` (with `fallback_node`), `escalate` (with `escalation_handler`, a function registered with `engine.register_escalation_handler(name, fn)`; see [Lifecycle Hooks](#lifecycle-hooks) for unregistered names) and `fail`. `max_retries` (0-5, default 2) counts re-runs after the first attempt; every strategy except `fail` retries first. See [Error Handling](../../README.md#error-handling).
 
 ### 5. Orchestration Hints
 

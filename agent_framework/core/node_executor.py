@@ -52,6 +52,31 @@ DEFAULT_MAX_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 0.1
 
 
+HookFunction = Callable[[Dict[str, Any]], Any]
+
+
+def resolve_function(
+    ref: str, registered: Dict[str, HookFunction], allow_import: bool
+) -> HookFunction:
+    """The function a hook or escalation_handler names.
+
+    A registered name wins. Otherwise, only with ``allow_import`` (the engine's
+    ``allow_import_hooks``), ``ref`` is imported as a ``module.function`` path.
+
+    Raises:
+        ValueError: If ``ref`` is not registered and import paths are not allowed
+    """
+    if ref in registered:
+        return registered[ref]
+    if not allow_import:
+        raise ValueError(
+            f"'{ref}' is not a registered function and import paths are not allowed "
+            "(allow_import_hooks=False)"
+        )
+    module_path, func_name = ref.rsplit(".", 1)
+    return cast(HookFunction, getattr(importlib.import_module(module_path), func_name))
+
+
 @dataclass
 class NodeExecutionResult:
     """Result of executing a single node.
@@ -116,6 +141,9 @@ class NodeExecutor:
         global_config: Optional[Dict[str, Any]] = None,
         inherited_constraints: Optional[Dict[str, Any]] = None,
         hooks: Optional[Dict[str, str]] = None,
+        hook_functions: Optional[Dict[str, HookFunction]] = None,
+        escalation_handlers: Optional[Dict[str, HookFunction]] = None,
+        allow_import_hooks: bool = False,
         model_registry: Optional[ModelRegistry] = None,
         model_registry_path: Optional[str] = None,
         status_logger: Optional[WorkflowStatusLogger] = None,
@@ -135,6 +163,10 @@ class NodeExecutor:
             global_config: Optional global configuration from workflow definition
             inherited_constraints: Optional inherited constraints from workflow definition
             hooks: Optional lifecycle hooks from workflow definition
+            hook_functions: Registered hook functions, by name
+            escalation_handlers: Registered escalation handlers, by name
+            allow_import_hooks: Whether hooks and escalation handlers that are not
+                registered are imported as ``module.function`` paths
             model_registry: Optional ModelRegistry instance for model validation
             model_registry_path: Optional path to model registry database
             status_logger: Optional status logger recording every node execution
@@ -155,6 +187,9 @@ class NodeExecutor:
         self._global_config = global_config or {}
         self._inherited_constraints = inherited_constraints or {}
         self._hooks = hooks or {}
+        self._hook_functions = hook_functions if hook_functions is not None else {}
+        self._escalation_handlers = escalation_handlers if escalation_handlers is not None else {}
+        self._allow_import_hooks = allow_import_hooks
         self._mcp_tools = mcp_tools
         self._tool_approval_handler = tool_approval_handler
         self._default_model = default_model
@@ -214,12 +249,7 @@ class NodeExecutor:
             return
 
         try:
-            # Parse the hook reference (e.g., "hooks.workflow.on_node_start")
-            module_path, func_name = hook_ref.rsplit(".", 1)
-            # Import the module and get the function
-            module = importlib.import_module(module_path)
-            hook_func = getattr(module, func_name)
-            # Call the hook function with context
+            hook_func = resolve_function(hook_ref, self._hook_functions, self._allow_import_hooks)
             hook_func(context)
         except Exception as e:
             # Log hook errors but don't fail the node execution
@@ -480,13 +510,14 @@ class NodeExecutor:
     def _escalate(
         self, node: Dict[str, Any], error_handling: Dict[str, Any], error: Exception
     ) -> None:
-        """Call the configured escalation handler (module.function) with the error context."""
+        """Call the configured escalation handler with the error context."""
         escalation_handler = error_handling.get("escalation_handler")
         if not escalation_handler:
             return
         try:
-            module_path, func_name = escalation_handler.rsplit(".", 1)
-            handler_func = getattr(importlib.import_module(module_path), func_name)
+            handler_func = resolve_function(
+                escalation_handler, self._escalation_handlers, self._allow_import_hooks
+            )
             handler_func(
                 {
                     "node_id": node.get("node_id", "unknown"),
