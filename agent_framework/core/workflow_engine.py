@@ -29,7 +29,13 @@ from .mcp_tools import (
     resolve_approval_handler,
 )
 from .model_registry import ModelRegistry
-from .node_executor import HookFunction, NodeExecutionResult, NodeExecutor, resolve_function
+from .node_executor import (
+    HookFunction,
+    NodeExecutionResult,
+    NodeExecutor,
+    resolve_function,
+    timeout_to_seconds,
+)
 from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
 from .schema_loader import SchemaLoader
@@ -595,7 +601,9 @@ class WorkflowEngine:
             global_config = workflow_definition.get("global_config", {})
             workflow_timeout_config = global_config.get("workflow_timeout", {})
             if isinstance(workflow_timeout_config, dict):
-                timeout = workflow_timeout_config.get("timeout_seconds")
+                timeout = workflow_timeout_config.get("timeout_seconds") or timeout_to_seconds(
+                    workflow_timeout_config
+                )
             if timeout is None:
                 timeout = self._default_timeout_seconds
 
@@ -607,6 +615,7 @@ class WorkflowEngine:
             self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
             self._initialize_execution(workflow_definition, workflow_input)
+            self._executor.set_workflow_deadline(timeout, start_time)
 
             # Call on_start hook
             self._call_hook(
@@ -1216,6 +1225,8 @@ class WorkflowEngine:
                         results.append(result)
                         if result.success:
                             self._router.store_output(node_id, result.output)
+                    except WorkflowTimeoutError:
+                        raise
                     except Exception as e:
                         results.append(
                             NodeExecutionResult(

@@ -36,6 +36,6 @@ A task node downstream of a model recommender always receives its model and para
 
 **Issue:** [#133](https://github.com/mn567250/agent-framework/issues/133)
 
-`execution_config` accepts `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty` and `stop_sequences`. Parameters that OpenAI-compatible servers support, such as `seed` (reproducible runs) or a request timeout, can't be set per node.
+`execution_config` accepts `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty` and `stop_sequences`. Parameters that OpenAI-compatible servers support, such as `seed` (reproducible runs), can't be set per node (the request timeout follows the node's `timeout`, see the README's Failure Semantics).
 
 **To do:** add the parameters that are worth supporting (at least `seed`) to `node_execution_config` and to the recommender's `execution_parameters`, with ranges.

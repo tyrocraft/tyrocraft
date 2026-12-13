@@ -36,7 +36,7 @@ The [README](../../README.md#workflow-building) describes how the engine runs th
 | `workflow_output` | object | Yes | Output schema specification |
 | `nodes` | array | Yes | Array of workflow nodes |
 | `global_config` | object | No | Default configuration for all nodes |
-| `inherited_constraints` | object | No | Constraints applied to all nodes |
+| `inherited_constraints` | object | No | Constraints applied to all nodes; `max_node_execution_time_seconds` limits each node attempt like a node `timeout` |
 | `validation` | object | No | Accepted for compatibility; every check always runs (see [Validation](#validation)) |
 | `hooks` | object | No | Lifecycle event hooks (see [Lifecycle Hooks](#lifecycle-hooks)) |
 | `metadata` | object | No | Workflow tracking metadata |
@@ -74,7 +74,7 @@ Both `workflow_input` and `workflow_output` follow the same pattern with a `sche
 
 ### Task Node
 
-Represents a single AgentComponent execution. Every node type also accepts `dependencies`, `error_handling` (see [Error Handling](#4-error-handling)) and `orchestration_hints`; `timeout` is accepted by the schema but not enforced yet.
+Represents a single AgentComponent execution. Every node type also accepts `dependencies`, `error_handling` (see [Error Handling](#4-error-handling)) and `orchestration_hints`, and a `timeout` (`{"value": 30, "unit": "seconds"}`; units `milliseconds`, `seconds`, `minutes`, `hours`) that limits each attempt of the node: LLM requests get the time left as their request timeout, and an attempt that runs past it fails and goes through `error_handling` (see [Failure Semantics](../../README.md#failure-semantics)).
 
 ```json
 {
@@ -434,7 +434,7 @@ Set defaults for all nodes:
 
 - Node values take precedence over these defaults, key by key.
 - `max_parallel_nodes` overrides the engine's `max_parallel` for this workflow.
-- `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked between nodes, so a running LLM call is not interrupted.
+- `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked before every node attempt (also inside groups and loops), and each LLM request gets the time left as its timeout.
 - `default_model_requirements.suggested_model` is used when a node has no `suggested_model` of its own: with a model registry only if it meets the requirements, without one as is (it takes precedence over the engine's `default_model`).
 - `preserve_intermediate_outputs`: see [Intermediate Outputs](../../README.md#intermediate-outputs).
 

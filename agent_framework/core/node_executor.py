@@ -8,8 +8,9 @@ import importlib
 import logging
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
@@ -40,6 +41,7 @@ from .workflow_exceptions import (
     DataRoutingError,
     LoopExecutionError,
     NodeExecutionError,
+    WorkflowTimeoutError,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,24 @@ ERROR_HANDLING_STRATEGIES = ("retry", "skip", "fallback", "escalate", "fail")
 DEFAULT_MAX_RETRIES = 2
 # Wait before retry n: n * RETRY_BACKOFF_SECONDS
 RETRY_BACKOFF_SECONDS = 0.1
+# Seconds per time unit (common/enums.json time_unit)
+TIME_UNIT_SECONDS = {"milliseconds": 0.001, "seconds": 1.0, "minutes": 60.0, "hours": 3600.0}
+
+# (deadline, node_id, node_type, limit_seconds) of the innermost running node
+# attempt with a time limit; nested nodes and LLM requests must end by then
+_node_deadline: ContextVar[Optional[Tuple[float, str, str, float]]] = ContextVar(
+    "node_deadline", default=None
+)
+
+
+def timeout_to_seconds(spec: Any) -> Optional[float]:
+    """Seconds of a ``{"value": ..., "unit": ...}`` timeout (unit default: seconds).
+
+    None if ``spec`` has no positive value.
+    """
+    if not isinstance(spec, dict) or not spec.get("value"):
+        return None
+    return float(spec["value"]) * TIME_UNIT_SECONDS[spec.get("unit", "seconds")]
 
 
 HookFunction = Callable[[Dict[str, Any]], Any]
@@ -186,6 +206,10 @@ class NodeExecutor:
         self._workflow_id = workflow_id
         self._global_config = global_config or {}
         self._inherited_constraints = inherited_constraints or {}
+        self._constraint_timeout = self._get_node_timeout_from_constraints()
+        # Set by the engine for each run (set_workflow_deadline)
+        self._workflow_timeout: Optional[float] = None
+        self._workflow_deadline: Optional[float] = None
         self._hooks = hooks or {}
         self._hook_functions = hook_functions if hook_functions is not None else {}
         self._escalation_handlers = escalation_handlers if escalation_handlers is not None else {}
@@ -201,6 +225,46 @@ class NodeExecutor:
         self._group_executor: Optional[Callable] = None
         self._node_executor_callback: Optional[Callable] = None
         self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
+
+    def set_workflow_deadline(self, timeout: float, start_time: float) -> None:
+        """Set the workflow's time budget: ``timeout`` seconds from ``start_time``."""
+        self._workflow_timeout = timeout
+        self._workflow_deadline = start_time + timeout
+
+    def _current_deadline(self) -> Optional[float]:
+        """The earliest of the workflow deadline and the enclosing node attempt's."""
+        enclosing = _node_deadline.get()
+        candidates = (self._workflow_deadline, enclosing[0] if enclosing else None)
+        deadlines = [d for d in candidates if d is not None]
+        return min(deadlines) if deadlines else None
+
+    def _timeout_error(self, node_id: str, node_type: str, limit: float) -> NodeExecutionError:
+        return NodeExecutionError(
+            node_id=node_id,
+            node_type=node_type,
+            original_error=TimeoutError(f"Node '{node_id}' exceeded its timeout of {limit:g}s"),
+            workflow_id=self._workflow_id,
+        )
+
+    def _check_deadline(self, node_id: str) -> None:
+        """Raise if the workflow budget or an enclosing node's time limit is used up.
+
+        Raises:
+            WorkflowTimeoutError: If the workflow budget is used up
+            NodeExecutionError: If the time limit of the enclosing node attempt is
+                used up (names that node)
+        """
+        now = time.time()
+        if self._workflow_deadline is not None and now > self._workflow_deadline:
+            assert self._workflow_timeout is not None
+            raise WorkflowTimeoutError(
+                timeout_seconds=self._workflow_timeout,
+                workflow_id=self._workflow_id,
+                current_node=node_id,
+            )
+        enclosing = _node_deadline.get()
+        if enclosing is not None and now > enclosing[0]:
+            raise self._timeout_error(*enclosing[1:])
 
     def set_group_executor(
         self, executor: Callable[[List[str], str], List[NodeExecutionResult]]
@@ -329,6 +393,8 @@ class NodeExecutor:
         max_retries = 0 if strategy == "fail" else self._max_retries(error_handling)
         try:
             result = self._execute_with_retries(node, max_retries)
+        except WorkflowTimeoutError:
+            raise
         except Exception as e:
             error = e
         else:
@@ -369,37 +435,53 @@ class NodeExecutor:
     def _execute_with_retries(self, node: Dict[str, Any], max_retries: int) -> NodeExecutionResult:
         """Run a node up to 1 + max_retries times; raise the last error if every attempt fails.
 
-        An attempt that exceeds the inherited constraints' time limit counts as failed.
+        Each attempt has the node's time limit: the smallest of its ``timeout`` and
+        the inherited ``max_node_execution_time_seconds``. Nested nodes and LLM
+        requests get the time left (see ``_current_deadline``); an attempt that
+        runs past the limit fails. Before each attempt the workflow budget and
+        any enclosing node's limit are checked (``_check_deadline``).
+
+        Raises:
+            WorkflowTimeoutError: If the workflow budget is used up (not retried)
         """
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
-        node_timeout = self._get_node_timeout_from_constraints()
-        start_time = time.time()
+        limits = [
+            t for t in (timeout_to_seconds(node.get("timeout")), self._constraint_timeout) if t
+        ]
+        limit = min(limits) if limits else None
         last_error: Optional[Exception] = None
         for attempt in range(1, max_retries + 2):
             if attempt > 1:
                 time.sleep(RETRY_BACKOFF_SECONDS * (attempt - 1))
+            self._check_deadline(node_id)
+            deadline = time.time() + limit if limit else None
+            enclosing = _node_deadline.get()
+            token = None
+            if deadline is not None and (enclosing is None or deadline < enclosing[0]):
+                assert limit is not None
+                token = _node_deadline.set((deadline, node_id, node_type, limit))
             try:
                 result = self._execute_node_impl(node)
-                elapsed_ms = (time.time() - start_time) * 1000
-                if node_timeout and elapsed_ms > (node_timeout * 1000):
-                    raise NodeExecutionError(
-                        node_id=node_id,
-                        node_type=node_type,
-                        original_error=TimeoutError(
-                            f"Node execution time {elapsed_ms:.2f}ms exceeded "
-                            f"constraint limit of {node_timeout}s"
-                        ),
-                        workflow_id=self._workflow_id,
-                    )
+                if deadline is not None and time.time() > deadline:
+                    raise self._timeout_error(node_id, node_type, cast(float, limit))
+            except WorkflowTimeoutError:
+                raise
             except Exception as e:
-                last_error = e
+                # E.g. a request that timed out: report the node's time limit
+                timed_out = deadline is not None and time.time() > deadline
+                last_error = (
+                    self._timeout_error(node_id, node_type, cast(float, limit)) if timed_out else e
+                )
                 continue
+            finally:
+                if token is not None:
+                    _node_deadline.reset(token)
             result.attempts = attempt
             if self._inherited_constraints:
                 result.metadata["inherited_constraints_applied"] = True
-                if node_timeout:
-                    result.metadata["max_execution_time_seconds"] = node_timeout
+                if self._constraint_timeout:
+                    result.metadata["max_execution_time_seconds"] = self._constraint_timeout
             return result
         assert last_error is not None
         raise last_error
@@ -589,7 +671,7 @@ class NodeExecutor:
 
             return result
         except Exception as e:
-            if isinstance(e, NodeExecutionError):
+            if isinstance(e, (NodeExecutionError, WorkflowTimeoutError)):
                 raise
             else:
                 raise NodeExecutionError(
@@ -600,17 +682,17 @@ class NodeExecutor:
                 ) from e
 
     def _get_node_timeout_from_constraints(self) -> Optional[float]:
-        """Extract node timeout from inherited constraints.
+        """The inherited ``max_node_execution_time_seconds`` (None if not set).
 
-        Looks for max_node_execution_time_seconds in other_constraints array.
-
-        Returns:
-            Timeout in seconds, or None if not specified
+        The free-text form in ``other_constraints``
+        (``"max_node_execution_time_seconds: 30"``) still works but is deprecated.
         """
         if not self._inherited_constraints:
             return None
+        typed = self._inherited_constraints.get("max_node_execution_time_seconds")
+        if typed is not None:
+            return float(typed)
 
-        # Check for max_node_execution_time_seconds in other_constraints
         other_constraints = self._inherited_constraints.get("other_constraints", [])
         for constraint in other_constraints:
             if isinstance(constraint, str):
@@ -621,6 +703,11 @@ class NodeExecutor:
                     if len(parts) >= 2:
                         try:
                             timeout = float(parts[1].strip())
+                            logger.warning(
+                                "'max_node_execution_time_seconds' in "
+                                "inherited_constraints.other_constraints is deprecated; "
+                                "use inherited_constraints.max_node_execution_time_seconds"
+                            )
                             return timeout
                         except (ValueError, IndexError):
                             pass
@@ -992,6 +1079,7 @@ class NodeExecutor:
             max_retries=max_retries,
             custom_correction_prompt=resolved_config.get("correction_prompt"),
             toolbox=toolbox,
+            deadline=self._current_deadline(),
         )
         # Execute
         output = component.execute(input_data)
@@ -1373,7 +1461,7 @@ class NodeExecutor:
 
                     try:
                         # Execute loop body with current item available
-                        results = self._run_loop_body(loop_body, len(iteration_results))
+                        results = self._run_loop_body(node_id, loop_body, len(iteration_results))
 
                         # Store iteration output
                         iteration_output = {r.node_id: r.output for r in results}
@@ -1412,7 +1500,7 @@ class NodeExecutor:
                     if self._evaluate_condition(condition, node_id):
                         break
                 # Execute loop body
-                results = self._run_loop_body(loop_body, len(iteration_results))
+                results = self._run_loop_body(node_id, loop_body, len(iteration_results))
                 # Store iteration output
                 iteration_output = {r.node_id: r.output for r in results}
                 iteration_results.append(iteration_output)
@@ -1437,6 +1525,8 @@ class NodeExecutor:
                     "actual_iterations": iteration,
                 },
             )
+        except WorkflowTimeoutError:
+            raise
         except Exception as e:
             raise LoopExecutionError(
                 node_id=node_id,
@@ -1446,9 +1536,15 @@ class NodeExecutor:
                 workflow_id=self._workflow_id,
             ) from e
 
-    def _run_loop_body(self, loop_body: List[str], iteration: int) -> List[NodeExecutionResult]:
-        """Run one loop iteration; the status logger records the (0-based) iteration."""
+    def _run_loop_body(
+        self, node_id: str, loop_body: List[str], iteration: int
+    ) -> List[NodeExecutionResult]:
+        """Run one loop iteration; the status logger records the (0-based) iteration.
+
+        No iteration starts once the workflow budget or a time limit is used up.
+        """
         assert self._group_executor is not None
+        self._check_deadline(node_id)
         token = current_loop_iteration.set(iteration)
         try:
             return cast(List[NodeExecutionResult], self._group_executor(loop_body, "sequential"))

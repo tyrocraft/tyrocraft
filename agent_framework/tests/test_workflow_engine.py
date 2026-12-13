@@ -3,9 +3,12 @@
 import json
 import logging
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
+import httpx
+import openai
 import pytest
 from openai import OpenAI
 
@@ -4014,3 +4017,183 @@ class TestSuggestedModelWithoutRegistry:
     def test_suggested_model_beats_default_model(self):
         models = self._run(node_suggested="node-model", default_model="local-model")
         assert models == ["node-model"]
+
+
+class TestTimeoutEnforcement:
+    """Workflow, node and constraint timeouts bound running nodes (#114)."""
+
+    CONSTRAINTS = {
+        "domain": None,
+        "tone": None,
+        "audience": None,
+        "token_budget": None,
+        "error_tolerance": None,
+        "other_constraints": [],
+    }
+
+    @pytest.fixture
+    def client(self):
+        client = Mock(spec=OpenAI)
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = '{"result": "ok"}'
+        response.usage = Mock(total_tokens=10)
+        client.chat.completions.create.return_value = response
+        return client
+
+    @staticmethod
+    def _task(node_id, **extra):
+        return {
+            "node_id": node_id,
+            "node_type": "task",
+            "dependencies": [],
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {
+                    "source_type": "inline",
+                    "inline": "Process the input (timeout test prompt, padded to minimum length)",
+                },
+                "model_requirements": {
+                    "required_capabilities": ["instruction_following"],
+                    "reasoning_depth": "basic",
+                },
+            },
+            "input_mapping": {},
+            **extra,
+        }
+
+    @staticmethod
+    def _workflow(nodes, **extra):
+        return {
+            "workflow_id": "timeouts",
+            "workflow_name": "Timeouts",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": nodes,
+            **extra,
+        }
+
+    @staticmethod
+    def _request_timeouts(client):
+        return [call.kwargs["timeout"] for call in client.chat.completions.create.call_args_list]
+
+    def test_node_timeout_is_passed_to_the_request(self, client):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        node = self._task("task1", timeout={"value": 2000, "unit": "milliseconds"})
+        result = engine.execute(self._workflow([node]), {})
+        assert result.success
+        [timeout] = self._request_timeouts(client)
+        assert 1.5 < timeout <= 2
+
+    def test_workflow_budget_bounds_the_request(self, client):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        workflow = self._workflow(
+            [self._task("task1")],
+            global_config={"workflow_timeout": {"value": 1, "unit": "minutes"}},
+        )
+        assert engine.execute(workflow, {}).success
+        [timeout] = self._request_timeouts(client)
+        assert 50 < timeout <= 60
+
+    def test_request_timeout_fails_the_node_through_error_handling(self, client):
+        client.chat.completions.create.side_effect = openai.APITimeoutError(
+            request=httpx.Request("POST", "http://llm")
+        )
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        node = self._task(
+            "task1",
+            timeout={"value": 1, "unit": "seconds"},
+            error_handling={"strategy": "skip", "max_retries": 1},
+        )
+        result = engine.execute(self._workflow([node]), {})
+        assert result.success
+        metadata = result.node_results["task1"].metadata
+        assert "timed out" in metadata["skipped_due_to_error"].lower()
+        assert client.chat.completions.create.call_count == 2
+
+    def test_slow_attempt_fails_and_is_retried_within_the_limit(self, client):
+        response = client.chat.completions.create.return_value
+
+        def slow(**kwargs):
+            time.sleep(0.15)  # a client that does not honor the timeout
+            return response
+
+        client.chat.completions.create.side_effect = slow
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        node = self._task(
+            "task1",
+            timeout={"value": 0.1, "unit": "seconds"},
+            error_handling={"strategy": "retry", "max_retries": 1},
+        )
+        result = engine.execute(self._workflow([node]), {})
+        assert not result.success
+        error = result.node_results["task1"].error
+        assert "task1" in error and "timeout of 0.1s" in error
+        # One request per attempt: the limit applies per attempt, not overall
+        assert client.chat.completions.create.call_count == 2
+
+    def test_loop_stops_when_the_workflow_budget_is_used_up(self, client):
+        response = client.chat.completions.create.return_value
+
+        def slow(**kwargs):
+            time.sleep(0.1)
+            return response
+
+        client.chat.completions.create.side_effect = slow
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        loop = {
+            "node_id": "repeat",
+            "node_type": "loop",
+            "dependencies": [],
+            "loop_config": {
+                "condition_type": "count",
+                "count": 20,
+                "max_iterations": 20,
+                "loop_body": ["body"],
+            },
+        }
+        workflow = self._workflow([loop, self._task("body")])
+        result = engine.execute(workflow, {}, timeout_seconds=0.35)
+        assert not result.success
+        assert "timed out" in result.error.lower()
+        assert client.chat.completions.create.call_count <= 4
+        timeouts = self._request_timeouts(client)
+        assert timeouts == sorted(timeouts, reverse=True) and timeouts[0] <= 0.35
+
+    def test_typed_constraint_limits_each_attempt(self, client, caplog):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        constraints = {**self.CONSTRAINTS, "max_node_execution_time_seconds": 3}
+        workflow = self._workflow([self._task("task1")], inherited_constraints=constraints)
+        with caplog.at_level(logging.WARNING):
+            result = engine.execute(workflow, {})
+        assert result.success
+        assert result.node_results["task1"].metadata["max_execution_time_seconds"] == 3
+        [timeout] = self._request_timeouts(client)
+        assert 2.5 < timeout <= 3
+        assert "deprecated" not in caplog.text
+
+    def test_free_text_constraint_still_works_with_a_warning(self, client, caplog):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        constraints = {
+            **self.CONSTRAINTS,
+            "other_constraints": ["max_node_execution_time_seconds: 3"],
+        }
+        workflow = self._workflow([self._task("task1")], inherited_constraints=constraints)
+        with caplog.at_level(logging.WARNING):
+            result = engine.execute(workflow, {})
+        assert result.success
+        [timeout] = self._request_timeouts(client)
+        assert 2.5 < timeout <= 3
+        assert "deprecated" in caplog.text
+
+    def test_smallest_limit_wins(self, client):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        constraints = {**self.CONSTRAINTS, "max_node_execution_time_seconds": 30}
+        node = self._task("task1", timeout={"value": 1, "unit": "minutes"})
+        workflow = self._workflow([node], inherited_constraints=constraints)
+        assert engine.execute(workflow, {}, timeout_seconds=100).success
+        [timeout] = self._request_timeouts(client)
+        assert 25 < timeout <= 30

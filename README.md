@@ -805,7 +805,10 @@ if result.success:
 - If a failed node has `orchestration_hints.can_fail_gracefully: true`, the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
 - Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
 - A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` lets the next members run after it fails; the outer group still fails.
-- The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked after every node.
+- Timeouts bound running nodes:
+  - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked before every node attempt, including each group member and loop iteration; once it is used up, the workflow fails with a timeout error and no error handling applies.
+  - A node's `timeout` (`{"value": 30, "unit": "seconds"}`) and `inherited_constraints.max_node_execution_time_seconds` limit each attempt of a node (the smaller one applies). An attempt that runs past it fails with an error naming the node and goes through the node's `error_handling` like any other failure; a retry gets the full limit again. The free-text form `"max_node_execution_time_seconds: 30"` in `other_constraints` still works but logs a deprecation warning.
+  - Every LLM request gets the time left (the earliest of the workflow deadline and the limits of the node and the nodes around it) as its `timeout`, so a hanging call is cut off. A task node with tools passes the time left to each request of its tool-calling loop; MCP tool calls keep their own `timeout_seconds`. Other work (e.g. a slow hook or tool call) is not interrupted: it is caught by the next check. The OpenAI client retries a timed-out request (`max_retries`, default 2), so for a hard bound create it with `OpenAI(max_retries=0)`.
 
 ### Intermediate Outputs
 

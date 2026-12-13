@@ -110,6 +110,11 @@
             "type": "string"
           },
           "description": "Additional constraints from original task"
+        },
+        "max_node_execution_time_seconds": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0,
+          "description": "Time limit of each attempt of every node, in seconds (null: none)"
         }
       },
       "additionalProperties": false

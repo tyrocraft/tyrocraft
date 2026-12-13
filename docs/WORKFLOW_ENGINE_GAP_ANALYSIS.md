@@ -6,16 +6,6 @@ Last reviewed: 2026-12-13. Each item links to a GitHub issue with the details ne
 
 ## High Priority
 
-### 2. Timeouts don't interrupt running nodes
-
-**Issue:** [#114](https://github.com/mn567250/agent-framework/issues/114)
-
-- The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout`, `default_timeout_seconds`) is only checked between top-level nodes. A hanging LLM call, or a long loop or group, runs past it.
-- The inherited constraint `max_node_execution_time_seconds` is checked after a node finishes; the slow attempt then counts as failed and is retried. It is also read from free text in `inherited_constraints.other_constraints` (`"max_node_execution_time_seconds: 30"`).
-- The node-level `timeout` (`{"value", "unit"}`) is accepted by the schema and ignored.
-
-**To do:** pass a request timeout to the LLM client per call (the OpenAI client supports `timeout=`), enforce node `timeout` and the remaining workflow budget per node, check the workflow budget inside containers (each loop iteration, each group member), and replace the free-text constraint with a typed field.
-
 ### 3. `${...}` templates are not checked before running
 
 **Issue:** [#115](https://github.com/mn567250/agent-framework/issues/115)
@@ -46,7 +36,7 @@ Only `can_fail_gracefully` decides whether a failure stops the workflow. A node 
 
 **Issue:** [#119](https://github.com/mn567250/agent-framework/issues/119)
 
-Of `inherited_constraints`, only the free-text time limit (item 2) has an effect. `domain`, `tone`, `audience`, `token_budget` and `error_tolerance` are only reflected as `metadata.inherited_constraints_applied` on node results.
+Of `inherited_constraints`, only `max_node_execution_time_seconds` (a per-attempt node time limit) has an effect. `domain`, `tone`, `audience`, `token_budget` and `error_tolerance` are only reflected as `metadata.inherited_constraints_applied` on node results.
 
 **To do:** decide which constraints the engine enforces (`token_budget` against `max_tokens` and reported usage; the others could be added to the prompt) and document the rest as descriptive.
 
