@@ -6,6 +6,7 @@ never retries.
 """
 
 import json
+import logging
 from collections import Counter
 from typing import Any, Dict, List, Optional
 from unittest.mock import Mock
@@ -20,7 +21,7 @@ ESCALATIONS: List[Dict[str, Any]] = []
 
 
 def record_escalation(context: Dict[str, Any]) -> None:
-    """Escalation handler used by the tests (referenced by module path)."""
+    """Escalation handler used by the tests (registered, or referenced by module path)."""
     ESCALATIONS.append(context)
 
 
@@ -96,8 +97,10 @@ def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     ESCALATIONS.clear()
 
 
-def _run(workflow: Dict[str, Any], llm: ScriptedClient) -> Any:
-    return WorkflowEngine(llm_client=llm.client).execute(workflow, {})
+def _run(workflow: Dict[str, Any], llm: ScriptedClient, **engine_kwargs: Any) -> Any:
+    engine = WorkflowEngine(llm_client=llm.client, **engine_kwargs)
+    engine.register_escalation_handler("record_escalation", record_escalation)
+    return engine.execute(workflow, {})
 
 
 class TestRetryCounting:
@@ -208,7 +211,8 @@ class TestFallback:
 
 
 class TestEscalate:
-    HANDLER = f"{__name__}.record_escalation"
+    HANDLER = "record_escalation"
+    IMPORT_PATH = f"{__name__}.record_escalation"
 
     def test_escalate_retries_then_calls_handler_and_fails(self) -> None:
         llm = ScriptedClient({"step": ALWAYS})
@@ -237,6 +241,41 @@ class TestEscalate:
             error_handling={"strategy": "escalate", "escalation_handler": self.HANDLER},
         )
         assert _run(_workflow(node), llm).success
+        assert ESCALATIONS == []
+
+    def _escalating(self, handler: str) -> Dict[str, Any]:
+        node = _task(
+            "step",
+            [],
+            error_handling={
+                "strategy": "escalate",
+                "max_retries": 0,
+                "escalation_handler": handler,
+            },
+        )
+        return _workflow(node)
+
+    def test_import_path_rejected_without_opt_in(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING):
+            result = _run(self._escalating(self.IMPORT_PATH), ScriptedClient({"step": ALWAYS}))
+        assert not result.success
+        assert ESCALATIONS == []
+        assert any(
+            r.getMessage().startswith(f"Escalation handler '{self.IMPORT_PATH}' failed")
+            and "not a registered function" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_import_path_with_opt_in(self) -> None:
+        llm = ScriptedClient({"step": ALWAYS})
+        result = _run(self._escalating(self.IMPORT_PATH), llm, allow_import_hooks=True)
+        assert not result.success
+        assert len(ESCALATIONS) == 1
+
+    def test_unknown_handler_fails_the_node_like_a_failing_handler(self) -> None:
+        result = _run(self._escalating("unknown"), ScriptedClient({"step": ALWAYS}))
+        assert not result.success
+        assert "step unavailable" in result.error
         assert ESCALATIONS == []
 
 
@@ -269,11 +308,40 @@ class TestDefinitionValidation:
         node = _task("step", [], error_handling={"strategy": "fallback"})
         assert self._errors(validator, _workflow(node))
 
-    def test_escalation_handler_must_be_a_module_path(self, validator: WorkflowValidator) -> None:
+    def test_escalation_handler_must_be_a_name(self, validator: WorkflowValidator) -> None:
         node = _task(
-            "step", [], error_handling={"strategy": "escalate", "escalation_handler": "notify"}
+            "step", [], error_handling={"strategy": "escalate", "escalation_handler": "no-tify"}
         )
         assert self._errors(validator, _workflow(node))
+
+    def test_engine_reports_unknown_escalation_handlers(self) -> None:
+        workflow = _workflow(
+            _task("one", [], error_handling={"strategy": "escalate", "escalation_handler": "page"}),
+            _task(
+                "two", ["one"], error_handling={"strategy": "escalate", "escalation_handler": "x.y"}
+            ),
+            global_config={
+                "default_error_handling": {"strategy": "escalate", "escalation_handler": "alert"}
+            },
+        )
+        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI), default_model="gpt-4")
+        engine.register_escalation_handler("page", record_escalation)
+        assert engine.validate(workflow) == (
+            False,
+            [
+                "global_config.default_error_handling references unknown escalation_handler "
+                "'alert' (register it with register_escalation_handler)",
+                "Node 'two' error_handling references unknown escalation_handler 'x.y' "
+                "(register it with register_escalation_handler)",
+            ],
+        )
+        engine.register_escalation_handler("alert", record_escalation)
+        opted_in = WorkflowEngine(
+            llm_client=Mock(spec=OpenAI), default_model="gpt-4", allow_import_hooks=True
+        )
+        opted_in.register_escalation_handler("page", record_escalation)
+        opted_in.register_escalation_handler("alert", record_escalation)
+        assert opted_in.validate(workflow) == (True, [])
 
     def test_missing_fallback_node(self, validator: WorkflowValidator) -> None:
         node = _task("step", [], error_handling={"strategy": "fallback", "fallback_node": "nope"})

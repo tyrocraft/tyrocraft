@@ -509,10 +509,19 @@ A node's `error_handling` (or `global_config.default_error_handling` for nodes w
 | `retry` (default) | The node fails |
 | `skip` | The node succeeds with an empty output; `metadata.skipped_due_to_error` holds the error |
 | `fallback` | `fallback_node` runs in its place (required; it must be another node in the workflow and only runs as a fallback) |
-| `escalate` | `escalation_handler` (a `module.function` path) is called with the error context, then the node fails |
+| `escalate` | `escalation_handler` (a registered name, see below) is called with the error context, then the node fails |
 | `fail` | Never retries: the first error fails the node |
 
 Unknown keys, unknown strategies and fallback references to missing nodes are rejected when the workflow is validated.
+
+Escalation handlers and [lifecycle hooks](agent_framework/docs/workflow_definition_schema.md#lifecycle-hooks) name functions registered on the engine, as custom aggregators do:
+
+```python
+engine.register_escalation_handler("page_on_call", page_on_call)  # called with the error context
+engine.register_hook("audit_node", audit_node)                    # "hooks": {"on_node_complete": "audit_node"}
+```
+
+A definition cannot import code: a name that isn't registered is not called (a hook is skipped with a warning; an escalation handler is logged as failed and the node fails as usual), and `engine.validate()` reports it. To also accept `module.function` import paths for unregistered names, create the engine with `WorkflowEngine(..., allow_import_hooks=True)`; only do this for definitions you trust, never for ones from users or `build()`. Validation then accepts any dotted path without importing it.
 
 ### Node Types
 
@@ -796,7 +805,10 @@ if result.success:
 - If a failed node has `orchestration_hints.can_fail_gracefully: true`, the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
 - Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
 - A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` lets the next members run after it fails; the outer group still fails.
-- The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked after every node.
+- Timeouts bound running nodes:
+  - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked before every node attempt, including each group member and loop iteration; once it is used up, the workflow fails with a timeout error and no error handling applies.
+  - A node's `timeout` (`{"value": 30, "unit": "seconds"}`) and `inherited_constraints.max_node_execution_time_seconds` limit each attempt of a node (the smaller one applies). An attempt that runs past it fails with an error naming the node and goes through the node's `error_handling` like any other failure; a retry gets the full limit again. The free-text form `"max_node_execution_time_seconds: 30"` in `other_constraints` still works but logs a deprecation warning.
+  - Every LLM request gets the time left (the earliest of the workflow deadline and the limits of the node and the nodes around it) as its `timeout`, so a hanging call is cut off. A task node with tools passes the time left to each request of its tool-calling loop; MCP tool calls keep their own `timeout_seconds`. Other work (e.g. a slow hook or tool call) is not interrupted: it is caught by the next check. The OpenAI client retries a timed-out request (`max_retries`, default 2), so for a hard bound create it with `OpenAI(max_retries=0)`.
 
 ### Intermediate Outputs
 

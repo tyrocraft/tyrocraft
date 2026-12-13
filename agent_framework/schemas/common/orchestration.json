@@ -124,8 +124,8 @@
         },
         "escalation_handler": {
           "type": "string",
-          "description": "Function called with the error context before the node fails (strategy 'escalate'), as module.function",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"
+          "description": "Function called with the error context before the node fails (strategy 'escalate'): a name registered with engine.register_escalation_handler, or a module.function path if the engine allows import hooks",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
         }
       },
       "additionalProperties": false,

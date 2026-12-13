@@ -119,6 +119,7 @@ class AgentComponent:
         max_retries: int = 4,
         custom_correction_prompt: Optional[str] = None,
         toolbox: Optional[Toolbox] = None,
+        deadline: Optional[float] = None,
     ):
         """Initialize the LLMComponent.
 
@@ -133,6 +134,9 @@ class AgentComponent:
             toolbox: Optional tools the LLM may call before it answers (native
                 ``tools`` API). Tool results and errors go back to the model; the
                 budget (``toolbox.max_tool_calls``) is shared by all attempts.
+            deadline: Optional time (``time.time()``) by which execution must end.
+                Every LLM request gets the time left as its ``timeout``; a request
+                that would start after it fails with LLMError.
 
         Raises:
             AssertionError: If parameters are not valid and class is not instanciable
@@ -169,6 +173,7 @@ class AgentComponent:
         self.max_retries = max_retries
         self.custom_correction_prompt = custom_correction_prompt
         self.toolbox = toolbox
+        self.deadline = deadline
 
         # Validate that schemas are provided
         if not input_schema or not output_schema:
@@ -313,8 +318,8 @@ Please provide your response in valid JSON format matching the output schema."""
         """Send one chat completion request and return the response message.
 
         Raises:
-            LLMError: If no model is set (``llm_parameters["model"]``) or the
-                request fails
+            LLMError: If no model is set (``llm_parameters["model"]``), the
+                deadline has passed or the request fails (e.g. times out)
         """
         model = self.llm_parameters.get("model")
         if not model:
@@ -323,6 +328,11 @@ Please provide your response in valid JSON format matching the output schema."""
                 "node's model_requirements.selected_model or "
                 "WorkflowEngine(default_model=...)"
             )
+        if self.deadline is not None:
+            remaining = self.deadline - time.time()
+            if remaining <= 0:
+                raise LLMError("LLM call not started: the time limit is used up")
+            extra["timeout"] = remaining
         try:
             request_params = {
                 "model": model,

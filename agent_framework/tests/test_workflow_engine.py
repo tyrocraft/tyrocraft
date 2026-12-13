@@ -3,9 +3,12 @@
 import json
 import logging
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
+import httpx
+import openai
 import pytest
 from openai import OpenAI
 
@@ -1424,9 +1427,8 @@ class TestLifecycleHooks:
 
             yield schema_dir, prompt_dir
 
-    @pytest.fixture
-    def engine(self, temp_dirs):
-        """Create a WorkflowEngine instance."""
+    @staticmethod
+    def _make_engine(temp_dirs, **kwargs):
         schema_dir, prompt_dir = temp_dirs
         mock_llm = Mock(spec=OpenAI)
         response = Mock()
@@ -1441,7 +1443,110 @@ class TestLifecycleHooks:
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
+            **kwargs,
         )
+
+    @pytest.fixture
+    def engine(self, temp_dirs):
+        """An engine that imports hooks given as module.function paths."""
+        return self._make_engine(temp_dirs, allow_import_hooks=True)
+
+    @pytest.fixture
+    def strict_engine(self, temp_dirs):
+        """An engine with the default: only registered hooks."""
+        return self._make_engine(temp_dirs)
+
+    @staticmethod
+    def _hook_workflow(hooks):
+        return {
+            "workflow_id": "test_workflow",
+            "workflow_name": "Test Workflow",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "hooks": hooks,
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+            "nodes": [
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
+                    },
+                    "input_mapping": {},
+                }
+            ],
+        }
+
+    def test_registered_hooks_are_called(self, strict_engine):
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+        strict_engine.register_hook("start", test_hooks.on_start)
+        strict_engine.register_hook("node_start", test_hooks.on_node_start)
+        workflow = self._hook_workflow({"on_start": "start", "on_node_start": "node_start"})
+
+        assert strict_engine.validate(workflow) == (True, [])
+        assert strict_engine.execute(workflow, {"text": "test"}).success
+        assert [name for name, _ in test_hooks.hook_calls] == ["on_start", "on_node_start"]
+
+    def test_registered_name_wins_over_import_path(self, engine):
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+        calls = []
+        engine.register_hook("agent_framework.tests.test_hooks.on_start", calls.append)
+        workflow = self._hook_workflow({"on_start": "agent_framework.tests.test_hooks.on_start"})
+
+        assert engine.execute(workflow, {"text": "test"}).success
+        assert len(calls) == 1
+        assert test_hooks.hook_calls == []
+
+    def test_import_path_rejected_without_opt_in(self, strict_engine, caplog):
+        from agent_framework.tests import test_hooks
+
+        test_hooks.reset_hook_calls()
+        workflow = self._hook_workflow(
+            {
+                "on_start": "agent_framework.tests.test_hooks.on_start",
+                "on_node_start": "agent_framework.tests.test_hooks.on_node_start",
+            }
+        )
+        with caplog.at_level(logging.WARNING):
+            result = strict_engine.execute(workflow, {"text": "test"})
+
+        assert result.success
+        assert test_hooks.hook_calls == []
+        messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        for hook_name in ("on_start", "on_node_start"):
+            assert any(
+                m.startswith(f"Hook '{hook_name}' failed") and "not a registered function" in m
+                for m in messages
+            )
+
+    def test_validate_reports_unknown_hooks(self, strict_engine, engine):
+        workflow = self._hook_workflow(
+            {"on_start": "agent_framework.tests.test_hooks.on_start", "on_complete": "missing"}
+        )
+
+        is_valid, errors = strict_engine.validate(workflow)
+        assert not is_valid
+        assert errors == [
+            "Hook 'on_start' references unknown function "
+            "'agent_framework.tests.test_hooks.on_start' (register it with register_hook)",
+            "Hook 'on_complete' references unknown function 'missing' "
+            "(register it with register_hook)",
+        ]
+        # With the opt-in, module.function paths are accepted (not imported)
+        is_valid, errors = engine.validate(workflow)
+        assert not is_valid
+        assert errors == [
+            "Hook 'on_complete' references unknown function 'missing' "
+            "(register it with register_hook)"
+        ]
 
     def test_on_start_hook(self, engine):
         """Test that on_start hook is called at workflow start."""
@@ -2009,6 +2114,7 @@ class TestErrorHandlingStrategies:
             schema_loader=SchemaLoader(schema_dir),
             prompt_loader=PromptLoader(prompt_dir),
             llm_client=mock_llm,
+            allow_import_hooks=True,
         )
 
     def test_retry_strategy_success_first_attempt(self, engine):
@@ -3911,3 +4017,183 @@ class TestSuggestedModelWithoutRegistry:
     def test_suggested_model_beats_default_model(self):
         models = self._run(node_suggested="node-model", default_model="local-model")
         assert models == ["node-model"]
+
+
+class TestTimeoutEnforcement:
+    """Workflow, node and constraint timeouts bound running nodes (#114)."""
+
+    CONSTRAINTS = {
+        "domain": None,
+        "tone": None,
+        "audience": None,
+        "token_budget": None,
+        "error_tolerance": None,
+        "other_constraints": [],
+    }
+
+    @pytest.fixture
+    def client(self):
+        client = Mock(spec=OpenAI)
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = '{"result": "ok"}'
+        response.usage = Mock(total_tokens=10)
+        client.chat.completions.create.return_value = response
+        return client
+
+    @staticmethod
+    def _task(node_id, **extra):
+        return {
+            "node_id": node_id,
+            "node_type": "task",
+            "dependencies": [],
+            "agent_component": {
+                "input_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "output_schema": {"source_type": "inline", "inline": {"type": "object"}},
+                "system_prompt": {
+                    "source_type": "inline",
+                    "inline": "Process the input (timeout test prompt, padded to minimum length)",
+                },
+                "model_requirements": {
+                    "required_capabilities": ["instruction_following"],
+                    "reasoning_depth": "basic",
+                },
+            },
+            "input_mapping": {},
+            **extra,
+        }
+
+    @staticmethod
+    def _workflow(nodes, **extra):
+        return {
+            "workflow_id": "timeouts",
+            "workflow_name": "Timeouts",
+            "version": "1.0.0",
+            "execution_strategy": "sequential",
+            "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+            "nodes": nodes,
+            **extra,
+        }
+
+    @staticmethod
+    def _request_timeouts(client):
+        return [call.kwargs["timeout"] for call in client.chat.completions.create.call_args_list]
+
+    def test_node_timeout_is_passed_to_the_request(self, client):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        node = self._task("task1", timeout={"value": 2000, "unit": "milliseconds"})
+        result = engine.execute(self._workflow([node]), {})
+        assert result.success
+        [timeout] = self._request_timeouts(client)
+        assert 1.5 < timeout <= 2
+
+    def test_workflow_budget_bounds_the_request(self, client):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        workflow = self._workflow(
+            [self._task("task1")],
+            global_config={"workflow_timeout": {"value": 1, "unit": "minutes"}},
+        )
+        assert engine.execute(workflow, {}).success
+        [timeout] = self._request_timeouts(client)
+        assert 50 < timeout <= 60
+
+    def test_request_timeout_fails_the_node_through_error_handling(self, client):
+        client.chat.completions.create.side_effect = openai.APITimeoutError(
+            request=httpx.Request("POST", "http://llm")
+        )
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        node = self._task(
+            "task1",
+            timeout={"value": 1, "unit": "seconds"},
+            error_handling={"strategy": "skip", "max_retries": 1},
+        )
+        result = engine.execute(self._workflow([node]), {})
+        assert result.success
+        metadata = result.node_results["task1"].metadata
+        assert "timed out" in metadata["skipped_due_to_error"].lower()
+        assert client.chat.completions.create.call_count == 2
+
+    def test_slow_attempt_fails_and_is_retried_within_the_limit(self, client):
+        response = client.chat.completions.create.return_value
+
+        def slow(**kwargs):
+            time.sleep(0.15)  # a client that does not honor the timeout
+            return response
+
+        client.chat.completions.create.side_effect = slow
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        node = self._task(
+            "task1",
+            timeout={"value": 0.1, "unit": "seconds"},
+            error_handling={"strategy": "retry", "max_retries": 1},
+        )
+        result = engine.execute(self._workflow([node]), {})
+        assert not result.success
+        error = result.node_results["task1"].error
+        assert "task1" in error and "timeout of 0.1s" in error
+        # One request per attempt: the limit applies per attempt, not overall
+        assert client.chat.completions.create.call_count == 2
+
+    def test_loop_stops_when_the_workflow_budget_is_used_up(self, client):
+        response = client.chat.completions.create.return_value
+
+        def slow(**kwargs):
+            time.sleep(0.1)
+            return response
+
+        client.chat.completions.create.side_effect = slow
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        loop = {
+            "node_id": "repeat",
+            "node_type": "loop",
+            "dependencies": [],
+            "loop_config": {
+                "condition_type": "count",
+                "count": 20,
+                "max_iterations": 20,
+                "loop_body": ["body"],
+            },
+        }
+        workflow = self._workflow([loop, self._task("body")])
+        result = engine.execute(workflow, {}, timeout_seconds=0.35)
+        assert not result.success
+        assert "timed out" in result.error.lower()
+        assert client.chat.completions.create.call_count <= 4
+        timeouts = self._request_timeouts(client)
+        assert timeouts == sorted(timeouts, reverse=True) and timeouts[0] <= 0.35
+
+    def test_typed_constraint_limits_each_attempt(self, client, caplog):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        constraints = {**self.CONSTRAINTS, "max_node_execution_time_seconds": 3}
+        workflow = self._workflow([self._task("task1")], inherited_constraints=constraints)
+        with caplog.at_level(logging.WARNING):
+            result = engine.execute(workflow, {})
+        assert result.success
+        assert result.node_results["task1"].metadata["max_execution_time_seconds"] == 3
+        [timeout] = self._request_timeouts(client)
+        assert 2.5 < timeout <= 3
+        assert "deprecated" not in caplog.text
+
+    def test_free_text_constraint_still_works_with_a_warning(self, client, caplog):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        constraints = {
+            **self.CONSTRAINTS,
+            "other_constraints": ["max_node_execution_time_seconds: 3"],
+        }
+        workflow = self._workflow([self._task("task1")], inherited_constraints=constraints)
+        with caplog.at_level(logging.WARNING):
+            result = engine.execute(workflow, {})
+        assert result.success
+        [timeout] = self._request_timeouts(client)
+        assert 2.5 < timeout <= 3
+        assert "deprecated" in caplog.text
+
+    def test_smallest_limit_wins(self, client):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        constraints = {**self.CONSTRAINTS, "max_node_execution_time_seconds": 30}
+        node = self._task("task1", timeout={"value": 1, "unit": "minutes"})
+        workflow = self._workflow([node], inherited_constraints=constraints)
+        assert engine.execute(workflow, {}, timeout_seconds=100).success
+        [timeout] = self._request_timeouts(client)
+        assert 25 < timeout <= 30

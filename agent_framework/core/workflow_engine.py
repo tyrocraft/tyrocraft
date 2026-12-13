@@ -5,7 +5,6 @@ This module provides the main workflow orchestration engine.
 
 import contextvars
 import copy
-import importlib
 import logging
 import time
 import uuid
@@ -30,7 +29,13 @@ from .mcp_tools import (
     resolve_approval_handler,
 )
 from .model_registry import ModelRegistry
-from .node_executor import NodeExecutionResult, NodeExecutor
+from .node_executor import (
+    HookFunction,
+    NodeExecutionResult,
+    NodeExecutor,
+    resolve_function,
+    timeout_to_seconds,
+)
 from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
 from .schema_loader import SchemaLoader
@@ -123,6 +128,7 @@ class WorkflowEngine:
         mcp_servers: Optional[Union[str, Path, Mapping[str, Any]]] = None,
         tool_approval_handler: Optional[Union[str, ApprovalHandler]] = None,
         default_model: Optional[str] = None,
+        allow_import_hooks: bool = False,
     ):
         """Initialize the WorkflowEngine.
 
@@ -145,6 +151,12 @@ class WorkflowEngine:
                 (no ``selected_model``, model recommender or registry
                 selection), including the nodes of ``build()``. Without it such
                 a node fails.
+            allow_import_hooks: Whether ``hooks`` and ``escalation_handler`` values
+                that are not registered (``register_hook``,
+                ``register_escalation_handler``) are imported as
+                ``module.function`` paths. Off by default: a workflow definition
+                could otherwise run any importable function. Only enable it for
+                definitions you trust.
 
         Raises:
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
@@ -188,6 +200,11 @@ class WorkflowEngine:
                 f"Invalid default_model: {type(default_model)}. Must be non-empty str-type."
             )
 
+        if not isinstance(allow_import_hooks, bool):
+            raise AssertionError(
+                f"Invalid allow_import_hooks: {type(allow_import_hooks)}. Must be bool-type."
+            )
+
         if status_logger is not None and not isinstance(status_logger, WorkflowStatusLogger):
             raise AssertionError(
                 f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
@@ -219,6 +236,9 @@ class WorkflowEngine:
         self._global_config: Dict[str, Any] = {}
         self._inherited_constraints: Dict[str, Any] = {}
         self._hooks: Dict[str, str] = {}
+        self._allow_import_hooks = allow_import_hooks
+        self._hook_functions: Dict[str, HookFunction] = {}
+        self._escalation_handlers: Dict[str, HookFunction] = {}
         # Node IDs that are executed by a parent (group/loop/conditional/switch)
         # node and must therefore not be scheduled at the top level.
         self._child_node_ids: Set[str] = set()
@@ -254,12 +274,57 @@ class WorkflowEngine:
     def validate(self, workflow_definition: Dict[str, Any]) -> tuple[bool, List[str]]:
         """Validate a workflow definition.
 
+        Besides the definition itself, reports hooks and escalation handlers
+        that name no registered function (or, with ``allow_import_hooks``, no
+        ``module.function`` path).
+
         Args:
             workflow_definition: The workflow definition to validate
         Returns:
             Tuple of (is_valid, error_messages)
         """
-        return self._validator.validate(workflow_definition)
+        is_valid, errors = self._validator.validate(workflow_definition)
+        function_errors = self._function_reference_errors(workflow_definition)
+        return is_valid and not function_errors, errors + function_errors
+
+    def _function_reference_errors(self, workflow_definition: Dict[str, Any]) -> List[str]:
+        """Hooks and escalation handlers that name no function this engine may call.
+
+        A name is known if it is registered or, with ``allow_import_hooks``, a
+        ``module.function`` path; paths are only checked syntactically (not
+        imported) at validation time.
+        """
+
+        def known(ref: Any, registered: Dict[str, HookFunction]) -> bool:
+            return ref in registered or (
+                self._allow_import_hooks and isinstance(ref, str) and "." in ref
+            )
+
+        errors: List[str] = []
+        hooks = workflow_definition.get("hooks")
+        for hook_name, ref in (hooks if isinstance(hooks, dict) else {}).items():
+            if not known(ref, self._hook_functions):
+                errors.append(
+                    f"Hook '{hook_name}' references unknown function '{ref}' "
+                    "(register it with register_hook)"
+                )
+        global_config = workflow_definition.get("global_config")
+        default_handling = (
+            global_config.get("default_error_handling") if isinstance(global_config, dict) else None
+        )
+        owners = [("global_config.default_error_handling", default_handling)] + [
+            (f"Node '{node.get('node_id')}' error_handling", node.get("error_handling"))
+            for node in workflow_definition.get("nodes", [])
+            if isinstance(node, dict)
+        ]
+        for owner, handling in owners:
+            ref = handling.get("escalation_handler") if isinstance(handling, dict) else None
+            if ref is not None and not known(ref, self._escalation_handlers):
+                errors.append(
+                    f"{owner} references unknown escalation_handler '{ref}' "
+                    "(register it with register_escalation_handler)"
+                )
+        return errors
 
     def build(
         self,
@@ -536,7 +601,9 @@ class WorkflowEngine:
             global_config = workflow_definition.get("global_config", {})
             workflow_timeout_config = global_config.get("workflow_timeout", {})
             if isinstance(workflow_timeout_config, dict):
-                timeout = workflow_timeout_config.get("timeout_seconds")
+                timeout = workflow_timeout_config.get("timeout_seconds") or timeout_to_seconds(
+                    workflow_timeout_config
+                )
             if timeout is None:
                 timeout = self._default_timeout_seconds
 
@@ -548,6 +615,7 @@ class WorkflowEngine:
             self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
             self._initialize_execution(workflow_definition, workflow_input)
+            self._executor.set_workflow_deadline(timeout, start_time)
 
             # Call on_start hook
             self._call_hook(
@@ -751,12 +819,7 @@ class WorkflowEngine:
             return
 
         try:
-            # Parse the hook reference (e.g., "hooks.workflow.on_start")
-            module_path, func_name = hook_ref.rsplit(".", 1)
-            # Import the module and get the function
-            module = importlib.import_module(module_path)
-            hook_func = getattr(module, func_name)
-            # Call the hook function with context
+            hook_func = resolve_function(hook_ref, self._hook_functions, self._allow_import_hooks)
             hook_func(context)
         except Exception as e:
             # Log hook errors but don't fail the workflow
@@ -808,6 +871,9 @@ class WorkflowEngine:
             global_config=self._global_config,
             inherited_constraints=self._inherited_constraints,
             hooks=self._hooks,
+            hook_functions=self._hook_functions,
+            escalation_handlers=self._escalation_handlers,
+            allow_import_hooks=self._allow_import_hooks,
             model_registry_path=self._model_registry_path,
             status_logger=self._status_logger,
             run_id=self._run_id,
@@ -1159,6 +1225,8 @@ class WorkflowEngine:
                         results.append(result)
                         if result.success:
                             self._router.store_output(node_id, result.output)
+                    except WorkflowTimeoutError:
+                        raise
                     except Exception as e:
                         results.append(
                             NodeExecutionResult(
@@ -1294,6 +1362,24 @@ class WorkflowEngine:
             aggregator: Aggregation function
         """
         self._result_aggregator.register_custom_aggregator(name, aggregator)
+
+    def register_hook(self, name: str, hook: HookFunction) -> None:
+        """Register a lifecycle hook function that workflow ``hooks`` can name.
+
+        Args:
+            name: Name used as a hook value in workflow definitions
+            hook: Function called with the hook's context dict
+        """
+        self._hook_functions[name] = hook
+
+    def register_escalation_handler(self, name: str, handler: HookFunction) -> None:
+        """Register an escalation handler that ``error_handling.escalation_handler`` can name.
+
+        Args:
+            name: Name used as ``escalation_handler`` in workflow definitions
+            handler: Function called with the error context before the node fails
+        """
+        self._escalation_handlers[name] = handler
 
     def set_llm_client(self, llm_client: Any) -> None:
         """Set or update the LLM client.

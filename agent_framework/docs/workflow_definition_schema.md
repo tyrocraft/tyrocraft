@@ -36,7 +36,7 @@ The [README](../../README.md#workflow-building) describes how the engine runs th
 | `workflow_output` | object | Yes | Output schema specification |
 | `nodes` | array | Yes | Array of workflow nodes |
 | `global_config` | object | No | Default configuration for all nodes |
-| `inherited_constraints` | object | No | Constraints applied to all nodes |
+| `inherited_constraints` | object | No | Constraints applied to all nodes; `max_node_execution_time_seconds` limits each node attempt like a node `timeout` |
 | `validation` | object | No | Accepted for compatibility; every check always runs (see [Validation](#validation)) |
 | `hooks` | object | No | Lifecycle event hooks (see [Lifecycle Hooks](#lifecycle-hooks)) |
 | `metadata` | object | No | Workflow tracking metadata |
@@ -74,7 +74,7 @@ Both `workflow_input` and `workflow_output` follow the same pattern with a `sche
 
 ### Task Node
 
-Represents a single AgentComponent execution. Every node type also accepts `dependencies`, `error_handling` (see [Error Handling](#4-error-handling)) and `orchestration_hints`; `timeout` is accepted by the schema but not enforced yet.
+Represents a single AgentComponent execution. Every node type also accepts `dependencies`, `error_handling` (see [Error Handling](#4-error-handling)) and `orchestration_hints`, and a `timeout` (`{"value": 30, "unit": "seconds"}`; units `milliseconds`, `seconds`, `minutes`, `hours`) that limits each attempt of the node: LLM requests get the time left as their request timeout, and an attempt that runs past it fails and goes through `error_handling` (see [Failure Semantics](../../README.md#failure-semantics)).
 
 ```json
 {
@@ -434,7 +434,7 @@ Set defaults for all nodes:
 
 - Node values take precedence over these defaults, key by key.
 - `max_parallel_nodes` overrides the engine's `max_parallel` for this workflow.
-- `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked between nodes, so a running LLM call is not interrupted.
+- `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked before every node attempt (also inside groups and loops), and each LLM request gets the time left as its timeout.
 - `default_model_requirements.suggested_model` is used when a node has no `suggested_model` of its own: with a model registry only if it meets the requirements, without one as is (it takes precedence over the engine's `default_model`).
 - `preserve_intermediate_outputs`: see [Intermediate Outputs](../../README.md#intermediate-outputs).
 
@@ -569,20 +569,23 @@ Its flags are currently ignored: every check always runs. Custom validators are 
 
 ## Lifecycle Hooks
 
-Hook into workflow execution events. Each value is the import path of a Python function (`module.function`), called with one context dict:
+Hook into workflow execution events. Each value names a function registered with `engine.register_hook(name, fn)`, called with one context dict:
+
+```python
+engine.register_hook("log_start", log_start)
+engine.register_hook("audit_node", audit_node)
+```
 
 ```json
 {
   "hooks": {
-    "on_start": "my_hooks.workflow.on_start",
-    "on_node_start": "my_hooks.workflow.on_node_start",
-    "on_node_complete": "my_hooks.workflow.on_node_complete",
-    "on_node_error": "my_hooks.workflow.on_node_error",
-    "on_complete": "my_hooks.workflow.on_complete",
-    "on_error": "my_hooks.workflow.on_error"
+    "on_start": "log_start",
+    "on_node_complete": "audit_node"
   }
 }
 ```
+
+The hooks are `on_start`, `on_node_start`, `on_node_complete`, `on_node_error`, `on_complete` and `on_error`.
 
 | Hook | Context |
 |------|---------|
@@ -593,7 +596,7 @@ Hook into workflow execution events. Each value is the import path of a Python f
 | `on_node_complete` | `node_id`, `node_type`, `workflow_id`, `output`, `execution_time_ms`, `success`, `timestamp` |
 | `on_node_error` | `node_id`, `node_type`, `workflow_id`, `error`, `error_type`, `execution_time_ms`, `timestamp` |
 
-A hook that fails doesn't fail the workflow; a warning is printed. Hooks (like `escalation_handler`) import code named by the definition, so only run definitions you trust. For run history without code, use a [`WorkflowStatusLogger`](../../README.md#workflow-status-logging).
+A hook that fails doesn't fail the workflow; a warning is logged. A hook (or `escalation_handler`) name that isn't registered is not called: it is skipped with a warning, and `engine.validate()` reports it. Only an engine created with `allow_import_hooks=True` imports unregistered names as `module.function` paths (validation then accepts any dotted path without importing it); use it only for definitions you trust, never for ones from users or `build()`. For run history without code, use a [`WorkflowStatusLogger`](../../README.md#workflow-status-logging).
 
 ## Best Practices
 
@@ -650,14 +653,14 @@ Define error handling at both node and global levels:
       "error_handling": {
         "strategy": "escalate",
         "max_retries": 5,
-        "escalation_handler": "my_app.alerts.page_on_call"
+        "escalation_handler": "page_on_call"
       }
     }
   ]
 }
 ```
 
-Strategies: `retry` (default), `skip`, `fallback` (with `fallback_node`), `escalate` (with `escalation_handler`) and `fail`. `max_retries` (0-5, default 2) counts re-runs after the first attempt; every strategy except `fail` retries first. See [Error Handling](../../README.md#error-handling).
+Strategies: `retry` (default), `skip`, `fallback` (with `fallback_node`), `escalate` (with `escalation_handler`, a function registered with `engine.register_escalation_handler(name, fn)`; see [Lifecycle Hooks](#lifecycle-hooks) for unregistered names) and `fail`. `max_retries` (0-5, default 2) counts re-runs after the first attempt; every strategy except `fail` retries first. See [Error Handling](../../README.md#error-handling).
 
 ### 5. Orchestration Hints
 

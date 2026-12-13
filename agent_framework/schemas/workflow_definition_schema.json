@@ -152,31 +152,31 @@
     },
     "hooks": {
       "type": "object",
-      "description": "Lifecycle hooks for workflow events",
+      "description": "Lifecycle hooks for workflow events. Each value names a function registered with engine.register_hook, or a module.function path if the engine allows import hooks (allow_import_hooks=True)",
       "properties": {
         "on_start": {
           "type": "string",
-          "description": "Function reference to call when workflow starts"
+          "description": "Hook function to call when workflow starts"
         },
         "on_node_start": {
           "type": "string",
-          "description": "Function reference to call before each node executes"
+          "description": "Hook function to call before each node executes"
         },
         "on_node_complete": {
           "type": "string",
-          "description": "Function reference to call after each node completes"
+          "description": "Hook function to call after each node completes"
         },
         "on_node_error": {
           "type": "string",
-          "description": "Function reference to call when a node fails"
+          "description": "Hook function to call when a node fails"
         },
         "on_complete": {
           "type": "string",
-          "description": "Function reference to call when workflow completes successfully"
+          "description": "Hook function to call when workflow completes successfully"
         },
         "on_error": {
           "type": "string",
-          "description": "Function reference to call when workflow fails"
+          "description": "Hook function to call when workflow fails"
         }
       },
       "additionalProperties": false
