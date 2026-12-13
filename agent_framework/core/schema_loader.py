@@ -103,7 +103,7 @@ class SchemaLoader:
             schema_file = schema_name
             schema_name = schema_name[:-5]  # Remove .json for cache key
 
-        schema_path = self.schema_directory / schema_file
+        schema_path = self._inside(self.schema_directory / schema_file)
 
         # Check if file exists
         if not schema_path.exists():
@@ -133,6 +133,25 @@ class SchemaLoader:
             self._schema_cache[schema_name] = schema
 
         return schema
+
+    def _inside(self, path: Path) -> Path:
+        """``path`` if it resolves inside the schema directory, else ValueError.
+
+        Keeps schema files and their ``$ref`` targets inside the directory: no
+        ``..``, absolute paths or symlinks out of it, whatever a workflow says.
+        """
+        root = self.schema_directory.resolve()
+        if not path.resolve().is_relative_to(root):
+            raise ValueError(f"Schema file {path} is outside the schema directory {root}")
+        return path
+
+    def _retrieve_file(self, uri: str) -> Resource[Any]:
+        """Load the schema behind a ``file://`` URI for the reference registry."""
+        parsed = urlparse(uri)
+        if parsed.scheme != "file":
+            raise ValueError(f"Only file references are supported, got {uri!r}")
+        with open(self._inside(Path(url2pathname(parsed.path))), encoding="utf-8") as f:
+            return Resource.from_contents(json.load(f), default_specification=DRAFT7)
 
     def get_resolved_schema(self, schema_name: str) -> Dict[str, Any]:
         """Get a fully resolved schema with all $ref pointers expanded.
@@ -173,15 +192,19 @@ class SchemaLoader:
         # files are loaded on demand. (`retrieve` is the documented attrs alias
         # of Registry._retrieve, which mypy does not see.)
         registry: Registry[Any] = Registry(
-            retrieve=_retrieve_file,  # type: ignore[call-arg]
+            retrieve=self._retrieve_file,  # type: ignore[call-arg]
         ).with_resource(schema_uri, Resource.from_contents(schema, default_specification=DRAFT7))
 
         # Resolve all references
         try:
             resolved_schema = self._resolve_refs(schema, registry.resolver(base_uri=schema_uri))
         except Unresolvable as e:
+            root: BaseException = e  # the innermost cause says why (e.g. outside the directory)
+            while root.__cause__ is not None:
+                root = root.__cause__
+            cause = f" ({root})" if root is not e else ""
             raise SchemaReferenceError(
-                f"Failed to resolve $ref in schema '{normalized_name}': {e}"
+                f"Failed to resolve $ref in schema '{normalized_name}': {e}{cause}"
             ) from e
 
         # Combine allOf object compositions into single objects
@@ -260,15 +283,6 @@ class SchemaLoader:
         else:
             # Return primitive values as-is
             return schema
-
-
-def _retrieve_file(uri: str) -> Resource[Any]:
-    """Load the schema behind a ``file://`` URI for the reference registry."""
-    parsed = urlparse(uri)
-    if parsed.scheme != "file":
-        raise ValueError(f"Only file references are supported, got {uri!r}")
-    with open(url2pathname(parsed.path), encoding="utf-8") as f:
-        return Resource.from_contents(json.load(f), default_specification=DRAFT7)
 
 
 #: Keywords an allOf branch may contain to be merged into a single object schema.
