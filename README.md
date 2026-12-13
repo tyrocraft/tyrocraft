@@ -25,6 +25,7 @@ A production-ready framework for building, validating, and executing LLM-powered
   - [Intermediate Outputs](#intermediate-outputs)
   - [Workflow Status Logging](#workflow-status-logging)
   - [Workflow Visualization](#workflow-visualization)
+  - [Workflow Studio](#workflow-studio)
   - [Agent Memory](#agent-memory)
   - [MCP Tools](#mcp-tools)
 - [Architecture](#architecture)
@@ -55,7 +56,7 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
 - **Run History**: Optional status logging of every run, node execution and tool call
-- **Visualization**: Workflows and runs as Mermaid flowcharts
+- **Visualization**: Workflows and runs as Mermaid flowcharts, and the Workflow Studio, a local web view of recorded runs
 - **Multi-Engine Support**: vLLM, SGlang, LM Studio, TGI, and OpenAI-compatible APIs
 
 ## Installation
@@ -94,6 +95,9 @@ uv pip install -e ".[dev]"
 
 # Optional: MCP tools for workflow nodes
 uv pip install -e ".[mcp]"
+
+# Optional: the Workflow Studio web view of recorded runs
+uv pip install -e ".[studio]"
 ```
 
 ### Dependencies
@@ -103,6 +107,7 @@ uv pip install -e ".[mcp]"
 - `tinydb>=4.8.0` - NoSQL database for the model registry and status logging
 - `jsonpath-ng>=1.5.3` - JSONPath expression evaluation
 - `mcp>=2.3.0` (optional, `[mcp]` extra) - MCP SDK for [tools in workflow nodes](#mcp-tools)
+- `starlette` and `uvicorn` (optional, `[studio]` extra) - web server for the [Workflow Studio](#workflow-studio)
 
 ## Quick Start
 
@@ -882,6 +887,24 @@ print(to_mermaid(workflow, node_status(runs)))  # the run
 
 `python examples/run_workflow_offline.py --mermaid` prints the diagram of an offline run.
 
+### Workflow Studio
+
+The Workflow Studio is a local, read-only web view of the runs a [status logger](#workflow-status-logging) recorded in a file. It needs the `studio` extra (`pip install "agent-framework[studio]"`):
+
+```bash
+agent-framework studio --store ./data/workflow_status.json --workflows ./workflows
+# Workflow Studio on http://127.0.0.1:8765
+```
+
+- **Run list**: workflow, version, status, start, duration and node counts, most recent first, filtered by workflow and status.
+- **Run detail**: the run summary and error; the workflow graph coloured by node status ([Workflow Visualization](#workflow-visualization)); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; and the run's MCP tool calls.
+- **Graphs need the definition.** Runs store `workflow_id` and `version`, not the definition: the studio draws a run's graph from the file in `--workflows` (searched recursively) with the same `workflow_id` and `version`. Without one, it shows the node executions only.
+- **Live data, no restart.** The store is read on every request, so runs another process records show up when you reload.
+- **Local and read-only.** It binds to `127.0.0.1` by default (`--host`, `--port` to change), has no login and changes nothing. Like the status logger, it shows metadata only, never inputs or outputs.
+- **Self-contained.** The UI is plain HTML and JavaScript with a bundled [Mermaid](https://mermaid.js.org) (MIT), served by the package: no Node.js and no internet access needed.
+
+`create_app(store_path, workflows_dir)` in `agent_framework.studio` returns the studio as an ASGI app for other servers. Its JSON API: `GET /api/runs?workflow_id=&status=&limit=`, `GET /api/runs/{run_id}` (with `nodes`, `tool_calls` and the Mermaid `diagram`) and `GET /api/workflows/{workflow_id}/{version}`.
+
 ### Agent Memory
 
 Pass a `NodeMemory` so task nodes learn from their earlier runs. After each run of a task node, lessons about the execution process are recorded, for example an output rejected by validation (even when a retry fixed it) or an output flagged for human review. On the node's next run, its most relevant lessons are appended to its system prompt under "Lessons from previous runs".
@@ -1134,9 +1157,9 @@ if __name__ == "__main__":
 
 The following features are planned for future releases:
 
-### Workflow Studio
+### Workflow Studio: Next Steps
 
-A browser UI served by the package, built in steps on the status logger and [Workflow Visualization](#workflow-visualization): first a local, read-only run inspector, then live updates, workflow editing and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a read-only run inspector today. Planned next, in steps: live updates of running runs, node inputs and outputs (opt-in), workflow editing and starting runs, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
