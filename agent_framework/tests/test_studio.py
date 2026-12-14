@@ -1501,9 +1501,10 @@ def _build_a_workflow_llm(questions: List[str]) -> Any:
             return build(node_id, generated)
         spec = generated["task_specification"]
         spec["clarification_history"] = [{"question": "What should it do?", "answer": "Summaries"}]
-        if turns:
+        asked = bool(turns)  # a turn that asks is not complete
+        if asked:
             spec["clarification_history"].append({"question": turns.pop(0), "answer": ""})
-        generated["readiness_assessment"]["is_complete"] = not turns
+        generated["readiness_assessment"]["is_complete"] = not asked
         return generated
 
     client = scripted_llm(nodes, respond)
@@ -1529,8 +1530,17 @@ def _open_escalation(client: TestClient, run_id: str) -> Dict[str, Any]:
     )
 
 
-def _say(client: TestClient, run_id: str, action: str, answer: Optional[str] = None) -> None:
+def _say(
+    client: TestClient, run_id: str, action: str, answer: Optional[str] = None
+) -> Dict[str, Any]:
+    """Answer the run's open escalation as the run page does (no claim); returns it as
+    the run page saw it."""
     escalation = _open_escalation(client, run_id)
+    seen = next(
+        e
+        for e in client.get(f"/api/runs/{run_id}").json()["escalations"]
+        if e["escalation_id"] == escalation["escalation_id"]
+    )
     response = client.post(
         f"/api/escalations/{escalation['escalation_id']}/resolve",
         json={
@@ -1546,6 +1556,7 @@ def _say(client: TestClient, run_id: str, action: str, answer: Optional[str] = N
             == "resolved"
         )
     )
+    return seen
 
 
 def _built(client: TestClient, run_id: str) -> Dict[str, Any]:
@@ -1574,9 +1585,9 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
     with TestClient(app) as client:
         run_id = _start(client, BUILD).json()["run_id"]
-        _say(client, run_id, "answer", "Summarize support tickets")
-        _say(client, run_id, "answer", "The team lead")
-        _say(client, run_id, "build")
+        greeting = _say(client, run_id, "answer", "Summarize support tickets")
+        question = _say(client, run_id, "answer", "The team lead")
+        proposal = _say(client, run_id, "build")
         run = _built(client, run_id)
         build_run = client.get(f"/api/runs/{run['build']['build_run_id']}").json()
 
@@ -1589,6 +1600,16 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     assert build["validation"] == {"is_valid": True, "errors": []}
     assert WorkflowValidator().validate(build["workflow_definition"])[0]
     assert build_run["workflow_id"] == "workflow_builder" and build_run["status"] == "succeeded"
+    assert build["graph"]["nodes"]  # drawn for the run page
+    # The run page shows each message as a chat, from the context's history, progress,
+    # ready and proposal (none before the clarifier's first turn)
+    assert [e["presentation"] for e in (greeting, question, proposal)] == ["chat"] * 3
+    assert greeting["context"] == {}
+    assert question["context"]["history"][-1]["question"] == "Who reads the summary?"
+    assert question["context"]["ready"] is False
+    assert proposal["context"]["ready"] is True
+    assert proposal["context"]["proposal"]["task_name"]
+    assert isinstance(proposal["context"]["progress"], (int, float))
 
 
 def test_a_dry_run_of_build_a_workflow_builds_end_to_end(run_store_path: Path) -> None:

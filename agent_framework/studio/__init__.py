@@ -20,7 +20,9 @@ JSON API (``GET`` unless noted):
   (for a prebuilt ``builds-workflow`` workflow such as *Build a workflow*: the
   ``engine.build()`` that follows it, with ``status`` ``waiting``, ``building``,
   ``succeeded``, ``failed`` or ``skipped``, ``build_run_id``,
-  ``workflow_definition``, ``validation`` and ``error``; else ``null``), ``escalations``,
+  ``workflow_definition`` with its ``graph``, ``validation`` and ``error``; else
+  ``null``), ``escalations`` (each with the ``presentation`` of its human node:
+  ``form`` or ``chat``),
   ``payloads`` (captured inputs and outputs, if the status logger had
   ``capture_payloads`` on),
   ``diagram`` (Mermaid text), ``graph`` (the same graph as data, see
@@ -332,6 +334,16 @@ def _graph(
         return None
 
 
+def _presentations(definition: Dict[str, Any]) -> Dict[str, str]:
+    """How the run page asks at each human node (``human_config.presentation``)."""
+    nodes = definition.get("nodes")
+    return {
+        node["node_id"]: node["human_config"].get("presentation", "form")
+        for node in (nodes if isinstance(nodes, list) else [])
+        if isinstance(node, dict) and isinstance(node.get("human_config"), dict)
+    }
+
+
 class _RunLogger(WorkflowStatusLogger):
     """Records a studio run, with payloads, and reports each run ID once recorded.
 
@@ -528,6 +540,12 @@ def create_app(
         statuses, rejected = node_status(run["nodes"]), input_rejected(run["nodes"])
         run["diagram"] = _diagram(entry["definition"], statuses, rejected) if entry else None
         run["graph"] = _graph(entry["definition"], statuses, rejected) if entry else None
+        presentations = _presentations(entry["definition"]) if entry else {}
+        for escalation in run["escalations"]:
+            escalation["presentation"] = presentations.get(escalation.get("node_id"), "form")
+        built = (run["build"] or {}).get("workflow_definition")
+        if built:
+            run["build"]["graph"] = _graph(built)
         return JSONResponse(run)
 
     def validate(entry: Dict[str, Any]) -> Tuple[bool, List[str]]:

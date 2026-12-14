@@ -510,6 +510,11 @@
         "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "One line for the inbox" },
         "message": { "type": "string", "description": "What the person should check or decide" },
         "severity": { "enum": ["low", "medium", "high", "critical"], "default": "medium" },
+        "presentation": {
+          "enum": ["form", "chat"],
+          "default": "form",
+          "description": "How the studio's run page asks: 'form' (the action buttons and response forms) or 'chat' (a conversation from the context's history, progress, ready and proposal, answered with a message box)"
+        },
         "timeout_seconds": {
           "type": "number",
           "exclusiveMinimum": 0,

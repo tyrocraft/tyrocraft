@@ -336,6 +336,7 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 - `title` (required): One line for the person's inbox
 - `message`: What to check or decide
 - `severity`: `low`, `medium` (default), `high` or `critical`
+- `presentation`: how the studio's run page asks, `form` (default: the action buttons and response forms) or `chat` (a conversation). For a chat, map these into the context: `history` (a list of `{question, answer}`; the last unanswered question is shown), and optionally `progress` (0–100), `ready` (true once there is a proposal) and `proposal` (`task_name`, `task_description`). The action whose response schema requires one string is answered with the message box; the others are buttons. See the prebuilt `agent_framework/workflows/build_a_workflow.json`.
 - `timeout_seconds` and `on_timeout` (together): after this long, the action `on_timeout` is taken (responder `"timeout"`). Waiting doesn't count against workflow or node timeouts.
 - `actions` (required, at least one, unique `id`s): each with `id`, `label`, optional `description`, `outcome` and optional `response_schema`, a schema source (`inline`, `file`, `reference`) that the person's response must satisfy
 

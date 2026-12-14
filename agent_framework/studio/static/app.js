@@ -489,6 +489,8 @@ async function renderRun(run) {
     summary,
     run.error ? el("p", { class: "error" }, run.error) : null,
     runEscalations(run),
+    answerPanel(run),
+    buildPanel(run),
     el("h3", {}, "Graph"),
     graph,
     run.graph
@@ -1352,23 +1354,25 @@ function schemaForm(schema, state) {
   return field(schema, () => state.value, (v) => { state.value = v; }, "", false);
 }
 
-function renderEscalation(e) {
-  const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
-  const name = responder();
-  const message = el("div", {});
-  const mine = e.claimed_by && e.claimed_by === name;
-  const heldByOther = e.status === "claimed" && !mine;
-  const act = async (verb, body = {}) => {
-    if (needName(message)) return;
+// claim, release or resolve an escalation as the name in the header; problems go into message
+function escalationAction(e, message) {
+  return async (verb, body = {}) => {
+    if (needName(message)) return false;
     const { response, body: result } = await postJson(
       `api/escalations/${encodeURIComponent(e.escalation_id)}/${verb}`, { responder: responder(), ...body });
     if (response.ok) {
       for (const key of [...responseDrafts.keys()]) if (key.startsWith(`${e.escalation_id}:`)) responseDrafts.delete(key);
       updateInboxCount();
       route();
-    } else fill(message, problems(result));
+      return true;
+    }
+    fill(message, problems(result));
+    return false;
   };
+}
 
+// An escalation's action buttons and the area where an action's response form opens
+function answerControls(e, act, enabled) {
   const actionArea = el("div", {});
   // The form of an action with a response schema; its state (and whether it is open)
   // survives the page's live refreshes
@@ -1386,18 +1390,29 @@ function renderEscalation(e) {
         el("button", { onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, `Submit: ${action.label}`),
         el("button", { onclick: () => { state.open = false; fill(actionArea); } }, "Cancel"))));
   };
-  const actionButtons = e.actions.map((action) => el("button", {
-    ...(!active || heldByOther ? { disabled: "" } : {}),
+  const buttons = e.actions.map((action) => el("button", {
+    ...(enabled ? {} : { disabled: "" }),
     title: action.description || "",
     onclick: () => {
       if (action.response_schema) openForm(action);
       else act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() });
     },
   }, action.label));
-  if (active && !heldByOther) {
+  if (enabled) {
     const reopen = e.actions.find((a) => a.response_schema && responseDrafts.get(`${e.escalation_id}:${a.id}`)?.open);
     if (reopen) openForm(reopen);
   }
+  return { buttons, area: actionArea };
+}
+
+function renderEscalation(e) {
+  const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
+  const name = responder();
+  const message = el("div", {});
+  const mine = e.claimed_by && e.claimed_by === name;
+  const heldByOther = e.status === "claimed" && !mine;
+  const act = escalationAction(e, message);
+  const { buttons: actionButtons, area: actionArea } = answerControls(e, act, active && !heldByOther);
 
   const claim = active
     ? (e.status === "claimed"
@@ -1471,6 +1486,166 @@ function runEscalations(run) {
     cancel, message);
 }
 
+// ------------------------------------------------------------ answering on the run page (#186)
+
+const BUILD_PENDING = ["waiting", "building"];
+const chatDrafts = new Map(); // escalation ID -> the message being typed (kept across redraws)
+
+// The run's open question, answered right here in one step (no claim): as a chat for a
+// human node with presentation "chat", else with its action buttons and response forms
+function answerPanel(run) {
+  const chat = (run.escalations || []).filter((e) => e.presentation === "chat");
+  const open = (run.escalations || []).find((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
+  if (chat.length) return chatPanel(run, chat, open?.presentation === "chat" ? open : null);
+  if (!open) return null;
+  const message = el("div", {});
+  const heldByOther = open.status === "claimed" && open.claimed_by !== responder();
+  const { buttons, area } = answerControls(open, escalationAction(open, message), !heldByOther);
+  return el("section", { class: "answer" },
+    el("h3", {}, open.title),
+    open.message ? el("p", { class: "escalation-message" }, open.message) : null,
+    open.context !== null && open.context !== undefined
+      ? el("div", { class: "json" }, jsonTree(open.context, `answer:${open.escalation_id}`, 0, null, 1))
+      : null,
+    heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
+    el("div", { class: "create-actions" }, buttons), area, message);
+}
+
+// What the assistant said when it asked e: its latest open question, else the escalation's message
+function chatQuestion(e) {
+  const history = Array.isArray(e.context?.history) ? e.context.history : [];
+  const last = history[history.length - 1];
+  return last && !last.answer && last.question ? last.question : e.message || e.title;
+}
+
+// The action answered with a message: one whose response schema needs exactly one string
+function messageAction(e) {
+  for (const action of e.actions) {
+    const schema = action.response_schema;
+    const required = schema?.required || [];
+    if (required.length === 1 && schema.properties?.[required[0]]?.type === "string") {
+      return { action, field: required[0] };
+    }
+  }
+  return null;
+}
+
+// A conversation: each chat escalation of the run is the assistant's turn, its resolution
+// the person's; the context's history, progress, ready and proposal shape the open turn
+function chatPanel(run, chat, open) {
+  const ordered = [...chat].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  const bubbles = [];
+  for (const e of ordered) {
+    if (e.context?.ready && e.context?.proposal) bubbles.push(proposalBubble(e.context.proposal));
+    else bubbles.push(el("div", { class: "bubble assistant" }, chatQuestion(e)));
+    const resolution = e.resolution;
+    if (!resolution) continue;
+    const text = Object.values(resolution.response || {}).find((v) => typeof v === "string");
+    const label = e.actions.find((a) => a.id === resolution.action)?.label || resolution.action;
+    bubbles.push(el("div", { class: "bubble user" }, text ?? label,
+      el("span", { class: "by" }, resolution.responder)));
+  }
+  const thinking = ACTIVE_RUN_STATUSES.includes(run.status) && !open;
+  if (thinking) bubbles.push(el("div", { class: "bubble assistant thinking" }, "Thinking…"));
+
+  const message = el("div", {});
+  let composer = null;
+  if (open) {
+    const act = escalationAction(open, message);
+    const heldByOther = open.status === "claimed" && open.claimed_by !== responder();
+    const send = messageAction(open);
+    const started = Array.isArray(open.context?.history) && open.context.history.length > 0;
+    // Before the first turn there is nothing to act on but a message
+    const others = started ? open.actions.filter((a) => a !== send?.action) : [];
+    const box = el("textarea", {
+      rows: 3,
+      placeholder: open.context?.ready ? "Or tell me what to change…" : "Your message",
+      ...(heldByOther ? { disabled: "" } : {}),
+      oninput: (event) => chatDrafts.set(open.escalation_id, event.target.value),
+      onkeydown: (event) => {
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) submit();
+      },
+    });
+    box.value = chatDrafts.get(open.escalation_id) || "";
+    const submit = async () => {
+      const text = box.value.trim();
+      if (!text || !send) return;
+      if (await act("resolve", {
+        action: send.action.id, response: { [send.field]: text }, idempotency_key: crypto.randomUUID(),
+      })) chatDrafts.delete(open.escalation_id);
+    };
+    const progress = typeof open.context?.progress === "number"
+      ? el("div", { class: "progress", title: "How clear the task is" },
+        el("meter", { min: 0, max: 100, value: open.context.progress }), ` ${open.context.progress}/100`)
+      : null;
+    composer = el("div", { class: "composer" },
+      heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
+      send ? box : null,
+      el("div", { class: "create-actions" },
+        send ? el("button", { ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, send.action.label) : null,
+        others.map((action) => el("button", {
+          class: open.context?.ready ? "primary" : "",
+          title: action.description || "",
+          ...(heldByOther ? { disabled: "" } : {}),
+          onclick: () => act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() }),
+        }, action.label)),
+        progress),
+      message);
+  }
+  return el("section", { class: "chat" },
+    el("h3", {}, "Conversation"),
+    el("div", { class: "thread" }, bubbles),
+    composer);
+}
+
+// The task the assistant proposes: its name and description (a task specification)
+function proposalBubble(proposal) {
+  return el("div", { class: "bubble assistant proposal" },
+    el("p", {}, "This is the task I understood:"),
+    el("strong", {}, proposal.task_name ?? ""),
+    proposal.task_description ? el("p", {}, proposal.task_description) : null);
+}
+
+// For a run followed by a build (Build a workflow): its progress, then the built workflow
+function buildPanel(run) {
+  const build = run.build;
+  if (!build || build.status === "waiting") return null;
+  const buildRun = build.build_run_id
+    ? el("a", { href: `#/runs/${encodeURIComponent(build.build_run_id)}` }, "the builder's run") : "the builder's run";
+  if (build.status === "building") {
+    return el("section", { class: "build" }, el("h3", {}, "Your workflow"),
+      el("p", { class: "bubble assistant thinking" }, "Building your workflow… (see ", buildRun, ")"));
+  }
+  if (build.status !== "succeeded") {
+    return el("section", { class: "build" }, el("h3", {}, "Your workflow"),
+      el("p", { class: "error" }, build.error || `The build ${build.status}.`),
+      build.build_run_id ? el("p", {}, "Details: ", buildRun, ".") : null);
+  }
+  const definition = build.workflow_definition;
+  const drawing = el("div", { class: "diagram" });
+  try {
+    if (build.graph) {
+      const svg = WorkflowGraph.render(build.graph, {});
+      svg.style.maxWidth = `${svg.viewBox.baseVal.width}px`; // never larger than 1:1
+      drawing.append(svg);
+    }
+  } catch (error) {
+    drawing.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
+  }
+  return el("section", { class: "build" },
+    el("h3", {}, "Your workflow"),
+    el("p", {}, el("strong", {}, definition.workflow_name || definition.workflow_id), " ",
+      validity(build.validation?.is_valid, build.validation?.errors?.length || 0),
+      ` · ${(definition.nodes || []).length} nodes · built in `, buildRun),
+    drawing,
+    el("div", { class: "create-actions" },
+      el("button", {
+        class: "primary",
+        title: "Open it on the Create page, to review and save it as a new file",
+        onclick: () => openDraft(definition, `${definition.workflow_id}.json`),
+      }, "Create as new workflow")));
+}
+
 // Shows the page for the current hash and keeps it up to date: refetches its
 // data at the page's interval and redraws only when the data changed.
 async function route() {
@@ -1519,7 +1694,8 @@ async function route() {
     page = {
       url: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
       render: renderRun,
-      interval: (run) => (ACTIVE_RUN_STATUSES.includes(run.status) ? RUN_REFRESH_MS : null),
+      interval: (run) => (ACTIVE_RUN_STATUSES.includes(run.status) || BUILD_PENDING.includes(run.build?.status)
+        ? RUN_REFRESH_MS : null),
     };
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");

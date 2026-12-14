@@ -329,6 +329,7 @@ def test_dry_run_takes_the_first_action_without_asking() -> None:
             ),
             "not a valid JSON Schema",
         ),
+        (lambda n: n["human_config"].update(presentation="bubbles"), "is not one of"),
     ],
 )
 def test_validation_of_human_nodes(change: Callable[[Dict[str, Any]], Any], message: str) -> None:

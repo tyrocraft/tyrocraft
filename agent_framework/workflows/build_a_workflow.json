@@ -57,18 +57,26 @@
       "description": "Answer the clarifier's question, or choose Build once the task is clear.",
       "dependencies": [],
       "input_mapping": {
-        "task_specification": {
-          "from": "clarifier.output.task_specification",
+        "history": {
+          "from": "clarifier.output.task_specification.clarification_history",
           "optional": true
         },
-        "readiness_assessment": {
-          "from": "clarifier.output.readiness_assessment",
+        "progress": {
+          "from": "clarifier.output.readiness_assessment.completeness_score",
+          "optional": true
+        },
+        "ready": {
+          "from": "clarifier.output.readiness_assessment.is_complete",
+          "optional": true
+        },
+        "proposal": {
+          "from": "clarifier.output.task_specification",
           "optional": true
         }
       },
       "human_config": {
         "title": "Build a workflow: your message",
-        "message": "Tell the clarifier what the workflow should do, or answer its latest question (last in task_specification.clarification_history). Choose Build once the task specification is what you want.",
+        "message": "What should the workflow do? Describe the task, what goes in and what should come out. I'll ask until it's clear; choose Build once the task I propose is what you want.",
         "severity": "low",
         "actions": [
           {
@@ -99,7 +107,8 @@
             "description": "Build the workflow from the task specification so far",
             "outcome": "continue"
           }
-        ]
+        ],
+        "presentation": "chat"
       }
     },
     {
