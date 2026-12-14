@@ -859,3 +859,78 @@ def test_input_to_start_from_without_an_example(run_store_path: Path) -> None:
         run = client.get("/api/workflows/workflow_builder_template.json").json()["run"]
 
     assert set(run["input"]) >= {"task_description"}  # every input property, placeholders
+
+
+# ------------------------------------------------------------ creating and editing (#171)
+
+STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
+
+
+def _static(name: str) -> Any:
+    return json.loads((STATIC_DIR / name).read_text(encoding="utf-8"))
+
+
+def test_new_workflow_skeleton_is_valid_and_runs() -> None:
+    from agent_framework.dry_run import DryRunClient
+
+    skeleton = _static("new_workflow.json")
+    engine = WorkflowEngine(llm_client=DryRunClient(), default_model="dry-run")
+
+    assert engine.validate(skeleton) == (True, [])
+    assert engine.execute(skeleton, skeleton["workflow_input"]["examples"][0]).success
+
+
+def _with_template(node_type: str) -> Dict[str, Any]:
+    """The skeleton plus a node from the template, its members and branches filled in."""
+    templates = _static("node_templates.json")
+    workflow = _static("new_workflow.json")
+    added = {"node_id": "added", "name": "Added", **templates[node_type]}
+    member = {"node_id": "member", "name": "Member", **templates["task"]}
+    workflow["nodes"] += [added, member]
+    workflow["workflow_input"]["schema"]["inline"]["properties"]["items"] = {"type": "array"}
+    filled: Dict[str, Any] = {
+        "group": {"group_nodes": ["member"]},
+        "loop": {"loop_config": {**added.get("loop_config", {}), "loop_body": ["member"]}},
+        "conditional": {
+            "dependencies": ["first_task"],
+            "conditional_config": {
+                "condition": "first_task.output.result == 'x'",
+                "if_true": "member",
+                "if_false": "member",
+            },
+        },
+        "switch": {
+            "dependencies": ["first_task"],
+            "switch_config": {
+                "switch_field": "first_task.output.result",
+                "cases": {"x": "member"},
+                "default": "member",
+            },
+        },
+        "aggregator": {
+            "dependencies": ["first_task", "member"],
+            "aggregation_config": {"strategy": "merge", "source_nodes": ["first_task", "member"]},
+        },
+    }
+    added.update(filled.get(node_type, {}))
+    return workflow
+
+
+@pytest.mark.parametrize(
+    "node_type", ["task", "group", "loop", "conditional", "switch", "aggregator"]
+)
+def test_node_templates_are_valid_once_members_are_chosen(node_type: str) -> None:
+    engine = WorkflowEngine(llm_client=Mock(spec=["chat"]))
+    assert engine.validate(_with_template(node_type)) == (True, [])
+
+
+def test_serves_the_skeleton_and_node_templates(client: TestClient) -> None:
+    assert client.get("/new_workflow.json").json() == _static("new_workflow.json")
+    assert set(client.get("/node_templates.json").json()) == {
+        "task",
+        "group",
+        "loop",
+        "conditional",
+        "switch",
+        "aggregator",
+    }

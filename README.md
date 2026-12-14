@@ -920,7 +920,19 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 - **Run detail**: the run summary and error; the workflow graph coloured by node status ([Workflow Visualization](#workflow-visualization)); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; the run's MCP tool calls; and, for runs recorded with `capture_payloads=True`, the workflow input and output and each node execution's input and output.
 - **Workflow list** (*Workflows* in the header): every `*.json` file in `--workflows` (searched recursively) with its workflow ID, name, version, node count and whether it is valid. Files that aren't valid JSON, aren't objects or have no `workflow_id` are listed too, with the reason.
 - **Workflow page**: the summary; every validation error (`WorkflowValidator`); the graph; the execution plan for a valid workflow (stages of nodes that can run in parallel, the nodes each container runs, the critical path and the output nodes, as `execution_plan()` computes them); the nodes with their dependencies and model requirements; the definition itself; and a link to the workflow's runs. Model requirements and the definition use the same collapsible JSON tree as captured inputs and outputs (the definition opens at its top level). Hook and escalation handler names are listed as *checked by your engine*: they name functions your application registers, which the studio can't see.
-- **Create** (in the header): paste a workflow definition, open a `.json` file or drop one on the box, and **Check** it with the engine's validation; the result shows the same sections as a workflow page. A valid workflow can be **saved** into `--workflows` under a name you choose (default `<workflow_id>.json`, subfolders allowed): only as a new file, never overwriting one, and only inside the folder.
+- **Create** (in the header): write or edit a workflow definition, checked with the engine's validation as you type; the result shows the same sections as a workflow page.
+  - **Start from**: **New** (a minimal valid workflow with one task node), a pasted definition, or a `.json` file you open or drop on the box. On a workflow page, **Edit** opens a copy with the next patch version, suggested as `<file>_v<version>.json`, and **Duplicate** opens a copy with a new `workflow_id`.
+  - **Node forms** under the JSON box edit the common fields and write them back into the JSON:
+    - add, remove and reorder nodes
+    - the node ID (renaming updates dependencies, member lists, branch targets, fallbacks and paths such as `classify.output.category` in input mappings and conditions)
+    - the name and dependencies
+    - "workflow output"
+    - for task nodes, the system prompt and the input and output schemas, inline or as a file in your directories
+    - the members of groups, loops and aggregators
+
+    Branch conditions, switch cases and input mappings are edited in the JSON.
+  - **Saving**: a valid workflow can be **saved** into `--workflows` under a name you choose (default `<workflow_id>.json`, subfolders allowed). It is saved only as a new file, never overwriting one, and only inside the folder. To change a saved workflow, save an edited copy as a new version.
+  - **Drafts**: the draft is kept in the browser (localStorage), so it survives reloads.
 - **Starting runs.** A valid workflow's page has a **Run** form. The input is a JSON box prefilled with the workflow's first example input, or else every input property with placeholder values. *Run* uses the model from `--base-url` (an OpenAI-compatible endpoint; the API key comes from `OPENAI_API_KEY` and never reaches the browser) and `--model` (the engine's `default_model`). Without `--base-url` the button is disabled. **Dry run** needs no model: each task node answers with the smallest valid output for its schema (`agent_framework.dry_run.DryRunClient`), so you see which nodes run, in which order, and where data routing fails. Dry runs are tagged `dry-run` and marked *dry run*, since their outputs are placeholders that also decide branches.
   - Nothing starts if `engine.preflight()` finds a problem (the definition, hooks, tool servers or the input schema); the problems are listed instead.
   - A run started here gets no MCP servers and no imported `module.function` hooks, so workflows that need them are refused.
@@ -1189,7 +1201,7 @@ The following features are planned for future releases:
 
 ### Workflow Studio: Next Steps
 
-The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer and a Create page to check and save workflows, with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. Planned next, in steps: creating and editing workflows on the Create page, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer and a Create page to create, edit, check and save workflows (JSON with node forms, saved as new files), with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. Planned next: human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
