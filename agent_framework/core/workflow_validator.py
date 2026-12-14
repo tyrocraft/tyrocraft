@@ -628,7 +628,7 @@ class WorkflowValidator:
                 if source.get("source_type") != "inline":
                     continue
                 try:
-                    Draft7Validator.check_schema(source.get("inline"))
+                    Draft7Validator.check_schema(source.get("inline") or {})
                 except SchemaError as e:
                     errors.append(
                         f"Human node '{node_id}' action '{action.get('id')}' response_schema "
