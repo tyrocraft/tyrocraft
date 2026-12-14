@@ -1,4 +1,4 @@
-"""Workflow Studio: a local web view of workflow runs and definitions.
+"""Workflow Studio: a local web view of workflow runs and definitions, and an Inbox.
 
 The studio reads the runs a :class:`~agent_framework.core.WorkflowStatusLogger`
 stored in a file-backed TinyDB store and shows them in the browser: a run list
@@ -16,7 +16,7 @@ JSON API (``GET`` unless noted):
 
 - ``/api/runs?workflow_id=&status=&limit=``: runs, most recent first, and the
   workflow IDs of all runs (for filters)
-- ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``,
+- ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``, ``escalations``,
   ``payloads`` (captured inputs and outputs, if the status logger had
   ``capture_payloads`` on),
   ``diagram`` (Mermaid text), ``graph`` (the same graph as data, see
@@ -39,12 +39,24 @@ JSON API (``GET`` unless noted):
   dry run answers every task node with the smallest valid output for its schema
   (:class:`~agent_framework.dry_run.DryRunClient`) and is tagged ``dry-run``. Nothing starts if
   :meth:`~agent_framework.core.WorkflowEngine.preflight` finds a problem (422
-  with the ``errors``): runs get no MCP servers and no imported hooks. The run
+  with the ``errors``): runs get no imported hooks, MCP servers only from
+  ``mcp_servers``, and an escalation store on the store (human nodes ask in
+  the Inbox). The run
   is recorded in the store with its payloads, in a background thread; the
   response (202) has its ``run_id``. ``/api/workflows/{file}`` says under
   ``run`` whether real runs are ``available``, with which ``model``, and an
   ``input`` to start from (the first example input, else every property of
   the input schema with placeholder values).
+- ``POST /api/runs/{run_id}/cancel``: ``{"responder": ...}`` cancels a
+  running or suspended run and its open escalations (202; 409 once finished)
+- ``/api/escalations?status=&claimed_by=&unclaimed=1&run_id=&limit=``:
+  escalations (``status`` takes a comma-separated list) and ``open_count``;
+  suspended runs whose process stopped are marked abandoned first
+- ``/api/escalations/{id}``: one escalation with its ``events``, ``run`` and
+  the run's ``graph`` and ``diagram``
+- ``POST /api/escalations/{id}/claim``, ``/release``, ``/resolve``:
+  ``{"responder", "action", "response", "idempotency_key"}`` (404 unknown,
+  409 conflict, 422 with the ``errors`` of an invalid response)
 - ``POST /api/workflows/{file}``: saves a workflow definition sent as the
   request body into the workflows directory, as sent: only a valid one
   (else 422), only as a new file (an existing one gives 409; nothing is ever
@@ -91,6 +103,13 @@ from starlette.staticfiles import StaticFiles
 
 from ..core.agent_component import ChatCompletionsClient
 from ..core.dependency_graph import execution_plan
+from ..core.escalations import (
+    ACTIVE,
+    EscalationConflict,
+    EscalationNotFound,
+    EscalationStore,
+    EscalationValidationError,
+)
 from ..core.node_executor import task_prompt_template
 from ..core.nosql_engine import TinyDBEngine
 from ..core.prompt_loader import PromptLoader
@@ -308,6 +327,7 @@ def create_app(
     prompt_dirs: Optional[Sequence[Path]] = None,
     llm_client: Optional[ChatCompletionsClient] = None,
     default_model: Optional[str] = None,
+    mcp_servers: Optional[Union[str, Path, Dict[str, Any]]] = None,
 ) -> Starlette:
     """The studio as an ASGI app.
 
@@ -323,6 +343,8 @@ def create_app(
         llm_client: The client for runs started in the studio (``POST
             /api/runs``); without one only dry runs can be started
         default_model: The engine's ``default_model`` for those runs
+        mcp_servers: MCP servers whose tools those runs may call (the engine's
+            ``mcp_servers``); a person approves side-effecting calls in the Inbox
     """
     validator = WorkflowValidator(SchemaLoader(schema_dirs))
     # The store runs started here write to: one instance, opened on the first
@@ -345,6 +367,18 @@ def create_app(
         with writing, TinyDBEngine(str(store_path), auto_create_dir=False) as store:
             yield WorkflowStatusLogger(store=store)
 
+    @contextmanager
+    def escalations() -> Iterator[EscalationStore]:
+        """The escalation store for changes, on the store studio runs write to.
+
+        Under its lock, with TinyDB's query cache cleared, so it sees what
+        other processes wrote; waiting runs of this process wake at once.
+        """
+        store = run_store()
+        with store._lock:
+            store._db.clear_cache()
+            yield EscalationStore(store)
+
     def list_runs(request: Request) -> JSONResponse:
         params = request.query_params
         limit = params.get("limit", "")
@@ -365,6 +399,7 @@ def create_app(
                 return JSONResponse({"error": f"No run '{run_id}'"}, status_code=404)
             run["tool_calls"] = logger.get_tool_calls(run_id)
             run["payloads"] = logger.get_payloads(run_id)
+            run["escalations"] = EscalationStore(logger.store).query(run_id=run_id)
         entry = _by_id_and_version(scan_workflows(workflows_dir)).get(
             (run["workflow_id"], str(run.get("version")))
         )
@@ -532,6 +567,8 @@ def create_app(
             status_logger=_RunLogger(run_store(), run_ids.put),
             schema_dirs=schema_dirs,
             prompt_dirs=prompt_dirs,
+            escalations=EscalationStore(run_store()),
+            mcp_servers=mcp_servers,
         )
         errors = (
             [entry["error"]]
@@ -551,6 +588,112 @@ def create_app(
         run_id = await run_in_threadpool(run_ids.get, timeout=RUN_START_TIMEOUT_SECONDS)
         return JSONResponse({"run_id": run_id}, status_code=202)
 
+    def list_escalations(request: Request) -> JSONResponse:
+        params = request.query_params
+        with escalations() as store:
+            store.mark_abandoned()  # runs whose process stopped while they waited
+        statuses = [s for s in params.get("status", "").split(",") if s] or None
+        limit = params.get("limit", "")
+        with status() as logger:
+            store = EscalationStore(logger.store)
+            found = store.query(
+                status=statuses,
+                run_id=params.get("run_id") or None,
+                claimed_by=params.get("claimed_by") or None,
+                unclaimed=params.get("unclaimed") == "1",
+                limit=int(limit) if limit.isdigit() else None,
+            )
+            open_count = len(store.query(status=ACTIVE))
+        return JSONResponse({"escalations": found, "open_count": open_count})
+
+    def get_escalation(request: Request) -> JSONResponse:
+        escalation_id = request.path_params["escalation_id"]
+        with escalations() as store:
+            store.mark_abandoned()
+        with status() as logger:
+            store = EscalationStore(logger.store)
+            escalation = store.get(escalation_id)
+            if escalation is None:
+                return JSONResponse({"error": f"No escalation '{escalation_id}'"}, status_code=404)
+            escalation["events"] = store.events(escalation_id)
+            run = logger.get_run(escalation["run_id"])
+        escalation["run"] = run and {k: v for k, v in run.items() if k != "nodes"}
+        entry = (
+            _by_id_and_version(scan_workflows(workflows_dir)).get(
+                (run["workflow_id"], str(run.get("version")))
+            )
+            if run
+            else None
+        )
+        escalation["workflow_file"] = entry["file"] if entry else None
+        statuses = node_status(run["nodes"]) if run else {}
+        rejected = input_rejected(run["nodes"]) if run else set()
+        escalation["graph"] = _graph(entry["definition"], statuses, rejected) if entry else None
+        escalation["diagram"] = _diagram(entry["definition"], statuses, rejected) if entry else None
+        return JSONResponse(escalation)
+
+    async def act_on_escalation(request: Request) -> JSONResponse:
+        """POST claim, release or resolve: ``{"responder", "action"?, "response"?, "idempotency_key"?}``."""
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        document = json.loads(body)
+        if not isinstance(document, dict):
+            return JSONResponse({"error": "Send a JSON object"}, status_code=400)
+        escalation_id = request.path_params["escalation_id"]
+        verb = request.path_params["verb"]
+        if verb not in ("claim", "release", "resolve"):
+            return JSONResponse({"error": f"Unknown action '{verb}'"}, status_code=404)
+
+        def act() -> Dict[str, Any]:
+            with escalations() as store:
+                responder = document.get("responder", "")
+                if verb == "claim":
+                    return store.claim(escalation_id, responder)
+                if verb == "release":
+                    return store.release(escalation_id, responder)
+                return store.resolve(
+                    escalation_id,
+                    document.get("action", ""),
+                    document.get("response"),
+                    responder,
+                    document.get("idempotency_key"),
+                )
+
+        try:
+            return JSONResponse(await run_in_threadpool(act))
+        except EscalationNotFound as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except EscalationConflict as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        except EscalationValidationError as e:
+            return JSONResponse({"error": str(e), "errors": e.errors}, status_code=422)
+
+    async def cancel_run(request: Request) -> JSONResponse:
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        document = json.loads(body)
+        responder = document.get("responder") if isinstance(document, dict) else None
+        if not isinstance(responder, str) or not responder.strip():
+            return JSONResponse({"error": "A responder name is required"}, status_code=422)
+        run_id = request.path_params["run_id"]
+
+        def cancel() -> JSONResponse:
+            with escalations() as store:
+                run = store.store.find_one(store.runs_collection, {"run_id": run_id})
+                if run is None:
+                    return JSONResponse({"error": f"No run '{run_id}'"}, status_code=404)
+                if run.get("status") not in ("running", "suspended"):
+                    return JSONResponse(
+                        {"error": f"Run '{run_id}' is {run.get('status')}: nothing to cancel"},
+                        status_code=409,
+                    )
+                cancelled = store.cancel_run(run_id, responder)
+            return JSONResponse({"run_id": run_id, "escalations_cancelled": cancelled}, 202)
+
+        return await run_in_threadpool(cancel)
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         yield
@@ -563,6 +706,14 @@ def create_app(
             Route("/api/runs", list_runs),
             Route("/api/runs", start_run, methods=["POST"]),
             Route("/api/runs/{run_id}", get_run),
+            Route("/api/runs/{run_id}/cancel", cancel_run, methods=["POST"]),
+            Route("/api/escalations", list_escalations),
+            Route("/api/escalations/{escalation_id}", get_escalation),
+            Route(
+                "/api/escalations/{escalation_id}/{verb:str}",
+                act_on_escalation,
+                methods=["POST"],
+            ),
             Route("/api/workflows", list_workflows),
             Route("/api/validate", post_validate, methods=["POST"]),
             Route("/api/workflows/{file:path}", get_workflow),

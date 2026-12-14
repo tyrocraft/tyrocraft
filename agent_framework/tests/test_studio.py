@@ -18,6 +18,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from agent_framework import cli  # noqa: E402
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger  # noqa: E402
+from agent_framework.core.escalations import EscalationStore  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
 from agent_framework.tests.test_example_workflows import (  # noqa: E402
@@ -901,14 +902,14 @@ def test_cli_configures_the_model(
         ["studio", "--store", str(store_path), "--base-url", "http://llm:8000/v1", "--model", "m"]
     )
 
-    llm_client, model = create_app_spy.call_args.args[4:]
+    llm_client, model, mcp = create_app_spy.call_args.args[4:]
     assert (str(llm_client.base_url), llm_client.api_key, model) == (
         "http://llm:8000/v1/",
         "sk-test",
         "m",
     )
     cli.main(["studio", "--store", str(store_path)])
-    assert create_app_spy.call_args.args[4:] == (None, None)
+    assert create_app_spy.call_args.args[4:] == (None, None, None)
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(store_path), "--model", "m"])
 
@@ -1203,3 +1204,181 @@ def test_graph_shape_changes_when_the_structure_does() -> None:
     )
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)["same"] is False
+
+
+# ------------------------------------------------------------ inbox and cancel (#173)
+
+
+class _SchemaClient:
+    """Answers task nodes with minimal valid outputs, as a real (not dry-run) client."""
+
+    def __init__(self) -> None:
+        from agent_framework.dry_run import DryRunClient
+
+        self.chat = DryRunClient().chat
+
+
+def _inbox_app(run_store_path: Path, **kwargs: Any) -> TestClient:
+    return TestClient(
+        create_app(
+            run_store_path, EXAMPLES_DIR, llm_client=_SchemaClient(), default_model="m", **kwargs
+        )
+    )
+
+
+def _start_approval(client: TestClient) -> str:
+    workflow = _load("reply_approval")
+    response = _start(
+        client, "reply_approval.json", input=workflow["workflow_input"]["examples"][0]
+    )
+    assert response.status_code == 202, response.text
+    return str(response.json()["run_id"])
+
+
+def _wait_for(check: Any, timeout: float = 10) -> Any:
+    deadline = time.monotonic() + timeout
+    while not (value := check()):
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
+    return value
+
+
+def test_a_run_waits_in_the_inbox_until_someone_resolves_it(run_store_path: Path) -> None:
+    with _inbox_app(run_store_path) as client:
+        run_id = _start_approval(client)
+        inbox = _wait_for(
+            lambda: (
+                (data := client.get("/api/escalations?status=open,claimed").json())["escalations"]
+                and data
+            )
+        )
+        [escalation] = inbox["escalations"]
+        escalation_id = escalation["escalation_id"]
+        assert inbox["open_count"] == 1
+        assert (escalation["run_id"], escalation["node_id"]) == (run_id, "review_reply")
+
+        run = client.get(f"/api/runs/{run_id}").json()
+        assert run["status"] == "suspended"
+        assert [e["escalation_id"] for e in run["escalations"]] == [escalation_id]
+        detail = client.get(f"/api/escalations/{escalation_id}").json()
+        assert detail["run"]["status"] == "suspended"
+        assert detail["workflow_file"] == "reply_approval.json"
+        assert [e["event"] for e in detail["events"]] == ["created"]
+        waiting = next(n for n in detail["graph"]["nodes"] if n["id"] == "review_reply")
+        assert waiting["status"] == "waiting"
+
+        act = f"/api/escalations/{escalation_id}"
+        assert client.post(f"{act}/claim", json={"responder": "alex"}).status_code == 200
+        assert client.post(f"{act}/claim", json={"responder": "kim"}).status_code == 409
+        assert (
+            client.post(
+                f"{act}/resolve", json={"responder": "kim", "action": "approve"}
+            ).status_code
+            == 409
+        )
+        invalid = client.post(
+            f"{act}/resolve", json={"responder": "alex", "action": "edit", "response": {}}
+        )
+        assert invalid.status_code == 422 and invalid.json()["errors"]
+        resolved = client.post(
+            f"{act}/resolve",
+            json={"responder": "alex", "action": "edit", "response": {"reply": "Sorry!"}},
+        )
+        assert resolved.status_code == 200, resolved.text
+        assert resolved.json()["status"] == "resolved"
+
+        finished = _finished(client, run_id)
+
+    assert finished["status"] == "succeeded", finished["error"]
+    output = next(p for p in finished["payloads"] if p["kind"] == "output" and not p["node_id"])
+    assert output["data"]["response"] == {"reply": "Sorry!"}
+
+
+def test_cancel_a_suspended_run(run_store_path: Path) -> None:
+    with _inbox_app(run_store_path) as client:
+        run_id = _start_approval(client)
+        _wait_for(lambda: client.get("/api/escalations?status=open").json()["escalations"])
+
+        assert client.post(f"/api/runs/{run_id}/cancel", json={}).status_code == 422
+        response = client.post(f"/api/runs/{run_id}/cancel", json={"responder": "kim"})
+        assert response.status_code == 202
+        assert response.json()["escalations_cancelled"] == 1
+        run = _wait_for(
+            lambda: (r := client.get(f"/api/runs/{run_id}").json())["status"] == "cancelled" and r
+        )
+        assert (
+            client.post(f"/api/runs/{run_id}/cancel", json={"responder": "kim"}).status_code == 409
+        )
+        assert client.post("/api/runs/nope/cancel", json={"responder": "kim"}).status_code == 404
+
+    assert run["error"] == "Cancelled by kim"
+    assert run["escalations"][0]["status"] == "cancelled"
+
+
+def test_escalation_requests_are_checked(run_store_path: Path) -> None:
+    with _inbox_app(run_store_path) as client:
+        assert client.get("/api/escalations/nope").status_code == 404
+        assert (
+            client.post("/api/escalations/nope/claim", json={"responder": "a"}).status_code == 404
+        )
+        assert client.post("/api/escalations/nope/delete", json={}).status_code == 404
+        not_json = client.post(
+            "/api/escalations/nope/claim", content=b"{}", headers={"content-type": "text/plain"}
+        )
+        assert not_json.status_code == 415
+        assert client.post("/api/escalations/nope/claim", json=[]).status_code == 400
+
+
+def test_the_inbox_marks_runs_of_stopped_processes_abandoned(run_store_path: Path) -> None:
+    with TinyDBEngine(str(run_store_path)) as store:
+        status = WorkflowStatusLogger(store=store)
+        status.workflow_started("gone", {"workflow_id": "w"})
+        status.run_suspended("gone")
+        store.update(status.runs_collection, {"run_id": "gone"}, {"heartbeat_at": "2020-01-01"})
+        EscalationStore(store).create(
+            "human_task", "t", [{"id": "ok", "label": "OK", "outcome": "continue"}], run_id="gone"
+        )
+
+    with _inbox_app(run_store_path) as client:
+        inbox = client.get("/api/escalations").json()
+        run = client.get("/api/runs/gone").json()
+
+    assert inbox["open_count"] == 0
+    assert inbox["escalations"][0]["status"] == "cancelled"
+    assert run["status"] == "abandoned"
+
+
+def test_studio_runs_get_the_mcp_servers(run_store_path: Path, tmp_path: Path) -> None:
+    from agent_framework.tests.mcp_test_server import build_server
+
+    workflow = _load("simple_sequential_workflow")
+    workflow["nodes"][0]["agent_component"]["tools"] = [{"server": "calc", "tool": "add"}]
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "tools.json").write_text(json.dumps(workflow))
+    example = workflow["workflow_input"]["examples"][0]
+
+    with TestClient(create_app(run_store_path, workflows)) as client:
+        refused = _start(client, "tools.json", input=example, dry_run=True)
+    app = create_app(run_store_path, workflows, mcp_servers={"calc": build_server([])})
+    with TestClient(app) as client:
+        started = _start(client, "tools.json", input=example, dry_run=True)
+
+    assert refused.status_code == 422
+    assert started.status_code == 202, started.text
+
+
+def test_cli_passes_the_mcp_configuration(
+    store_path: Path, runs: Dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "mcp.json"
+    config.write_text('{"mcpServers": {}}')
+    create_app_spy = Mock(wraps=create_app)
+    monkeypatch.setattr("agent_framework.studio.create_app", create_app_spy)
+    monkeypatch.setattr("uvicorn.run", Mock())
+
+    cli.main(["studio", "--store", str(store_path), "--mcp", str(config)])
+
+    assert create_app_spy.call_args.args[6] == config
+    with pytest.raises(SystemExit):
+        cli.main(["studio", "--store", str(store_path), "--mcp", str(tmp_path / "missing.json")])

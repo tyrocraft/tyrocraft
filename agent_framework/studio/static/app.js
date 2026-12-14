@@ -1,5 +1,6 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
+//         #/workflows[/<file>]   #/create   #/inbox?filter=   #/escalations/<id>
 "use strict";
 
 const view = document.getElementById("view");
@@ -487,6 +488,7 @@ async function renderRun(run) {
     el("h2", {}, run.workflow_name || run.workflow_id),
     summary,
     run.error ? el("p", { class: "error" }, run.error) : null,
+    runEscalations(run),
     el("h3", {}, "Graph"),
     graph,
     run.graph
@@ -1200,6 +1202,267 @@ function renderCreate(data) {
   if (draft.text.trim()) check(); else drawForms();
 }
 
+// ------------------------------------------------------------ Inbox (escalations, #173)
+
+const RESPONDER_KEY = "workflow-studio.responder";
+const ACTIVE_ESCALATION_STATUSES = ["open", "claimed"];
+// Inbox filters: the API query of each
+const INBOX_FILTERS = {
+  open: { label: "Open", query: () => ({ status: "open,claimed" }) },
+  mine: { label: "Mine", query: () => ({ status: "claimed", claimed_by: responder() || "-" }) },
+  unassigned: { label: "Unassigned", query: () => ({ status: "open" }) },
+  resolved: { label: "Resolved", query: () => ({ status: "resolved,expired,cancelled" }) },
+};
+const responseDrafts = new Map(); // "<escalation>:<action>" -> response being edited (kept across redraws)
+
+// Who acts (claims, resolves, cancels): the name in the header, kept in this browser
+function responder() {
+  return (localStorage.getItem(RESPONDER_KEY) || "").trim();
+}
+
+function needName(message) {
+  if (responder()) return false;
+  fill(message, el("p", { class: "error" }, "Enter your name in the header first: it is recorded with what you do."));
+  document.getElementById("responder")?.focus();
+  return true;
+}
+
+async function postJson(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { response, body: await response.json() };
+}
+
+function problems(body) {
+  return [el("p", { class: "error" }, body.error),
+    body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null];
+}
+
+function waited(iso) {
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)} h`;
+  return `${(seconds / 86400).toFixed(1)} d`;
+}
+
+async function updateInboxCount() {
+  const count = document.getElementById("inbox-count");
+  if (!count) return;
+  try {
+    const data = await fetchJson("api/escalations?status=open,claimed&limit=1");
+    count.textContent = data.open_count ? String(data.open_count) : "";
+  } catch { /* shown again on the next refresh */ }
+}
+
+function renderInbox(data, filter) {
+  const tabs = el("div", { class: "filters tabs" },
+    Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
+      el("a", { href: `#/inbox?filter=${name}`, class: name === filter ? "active" : "" }, label)));
+  const open = (e) => { location.hash = `#/escalations/${encodeURIComponent(e.escalation_id)}`; };
+  const rows = data.escalations.map((e) =>
+    el("tr", {
+      class: "clickable",
+      tabindex: "0",
+      onclick: () => open(e),
+      onkeydown: (event) => { if (event.key === "Enter") open(e); },
+    },
+    el("td", {}, e.title, el("div", { class: "muted" }, e.kind.replace("_", " "))),
+    el("td", {}, badge(`severity-${e.severity}`, e.severity)),
+    el("td", {}, e.workflow_id ?? "", el("div", { class: "muted" }, e.node_id ?? "")),
+    el("td", {}, badge(e.status)),
+    el("td", {}, ACTIVE_ESCALATION_STATUSES.includes(e.status) ? waited(e.created_at) : time(e.resolution?.resolved_at)),
+    el("td", {}, e.claimed_by ?? e.resolution?.responder ?? "")));
+  const name = responder();
+  show(
+    el("h2", {}, "Inbox"),
+    el("p", { class: "muted" },
+      "Runs waiting for a person: a human node's question, a failed node to decide on, or a tool call to approve. ",
+      name ? `You are ${name}.` : "Enter your name in the header to claim and answer them."),
+    tabs,
+    rows.length
+      ? el("table", {},
+        el("thead", {}, el("tr", {},
+          el("th", {}, "Escalation"), el("th", {}, "Severity"), el("th", {}, "Workflow / node"),
+          el("th", {}, "Status"), el("th", {}, filter === "resolved" ? "Done" : "Waiting"),
+          el("th", {}, filter === "resolved" ? "By" : "Claimed by"))),
+        el("tbody", {}, rows))
+      : el("p", { class: "empty" }, filter === "resolved" ? "Nothing resolved yet." : "Nothing is waiting."));
+}
+
+// A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of
+// scalars); anything else is edited as JSON. Reads and writes state.value.
+function schemaForm(schema, state) {
+  const type = (s) => {
+    const t = Array.isArray(s?.type) ? s.type.find((x) => x !== "null") : s?.type;
+    return t ?? (s?.properties ? "object" : undefined);
+  };
+  const field = (s, get, set, label, required) => {
+    const t = type(s);
+    const caption = el("span", {}, label, required ? " *" : "", s.description ? el("div", { class: "muted" }, s.description) : null);
+    let input;
+    if (s.enum) {
+      input = el("select", { onchange: () => set(s.enum[input.selectedIndex - 1]) },
+        el("option", { value: "" }, "—"), s.enum.map((v) => el("option", {}, String(v))));
+      input.selectedIndex = s.enum.indexOf(get()) + 1;
+    } else if (t === "boolean") {
+      input = el("input", { type: "checkbox", onchange: () => set(input.checked) });
+      input.checked = get() === true;
+    } else if (t === "number" || t === "integer") {
+      input = el("input", { type: "number", step: t === "integer" ? "1" : "any",
+        oninput: () => set(input.value === "" ? undefined : Number(input.value)) });
+      input.value = get() ?? "";
+    } else if (t === "string") {
+      const long = !s.maxLength || s.maxLength > 120;
+      input = el(long ? "textarea" : "input", { rows: "3", class: long ? "draft" : "",
+        oninput: () => set(input.value === "" ? undefined : input.value) });
+      input.value = get() ?? "";
+    } else if (t === "array" && ["string", "number", "integer"].includes(type(s.items))) {
+      input = el("textarea", { class: "draft", rows: "3", placeholder: "One per line",
+        oninput: () => {
+          const items = input.value.split("\n").map((v) => v.trim()).filter(Boolean);
+          set(type(s.items) === "string" ? items : items.map(Number));
+        } });
+      input.value = (get() || []).join("\n");
+    } else if (t === "object" && s.properties) {
+      const value = () => (get() && typeof get() === "object" ? get() : {});
+      return el("fieldset", { class: "schema-object" }, label ? el("legend", {}, label) : null,
+        Object.entries(s.properties).map(([key, sub]) => field(sub,
+          () => value()[key],
+          (v) => { const next = { ...value() }; if (v === undefined) delete next[key]; else next[key] = v; set(next); },
+          sub.title || key, (s.required || []).includes(key))));
+    } else {
+      input = el("textarea", { class: "draft", rows: "4", spellcheck: "false", placeholder: "JSON",
+        oninput: () => { try { set(JSON.parse(input.value)); input.classList.remove("invalid"); } catch { input.classList.add("invalid"); } } });
+      input.value = get() === undefined ? "" : JSON.stringify(get(), null, 2);
+    }
+    return el("label", { class: "field" }, caption, input);
+  };
+  return field(schema, () => state.value, (v) => { state.value = v; }, "", false);
+}
+
+function renderEscalation(e) {
+  const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
+  const name = responder();
+  const message = el("div", {});
+  const mine = e.claimed_by && e.claimed_by === name;
+  const heldByOther = e.status === "claimed" && !mine;
+  const act = async (verb, body = {}) => {
+    if (needName(message)) return;
+    const { response, body: result } = await postJson(
+      `api/escalations/${encodeURIComponent(e.escalation_id)}/${verb}`, { responder: responder(), ...body });
+    if (response.ok) {
+      for (const key of [...responseDrafts.keys()]) if (key.startsWith(`${e.escalation_id}:`)) responseDrafts.delete(key);
+      updateInboxCount();
+      route();
+    } else fill(message, problems(result));
+  };
+
+  const actionArea = el("div", {});
+  // The form of an action with a response schema; its state (and whether it is open)
+  // survives the page's live refreshes
+  const openForm = (action) => {
+    const key = `${e.escalation_id}:${action.id}`;
+    const state = responseDrafts.get(key) || { value: undefined, key: crypto.randomUUID() };
+    for (const [other, draft] of responseDrafts) if (other.startsWith(`${e.escalation_id}:`)) draft.open = false;
+    state.open = true;
+    responseDrafts.set(key, state);
+    fill(actionArea, el("div", { class: "response-form" },
+      el("h4", {}, action.label),
+      action.description ? el("p", { class: "muted" }, action.description) : null,
+      schemaForm(action.response_schema, state),
+      el("div", { class: "create-actions" },
+        el("button", { onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, `Submit: ${action.label}`),
+        el("button", { onclick: () => { state.open = false; fill(actionArea); } }, "Cancel"))));
+  };
+  const actionButtons = e.actions.map((action) => el("button", {
+    ...(!active || heldByOther ? { disabled: "" } : {}),
+    title: action.description || "",
+    onclick: () => {
+      if (action.response_schema) openForm(action);
+      else act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() });
+    },
+  }, action.label));
+  if (active && !heldByOther) {
+    const reopen = e.actions.find((a) => a.response_schema && responseDrafts.get(`${e.escalation_id}:${a.id}`)?.open);
+    if (reopen) openForm(reopen);
+  }
+
+  const claim = active
+    ? (e.status === "claimed"
+      ? (mine ? el("button", { onclick: () => act("release") }, "Release") : null)
+      : el("button", { onclick: () => act("claim") }, "Claim"))
+    : null;
+  const graph = graphElement(e.graph, "No definition of this run's workflow version in the workflows directory.", { diagram: e.diagram });
+  const run = e.run;
+  show(
+    el("p", {}, el("a", { href: "#/inbox" }, "← Inbox")),
+    el("h2", {}, e.title),
+    el("dl", { class: "summary" }, [
+      ["Status", [badge(e.status), " ", badge(`severity-${e.severity}`, e.severity)]],
+      ["Kind", e.kind.replace("_", " ")],
+      ["Workflow", e.workflow_file
+        ? el("a", { href: `#/workflows/${workflowPath(e.workflow_file)}` }, e.workflow_id) : e.workflow_id],
+      ["Run", run ? [el("a", { href: `#/runs/${encodeURIComponent(e.run_id)}` }, e.run_id), " ", badge(run.status)] : e.run_id],
+      ["Node", e.node_id ?? ""],
+      ["Created", time(e.created_at)],
+      [active ? "Waiting" : "Resolved", active ? waited(e.created_at) : time(e.resolution?.resolved_at)],
+      ["Claimed by", e.claimed_by ?? ""],
+      e.timeout_at ? ["Times out", `${time(e.timeout_at)} (then: ${e.on_timeout})`] : null,
+    ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)])),
+    e.message ? el("p", { class: "escalation-message" }, e.message) : null,
+    el("h3", {}, "Context"),
+    e.context === null || e.context === undefined
+      ? el("p", { class: "muted" }, "None.")
+      : el("div", { class: "json" }, jsonTree(e.context, `escalation:${e.escalation_id}`, 0, null, 2)),
+    el("h3", {}, active ? "Your answer" : "Answer"),
+    active
+      ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
+        el("div", { class: "create-actions" }, claim, actionButtons), actionArea]
+      : e.resolution
+        ? el("div", {},
+          el("p", {}, `${e.resolution.responder} chose `, el("strong", {}, e.resolution.action), ` (${e.resolution.outcome}).`),
+          e.resolution.response !== null && e.resolution.response !== undefined
+            ? el("div", { class: "json" }, jsonTree(e.resolution.response, `resolution:${e.escalation_id}`, 0, null, 2))
+            : null)
+        : el("p", { class: "muted" }, `This escalation was ${e.status}.`),
+    message,
+    el("h3", {}, "Run"),
+    graph,
+    el("h3", {}, "History"),
+    el("ul", { class: "history" }, e.events.map((event) =>
+      el("li", {}, time(event.at), " · ", event.event, event.by ? ` by ${event.by}` : "",
+        event.data?.action ? ` (${event.data.action})` : ""))));
+  if (e.node_id) selectNode(e.node_id);
+}
+
+// The run page's part: what the run waits for, and Cancel
+function runEscalations(run) {
+  const waiting = (run.escalations || []).filter((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
+  const message = el("div", {});
+  const cancel = ACTIVE_RUN_STATUSES.includes(run.status)
+    ? el("button", {
+      onclick: async () => {
+        if (needName(message)) return;
+        if (!confirm(`Cancel this run? It stops at its next node${waiting.length ? " and its open escalations are cancelled" : ""}.`)) return;
+        const { response, body } = await postJson(`api/runs/${encodeURIComponent(run.run_id)}/cancel`, { responder: responder() });
+        if (response.ok) route(); else fill(message, problems(body));
+      },
+    }, "Cancel run")
+    : null;
+  if (!waiting.length && !cancel) return null;
+  return el("div", { class: waiting.length ? "banner" : "" },
+    waiting.length
+      ? el("p", {}, "Waiting for a person: ",
+        waiting.map((e, i) => [i ? ", " : "",
+          el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, e.title)]))
+      : null,
+    cancel, message);
+}
+
 // Shows the page for the current hash and keeps it up to date: refetches its
 // data at the page's interval and redraws only when the data changed.
 async function route() {
@@ -1210,7 +1473,10 @@ async function route() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const match = hash.match(/^\/runs\/(.+)$/);
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
-  const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create" : "runs";
+  const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
+  const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create"
+    : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
+  updateInboxCount();
   for (const link of document.querySelectorAll("nav a")) {
     link.classList.toggle("active", link.dataset.section === section);
   }
@@ -1220,6 +1486,20 @@ async function route() {
     page = {
       url: `api/workflows/${workflowPath(file)}`,
       render: renderWorkflow,
+      interval: () => LIST_REFRESH_MS,
+    };
+  } else if (escalationMatch) {
+    page = {
+      url: `api/escalations/${encodeURIComponent(decodeURIComponent(escalationMatch[1]))}`,
+      render: renderEscalation,
+      interval: (e) => (ACTIVE_ESCALATION_STATUSES.includes(e.status) ? RUN_REFRESH_MS : null),
+    };
+  } else if (hash.startsWith("/inbox")) {
+    const params = new URLSearchParams(hash.split("?")[1] || "");
+    const filter = INBOX_FILTERS[params.get("filter")] ? params.get("filter") : "open";
+    page = {
+      url: `api/escalations?${new URLSearchParams(INBOX_FILTERS[filter].query())}`,
+      render: (data) => renderInbox(data, filter),
       interval: () => LIST_REFRESH_MS,
     };
   } else if (hash === "/create") {
@@ -1276,6 +1556,14 @@ async function route() {
   await refresh();
 }
 
+const responderInput = document.getElementById("responder");
+if (responderInput) {
+  responderInput.value = responder();
+  responderInput.addEventListener("change", () => {
+    localStorage.setItem(RESPONDER_KEY, responderInput.value.trim());
+    if (location.hash.startsWith("#/inbox") || location.hash.startsWith("#/escalations")) route();
+  });
+}
 window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();
