@@ -335,8 +335,7 @@ class WorkflowEngine:
 
         Besides the definition itself, reports hooks and escalation handlers
         that name no registered function (or, with ``allow_import_hooks``, no
-        ``module.function`` path), and human nodes when the engine has no
-        escalation store (a dry run, with ``DryRunClient``, needs none).
+        ``module.function`` path).
 
         Args:
             workflow_definition: The workflow definition to validate
@@ -344,21 +343,8 @@ class WorkflowEngine:
             Tuple of (is_valid, error_messages)
         """
         is_valid, errors = self._validator.validate(workflow_definition)
-        engine_errors = self._function_reference_errors(
-            workflow_definition
-        ) + self._escalation_errors(workflow_definition)
-        return is_valid and not engine_errors, errors + engine_errors
-
-    def _escalation_errors(self, workflow_definition: Dict[str, Any]) -> List[str]:
-        """Human nodes, which need an escalation store (except in a dry run)."""
-        if self._escalations is not None or isinstance(self._llm_client, DryRunClient):
-            return []
-        return [
-            f"Human node '{node.get('node_id')}' needs an escalation store: "
-            "WorkflowEngine(..., escalations=EscalationStore(store))"
-            for node in workflow_definition.get("nodes", [])
-            if isinstance(node, dict) and node.get("node_type") == "human"
-        ]
+        function_errors = self._function_reference_errors(workflow_definition)
+        return is_valid and not function_errors, errors + function_errors
 
     def preflight(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
@@ -366,7 +352,8 @@ class WorkflowEngine:
         """The problems that would stop a run of this definition with this input.
 
         :meth:`validate`, then the checks :meth:`execute` makes before the first
-        node runs: every MCP server the nodes' tools name is configured, and
+        node runs: every MCP server the nodes' tools name is configured, the
+        engine has an escalation store if the workflow has human nodes, and
         the input satisfies the workflow's input schema. Use it to refuse a run
         before starting it (e.g. in a background thread).
 
@@ -378,6 +365,7 @@ class WorkflowEngine:
             return errors
         try:
             self._validate_tool_servers(workflow_definition)
+            self._validate_escalations(workflow_definition)
             self._validate_workflow_input(workflow_definition, workflow_input)
         except WorkflowValidationError as e:
             return list(e.errors)
@@ -713,6 +701,7 @@ class WorkflowEngine:
             # Step 1: Validate workflow definition
             self._validate_workflow(workflow_definition)
             self._validate_tool_servers(workflow_definition)
+            self._validate_escalations(workflow_definition)
             # Step 2: Validate workflow input
             self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
@@ -897,6 +886,27 @@ class WorkflowEngine:
                         f"server '{tool.get('server')}', which is not configured on the engine "
                         f"(configured: {sorted(self._mcp_servers) or 'none'})"
                     )
+        if errors:
+            raise WorkflowValidationError(
+                errors, workflow_definition.get("workflow_id"), workflow_definition
+            )
+
+    def _validate_escalations(self, workflow_definition: Dict[str, Any]) -> None:
+        """Check that the engine has an escalation store if there are human nodes.
+
+        A dry run (``DryRunClient``) needs none: human nodes take their first action.
+
+        Raises:
+            WorkflowValidationError: If a human node has nobody to ask
+        """
+        if self._escalations is not None or isinstance(self._llm_client, DryRunClient):
+            return
+        errors = [
+            f"Human node '{node.get('node_id')}' needs an escalation store: "
+            "WorkflowEngine(..., escalations=EscalationStore(store))"
+            for node in workflow_definition.get("nodes", [])
+            if isinstance(node, dict) and node.get("node_type") == "human"
+        ]
         if errors:
             raise WorkflowValidationError(
                 errors, workflow_definition.get("workflow_id"), workflow_definition

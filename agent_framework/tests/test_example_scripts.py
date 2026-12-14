@@ -66,6 +66,14 @@ EXPECTED_OUTPUT = {
         'classified as {"category": "general", "urgency": 3}\n'
         "  route_by_category ran handle_general\n  check_urgency ran standard_sla",
     ],
+    "approval_offline.py": [
+        "Run status while it waits: suspended",
+        "Escalation: Approve the reply to the customer (node review_reply)",
+        "  actions: approve, edit, reject",
+        'Output: {"action": "edit", "response": {"reply": "Sorry about that!',
+        "History: created (engine), claimed (alex), resolved (alex)",
+        "Run status: succeeded",
+    ],
     "build_with_tools_offline.py": [
         "Builder steps called: Task Decomposer, Data Contract Designer, "
         "Prompt Method Recommender, Tool Selector,",
