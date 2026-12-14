@@ -36,7 +36,7 @@ JSON API (``GET`` unless noted):
   ``/api/validate``: ``application/json``, at most 2 MiB). A real run uses the
   ``llm_client`` and ``default_model`` the app was created with (none: 409); a
   dry run answers every task node with the smallest valid output for its schema
-  (:class:`~agent_framework.dry_run.DryRunClient`). Nothing starts if
+  (:class:`~agent_framework.dry_run.DryRunClient`) and is tagged ``dry-run``. Nothing starts if
   :meth:`~agent_framework.core.WorkflowEngine.preflight` finds a problem (422
   with the ``errors``): runs get no MCP servers and no imported hooks. The run
   is recorded in the store with its payloads, in a background thread; the
@@ -518,6 +518,8 @@ def create_app(
         )
         if errors:
             return JSONResponse({"error": "The run can't start", "errors": errors}, status_code=422)
+        if dry_run:  # recorded with the run, so its placeholder outputs are recognised
+            definition = {**definition, "tags": [*definition.get("tags", []), "dry-run"]}
         threading.Thread(
             target=_execute,
             args=(engine, definition, workflow_input),

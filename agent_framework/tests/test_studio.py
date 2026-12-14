@@ -718,6 +718,7 @@ def test_dry_run_of_a_bundled_workflow(run_store_path: Path) -> None:
 
     assert run["status"] == "succeeded", run["error"]
     assert run["workflow_file"] == "support_ticket_triage.json"
+    assert "dry-run" in run["tags"]
     kinds = {payload["kind"] for payload in run["payloads"]}
     assert {"input", "output"} <= kinds  # captured for studio runs
 
@@ -759,6 +760,7 @@ def test_real_run_uses_the_configured_client_and_model(run_store_path: Path) -> 
         run = _finished(client, response.json()["run_id"])
 
     assert run["status"] == "succeeded", run["error"]
+    assert "dry-run" not in run["tags"]
     assert {call.kwargs["model"] for call in llm.chat.completions.create.call_args_list} == {
         "my-model"
     }
