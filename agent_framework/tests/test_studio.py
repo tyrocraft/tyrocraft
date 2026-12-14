@@ -6,7 +6,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional
 from unittest.mock import Mock
 
 import pytest
@@ -21,9 +21,11 @@ from agent_framework.core import (  # noqa: E402
     PREBUILT_WORKFLOWS_DIR,
     WorkflowEngine,
     WorkflowStatusLogger,
+    WorkflowValidator,
     get_workflow_builder_definition,
 )
 from agent_framework.core.escalations import EscalationStore  # noqa: E402
+from agent_framework.core.model_registry import ModelRegistry  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
 from agent_framework.tests.test_example_workflows import (  # noqa: E402
@@ -31,6 +33,11 @@ from agent_framework.tests.test_example_workflows import (  # noqa: E402
     schema_driven_llm,
 )
 from agent_framework.tests.test_visualization import GRAPH_SCHEMA  # noqa: E402
+from agent_framework.tests.test_workflow_build import (  # noqa: E402
+    _registry_model,
+    builder_responder,
+    scripted_llm,
+)
 
 
 def _graph_status(graph: Dict[str, Any]) -> Dict[str, Any]:
@@ -306,6 +313,8 @@ def test_shows_a_run_in_progress_and_its_final_state(store_path: Path) -> None:
 
 
 PREBUILT = "prebuilt:workflow_builder.json"
+#: Every prebuilt workflow, as the studio lists them (after your own files)
+PREBUILT_FILES = sorted(f"prebuilt:{p.name}" for p in PREBUILT_WORKFLOWS_DIR.glob("*.json"))
 
 
 def _own(workflows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -431,7 +440,7 @@ def test_files_added_after_start_show_up(store_path: Path, tmp_path: Path) -> No
 
         assert [w["file"] for w in client.get("/api/workflows").json()["workflows"]] == [
             "late.json",
-            PREBUILT,
+            *PREBUILT_FILES,
         ]
         assert client.get("/api/workflows/late.json").json()["valid"]
 
@@ -441,7 +450,7 @@ def test_no_workflows_directory_lists_only_prebuilt_ones(store_path: Path) -> No
         data = client.get("/api/workflows").json()
 
     assert data["directory"] is None
-    assert [w["file"] for w in data["workflows"]] == [PREBUILT]
+    assert [w["file"] for w in data["workflows"]] == PREBUILT_FILES
 
 
 # ---------------------------------------------------------------- prebuilt workflows
@@ -479,7 +488,7 @@ def test_your_file_with_the_same_id_and_version_wins_for_run_graphs(
         run_id = _start(client, PREBUILT, input=example, dry_run=True).json()["run_id"]
         run = _finished(client, run_id, timeout=30)
 
-    assert files == ["mine.json", PREBUILT]
+    assert files == ["mine.json", *PREBUILT_FILES]
     assert run["workflow_file"] == "mine.json"
 
 
@@ -988,14 +997,14 @@ def test_cli_configures_the_model(
         ["studio", "--store", str(store_path), "--base-url", "http://llm:8000/v1", "--model", "m"]
     )
 
-    llm_client, model, mcp = create_app_spy.call_args.args[4:]
+    llm_client, model, mcp = create_app_spy.call_args.args[4:7]
     assert (str(llm_client.base_url), llm_client.api_key, model) == (
         "http://llm:8000/v1/",
         "sk-test",
         "m",
     )
     cli.main(["studio", "--store", str(store_path)])
-    assert create_app_spy.call_args.args[4:] == (None, None, None)
+    assert create_app_spy.call_args.args[4:] == (None, None, None, None)
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(store_path), "--model", "m"])
 
@@ -1468,3 +1477,203 @@ def test_cli_passes_the_mcp_configuration(
     assert create_app_spy.call_args.args[6] == config
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(store_path), "--mcp", str(tmp_path / "missing.json")])
+
+
+# ------------------------------------------------------- Build a workflow (#180)
+
+BUILD = "prebuilt:build_a_workflow.json"
+
+
+def _build_a_workflow_llm(questions: List[str]) -> Any:
+    """Scripted LLM: the clarifier asks ``questions`` in turn, then is complete; the
+    builder's nodes answer as in test_workflow_build. Records each clarifier request."""
+    definition = json.loads((PREBUILT_WORKFLOWS_DIR / "build_a_workflow.json").read_text())
+    nodes = {"nodes": definition["nodes"] + get_workflow_builder_definition()["nodes"]}
+    build = builder_responder(["RICE", "Chain-of-Thought"])
+    turns: List[str] = list(questions)
+
+    def respond(node_id: str, generated: Any) -> Any:
+        if node_id == "model_recommender":  # only the studio's model is available
+            answer = build(node_id, generated)
+            answer["metadata"]["alternative_models"] = []
+            return answer
+        if node_id != "clarifier":
+            return build(node_id, generated)
+        spec = generated["task_specification"]
+        spec["clarification_history"] = [{"question": "What should it do?", "answer": "Summaries"}]
+        if turns:
+            spec["clarification_history"].append({"question": turns.pop(0), "answer": ""})
+        generated["readiness_assessment"]["is_complete"] = not turns
+        return generated
+
+    client = scripted_llm(nodes, respond)
+    client.clarifier_requests = []  # type: ignore[attr-defined]
+    create = client.chat.completions.create.side_effect
+
+    def recording(**kwargs: Any) -> Any:
+        content = "\n".join(m["content"] for m in kwargs["messages"])
+        if '"user": ' in content:  # the clarifier's input
+            client.clarifier_requests.append(content)  # type: ignore[attr-defined]
+        return create(**kwargs)
+
+    client.chat.completions.create.side_effect = recording
+    return client
+
+
+def _open_escalation(client: TestClient, run_id: str) -> Dict[str, Any]:
+    return _wait_for(
+        lambda: next(
+            iter(client.get(f"/api/escalations?status=open&run_id={run_id}").json()["escalations"]),
+            None,
+        )
+    )
+
+
+def _say(client: TestClient, run_id: str, action: str, answer: Optional[str] = None) -> None:
+    escalation = _open_escalation(client, run_id)
+    response = client.post(
+        f"/api/escalations/{escalation['escalation_id']}/resolve",
+        json={
+            "responder": "alex",
+            "action": action,
+            "response": {"answer": answer} if answer is not None else None,
+        },
+    )
+    assert response.status_code == 200, response.text
+    _wait_for(
+        lambda: (
+            client.get(f"/api/escalations/{escalation['escalation_id']}").json()["status"]
+            == "resolved"
+        )
+    )
+
+
+def _built(client: TestClient, run_id: str) -> Dict[str, Any]:
+    """The run once its build (if any) has finished."""
+    return _wait_for(
+        lambda: (
+            (run := client.get(f"/api/runs/{run_id}").json())["status"] != "running"
+            and run["status"] != "suspended"
+            and (run["build"] is None or run["build"]["status"] not in ("waiting", "building"))
+            and run
+        ),
+        timeout=30,
+    )
+
+
+def test_build_a_workflow_is_a_valid_prebuilt_workflow(client: TestClient) -> None:
+    detail = client.get(f"/api/workflows/{BUILD}").json()
+
+    assert detail["prebuilt"] and detail["valid"], detail["errors"]
+    assert "builds-workflow" in detail["definition"]["tags"]
+    assert detail["run"]["input"] == {}
+
+
+def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path) -> None:
+    llm = _build_a_workflow_llm(["Who reads the summary?"])
+    app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
+    with TestClient(app) as client:
+        run_id = _start(client, BUILD).json()["run_id"]
+        _say(client, run_id, "answer", "Summarize support tickets")
+        _say(client, run_id, "answer", "The team lead")
+        _say(client, run_id, "build")
+        run = _built(client, run_id)
+        build_run = client.get(f"/api/runs/{run['build']['build_run_id']}").json()
+
+    assert run["status"] == "succeeded", run["error"]
+    first, second = llm.clarifier_requests
+    assert "Summarize support tickets" in first and "The team lead" in second
+    assert "Who reads the summary?" in second  # the clarifier sees its own history
+    build = run["build"]
+    assert build["status"] == "succeeded", build["error"]
+    assert build["validation"] == {"is_valid": True, "errors": []}
+    assert WorkflowValidator().validate(build["workflow_definition"])[0]
+    assert build_run["workflow_id"] == "workflow_builder" and build_run["status"] == "succeeded"
+
+
+def test_a_dry_run_of_build_a_workflow_builds_end_to_end(run_store_path: Path) -> None:
+    with TestClient(create_app(run_store_path)) as client:
+        run = _built(client, _start(client, BUILD, dry_run=True).json()["run_id"])
+
+    assert run["status"] == "succeeded", run["error"]
+    assert run["build"]["status"] == "succeeded", run["build"]["error"]
+    assert run["build"]["validation"]["is_valid"]
+
+
+def test_build_before_any_message_fails_without_building(run_store_path: Path) -> None:
+    app = create_app(run_store_path, llm_client=_build_a_workflow_llm([]), default_model="gpt-4o")
+    with TestClient(app) as client:
+        run_id = _start(client, BUILD).json()["run_id"]
+        _say(client, run_id, "build")
+        run = _built(client, run_id)
+
+    assert run["status"] == "failed" and run["build"]["status"] == "skipped"
+    assert "Nothing was built" in run["build"]["error"]
+
+
+def test_cancelling_the_conversation_builds_nothing(run_store_path: Path) -> None:
+    app = create_app(run_store_path, llm_client=_build_a_workflow_llm(["Why?"]), default_model="m")
+    with TestClient(app) as client:
+        run_id = _start(client, BUILD).json()["run_id"]
+        _open_escalation(client, run_id)
+        cancelled = client.post(f"/api/runs/{run_id}/cancel", json={"responder": "alex"})
+        run = _built(client, run_id)
+
+    assert cancelled.status_code == 202
+    assert run["status"] == "cancelled" and run["build"]["status"] == "skipped"
+
+
+def test_the_builds_workflow_tag_counts_only_on_prebuilt_workflows(
+    run_store_path: Path, tmp_path: Path
+) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    shutil.copy(PREBUILT_WORKFLOWS_DIR / "build_a_workflow.json", workflows / "mine.json")
+    with TestClient(create_app(run_store_path, workflows)) as client:
+        run = _built(client, _start(client, "mine.json", dry_run=True).json()["run_id"])
+
+    assert run["status"] == "succeeded" and run["build"] is None
+
+
+@pytest.mark.parametrize("registry", [False, True], ids=["studio model", "model registry"])
+def test_the_build_chooses_from_the_registry_or_the_studio_model(
+    run_store_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: bool
+) -> None:
+    calls: List[Dict[str, Any]] = []
+
+    def stand_in_build(self: WorkflowEngine, output: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        raise RuntimeError("stand-in build")
+
+    monkeypatch.setattr(WorkflowEngine, "build", stand_in_build)
+    path = tmp_path / "models.db" if registry else None
+    if path:
+        with ModelRegistry(db_path=str(path)) as models:
+            models.add_models([_registry_model("gpt-4o")])
+    app = create_app(run_store_path, model_registry_path=path)
+    with TestClient(app) as client:
+        run = _built(client, _start(client, BUILD, dry_run=True).json()["run_id"])
+
+    assert run["build"]["status"] == "failed" and run["build"]["error"] == "stand-in build"
+    [kwargs] = calls
+    if registry:
+        assert kwargs["available_models"] is None  # the engine's model registry
+    else:
+        [model] = kwargs["available_models"]
+        assert model["model_id"] == "dry-run" and "function_calling" not in model["capabilities"]
+
+
+def test_cli_passes_the_model_registry(
+    store_path: Path, runs: Dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = tmp_path / "models.db"
+    registry.write_bytes(b"")
+    create_app_spy = Mock(wraps=create_app)
+    monkeypatch.setattr("agent_framework.studio.create_app", create_app_spy)
+    monkeypatch.setattr("uvicorn.run", Mock())
+
+    cli.main(["studio", "--store", str(store_path), "--model-registry", str(registry)])
+
+    assert create_app_spy.call_args.args[7] == registry
+    with pytest.raises(SystemExit):
+        cli.main(["studio", "--store", str(store_path), "--model-registry", str(tmp_path / "no")])

@@ -1689,8 +1689,7 @@ class NodeExecutor:
                 original_error=ValueError("Node executor callback not configured"),
                 workflow_id=self._workflow_id,
             )
-        # Get branch node definition from the callback
-        branch_result = self._node_executor_callback({"node_id": branch_id})
+        branch_result = self._run_branch(branch_id)
         return NodeExecutionResult(
             node_id=node_id,
             node_type="conditional",
@@ -2010,6 +2009,19 @@ class NodeExecutor:
                 workflow_id=self._workflow_id,
             ) from e
 
+    def _run_branch(self, branch_id: str) -> NodeExecutionResult:
+        """Run the branch a conditional or switch chose.
+
+        A successful branch's output is also stored under its own node ID, so
+        later nodes can map ``<branch>.output`` as well as the container's
+        ``branch_output`` (which the next loop iteration replaces).
+        """
+        assert self._node_executor_callback is not None
+        result = cast(NodeExecutionResult, self._node_executor_callback({"node_id": branch_id}))
+        if result.success:
+            self._data_router.store_output(branch_id, result.output)
+        return result
+
     def _run_loop_body(
         self, node_id: str, loop_body: List[str], iteration: int
     ) -> List[NodeExecutionResult]:
@@ -2297,7 +2309,7 @@ class NodeExecutor:
                 workflow_id=self._workflow_id,
             )
 
-        branch_result = self._node_executor_callback({"node_id": target_node_id})
+        branch_result = self._run_branch(target_node_id)
 
         return NodeExecutionResult(
             node_id=node_id,

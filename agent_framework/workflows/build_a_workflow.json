@@ -1,0 +1,176 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "build_a_workflow",
+  "workflow_name": "Build a workflow",
+  "description": "Describe a task in a conversation: the task clarifier asks until it is clear, you confirm with Build, and the studio then builds a validated workflow from it (WorkflowEngine.build()), which you can create as a new workflow.",
+  "version": "1.0.0",
+  "execution_strategy": "dag",
+  "tags": [
+    "builds-workflow",
+    "prebuilt"
+  ],
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    "examples": [
+      {}
+    ]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "file",
+      "file_path": "task_clarifier_output_schema.json"
+    },
+    "source_nodes": [
+      "task_specification"
+    ],
+    "description": "The clarified task; a studio run of this prebuilt workflow then builds a workflow from it"
+  },
+  "nodes": [
+    {
+      "node_id": "conversation",
+      "node_type": "loop",
+      "name": "Conversation",
+      "description": "Ask, answer and clarify until you choose Build. After 20 messages the workflow is built from the task specification so far.",
+      "dependencies": [],
+      "loop_config": {
+        "condition_type": "until_condition",
+        "max_iterations": 20,
+        "success_condition": "ask.output.action == 'build'",
+        "loop_body": [
+          "ask",
+          "route_message",
+          "clarifier"
+        ]
+      }
+    },
+    {
+      "node_id": "ask",
+      "node_type": "human",
+      "name": "Your message",
+      "description": "Answer the clarifier's question, or choose Build once the task is clear.",
+      "dependencies": [],
+      "input_mapping": {
+        "task_specification": {
+          "from": "clarifier.output.task_specification",
+          "optional": true
+        },
+        "readiness_assessment": {
+          "from": "clarifier.output.readiness_assessment",
+          "optional": true
+        }
+      },
+      "human_config": {
+        "title": "Build a workflow: your message",
+        "message": "Tell the clarifier what the workflow should do, or answer its latest question (last in task_specification.clarification_history). Choose Build once the task specification is what you want.",
+        "severity": "low",
+        "actions": [
+          {
+            "id": "answer",
+            "label": "Send",
+            "outcome": "continue",
+            "response_schema": {
+              "source_type": "inline",
+              "inline": {
+                "type": "object",
+                "required": [
+                  "answer"
+                ],
+                "properties": {
+                  "answer": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Your message to the clarifier"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          {
+            "id": "build",
+            "label": "Build",
+            "description": "Build the workflow from the task specification so far",
+            "outcome": "continue"
+          }
+        ]
+      }
+    },
+    {
+      "node_id": "route_message",
+      "node_type": "conditional",
+      "name": "Message or Build",
+      "dependencies": [
+        "ask"
+      ],
+      "conditional_config": {
+        "condition": "ask.output.action == 'answer'",
+        "if_true": "clarifier"
+      }
+    },
+    {
+      "node_id": "clarifier",
+      "node_type": "task",
+      "name": "Task Clarifier",
+      "description": "One clarification turn: the next question, or a complete task specification.",
+      "dependencies": [],
+      "input_mapping": {
+        "user": {
+          "from": "ask.output.response.answer"
+        },
+        "clarification_history": {
+          "from": "clarifier.output.task_specification.clarification_history",
+          "default": []
+        }
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "file",
+          "file_path": "task_clarifier_input_schema.json"
+        },
+        "output_schema": {
+          "source_type": "file",
+          "file_path": "task_clarifier_output_schema.json"
+        },
+        "system_prompt": {
+          "source_type": "file",
+          "file_path": "task_clarifier/system.md"
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
+          "reasoning_depth": "intermediate"
+        },
+        "execution_config": {
+          "temperature": 0.3,
+          "max_tokens": 4000
+        },
+        "max_retries": 3
+      }
+    },
+    {
+      "node_id": "task_specification",
+      "node_type": "aggregator",
+      "name": "Clarified Task",
+      "description": "The clarifier's last output: the task specification the workflow is built from.",
+      "dependencies": [
+        "conversation",
+        "clarifier"
+      ],
+      "aggregation_config": {
+        "strategy": "first_success",
+        "source_nodes": [
+          "clarifier"
+        ]
+      }
+    }
+  ]
+}

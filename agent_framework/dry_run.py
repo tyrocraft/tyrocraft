@@ -79,10 +79,20 @@ def minimal_instance(schema: Any, root: Dict[str, Any]) -> Any:
         schema_type = next((t for t in schema_type if t != "null"), "null")
     if schema_type == "object" or (schema_type is None and "properties" in schema):
         properties = schema.get("properties", {})
-        return {
+        value = {
             name: minimal_instance(properties.get(name, {}), root)
             for name in schema.get("required", [])
         }
+        for name in properties:  # minProperties: optional properties first, then "field_<n>"
+            if len(value) >= schema.get("minProperties", 0):
+                break
+            value.setdefault(name, minimal_instance(properties[name], root))
+        extra = schema.get("additionalProperties")
+        while len(value) < schema.get("minProperties", 0):
+            value[f"field_{len(value) + 1}"] = (
+                minimal_instance(extra, root) if isinstance(extra, dict) else "x"
+            )
+        return value
     if schema_type == "array":
         item = schema.get("items", {})
         return [minimal_instance(item, root) for _ in range(schema.get("minItems", 0))]
@@ -138,9 +148,13 @@ def full_instance(schema: Any) -> Any:
 
 
 def _string(schema: Dict[str, Any]) -> str:
-    """A short string of at least ``minLength``, matching a common ``pattern`` if one is set."""
+    """A short string of at least ``minLength``, matching a ``pattern`` if one is set.
+
+    Pattern candidates: the schema's own string ``examples``, then common shapes.
+    """
     min_length: int = schema.get("minLength", 1)
-    for candidate in _PATTERN_CANDIDATES if "pattern" in schema else []:
+    examples = [e for e in schema.get("examples", []) if isinstance(e, str)]
+    for candidate in [*examples, *_PATTERN_CANDIDATES] if "pattern" in schema else []:
         if re.search(schema["pattern"], candidate) and len(candidate) >= min_length:
             return candidate
     return "x" * max(min_length, 1)
