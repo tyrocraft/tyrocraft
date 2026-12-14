@@ -23,7 +23,7 @@ python examples/mcp_offline_agent.py
 
 Shared modules:
 
-- `fake_llm.py`: stand-ins for an OpenAI-compatible client: `scripted_llm` replays fixed replies, `schema_llm` answers any node with a minimal valid output.
+- `fake_llm.py`: stand-ins for an OpenAI-compatible client: `scripted_llm` replays fixed replies, `schema_llm` answers any node with a minimal valid output (as `agent_framework.dry_run.DryRunClient`, the studio's *Dry run*, does).
 - `shop_server.py`: a small MCP server (`get_order`, `open_ticket`) used by the MCP examples, in-process or standalone over stdio or HTTP.
 - `mcp.json`: the MCP server configuration of `mcp_stdio_agent.py`.
 

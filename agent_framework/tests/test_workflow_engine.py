@@ -4741,3 +4741,33 @@ class TestUserSchemaAndPromptDirectories:
             WorkflowEngine(
                 llm_client=MagicMock(), schema_loader=SchemaLoader(), schema_dirs=[tmp_path]
             )
+
+
+class TestPreflight:
+    """preflight() reports what would stop execute() before any node runs (#169)."""
+
+    @staticmethod
+    def _workflow() -> dict:
+        from agent_framework.tests.test_example_workflows import EXAMPLES_DIR
+
+        with open(EXAMPLES_DIR / "simple_sequential_workflow.json", encoding="utf-8") as f:
+            return json.load(f)  # type: ignore[no-any-return]
+
+    def test_a_runnable_workflow_has_no_problems(self) -> None:
+        workflow = self._workflow()
+        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI))
+        assert engine.preflight(workflow, workflow["workflow_input"]["examples"][0]) == []
+
+    def test_reports_definition_hook_tool_and_input_problems(self) -> None:
+        engine = WorkflowEngine(llm_client=Mock(spec=OpenAI))
+        workflow = self._workflow()
+        example = workflow["workflow_input"]["examples"][0]
+
+        assert engine.preflight(workflow, {})[0].startswith("Input validation")
+        workflow["hooks"] = {"on_start": "notify"}
+        assert "unknown function 'notify'" in engine.preflight(workflow, example)[0]
+        del workflow["hooks"]
+        workflow["nodes"][0]["agent_component"]["tools"] = [{"server": "calc", "tool": "add"}]
+        assert "MCP server 'calc'" in engine.preflight(workflow, example)[0]
+        workflow["nodes"][0]["dependencies"] = ["nowhere"]
+        assert any("nowhere" in error for error in engine.preflight(workflow, example))

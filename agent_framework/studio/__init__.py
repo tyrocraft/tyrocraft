@@ -1,4 +1,4 @@
-"""Workflow Studio: a local, read-only web view of workflow runs and definitions.
+"""Workflow Studio: a local web view of workflow runs and definitions.
 
 The studio reads the runs a :class:`~agent_framework.core.WorkflowStatusLogger`
 stored in a file-backed TinyDB store and shows them in the browser: a run list
@@ -31,6 +31,19 @@ JSON API (``GET`` unless noted):
   input) or why it can't be built (``error``)
 - ``POST /api/validate``: the same for a workflow definition sent as the
   request body (``application/json``, at most 2 MiB); stores nothing
+- ``POST /api/runs``: starts a run of a workflow file in the workflows
+  directory: ``{"file": ..., "input": {...}, "dry_run": false}`` (as
+  ``/api/validate``: ``application/json``, at most 2 MiB). A real run uses the
+  ``llm_client`` and ``default_model`` the app was created with (none: 409); a
+  dry run answers every task node with the smallest valid output for its schema
+  (:class:`~agent_framework.dry_run.DryRunClient`) and is tagged ``dry-run``. Nothing starts if
+  :meth:`~agent_framework.core.WorkflowEngine.preflight` finds a problem (422
+  with the ``errors``): runs get no MCP servers and no imported hooks. The run
+  is recorded in the store with its payloads, in a background thread; the
+  response (202) has its ``run_id``. ``/api/workflows/{file}`` says under
+  ``run`` whether real runs are ``available``, with which ``model``, and an
+  ``input`` to start from (the first example input, else every property of
+  the input schema with placeholder values).
 - ``POST /api/workflows/{file}``: saves a workflow definition sent as the
   request body into the workflows directory, as sent: only a valid one
   (else 422), only as a new file (an existing one gives 409; nothing is ever
@@ -48,9 +61,24 @@ show up; the UI polls to refresh them.
 """
 
 import json
-from contextlib import contextmanager
+import logging
+import queue
+import threading
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    AsyncIterator,
+    Callable,
+    ContextManager,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -59,6 +87,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from ..core.agent_component import ChatCompletionsClient
 from ..core.dependency_graph import execution_plan
 from ..core.node_executor import task_prompt_template
 from ..core.nosql_engine import TinyDBEngine
@@ -66,13 +95,20 @@ from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
 from ..core.schema_resolver import SchemaResolver
 from ..core.status_logger import WorkflowStatusLogger
+from ..core.workflow_engine import WorkflowEngine
 from ..core.workflow_validator import WorkflowValidator
+from ..dry_run import DryRunClient, full_instance
 from ..visualization import node_status, to_mermaid
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 #: Largest workflow definition POST /api/validate accepts
 MAX_VALIDATE_BYTES = 2 * 1024 * 1024
+
+#: Longest wait for a started run to be recorded, before POST /api/runs gives up
+RUN_START_TIMEOUT_SECONDS = 30
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["create_app", "load_workflows", "scan_workflows"]
 
@@ -225,11 +261,35 @@ def _diagram(definition: Dict[str, Any], status: Optional[Dict[str, str]] = None
         return None
 
 
+class _RunLogger(WorkflowStatusLogger):
+    """Records a studio run, with payloads, and reports its run ID once recorded."""
+
+    def __init__(self, store: TinyDBEngine, on_start: Callable[[str], None]):
+        super().__init__(store=store, capture_payloads=True)
+        self._on_start = on_start
+
+    def workflow_started(self, run_id: str, workflow_definition: Dict[str, Any]) -> None:
+        try:
+            super().workflow_started(run_id, workflow_definition)
+        finally:
+            self._on_start(run_id)
+
+
+def _execute(engine: WorkflowEngine, definition: Dict[str, Any], workflow_input: Any) -> None:
+    """Run a workflow in a background thread; the engine records the outcome."""
+    try:
+        engine.execute(definition, workflow_input)
+    except Exception:  # recorded as a failed run by the engine's status logger
+        logger.exception("Studio run of workflow %s failed", definition.get("workflow_id"))
+
+
 def create_app(
     store_path: Path,
     workflows_dir: Optional[Path] = None,
     schema_dirs: Optional[Sequence[Path]] = None,
     prompt_dirs: Optional[Sequence[Path]] = None,
+    llm_client: Optional[ChatCompletionsClient] = None,
+    default_model: Optional[str] = None,
 ) -> Starlette:
     """The studio as an ASGI app.
 
@@ -242,14 +302,29 @@ def create_app(
             schemas, as your engine's ``schema_dirs``
         prompt_dirs: Your prompt directories, searched before the bundled
             prompts, as your engine's ``prompt_dirs``
+        llm_client: The client for runs started in the studio (``POST
+            /api/runs``); without one only dry runs can be started
+        default_model: The engine's ``default_model`` for those runs
     """
     validator = WorkflowValidator(SchemaLoader(schema_dirs))
+    # The store runs started here write to: one instance, opened on the first
+    # run, whose lock serializes all writes of this process.
+    run_stores: List[TinyDBEngine] = []
+    run_stores_guard = threading.Lock()
+
+    def run_store() -> TinyDBEngine:
+        with run_stores_guard:
+            if not run_stores:
+                run_stores.append(TinyDBEngine(str(store_path), auto_create_dir=False))
+            return run_stores[0]
 
     @contextmanager
     def status() -> Iterator[WorkflowStatusLogger]:
         # A fresh store per request: TinyDB caches query results per instance
-        # and would not see runs another process records meanwhile.
-        with TinyDBEngine(str(store_path), auto_create_dir=False) as store:
+        # and would not see runs another process records meanwhile. Reads wait
+        # for this process's run writes, so they never see a half-written file.
+        writing: ContextManager[Any] = run_stores[0]._lock if run_stores else nullcontext()
+        with writing, TinyDBEngine(str(store_path), auto_create_dir=False) as store:
             yield WorkflowStatusLogger(store=store)
 
     def list_runs(request: Request) -> JSONResponse:
@@ -346,7 +421,21 @@ def create_app(
         entry = scan_workflows(workflows_dir).get(file)  # only files in the directory
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
-        return JSONResponse({"file": file, **describe(entry)})
+        detail = describe(entry)
+        run = {
+            "available": llm_client is not None,
+            "model": default_model,
+            "input": example_input(entry["definition"]) if detail["valid"] else None,
+        }
+        return JSONResponse({"file": file, **detail, "run": run})
+
+    def example_input(definition: Dict[str, Any]) -> Any:
+        """The first example input, else one with every property of the input schema."""
+        examples = definition["workflow_input"].get("examples")
+        if examples:
+            return examples[0]
+        resolver = SchemaResolver(SchemaLoader(schema_dirs))
+        return full_instance(resolver.resolve_workflow_schemas(definition).get("input_schema"))
 
     async def post_validate(request: Request) -> JSONResponse:
         body = await _read_json_body(request)
@@ -386,14 +475,77 @@ def create_app(
             )
         return JSONResponse({"file": file, **detail}, status_code=201)
 
+    async def start_run(request: Request) -> JSONResponse:
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        document = json.loads(body)
+        if not (
+            isinstance(document, dict)
+            and isinstance(document.get("file"), str)
+            and isinstance(document.get("input", {}), dict)
+            and isinstance(document.get("dry_run", False), bool)
+        ):
+            return JSONResponse(
+                {"error": 'Send {"file": "<workflow file>", "input": {...}, "dry_run": false}'},
+                status_code=400,
+            )
+        file, dry_run = document["file"], document.get("dry_run", False)
+        client: Optional[ChatCompletionsClient] = DryRunClient() if dry_run else llm_client
+        if client is None:
+            return JSONResponse(
+                {
+                    "error": "No model configured: start the studio with --base-url "
+                    "(and --model), or start a dry run"
+                },
+                status_code=409,
+            )
+        entry = scan_workflows(workflows_dir).get(file)  # only files in the directory
+        if entry is None:
+            return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
+        definition, workflow_input = entry["definition"], document.get("input", {})
+        run_ids: queue.Queue[str] = queue.Queue()
+        engine = WorkflowEngine(
+            llm_client=client,
+            default_model="dry-run" if dry_run else default_model,
+            status_logger=_RunLogger(run_store(), run_ids.put),
+            schema_dirs=schema_dirs,
+            prompt_dirs=prompt_dirs,
+        )
+        errors = (
+            [entry["error"]]
+            if entry["error"] is not None
+            else await run_in_threadpool(engine.preflight, definition, workflow_input)
+        )
+        if errors:
+            return JSONResponse({"error": "The run can't start", "errors": errors}, status_code=422)
+        if dry_run:  # recorded with the run, so its placeholder outputs are recognised
+            definition = {**definition, "tags": [*definition.get("tags", []), "dry-run"]}
+        threading.Thread(
+            target=_execute,
+            args=(engine, definition, workflow_input),
+            name=f"studio-run-{file}",
+            daemon=True,
+        ).start()
+        run_id = await run_in_threadpool(run_ids.get, timeout=RUN_START_TIMEOUT_SECONDS)
+        return JSONResponse({"run_id": run_id}, status_code=202)
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        yield
+        for store in run_stores:
+            store.close()
+
     return Starlette(
+        lifespan=lifespan,
         routes=[
             Route("/api/runs", list_runs),
+            Route("/api/runs", start_run, methods=["POST"]),
             Route("/api/runs/{run_id}", get_run),
             Route("/api/workflows", list_workflows),
             Route("/api/validate", post_validate, methods=["POST"]),
             Route("/api/workflows/{file:path}", get_workflow),
             Route("/api/workflows/{file:path}", save_workflow, methods=["POST"]),
             Mount("/", StaticFiles(directory=STATIC_DIR, html=True)),
-        ]
+        ],
     )

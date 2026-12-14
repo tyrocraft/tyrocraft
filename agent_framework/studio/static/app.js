@@ -13,6 +13,7 @@ let timer = null;
 let resume = null; // refreshes the current page (when the tab becomes visible again)
 // What the user unfolded in captured inputs/outputs; kept across live refreshes
 const expandedNodes = new Set(); // node_run_ids whose input/output row is open
+const runInputs = new Map(); // workflow file -> the run input being edited (kept across redraws)
 const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
 const expandedPrompts = new Set(); // workflow node prompt rows the user opened
 const LONG_STRING = 300; // strings longer than this are clipped until "show more"
@@ -35,6 +36,11 @@ function el(tag, attrs = {}, ...children) {
 
 function badge(status, label = status) {
   return el("span", { class: `status ${status}` }, label || "unknown");
+}
+
+// Runs started as a dry run in the studio: their outputs are placeholders
+function dryRunBadge(run) {
+  return (run.tags || []).includes("dry-run") ? [" ", badge("skipped", "dry run")] : null;
 }
 
 function validity(valid, errorCount) {
@@ -195,7 +201,7 @@ function renderList(data, params) {
     },
     el("td", {}, run.workflow_name || run.workflow_id, el("div", { class: "muted" }, run.workflow_id)),
     el("td", {}, run.version ?? ""),
-    el("td", {}, badge(run.status)),
+    el("td", {}, badge(run.status), dryRunBadge(run)),
     el("td", {}, time(run.started_at)),
     el("td", { class: "num" }, duration(run.duration_ms)),
     el("td", { class: "num" }, run.nodes_executed ?? ""),
@@ -227,7 +233,7 @@ async function renderRun(run) {
         : `${run.workflow_name || run.workflow_id} (${run.workflow_id})`],
       ["Version", run.version ?? ""],
       ["Run ID", run.run_id],
-      ["Status", badge(run.status)],
+      ["Status", [badge(run.status), dryRunBadge(run)]],
       ["Started", time(run.started_at)],
       ["Finished", time(run.finished_at)],
       ["Duration", duration(run.duration_ms)],
@@ -405,7 +411,66 @@ async function renderWorkflow(detail) {
   show(
     el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
     el("h2", {}, (detail.definition || {}).workflow_name || detail.file),
+    detail.valid ? runForm(detail) : null,
     await workflowSections(detail));
+}
+
+// Starts a run of a saved workflow (POST /api/runs) and opens its live run page
+function runForm(detail) {
+  const run = detail.run;
+  const input = el("textarea", {
+    class: "draft run-input",
+    rows: "6",
+    spellcheck: "false",
+    "aria-label": "Workflow input (JSON)",
+  });
+  input.value = runInputs.get(detail.file) ?? JSON.stringify(run.input ?? {}, null, 2);
+  input.addEventListener("input", () => runInputs.set(detail.file, input.value));
+  const message = el("div", {});
+  const buttons = [];
+  const start = async (dryRun) => {
+    let workflowInput;
+    try {
+      workflowInput = JSON.parse(input.value);
+    } catch (error) {
+      fill(message, el("p", { class: "error" }, `The input is not JSON: ${error.message}`));
+      return;
+    }
+    for (const button of buttons) button.disabled = true;
+    fill(message, el("p", { class: "muted" }, "Starting…"));
+    try {
+      const response = await fetch("api/runs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ file: detail.file, input: workflowInput, dry_run: dryRun }),
+      });
+      const body = await response.json();
+      if (response.status === 202) {
+        location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
+        return;
+      }
+      fill(message, el("p", { class: "error" }, body.error),
+        body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);
+    } catch (error) {
+      fill(message, el("p", { class: "error" }, error.message));
+    }
+    buttons[0].disabled = !run.available;
+    buttons[1].disabled = false;
+  };
+  buttons.push(
+    el("button", { onclick: () => start(false), ...(run.available ? {} : { disabled: "" }) },
+      run.model ? `Run with ${run.model}` : "Run"),
+    el("button", { onclick: () => start(true) }, "Dry run"));
+  return el("details", { class: "run-form", open: "" },
+    el("summary", {}, "Run"),
+    el("p", { class: "muted" },
+      run.available
+        ? "Runs with the studio's model, in the background; the run page shows it live."
+        : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
+      " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
+    input,
+    el("div", { class: "create-actions" }, buttons),
+    message);
 }
 
 // The sections of a workflow page for a describe() response (GET /api/workflows/{file},

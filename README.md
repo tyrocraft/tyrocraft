@@ -56,7 +56,7 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
 - **Run History**: Optional status logging of every run, node execution and tool call
-- **Visualization**: Workflows and runs as Mermaid flowcharts, and the Workflow Studio, a local web view of recorded runs
+- **Visualization**: Workflows and runs as Mermaid flowcharts, and the Workflow Studio, a local web view of workflows and their runs that can also start runs
 - **Multi-Engine Support**: vLLM, SGlang, LM Studio, TGI, and OpenAI-compatible APIs
 
 ## Installation
@@ -96,7 +96,7 @@ uv pip install -e ".[dev]"
 # Optional: MCP tools for workflow nodes
 uv pip install -e ".[mcp]"
 
-# Optional: the Workflow Studio web view of recorded runs
+# Optional: the Workflow Studio web view of workflows and their runs
 uv pip install -e ".[studio]"
 ```
 
@@ -800,6 +800,8 @@ is_valid, errors = engine.validate(workflow)
 if not is_valid:
     print(f"Validation errors: {errors}")
     exit(1)
+# Or check everything execute() checks before the first node runs, the input included
+problems = engine.preflight(workflow, {"feedback_items": [...]})  # [] if the run can start
 
 # Execute with timeout
 result = engine.execute(
@@ -903,11 +905,15 @@ print(to_mermaid(workflow, node_status(runs)))  # the run
 
 ### Workflow Studio
 
-The Workflow Studio is a local, read-only web view of the runs a [status logger](#workflow-status-logging) recorded in a file and of the workflow definitions in a directory. It needs the `studio` extra (`pip install "agent-framework[studio]"`):
+The Workflow Studio is a local web view of the runs a [status logger](#workflow-status-logging) recorded in a file and of the workflow definitions in a directory, from which you can also start runs. It needs the `studio` extra (`pip install "agent-framework[studio]"`):
 
 ```bash
 agent-framework studio --store ./data/workflow_status.json --workflows ./workflows
 # Workflow Studio on http://127.0.0.1:8765
+
+# to start runs with a model too (the API key, if any, from OPENAI_API_KEY)
+agent-framework studio --store ./data/workflow_status.json --workflows ./workflows \
+    --base-url http://localhost:8000/v1 --model Qwen/Qwen2.5-7B-Instruct
 ```
 
 - **Run list**: workflow, version, status, start, duration and node counts, most recent first, filtered by workflow and status.
@@ -915,14 +921,19 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 - **Workflow list** (*Workflows* in the header): every `*.json` file in `--workflows` (searched recursively) with its workflow ID, name, version, node count and whether it is valid. Files that aren't valid JSON, aren't objects or have no `workflow_id` are listed too, with the reason.
 - **Workflow page**: the summary; every validation error (`WorkflowValidator`); the graph; the execution plan for a valid workflow (stages of nodes that can run in parallel, the nodes each container runs, the critical path and the output nodes, as `execution_plan()` computes them); the nodes with their dependencies and model requirements; the definition itself; and a link to the workflow's runs. Model requirements and the definition use the same collapsible JSON tree as captured inputs and outputs (the definition opens at its top level). Hook and escalation handler names are listed as *checked by your engine*: they name functions your application registers, which the studio can't see.
 - **Create** (in the header): paste a workflow definition, open a `.json` file or drop one on the box, and **Check** it with the engine's validation; the result shows the same sections as a workflow page. A valid workflow can be **saved** into `--workflows` under a name you choose (default `<workflow_id>.json`, subfolders allowed): only as a new file, never overwriting one, and only inside the folder.
+- **Starting runs.** A valid workflow's page has a **Run** form. The input is a JSON box prefilled with the workflow's first example input, or else every input property with placeholder values. *Run* uses the model from `--base-url` (an OpenAI-compatible endpoint; the API key comes from `OPENAI_API_KEY` and never reaches the browser) and `--model` (the engine's `default_model`). Without `--base-url` the button is disabled. **Dry run** needs no model: each task node answers with the smallest valid output for its schema (`agent_framework.dry_run.DryRunClient`), so you see which nodes run, in which order, and where data routing fails. Dry runs are tagged `dry-run` and marked *dry run*, since their outputs are placeholders that also decide branches.
+  - Nothing starts if `engine.preflight()` finds a problem (the definition, hooks, tool servers or the input schema); the problems are listed instead.
+  - A run started here gets no MCP servers and no imported `module.function` hooks, so workflows that need them are refused.
+  - The run is recorded in `--store` with its inputs and outputs (`capture_payloads=True`), in the background, and the browser opens its live run page.
+  - There is no cancel button; the workflow's timeout still applies.
 - **Prompt templates.** In a workflow's Nodes table (and on the Create page), *Prompt ▸* opens what a task node's first attempt sends: its resolved system prompt, the workflow's inherited constraints and the output schema guidance, with a placeholder for its input. It is built by the engine's own code (`task_prompt_template`), so it matches what a run sends; at run time memory may add "Lessons from previous runs", and retries send fuller schema guidance. A prompt that can't be built shows why.
 - **Your schemas and prompts.** `--schemas DIR` and `--prompts DIR` (each repeatable) add your directories before the bundled ones, as `schema_dirs` and `prompt_dirs` do for the engine, so the studio validates against, and builds prompts from, the same files as your engine. They are read fresh on each request, so edits show up.
 - **Graphs need the definition.** Runs store `workflow_id` and `version`, not the definition: the studio draws a run's graph from the file in `--workflows` (searched recursively) with the same `workflow_id` and `version`. Without one, it shows the node executions only.
 - **Live updates.** The store and the workflows directory are read on every request, so runs that another process is recording and files you add or change show up by themselves: the run list and the workflow pages refresh every 5 seconds, and a running run's page every 2 seconds, with running nodes in blue, until the run finishes. Pages redraw only when their data changed, polling pauses while the browser tab is hidden, and the header shows "Live" (or "Reconnecting…" while the server can't be reached).
-- **Local, and writes only new workflow files.** It binds to `127.0.0.1` by default (`--host`, `--port` to change) and has no login. The only change it makes is saving a valid workflow as a new file from the Create page; it never overwrites or deletes anything, and run records are read only. It shows the inputs and outputs of runs recorded with `capture_payloads=True`: the workflow's input and output side by side, and per node execution a full-width row with its input on the left and output on the right, as collapsible JSON trees (nested objects and arrays fold, long strings are clipped until "show all", `"[redacted]"` values are marked). Other runs show metadata only.
+- **Local, and writes only new files and runs.** It binds to `127.0.0.1` by default (`--host`, `--port` to change) and has no login: anyone who can reach it can start runs on your model. The only changes it makes are saving a valid workflow as a new file from the Create page and recording the runs it starts; it never overwrites or deletes anything. It shows the inputs and outputs of runs recorded with `capture_payloads=True`: the workflow's input and output side by side, and per node execution a full-width row with its input on the left and output on the right, as collapsible JSON trees (nested objects and arrays fold, long strings are clipped until "show all", `"[redacted]"` values are marked). Other runs show metadata only.
 - **Self-contained.** The UI is plain HTML and JavaScript with a bundled [Mermaid](https://mermaid.js.org) (MIT), served by the package: no Node.js and no internet access needed.
 
-`create_app(store_path, workflows_dir)` in `agent_framework.studio` returns the studio as an ASGI app for other servers. Its JSON API: `GET /api/runs?workflow_id=&status=&limit=`, `GET /api/runs/{run_id}` (with `nodes`, `tool_calls`, the Mermaid `diagram` and its `workflow_file`), `GET /api/workflows`, `GET /api/workflows/{file}` (with `definition`, `valid`, `errors`, `unchecked_references`, `diagram` and `plan`) and `POST /api/validate`, which returns the same for a workflow definition sent as the request body (`application/json`, at most 2 MiB) and stores nothing. `POST /api/workflows/{file}` saves a workflow definition sent the same way into the workflows directory, byte-for-byte: only a valid one (else 422), only as a new file (409 if it exists), only under a relative `*.json` name inside the directory (else 400). It serves only files listed in the workflows directory. Its validation is the engine's: `WorkflowValidator.validate()`, which `engine.validate()` and `execute()` use too; only hook and escalation handler names are left to the engine that runs the workflow.
+`create_app(store_path, workflows_dir, schema_dirs, prompt_dirs, llm_client, default_model)` in `agent_framework.studio` returns the studio as an ASGI app for other servers. Its JSON API: `GET /api/runs?workflow_id=&status=&limit=`, `GET /api/runs/{run_id}` (with `nodes`, `tool_calls`, the Mermaid `diagram` and its `workflow_file`), `GET /api/workflows`, `GET /api/workflows/{file}` (with `definition`, `valid`, `errors`, `unchecked_references`, `diagram` and `plan`) and `POST /api/validate`, which returns the same for a workflow definition sent as the request body (`application/json`, at most 2 MiB) and stores nothing. `POST /api/workflows/{file}` saves a workflow definition sent the same way into the workflows directory, byte-for-byte: only a valid one (else 422), only as a new file (409 if it exists), only under a relative `*.json` name inside the directory (else 400). `POST /api/runs` starts a run, `{"file": ..., "input": {...}, "dry_run": false}` (same content type and limit), and returns its `run_id` (202). It returns 409 for a real run without an `llm_client`, 404 for a file not in the workflows directory, and 422 with the `errors` from `preflight()`. It serves only files listed in the workflows directory. Its validation is the engine's: `WorkflowValidator.validate()`, which `engine.validate()` and `execute()` use too; only hook and escalation handler names are left to the engine that runs the workflow.
 
 ### Agent Memory
 
@@ -1178,7 +1189,7 @@ The following features are planned for future releases:
 
 ### Workflow Studio: Next Steps
 
-The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer and a Create page to check and save workflows, with live updates, today. Planned next, in steps: creating and editing workflows on the Create page, starting runs, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer and a Create page to check and save workflows, with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. Planned next, in steps: creating and editing workflows on the Create page, and human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
