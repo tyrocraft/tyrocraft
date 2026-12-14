@@ -693,7 +693,8 @@ function renderWorkflows(data) {
       onkeydown: (event) => { if (event.key === "Enter") open(); },
     },
     el("td", { class: "mono" }, workflow.file,
-      workflow.prebuilt ? el("div", { class: "muted" }, "prebuilt, read-only") : null),
+      workflow.prebuilt ? el("div", { class: "muted" }, "prebuilt, read-only") : null,
+      workflow.revision ? el("div", { class: "muted" }, `revision ${workflow.revision}`) : null),
     el("td", {}, workflow.workflow_name ?? "", el("div", { class: "muted" }, workflow.workflow_id ?? "")),
     el("td", {}, workflow.version ?? ""),
     el("td", { class: "num" }, workflow.node_count ?? ""),
@@ -701,7 +702,10 @@ function renderWorkflows(data) {
   });
   show(
     el("h2", {}, "Workflows"),
-    data.directory
+    data.store
+      ? el("p", { class: "muted" }, "Definitions in the store: each save is a new revision and earlier ones are kept. " +
+        "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into the store.")
+      : data.directory
       ? el("p", { class: "muted" }, `Definitions in ${data.directory}. Add or change a file there and it shows up here. ` +
         "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into your folder.")
       : el("p", { class: "muted" },
@@ -1553,7 +1557,7 @@ function renderCreate(data) {
   }
 
   function saveForm() {
-    if (!data.directory) {
+    if (!data.directory && !data.store) {
       return el("p", { class: "muted" },
         "Start the studio with --workflows DIR to save workflows into a folder.");
     }
@@ -1574,10 +1578,12 @@ function renderCreate(data) {
       }
     };
     return el("div", { class: "save" },
-      el("label", {}, `Save into ${data.directory} as `, name),
+      el("label", {}, data.store ? "Save to the store as " : `Save into ${data.directory} as `, name),
       " ",
       el("button", { class: "primary", onclick: save }, icon("save"), "Save"),
-      el("p", { class: "muted" }, "Saves only a valid workflow, as a new file; existing files are never overwritten."),
+      el("p", { class: "muted" }, data.store
+        ? "Saves only a valid workflow; saving an existing name adds a new revision."
+        : "Saves only a valid workflow, as a new file; existing files are never overwritten."),
       message);
   }
 

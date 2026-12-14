@@ -125,6 +125,7 @@ from starlette.staticfiles import StaticFiles
 
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.agent_component import ChatCompletionsClient
+from ..core.assets import AssetCatalog, AssetError, StoreAssets, bundled_assets
 from ..core.dependency_graph import execution_plan
 from ..core.escalations import (
     ACTIVE,
@@ -215,17 +216,32 @@ def load_workflows(workflows_dir: Optional[Path]) -> Dict[Tuple[str, str], Dict[
     }
 
 
-def _workflow_files(workflows_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
-    """The workflows directory's files, then the package's prebuilt workflows.
+def _workflow_files(
+    workflows_dir: Optional[Path], stored: Optional[AssetCatalog] = None
+) -> Dict[str, Dict[str, Any]]:
+    """The workflows directory's files (or ``stored`` ones), then the package's prebuilt workflows.
 
     Prebuilt ones are keyed ``prebuilt:<file>`` and marked ``prebuilt``; they are
-    read-only (saves only go into the workflows directory). Coming second, a
-    file of yours with the same workflow ID and version wins for run graphs.
+    read-only (saves only go into the workflows directory, or the store). Coming
+    second, a file of yours with the same workflow ID and version wins for run
+    graphs. A stored workflow's entry also has its ``revision``.
     """
-    entries = scan_workflows(workflows_dir)
+    entries = scan_workflows(workflows_dir) if stored is None else _stored_workflows(stored)
     for file, entry in scan_workflows(PREBUILT_WORKFLOWS_DIR).items():
         key = PREBUILT_PREFIX + file
         entries.setdefault(key, {**entry, "file": key, "prebuilt": True})
+    return entries
+
+
+def _stored_workflows(catalog: AssetCatalog) -> Dict[str, Dict[str, Any]]:
+    """The latest version of each workflow in the catalog's store, as scan_workflows lists files."""
+    entries: Dict[str, Dict[str, Any]] = {}
+    for asset in catalog.backend.list("workflow"):
+        try:
+            entry = _classify(asset.json())
+        except ValueError as e:
+            entry = {"definition": None, "error": f"Not readable as JSON: {e}"}
+        entries[asset.path] = {"file": asset.path, "revision": asset.revision, **entry}
     return entries
 
 
@@ -312,6 +328,18 @@ def _schema_files(loader: SchemaLoader) -> Dict[str, Dict[str, Any]]:
     Files (or symlinks) that lead out of their directory are left out.
     """
     schemas: Dict[str, Dict[str, Any]] = {}
+    if not loader.schema_directories:  # from a catalog: the store, then the bundled schemas
+        for backend in loader.assets.sources:
+            for asset in backend.list("schema"):
+                name = asset.path.removesuffix(".json")
+                if name in schemas:
+                    schemas[name]["shadows"] = True
+                    continue
+                schemas[name] = _schema_entry(
+                    name, "yours" if asset.source == "store" else "bundled", asset.source
+                )
+                _describe_schema(schemas[name], asset.content)
+        return schemas
     for directory in loader.schema_directories:
         source = "bundled" if directory == DEFAULT_SCHEMA_DIRECTORY.resolve() else "yours"
         for path in sorted(directory.rglob("*.json")):
@@ -321,26 +349,38 @@ def _schema_files(loader: SchemaLoader) -> Dict[str, Dict[str, Any]]:
             if name in schemas:
                 schemas[name]["shadows"] = True
                 continue
-            entry: Dict[str, Any] = {
-                "name": name,
-                "source": source,
-                "path": str(path),
-                "shadows": False,
-                "title": None,
-                "description": None,
-                "error": None,
-            }
+            entry = _schema_entry(name, source, str(path))
             try:
-                document = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(document, dict):
-                    raise ValueError(f"not a JSON object but {type(document).__name__}")
-                for key in ("title", "description"):
-                    if isinstance(document.get(key), str):
-                        entry[key] = document[key]
-            except (OSError, ValueError) as e:
+                _describe_schema(entry, path.read_text(encoding="utf-8"))
+            except OSError as e:
                 entry["error"] = f"Can't be read: {e}"
             schemas[name] = entry
     return schemas
+
+
+def _schema_entry(name: str, source: str, path: str) -> Dict[str, Any]:
+    return {
+        "name": name,
+        "source": source,
+        "path": path,
+        "shadows": False,
+        "title": None,
+        "description": None,
+        "error": None,
+    }
+
+
+def _describe_schema(entry: Dict[str, Any], content: str) -> None:
+    """Fill a schema entry's title and description from its content, or its error."""
+    try:
+        document = json.loads(content)
+        if not isinstance(document, dict):
+            raise ValueError(f"not a JSON object but {type(document).__name__}")
+        for key in ("title", "description"):
+            if isinstance(document.get(key), str):
+                entry[key] = document[key]
+    except ValueError as e:
+        entry["error"] = f"Can't be read: {e}"
 
 
 async def _read_json_body(request: Request) -> Union[bytes, JSONResponse]:
@@ -586,6 +626,7 @@ def create_app(
     model_registry_path: Optional[Union[str, Path]] = None,
     base_url: Optional[str] = None,
     settings_path: Optional[Path] = None,
+    assets: Optional[str] = None,
 ) -> Starlette:
     """The studio as an ASGI app.
 
@@ -616,6 +657,9 @@ def create_app(
             Its values apply where the arguments above are not given (they
             override it until the next save); relative paths in it are
             relative to its directory. Without it, settings are read-only.
+        assets: Where workflows, schemas and prompts live: ``"files"`` (the
+            directories above; default) or ``"store"`` (the store, versioned,
+            with the bundled ones as fallback; saves add a revision)
 
     Raises:
         SettingsError: The settings file can't be read, or with the arguments
@@ -637,6 +681,7 @@ def create_app(
         "model_registry": absolute_store(model_registry_path),
         "base_url": base_url,
         "model": default_model,
+        "assets": assets,
     }
     # The fields a saved value replaces at once; not the store, which a
     # flag sets again at the restart a new store needs
@@ -684,6 +729,26 @@ def create_app(
             store.refresh()
             yield EscalationStore(store)
 
+    def catalog() -> Optional[AssetCatalog]:
+        """The project's assets when they live in the store, else None (directories)."""
+        if live.settings.assets != "store":
+            return None
+        engine = run_store()
+        engine.refresh()  # see what other processes saved
+        return AssetCatalog(StoreAssets(engine), [bundled_assets()])
+
+    def schema_loader(assets: Optional[AssetCatalog] = None) -> SchemaLoader:
+        """A fresh schema loader (files and stored assets may change)."""
+        assets = assets or catalog()
+        return SchemaLoader(assets=assets) if assets else SchemaLoader(live.schema_dirs)
+
+    def prompt_loader(assets: Optional[AssetCatalog] = None) -> PromptLoader:
+        assets = assets or catalog()
+        return PromptLoader(assets=assets) if assets else PromptLoader(live.prompt_dirs)
+
+    def workflow_files() -> Dict[str, Dict[str, Any]]:
+        return _workflow_files(live.workflows_dir, catalog())
+
     def list_runs(request: Request) -> JSONResponse:
         params = request.query_params
         limit = params.get("limit", "")
@@ -706,7 +771,7 @@ def create_app(
             run["payloads"] = logger.get_payloads(run_id)
             run["escalations"] = EscalationStore(logger.store).query(run_id=run_id)
             run["build"] = logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
-        entry = _by_id_and_version(_workflow_files(live.workflows_dir)).get(
+        entry = _by_id_and_version(workflow_files()).get(
             (run["workflow_id"], str(run.get("version")))
         )
         run["workflow_file"] = entry["file"] if entry else None
@@ -721,21 +786,29 @@ def create_app(
             run["build"]["graph"] = _graph(built)
         return JSONResponse(run)
 
-    def validate(entry: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    def validator() -> WorkflowValidator:
+        assets = catalog()
+        return WorkflowValidator(schema_loader(assets)) if assets else live.validator
+
+    def validate(
+        entry: Dict[str, Any], checker: Optional[WorkflowValidator] = None
+    ) -> Tuple[bool, List[str]]:
         if entry["error"] is not None:
             return False, [entry["error"]]
-        return live.validator.validate(entry["definition"])
+        return (checker or validator()).validate(entry["definition"])
 
     def list_workflows(request: Request) -> JSONResponse:
         workflows = []
-        for entry in _workflow_files(live.workflows_dir).values():
+        checker = validator()
+        for entry in workflow_files().values():
             definition = entry["definition"] or {}
             nodes = definition.get("nodes")
-            valid, errors = validate(entry)
+            valid, errors = validate(entry, checker)
             workflows.append(
                 {
                     "file": entry["file"],
                     "prebuilt": entry.get("prebuilt", False),
+                    "revision": entry.get("revision"),
                     "workflow_id": definition.get("workflow_id"),
                     "workflow_name": definition.get("workflow_name"),
                     "version": definition.get("version"),
@@ -745,7 +818,10 @@ def create_app(
                 }
             )
         directory = str(live.workflows_dir) if live.workflows_dir is not None else None
-        return JSONResponse({"directory": directory, "workflows": workflows})
+        stored = live.settings.assets == "store"
+        return JSONResponse(
+            {"directory": None if stored else directory, "store": stored, "workflows": workflows}
+        )
 
     def describe(entry: Dict[str, Any]) -> Dict[str, Any]:
         definition = entry["definition"]
@@ -767,7 +843,8 @@ def create_app(
 
         Fresh loaders per request, so edits to prompt and schema files show up.
         """
-        resolver = SchemaResolver(SchemaLoader(live.schema_dirs), PromptLoader(live.prompt_dirs))
+        assets = catalog()
+        resolver = SchemaResolver(schema_loader(assets), prompt_loader(assets))
         templates: Dict[str, Dict[str, str]] = {}
         nodes = definition.get("nodes")
         for node in nodes if isinstance(nodes, list) else []:
@@ -788,7 +865,7 @@ def create_app(
 
     def get_workflow(request: Request) -> JSONResponse:
         file = request.path_params["file"]
-        entry = _workflow_files(live.workflows_dir).get(file)  # only listed files
+        entry = workflow_files().get(file)  # only listed files
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
         detail = describe(entry)
@@ -798,12 +875,20 @@ def create_app(
             "input": example_input(entry["definition"]) if detail["valid"] else None,
         }
         prebuilt = entry.get("prebuilt", False)
-        return JSONResponse({"file": file, "prebuilt": prebuilt, **detail, "run": run})
+        return JSONResponse(
+            {
+                "file": file,
+                "prebuilt": prebuilt,
+                "revision": entry.get("revision"),
+                **detail,
+                "run": run,
+            }
+        )
 
     def schema_uses() -> Dict[str, List[Dict[str, Any]]]:
         """Schema name -> where the listed workflow files (yours, then prebuilt) use it."""
         uses: Dict[str, List[Dict[str, Any]]] = {}
-        for entry in _workflow_files(live.workflows_dir).values():
+        for entry in workflow_files().values():
             definition = entry["definition"]
             if not isinstance(definition, dict):
                 continue
@@ -820,7 +905,7 @@ def create_app(
         return uses
 
     def list_schemas(request: Request) -> JSONResponse:
-        loader = SchemaLoader(live.schema_dirs)  # fresh per request: files may change
+        loader = schema_loader()  # fresh per request: files may change
         uses = schema_uses()
         schemas = [
             {**entry, "used_by": len(uses.get(name, []))}
@@ -832,12 +917,12 @@ def create_app(
                 "source": "bundled" if directory == DEFAULT_SCHEMA_DIRECTORY.resolve() else "yours",
             }
             for directory in loader.schema_directories
-        ]
+        ] or [{"path": "store", "source": "yours"}, {"path": "bundled", "source": "bundled"}]
         return JSONResponse({"directories": directories, "schemas": schemas})
 
     def get_schema(request: Request) -> JSONResponse:
         name = request.path_params["name"].removesuffix(".json")
-        loader = SchemaLoader(live.schema_dirs)
+        loader = schema_loader()
         entry = _schema_files(loader).get(name)  # only listed files
         if entry is None:
             return JSONResponse({"error": f"No schema '{name}'"}, status_code=404)
@@ -865,7 +950,7 @@ def create_app(
         examples = definition["workflow_input"].get("examples")
         if examples:
             return examples[0]
-        resolver = SchemaResolver(SchemaLoader(live.schema_dirs))
+        resolver = SchemaResolver(schema_loader())
         return full_instance(resolver.resolve_workflow_schemas(definition).get("input_schema"))
 
     async def post_validate(request: Request) -> JSONResponse:
@@ -876,6 +961,8 @@ def create_app(
         return JSONResponse(await run_in_threadpool(describe, _classify(json.loads(body))))
 
     async def save_workflow(request: Request) -> JSONResponse:
+        if live.settings.assets == "store":
+            return await save_stored_workflow(request)
         if live.workflows_dir is None:
             return JSONResponse({"error": "No workflows directory to save to"}, status_code=404)
         file = request.path_params["file"]
@@ -906,6 +993,57 @@ def create_app(
             )
         return JSONResponse({"file": file, **detail}, status_code=201)
 
+    async def save_stored_workflow(request: Request) -> JSONResponse:
+        """Save a valid workflow to the store: a new revision if the file exists."""
+        file = request.path_params["file"]
+        if file.startswith(PREBUILT_PREFIX):
+            return JSONResponse({"error": "Prebuilt workflows are read-only"}, status_code=400)
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        detail = await run_in_threadpool(describe, _classify(json.loads(body)))
+        if not detail["valid"]:
+            return JSONResponse(
+                {"error": "Only a valid workflow can be saved", "errors": detail["errors"]},
+                status_code=422,
+            )
+        assets = catalog()
+        assert assets is not None
+        try:
+            saved = await run_in_threadpool(assets.save, "workflow", file, body.decode("utf-8"))
+        except AssetError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"file": file, "revision": saved.revision, **detail}, status_code=201)
+
+    def asset_history(request: Request) -> JSONResponse:
+        """Every stored version of a workflow, schema or prompt, oldest first."""
+        kind, path = request.path_params["kind"], request.path_params["path"]
+        assets = catalog()
+        if assets is None:
+            return JSONResponse({"error": "Assets are kept as files: no versions"}, status_code=404)
+        try:
+            versions = assets.history(kind, path)
+        except AssetError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if not versions:
+            return JSONResponse({"error": f"No stored {kind} {path}"}, status_code=404)
+        return JSONResponse(
+            {
+                "kind": kind,
+                "path": path,
+                "versions": [
+                    {
+                        "revision": v.revision,
+                        "hash": v.hash,
+                        "created_at": v.created_at,
+                        "created_by": v.created_by,
+                        "content": v.content,
+                    }
+                    for v in versions
+                ],
+            }
+        )
+
     async def start_run(request: Request) -> JSONResponse:
         body = await _read_json_body(request)
         if isinstance(body, JSONResponse):
@@ -931,7 +1069,7 @@ def create_app(
                 },
                 status_code=409,
             )
-        entry = _workflow_files(live.workflows_dir).get(file)  # only listed files
+        entry = workflow_files().get(file)  # only listed files
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
         definition, workflow_input = entry["definition"], document.get("input", {})
@@ -941,8 +1079,9 @@ def create_app(
             llm_client=client,
             default_model=engine_model,
             status_logger=(run_logger := _RunLogger(run_store(), run_ids.put)),
-            schema_dirs=live.schema_dirs,
-            prompt_dirs=live.prompt_dirs,
+            assets=(assets := catalog()),
+            schema_dirs=None if assets else live.schema_dirs,
+            prompt_dirs=None if assets else live.prompt_dirs,
             escalations=EscalationStore(run_store()),
             mcp_servers=live.mcp_servers,
             model_registry_path=str(live.model_registry_path) if live.model_registry_path else None,
@@ -999,9 +1138,7 @@ def create_app(
             run = logger.get_run(escalation["run_id"])
         escalation["run"] = run and {k: v for k, v in run.items() if k != "nodes"}
         entry = (
-            _by_id_and_version(_workflow_files(live.workflows_dir)).get(
-                (run["workflow_id"], str(run.get("version")))
-            )
+            _by_id_and_version(workflow_files()).get((run["workflow_id"], str(run.get("version"))))
             if run
             else None
         )
@@ -1169,6 +1306,7 @@ def create_app(
             Route("/api/browse", browse),
             Route("/api/settings", save_settings_, methods=["PUT"]),
             Route("/api/workflows", list_workflows),
+            Route("/api/assets/{kind}/history/{path:path}", asset_history),
             Route("/api/schemas", list_schemas),
             Route("/api/schemas/{name:path}", get_schema),
             Route("/api/validate", post_validate, methods=["POST"]),

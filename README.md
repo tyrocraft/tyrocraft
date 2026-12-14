@@ -1248,7 +1248,22 @@ engine = WorkflowEngine(llm_client=client, assets=catalog)
 result = engine.execute(catalog.get("workflow", "triage.json").json(), {"ticket": "..."})
 ```
 
-The studio still reads your directories; it gets a setting for where a project's assets live next, and runs will record which asset versions they used.
+Each run records the asset versions it used (see [Workflow Status Logging](#workflow-status-logging)).
+
+**In the studio**, choose where the project's assets live with the *Project assets* setting (Settings → Storage) or `--assets`:
+
+- `files` (default): the `--workflows`, `--schemas` and `--prompts` directories. A save on the Create page writes a new file and never overwrites one.
+- `store`: the status store, through `StoreAssets`, with the bundled assets as a fallback. The Workflows and Schemas pages list the stored assets, runs read them, and a save adds a revision (shown on the Workflows page). Every version stays readable at `GET /api/assets/<kind>/history/<path>`. The setting applies from the next request.
+
+Move files into a store, or back out, with the command line. Import adds a revision only where the content changed. Export writes the latest version of each asset and replaces files at the same path.
+
+```bash
+agent-framework assets import sqlite:///data/project.sqlite --workflows ./workflows --schemas ./schemas --prompts ./prompts
+agent-framework studio --store sqlite:///data/project.sqlite --assets store
+agent-framework assets export sqlite:///data/project.sqlite ./exported   # ./exported/workflows, schemas, prompts
+```
+
+In Python, `copy_assets(source, target)` copies between any two backends.
 
 ### Storing Workflow Definitions with NoSQLEngine
 

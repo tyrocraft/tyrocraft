@@ -36,6 +36,7 @@ from .assets import (
     DirectoryAssets,
     StoreAssets,
     bundled_assets,
+    copy_assets,
 )
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .data_router import DataRouter
@@ -142,6 +143,7 @@ __all__ = [
     "DirectoryAssets",
     "StoreAssets",
     "bundled_assets",
+    "copy_assets",
     "NoSQLEngine",
     "SQLiteEngine",
     "TinyDBEngine",

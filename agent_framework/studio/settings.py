@@ -19,6 +19,11 @@ SETTINGS_FILE = "studio.json"
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+#: Where a project's workflows, schemas and prompts live: "files" (directories)
+#: or "store" (the status store, versioned)
+ASSET_MODES = ("files", "store")
+
+
 class SettingsError(ValueError):
     """Settings that can't be used; ``errors`` maps each field to why."""
 
@@ -32,6 +37,7 @@ class StudioSettings:
     """What ``studio.json`` holds; each field has a matching command-line flag."""
 
     store: Optional[str] = None  # --store (read at start: a change applies after a restart)
+    assets: Optional[str] = None  # --assets: "files" (the directories below; default) or "store"
     workflows: Optional[str] = None  # --workflows
     schemas: List[str] = field(default_factory=list)  # --schemas (searched in order)
     prompts: List[str] = field(default_factory=list)  # --prompts (searched in order)
@@ -110,6 +116,8 @@ class StudioSettings:
             ]
             if missing:
                 errors[name] = f"no directory at {', '.join(missing)}"
+        if self.assets not in (None, *ASSET_MODES):
+            errors["assets"] = f"must be one of {', '.join(ASSET_MODES)}"
         if self.model and not self.base_url:
             errors["model"] = "needs a base URL"
         if self.base_url and not re.match(r"^https?://", self.base_url):

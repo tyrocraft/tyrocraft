@@ -374,6 +374,7 @@ def test_lists_every_bundled_example_as_valid(client: TestClient) -> None:
     assert triage == {
         "file": "support_ticket_triage.json",
         "prebuilt": False,
+        "revision": None,
         "workflow_id": "support_ticket_triage",
         "workflow_name": "Support Ticket Triage",
         "version": "1.0.0",
@@ -500,6 +501,7 @@ def test_prebuilt_workflows_are_listed_and_described(client: TestClient) -> None
     assert listed[PREBUILT] == {
         "file": PREBUILT,
         "prebuilt": True,
+        "revision": None,
         "workflow_id": "workflow_builder",
         "workflow_name": "Workflow Builder",
         "version": get_workflow_builder_definition()["version"],
@@ -569,7 +571,7 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
     assert posted.status_code == 200
     from_file = client.get("/api/workflows/support_ticket_triage.json").json()
     assert posted.json() == {
-        k: v for k, v in from_file.items() if k not in ("file", "prebuilt", "run")
+        k: v for k, v in from_file.items() if k not in ("file", "prebuilt", "revision", "run")
     }
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
 
@@ -2188,3 +2190,121 @@ def test_a_copy_gets_a_free_id_and_no_dangling_references(edit_client: TestClien
     # What is left to connect shows up in validation, not as references to missing nodes
     errors = edit_client.post("/api/validate", json=definition).json()["errors"]
     assert not any("non-existent node" in e and "input mapping" not in e for e in errors), errors
+
+
+# ------------------------------------------------- assets kept in the store (phase 4)
+
+
+@pytest.fixture
+def project_files(tmp_path: Path) -> Path:
+    """Directories with a workflow, the schemas it references and its prompt."""
+    root = tmp_path / "project"
+    (root / "schemas" / "common").mkdir(parents=True)
+    (root / "schemas" / "common" / "list.json").write_text(
+        '{"type": "array", "items": {"type": "string"}}'
+    )
+    (root / "schemas" / "common" / "summary.json").write_text(
+        json.dumps(
+            {
+                "title": "Summary",
+                "type": "object",
+                "required": ["headline", "points"],
+                "properties": {"headline": {"type": "string"}, "points": {"$ref": "list.json"}},
+            }
+        )
+    )
+    (root / "prompts" / "summary").mkdir(parents=True)
+    (root / "prompts" / "summary" / "system.md").write_text("STORE PROMPT: summarize as JSON.")
+    workflow = _load("single_task_summary")
+    component = workflow["nodes"][0]["agent_component"]
+    component["output_schema"] = {"source_type": "file", "file_path": "common/summary.json"}
+    component["system_prompt"] = {"source_type": "file", "file_path": "summary/system.md"}
+    (root / "workflows").mkdir()
+    (root / "workflows" / "summary.json").write_text(json.dumps(workflow))
+    return root
+
+
+@pytest.fixture
+def stored_project(tmp_path: Path, project_files: Path, capsys: pytest.CaptureFixture) -> str:
+    """A SQLite store the project's files were imported into with the CLI."""
+    store = f"sqlite:///{tmp_path / 'project.sqlite'}"
+    folders = [f"--{kind}={project_files / kind}" for kind in ("workflows", "schemas", "prompts")]
+    cli.main(["assets", "import", store, *folders])
+    assert capsys.readouterr().out.strip() == "Imported 1 workflows, 2 schemas, 1 prompts"
+    return store
+
+
+def test_studio_lists_and_runs_workflows_from_the_store(stored_project: str) -> None:
+    with TestClient(create_app(stored_project, assets="store")) as client:
+        data = client.get("/api/workflows").json()
+        assert data["store"] is True and data["directory"] is None
+        summary = next(w for w in data["workflows"] if w["file"] == "summary.json")
+        assert summary["revision"] == 1 and summary["valid"], summary
+
+        detail = client.get("/api/workflows/summary.json").json()
+        assert detail["revision"] == 1 and detail["valid"], detail["errors"]
+        assert "STORE PROMPT" in json.dumps(detail["prompts"])
+
+        schemas = {s["name"]: s for s in client.get("/api/schemas").json()["schemas"]}
+        assert schemas["common/summary"]["source"] == "yours"
+        assert schemas["common/summary"]["title"] == "Summary"
+        assert schemas["workflow_definition_schema"]["source"] == "bundled"
+        resolved = client.get("/api/schemas/common/summary").json()["resolved"]
+        assert resolved["properties"]["points"]["items"] == {"type": "string"}
+
+        response = _start(client, "summary.json", input={"text": "Hello."}, dry_run=True)
+        assert response.status_code == 202, response.text
+        run = _finished(client, response.json()["run_id"])
+    assert run["status"] == "succeeded", run["error"]
+    used = {(a["kind"], a["path"]): a for a in run["assets"]}
+    assert used[("prompt", "summary/system.md")]["source"] == "store"
+
+
+def test_saving_to_the_store_adds_revisions(stored_project: str) -> None:
+    with TestClient(create_app(stored_project, assets="store")) as client:
+        workflow = client.get("/api/workflows/summary.json").json()["definition"]
+        workflow["workflow_name"] = "Summary, edited"
+
+        saved = _save(client, "summary.json", json.dumps(workflow).encode())
+        assert saved.status_code == 201, saved.text
+        assert saved.json()["revision"] == 2
+        assert client.get("/api/workflows/summary.json").json()["revision"] == 2
+
+        history = client.get("/api/assets/workflow/history/summary.json").json()
+        assert [v["revision"] for v in history["versions"]] == [1, 2]
+        assert json.loads(history["versions"][0]["content"])["workflow_name"] != ("Summary, edited")
+        assert client.get("/api/assets/workflow/history/nothing.json").status_code == 404
+        assert client.get("/api/assets/nonsense/history/summary.json").status_code == 400
+
+        invalid = _save(client, "broken.json", b'{"workflow_id": "x"}')
+        assert invalid.status_code == 422
+        prebuilt = _save(client, "prebuilt:x.json", json.dumps(workflow).encode())
+        assert prebuilt.status_code == 400
+        for name in ("%2e%2e%2fescape.json", ".hidden.json", "summary.txt"):
+            assert _save(client, name, json.dumps(workflow).encode()).status_code == 400, name
+
+
+def test_history_needs_stored_assets(store_path: Path) -> None:
+    with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
+        assert client.get("/api/assets/workflow/history/x.json").status_code == 404
+
+
+def test_assets_export_writes_the_latest_versions(
+    stored_project: str, project_files: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    cli.main(["assets", "export", stored_project, str(tmp_path / "out")])
+
+    assert capsys.readouterr().out.strip() == "Exported 1 workflows, 2 schemas, 1 prompts"
+    for file in project_files.rglob("*.*"):
+        exported = tmp_path / "out" / file.relative_to(project_files)
+        assert exported.read_bytes() == file.read_bytes(), file
+
+
+def test_assets_cli_checks_its_arguments(tmp_path: Path) -> None:
+    store = str(tmp_path / "s.sqlite")
+    with pytest.raises(SystemExit):
+        cli.main(["assets", "import", store])  # no directory
+    with pytest.raises(SystemExit):
+        cli.main(["assets", "import", store, "--schemas", str(tmp_path / "missing")])
+    with pytest.raises(SystemExit):
+        cli.main(["assets", "export", str(tmp_path / "missing.sqlite"), str(tmp_path)])

@@ -75,6 +75,7 @@ function preferencesSection() {
 
 const PROJECT_FIELDS = [
   { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path, created if missing). Read at start: a new store applies after a restart." },
+  { group: "Storage", name: "assets", label: "Project assets", options: [["", "Files in the directories below"], ["store", "In the status store, versioned"]], hint: "Where your workflows, schemas and prompts live. In the store every save is a new revision; import or export files with agent-framework assets import / export." },
   { group: "Directories", name: "workflows", browse: "dir", label: "Workflows", hint: "Workflow definitions; new workflows are saved here." },
   { group: "Directories", name: "prompts", browse: "dir", label: "Prompt directories", list: true, hint: "One per line, searched in order before the bundled prompts." },
   { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
@@ -93,11 +94,13 @@ function projectSection(data) {
   const groups = {};
   for (const field of PROJECT_FIELDS) {
     const value = data.settings[field.name];
-    const control = field.list
+    const control = field.options
+      ? choice(value === "files" ? "" : value ?? "", field.options, () => {})
+      : field.list
       ? el("textarea", { rows: "2", spellcheck: "false", class: "mono" })
       : el("input", { type: "text", spellcheck: "false", class: "mono" });
-    control.value = field.list ? (value || []).join("\n") : value ?? "";
-    if (!editable) control.setAttribute("readonly", "");
+    if (!field.options) control.value = field.list ? (value || []).join("\n") : value ?? "";
+    if (!editable) control.setAttribute(field.options ? "disabled" : "readonly", "");
     inputs[field.name] = control;
     const pick = (chosen) => {
       control.value = field.list ? [...control.value.split("\n").filter((s) => s.trim()), chosen].join("\n") : chosen;

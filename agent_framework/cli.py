@@ -5,6 +5,10 @@ agent-framework studio --store ./data/status.json --workflows ./workflows \
     --base-url http://localhost:8000/v1 --model Qwen/Qwen2.5-7B-Instruct
 agent-framework studio --store sqlite:///data/status.sqlite  # created if missing
 agent-framework studio --settings ./studio.json  # with "store" set in it
+agent-framework studio --store sqlite:///data/project.sqlite --assets store
+agent-framework assets import sqlite:///data/project.sqlite --workflows ./workflows \
+    --schemas ./schemas --prompts ./prompts
+agent-framework assets export sqlite:///data/project.sqlite ./exported
 """
 
 import argparse
@@ -42,6 +46,12 @@ def main(argv: Optional[List[str]] = None) -> None:
         help="Your prompt directory, searched before the bundled prompts (repeatable)",
     )
     studio.add_argument(
+        "--assets",
+        choices=("files", "store"),
+        help="Where your workflows, schemas and prompts live: 'files' (the directories above; "
+        "default) or 'store' (in --store, every save a new version)",
+    )
+    studio.add_argument(
         "--base-url",
         metavar="URL",
         help="OpenAI-compatible endpoint for runs started in the studio (API key: the "
@@ -74,7 +84,27 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
+    assets = commands.add_parser(
+        "assets", help="Copy workflows, schemas and prompts between directories and a store"
+    )
+    actions = assets.add_subparsers(dest="action", required=True)
+    importing = actions.add_parser(
+        "import", help="Save the files of the directories given in the store, as new versions"
+    )
+    importing.add_argument("store", help="The store (TinyDB .json, .sqlite or sqlite:///path)")
+    for kind in ("workflows", "schemas", "prompts"):
+        importing.add_argument(f"--{kind}", type=Path, metavar="DIR", help=f"Your {kind}")
+    exporting = actions.add_parser(
+        "export",
+        help="Write the latest version of every stored asset to DIR/workflows, DIR/schemas and "
+        "DIR/prompts (replacing files of the same path)",
+    )
+    exporting.add_argument("store", help="The store to export")
+    exporting.add_argument("directory", type=Path, help="Where to write the files")
     args = parser.parse_args(argv)
+    if args.command == "assets":
+        _assets(parser, args)
+        return
 
     from .core.nosql_engine import store_file, store_problem
 
@@ -112,6 +142,7 @@ def main(argv: Optional[List[str]] = None) -> None:
             args.mcp,
             args.model_registry,
             base_url=args.base_url,
+            assets=args.assets,
             settings_path=args.settings
             or (Path(store_file(args.store)).parent if args.store else Path()) / SETTINGS_FILE,
         )
@@ -119,6 +150,33 @@ def main(argv: Optional[List[str]] = None) -> None:
         parser.error(f"settings: {e}")
     print(f"Workflow Studio on http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port)
+
+
+def _assets(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``assets import`` and ``assets export``."""
+    from .core.assets import DirectoryAssets, StoreAssets, copy_assets
+    from .core.nosql_engine import open_store, store_problem
+
+    if problem := store_problem(args.store, creatable=args.action == "import"):
+        parser.error(f"store: {problem}")
+    kinds = {"workflow": "workflows", "schema": "schemas", "prompt": "prompts"}
+    if args.action == "import":
+        directories = {k: getattr(args, d) for k, d in kinds.items() if getattr(args, d)}
+        if not directories:
+            parser.error("give at least one of --workflows, --schemas, --prompts")
+        for directory in directories.values():
+            if not directory.is_dir():
+                parser.error(f"no directory at {directory}")
+        with open_store(args.store) as store:
+            copied = copy_assets(
+                DirectoryAssets(directories, read_only=True), StoreAssets(store), list(directories)
+            )
+    else:
+        directories = {k: args.directory / d for k, d in kinds.items()}
+        with open_store(args.store, auto_create_dir=False) as store:
+            copied = copy_assets(StoreAssets(store), DirectoryAssets(directories))
+    verb = "Imported" if args.action == "import" else "Exported"
+    print(f"{verb} " + ", ".join(f"{n} {kinds[k]}" for k, n in copied.items()))
 
 
 if __name__ == "__main__":

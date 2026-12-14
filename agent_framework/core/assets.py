@@ -412,6 +412,28 @@ def references(kind: str, path: str, content: str) -> List[Tuple[str, str]]:
     return list(dict.fromkeys(found))  # each once, in order
 
 
+def copy_assets(
+    source: AssetBackend,
+    target: AssetBackend,
+    kinds: Sequence[str] = ("workflow", "schema", "prompt"),
+    author: Optional[str] = None,
+) -> Dict[str, int]:
+    """Copy the latest version of every asset of ``kinds`` from source to target.
+
+    Imports directories into a store (``StoreAssets``: unchanged content adds
+    no revision) or exports a store to directories (``DirectoryAssets``: files
+    of the same path are replaced). References are not checked, so assets that
+    refer to each other can be copied in any order. Returns the count per kind.
+    """
+    copied: Dict[str, int] = {}
+    for kind in kinds:
+        assets = source.list(check_kind(kind))
+        for asset in assets:
+            target.put(kind, asset.path, asset.content, author or asset.created_by)
+        copied[kind] = len(assets)
+    return copied
+
+
 def used_assets(
     workflow_definition: Dict[str, Any], schemas: AssetCatalog, prompts: AssetCatalog
 ) -> List[Asset]:

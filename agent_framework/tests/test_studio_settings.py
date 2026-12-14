@@ -233,3 +233,9 @@ def test_cli_takes_the_store_from_the_settings_or_creates_sqlite(
         assert client.get("/api/settings").json()["store"] == f"sqlite:///{project}/new/s.sqlite"
         assert client.get("/api/runs").status_code == 200
     assert (project / "new" / "s.sqlite").is_file()
+
+
+def test_assets_setting_is_files_or_store(tmp_path: Path) -> None:
+    assert StudioSettings(assets="store").problems(tmp_path) == {}
+    assert StudioSettings(assets="files").problems(tmp_path) == {}
+    assert "assets" in StudioSettings(assets="database").problems(tmp_path)
