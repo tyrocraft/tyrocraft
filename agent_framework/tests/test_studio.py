@@ -17,7 +17,12 @@ pytest.importorskip("httpx")
 from starlette.testclient import TestClient  # noqa: E402
 
 from agent_framework import cli  # noqa: E402
-from agent_framework.core import WorkflowEngine, WorkflowStatusLogger  # noqa: E402
+from agent_framework.core import (  # noqa: E402
+    PREBUILT_WORKFLOWS_DIR,
+    WorkflowEngine,
+    WorkflowStatusLogger,
+    get_workflow_builder_definition,
+)
 from agent_framework.core.escalations import EscalationStore  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
@@ -300,6 +305,14 @@ def test_shows_a_run_in_progress_and_its_final_state(store_path: Path) -> None:
 # ---------------------------------------------------------------- workflows
 
 
+PREBUILT = "prebuilt:workflow_builder.json"
+
+
+def _own(workflows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The listed workflows without the package's prebuilt ones."""
+    return [w for w in workflows if not w["prebuilt"]]
+
+
 def _workflows_client(store_path: Path, workflows_dir: Path) -> TestClient:
     store_path.write_text("{}")
     return TestClient(create_app(store_path, workflows_dir))
@@ -309,11 +322,12 @@ def test_lists_every_bundled_example_as_valid(client: TestClient) -> None:
     data = client.get("/api/workflows").json()
 
     assert data["directory"] == str(EXAMPLES_DIR)
-    files = {w["file"]: w for w in data["workflows"]}
+    files = {w["file"]: w for w in _own(data["workflows"])}
     assert set(files) == {p.name for p in EXAMPLES_DIR.glob("*.json")}
     triage = files["support_ticket_triage.json"]
     assert triage == {
         "file": "support_ticket_triage.json",
+        "prebuilt": False,
         "workflow_id": "support_ticket_triage",
         "workflow_name": "Support Ticket Triage",
         "version": "1.0.0",
@@ -357,7 +371,7 @@ def test_invalid_and_unreadable_files_are_listed_with_the_reason(
     (workflows / "no_id.json").write_text(json.dumps({"nodes": []}))
 
     with _workflows_client(store_path, workflows) as client:
-        listed = {w["file"]: w for w in client.get("/api/workflows").json()["workflows"]}
+        listed = {w["file"]: w for w in _own(client.get("/api/workflows").json()["workflows"])}
         details = {f: client.get(f"/api/workflows/{f}").json() for f in listed}
 
     assert set(listed) == {"nested/bad_refs.json", "broken.json", "list.json", "no_id.json"}
@@ -412,18 +426,88 @@ def test_files_added_after_start_show_up(store_path: Path, tmp_path: Path) -> No
     workflows = tmp_path / "workflows"
     workflows.mkdir()
     with _workflows_client(store_path, workflows) as client:
-        assert client.get("/api/workflows").json()["workflows"] == []
+        assert _own(client.get("/api/workflows").json()["workflows"]) == []
         (workflows / "late.json").write_text(json.dumps(_load("single_task_summary")))
 
         assert [w["file"] for w in client.get("/api/workflows").json()["workflows"]] == [
-            "late.json"
+            "late.json",
+            PREBUILT,
         ]
         assert client.get("/api/workflows/late.json").json()["valid"]
 
 
-def test_no_workflows_directory(store_path: Path) -> None:
+def test_no_workflows_directory_lists_only_prebuilt_ones(store_path: Path) -> None:
     with _workflows_client(store_path, None) as client:  # type: ignore[arg-type]
-        assert client.get("/api/workflows").json() == {"directory": None, "workflows": []}
+        data = client.get("/api/workflows").json()
+
+    assert data["directory"] is None
+    assert [w["file"] for w in data["workflows"]] == [PREBUILT]
+
+
+# ---------------------------------------------------------------- prebuilt workflows
+
+
+def test_prebuilt_workflows_are_listed_and_described(client: TestClient) -> None:
+    listed = {w["file"]: w for w in client.get("/api/workflows").json()["workflows"]}
+    detail = client.get(f"/api/workflows/{PREBUILT}").json()
+
+    assert listed[PREBUILT] == {
+        "file": PREBUILT,
+        "prebuilt": True,
+        "workflow_id": "workflow_builder",
+        "workflow_name": "Workflow Builder",
+        "version": get_workflow_builder_definition()["version"],
+        "node_count": len(get_workflow_builder_definition()["nodes"]),
+        "valid": True,
+        "error_count": 0,
+    }
+    assert detail["prebuilt"] is True and detail["valid"]
+    assert detail["definition"] == get_workflow_builder_definition()
+    assert detail["graph"] is not None and detail["plan"] is not None
+    assert client.get("/api/workflows/support_ticket_triage.json").json()["prebuilt"] is False
+
+
+def test_your_file_with_the_same_id_and_version_wins_for_run_graphs(
+    store_path: Path, tmp_path: Path
+) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "mine.json").write_text(json.dumps(get_workflow_builder_definition()))
+    with _workflows_client(store_path, workflows) as client:
+        files = [w["file"] for w in client.get("/api/workflows").json()["workflows"]]
+        example = client.get(f"/api/workflows/{PREBUILT}").json()["run"]["input"]
+        run_id = _start(client, PREBUILT, input=example, dry_run=True).json()["run_id"]
+        run = _finished(client, run_id, timeout=30)
+
+    assert files == ["mine.json", PREBUILT]
+    assert run["workflow_file"] == "mine.json"
+
+
+def test_a_prebuilt_workflow_runs_as_a_dry_run(store_path: Path) -> None:
+    with _workflows_client(store_path, None) as client:  # type: ignore[arg-type]
+        example = client.get(f"/api/workflows/{PREBUILT}").json()["run"]["input"]
+        started = _start(client, PREBUILT, input=example, dry_run=True)
+        run = _finished(client, started.json()["run_id"], timeout=30)
+
+    assert started.status_code == 202
+    assert run["workflow_id"] == "workflow_builder" and run["workflow_file"] == PREBUILT
+    assert "dry-run" in run["tags"]
+
+
+def test_prebuilt_workflows_are_never_written(store_path: Path, tmp_path: Path) -> None:
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    before = (PREBUILT_WORKFLOWS_DIR / "workflow_builder.json").read_bytes()
+    with _workflows_client(store_path, workflows) as client:
+        response = client.post(f"/api/workflows/{PREBUILT}", json=_load("single_task_summary"))
+        own_subfolder = client.post(
+            "/api/workflows/prebuilt/summary.json", json=_load("single_task_summary")
+        )
+
+    assert response.status_code == 400
+    assert own_subfolder.status_code == 201  # your own folder named "prebuilt" is fine
+    assert (workflows / "prebuilt" / "summary.json").is_file()
+    assert (PREBUILT_WORKFLOWS_DIR / "workflow_builder.json").read_bytes() == before
 
 
 # ------------------------------------------------------------ POST /api/validate
@@ -438,7 +522,9 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
 
     assert posted.status_code == 200
     from_file = client.get("/api/workflows/support_ticket_triage.json").json()
-    assert posted.json() == {k: v for k, v in from_file.items() if k not in ("file", "run")}
+    assert posted.json() == {
+        k: v for k, v in from_file.items() if k not in ("file", "prebuilt", "run")
+    }
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
 
 
@@ -493,7 +579,7 @@ def test_validate_endpoint_stores_nothing(store_path: Path, tmp_path: Path) -> N
     workflows.mkdir()
     with _workflows_client(store_path, workflows) as client:
         assert _post(client, _load("single_task_summary")).json()["valid"]
-        assert client.get("/api/workflows").json()["workflows"] == []
+        assert _own(client.get("/api/workflows").json()["workflows"]) == []
     assert list(workflows.iterdir()) == []
 
 
@@ -559,7 +645,7 @@ def test_save_writes_a_valid_new_file_as_sent(save_client: TestClient, workflows
     assert response.json()["file"] == "drafts/summary.json"
     assert response.json()["valid"] is True
     assert (workflows_dir / "drafts" / "summary.json").read_bytes() == body
-    listed = [w["file"] for w in save_client.get("/api/workflows").json()["workflows"]]
+    listed = [w["file"] for w in _own(save_client.get("/api/workflows").json()["workflows"])]
     assert listed == ["drafts/summary.json"]
     assert save_client.get("/api/workflows/drafts/summary.json").json()["valid"]
 

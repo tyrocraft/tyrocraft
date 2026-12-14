@@ -536,7 +536,8 @@ function renderWorkflows(data) {
       onclick: open,
       onkeydown: (event) => { if (event.key === "Enter") open(); },
     },
-    el("td", { class: "mono" }, workflow.file),
+    el("td", { class: "mono" }, workflow.file,
+      workflow.prebuilt ? el("div", { class: "muted" }, "prebuilt, read-only") : null),
     el("td", {}, workflow.workflow_name ?? "", el("div", { class: "muted" }, workflow.workflow_id ?? "")),
     el("td", {}, workflow.version ?? ""),
     el("td", { class: "num" }, workflow.node_count ?? ""),
@@ -545,16 +546,17 @@ function renderWorkflows(data) {
   show(
     el("h2", {}, "Workflows"),
     data.directory
-      ? el("p", { class: "muted" }, `Definitions in ${data.directory}. Add or change a file there and it shows up here.`)
-      : el("p", { class: "empty" },
-        "No workflows directory: start the studio with --workflows DIR to see its definitions."),
+      ? el("p", { class: "muted" }, `Definitions in ${data.directory}. Add or change a file there and it shows up here. ` +
+        "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into your folder.")
+      : el("p", { class: "muted" },
+        "Prebuilt workflows only: start the studio with --workflows DIR to see your own definitions."),
     rows.length
       ? el("table", {},
         el("thead", {}, el("tr", {},
           el("th", {}, "File"), el("th", {}, "Workflow"), el("th", {}, "Version"),
           el("th", { class: "num" }, "Nodes"), el("th", {}, "Validation"))),
         el("tbody", {}, rows))
-      : data.directory ? el("p", { class: "empty" }, "No JSON files in this directory.") : null);
+      : el("p", { class: "empty" }, "No workflow files."));
 }
 
 // A node's model requirements as a folded JSON tree
@@ -793,11 +795,16 @@ function bumpVersion(version) {
   return match ? `${match[1]}.${match[2]}.${Number(match[3]) + 1}` : version;
 }
 
+// A file name in your folder for a copy of a listed file (prebuilt ones are "prebuilt:<file>")
+function ownFile(file) {
+  return file.replace(/^prebuilt:/, "");
+}
+
 // Edit: a copy with the next version, to save as a new file (files are never overwritten)
 function editCopy(detail) {
   const definition = structuredClone(detail.definition);
   definition.version = bumpVersion(definition.version);
-  const stem = detail.file.replace(/\.json$/, "").replace(/_v\d+\.\d+\.\d+$/, "");
+  const stem = ownFile(detail.file).replace(/\.json$/, "").replace(/_v\d+\.\d+\.\d+$/, "");
   return openDraft(definition, `${stem}_v${definition.version}.json`);
 }
 
@@ -806,7 +813,8 @@ function duplicate(detail) {
   const definition = structuredClone(detail.definition);
   definition.workflow_id = `${definition.workflow_id}_copy`;
   if (definition.workflow_name) definition.workflow_name = `${definition.workflow_name} (copy)`;
-  const folder = detail.file.includes("/") ? detail.file.replace(/[^/]*$/, "") : "";
+  const file = ownFile(detail.file);
+  const folder = file.includes("/") ? file.replace(/[^/]*$/, "") : "";
   return openDraft(definition, `${folder}${definition.workflow_id}.json`);
 }
 

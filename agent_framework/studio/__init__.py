@@ -22,8 +22,11 @@ JSON API (``GET`` unless noted):
   ``diagram`` (Mermaid text), ``graph`` (the same graph as data, see
   :func:`~agent_framework.visualization.to_graph`) and ``workflow_file`` (all
   ``null`` without a matching definition)
-- ``/api/workflows``: the definition files in the workflows directory, each
-  with its ID, name, version, node count and validation result
+- ``/api/workflows``: the definition files in the workflows directory, then
+  the package's prebuilt workflows (``agent_framework/workflows/``, as
+  ``prebuilt:<file>``, with ``"prebuilt": true``; listed even without a
+  workflows directory, and read-only), each with its ID, name, version, node
+  count and validation result
 - ``/api/workflows/{file}``: one of those files with its ``definition``,
   ``valid``/``errors``, ``unchecked_references`` (hook and escalation handler
   names, which only the engine that runs the workflow can check), ``diagram``,
@@ -32,8 +35,8 @@ JSON API (``GET`` unless noted):
   input) or why it can't be built (``error``)
 - ``POST /api/validate``: the same for a workflow definition sent as the
   request body (``application/json``, at most 2 MiB); stores nothing
-- ``POST /api/runs``: starts a run of a workflow file in the workflows
-  directory: ``{"file": ..., "input": {...}, "dry_run": false}`` (as
+- ``POST /api/runs``: starts a run of a listed workflow file (yours or a
+  prebuilt one): ``{"file": ..., "input": {...}, "dry_run": false}`` (as
   ``/api/validate``: ``application/json``, at most 2 MiB). A real run uses the
   ``llm_client`` and ``default_model`` the app was created with (none: 409); a
   dry run answers every task node with the smallest valid output for its schema
@@ -61,7 +64,8 @@ JSON API (``GET`` unless noted):
   request body into the workflows directory, as sent: only a valid one
   (else 422), only as a new file (an existing one gives 409; nothing is ever
   overwritten), only under a relative ``*.json`` name inside the directory
-  (else 400)
+  that doesn't start with ``prebuilt:`` (else 400); prebuilt workflows are
+  never written
 
 Validation is :class:`~agent_framework.core.WorkflowValidator`'s, which
 ``WorkflowEngine`` uses for ``validate()`` and before ``execute()``; only
@@ -101,6 +105,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.agent_component import ChatCompletionsClient
 from ..core.dependency_graph import execution_plan
 from ..core.escalations import (
@@ -128,6 +133,8 @@ MAX_VALIDATE_BYTES = 2 * 1024 * 1024
 
 #: Longest wait for a started run to be recorded, before POST /api/runs gives up
 RUN_START_TIMEOUT_SECONDS = 30
+#: How the studio addresses the package's prebuilt workflows (PREBUILT_WORKFLOWS_DIR)
+PREBUILT_PREFIX = "prebuilt:"
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +188,20 @@ def load_workflows(workflows_dir: Optional[Path]) -> Dict[Tuple[str, str], Dict[
         key: entry["definition"]
         for key, entry in _by_id_and_version(scan_workflows(workflows_dir)).items()
     }
+
+
+def _workflow_files(workflows_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
+    """The workflows directory's files, then the package's prebuilt workflows.
+
+    Prebuilt ones are keyed ``prebuilt:<file>`` and marked ``prebuilt``; they are
+    read-only (saves only go into the workflows directory). Coming second, a
+    file of yours with the same workflow ID and version wins for run graphs.
+    """
+    entries = scan_workflows(workflows_dir)
+    for file, entry in scan_workflows(PREBUILT_WORKFLOWS_DIR).items():
+        key = PREBUILT_PREFIX + file
+        entries.setdefault(key, {**entry, "file": key, "prebuilt": True})
+    return entries
 
 
 def _by_id_and_version(entries: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Dict[str, Any]]:
@@ -253,11 +274,13 @@ def _save_path(root: Path, file: str) -> Optional[Path]:
 
     The name must be a relative ``/``-separated path ending in ``.json``,
     without empty, ``.``, ``..`` or hidden (``.``-prefixed) parts or
-    backslashes, and must resolve inside ``root`` (no symlink out of it).
+    backslashes, must not start like a prebuilt workflow's (``prebuilt:``),
+    and must resolve inside ``root`` (no symlink out of it).
     """
     parts = file.split("/")
     if (
         "\\" in file
+        or file.startswith(PREBUILT_PREFIX)
         or not file.endswith(".json")
         or any(part in ("", ".", "..") or part.startswith(".") for part in parts)
     ):
@@ -400,7 +423,7 @@ def create_app(
             run["tool_calls"] = logger.get_tool_calls(run_id)
             run["payloads"] = logger.get_payloads(run_id)
             run["escalations"] = EscalationStore(logger.store).query(run_id=run_id)
-        entry = _by_id_and_version(scan_workflows(workflows_dir)).get(
+        entry = _by_id_and_version(_workflow_files(workflows_dir)).get(
             (run["workflow_id"], str(run.get("version")))
         )
         run["workflow_file"] = entry["file"] if entry else None
@@ -416,13 +439,14 @@ def create_app(
 
     def list_workflows(request: Request) -> JSONResponse:
         workflows = []
-        for entry in scan_workflows(workflows_dir).values():
+        for entry in _workflow_files(workflows_dir).values():
             definition = entry["definition"] or {}
             nodes = definition.get("nodes")
             valid, errors = validate(entry)
             workflows.append(
                 {
                     "file": entry["file"],
+                    "prebuilt": entry.get("prebuilt", False),
                     "workflow_id": definition.get("workflow_id"),
                     "workflow_name": definition.get("workflow_name"),
                     "version": definition.get("version"),
@@ -474,7 +498,7 @@ def create_app(
 
     def get_workflow(request: Request) -> JSONResponse:
         file = request.path_params["file"]
-        entry = scan_workflows(workflows_dir).get(file)  # only files in the directory
+        entry = _workflow_files(workflows_dir).get(file)  # only listed files
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
         detail = describe(entry)
@@ -483,7 +507,8 @@ def create_app(
             "model": default_model,
             "input": example_input(entry["definition"]) if detail["valid"] else None,
         }
-        return JSONResponse({"file": file, **detail, "run": run})
+        prebuilt = entry.get("prebuilt", False)
+        return JSONResponse({"file": file, "prebuilt": prebuilt, **detail, "run": run})
 
     def example_input(definition: Dict[str, Any]) -> Any:
         """The first example input, else one with every property of the input schema."""
@@ -556,7 +581,7 @@ def create_app(
                 },
                 status_code=409,
             )
-        entry = scan_workflows(workflows_dir).get(file)  # only files in the directory
+        entry = _workflow_files(workflows_dir).get(file)  # only listed files
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
         definition, workflow_input = entry["definition"], document.get("input", {})
@@ -619,7 +644,7 @@ def create_app(
             run = logger.get_run(escalation["run_id"])
         escalation["run"] = run and {k: v for k, v in run.items() if k != "nodes"}
         entry = (
-            _by_id_and_version(scan_workflows(workflows_dir)).get(
+            _by_id_and_version(_workflow_files(workflows_dir)).get(
                 (run["workflow_id"], str(run.get("version")))
             )
             if run
