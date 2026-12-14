@@ -197,7 +197,12 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/app.js").status_code == 200
     assert client.get("/graph.js").status_code == 200
     assert client.get("/style.css").status_code == 200
-    assert client.get("/vendor/mermaid.min.js").status_code == 200
+    # Graphs are drawn by graph.js: no third-party script
+    assert re.findall(r"<script\b[^>]*>", index.text) == [
+        '<script src="graph.js" defer>',
+        '<script src="app.js" defer>',
+    ]
+    assert client.get("/vendor/mermaid.min.js").status_code == 404
 
 
 def test_load_workflows_skips_files_that_are_not_definitions(tmp_path: Path) -> None:
