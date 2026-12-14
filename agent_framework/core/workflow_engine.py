@@ -504,7 +504,11 @@ class WorkflowEngine:
 
         is_valid, errors = self._validator.validate(definition)
         tool_errors = _tool_errors(
-            definition, available_models, available_tools, self._tool_approval_handler is not None
+            definition,
+            available_models,
+            available_tools,
+            # A person approves the calls through the escalation store
+            self._tool_approval_handler is not None or self._escalations is not None,
         )
         if tool_errors:
             is_valid, errors = False, errors + tool_errors
@@ -892,21 +896,33 @@ class WorkflowEngine:
             )
 
     def _validate_escalations(self, workflow_definition: Dict[str, Any]) -> None:
-        """Check that the engine has an escalation store if there are human nodes.
+        """Check that the engine has an escalation store if a node may ask people.
 
-        A dry run (``DryRunClient``) needs none: human nodes take their first action.
+        Human nodes and error handling with ``wait_for_human`` need one. A dry
+        run (``DryRunClient``) needs none: human nodes take their first action
+        and failures escalate without waiting.
 
         Raises:
-            WorkflowValidationError: If a human node has nobody to ask
+            WorkflowValidationError: If a node would have nobody to ask
         """
         if self._escalations is not None or isinstance(self._llm_client, DryRunClient):
             return
-        errors = [
-            f"Human node '{node.get('node_id')}' needs an escalation store: "
-            "WorkflowEngine(..., escalations=EscalationStore(store))"
-            for node in workflow_definition.get("nodes", [])
-            if isinstance(node, dict) and node.get("node_type") == "human"
-        ]
+        hint = "WorkflowEngine(..., escalations=EscalationStore(store))"
+        global_config = workflow_definition.get("global_config") or {}
+        default_handling = global_config.get("default_error_handling") or {}
+        errors = []
+        for node in workflow_definition.get("nodes", []):
+            if not isinstance(node, dict):
+                continue
+            node_id = node.get("node_id")
+            if node.get("node_type") == "human":
+                errors.append(f"Human node '{node_id}' needs an escalation store: {hint}")
+            handling = {**default_handling, **(node.get("error_handling") or {})}
+            if handling.get("strategy") == "escalate" and handling.get("wait_for_human"):
+                errors.append(
+                    f"Node '{node_id}' error_handling waits for a person (wait_for_human) "
+                    f"and needs an escalation store: {hint}"
+                )
         if errors:
             raise WorkflowValidationError(
                 errors, workflow_definition.get("workflow_id"), workflow_definition
@@ -1557,6 +1573,6 @@ def _tool_errors(
         if risky and not has_approval_handler:
             errors.append(
                 f"Node '{node_id}' uses side-effecting tools {risky}, but the engine has no "
-                "tool_approval_handler"
+                "tool_approval_handler and no escalation store (escalations)"
             )
     return errors

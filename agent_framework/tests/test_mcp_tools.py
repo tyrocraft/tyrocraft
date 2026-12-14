@@ -27,14 +27,17 @@ from agent_framework.core import (
     load_mcp_config,
 )
 from agent_framework.core.agent_component import TOOL_BUDGET_EXHAUSTED
+from agent_framework.core.escalations import EscalationStore
 from agent_framework.core.mcp_tools import (
     MAX_TOOL_RESULT_CHARS,
+    MCPServerConfig,
     NodeToolbox,
     ToolSpec,
     _Connection,
     _describe_error,
     resolve_approval_handler,
 )
+from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.tests.mcp_test_server import build_server
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -759,6 +762,64 @@ class TestEngine:
         result = engine.execute(_workflow(_task("writer", [WRITE_NOTE])), {})
         assert not result.success
         assert "no tool_approval_handler" in result.error
+
+    @pytest.mark.parametrize(
+        ("action", "response", "notes_written", "tool_result"),
+        [
+            ("approve", None, ["call ACME"], "stored note 1"),
+            (
+                "reject",
+                {"reason": "not today"},
+                [],
+                "Error: the call to 'calc__write_note' was not approved. Reason: not today",
+            ),
+        ],
+    )
+    def test_a_person_approves_side_effecting_calls_through_the_store(
+        self,
+        notes: List[str],
+        action: str,
+        response: Optional[Dict[str, Any]],
+        notes_written: List[str],
+        tool_result: str,
+    ) -> None:
+        """Without a tool_approval_handler, an escalation store asks a person (#173)."""
+        store = TinyDBEngine(":memory:")
+        escalations = EscalationStore(store, poll_seconds=0.02)
+        llm = ScriptedLLM(
+            _message(calls=[("calc__write_note", {"text": "call ACME"})]),
+            _answer(answer="done"),
+        )
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=llm.client, escalations=escalations
+        )
+        engine._mcp_servers = {
+            "calc": MCPServerConfig(
+                name="calc", server=build_server(notes), side_effect_tools=frozenset({"write_note"})
+            )
+        }
+        seen: List[Dict[str, Any]] = []
+
+        def person() -> None:
+            while not escalations.query(status="open"):
+                time.sleep(0.01)
+            escalation = escalations.query(status="open")[0]
+            seen.append(escalation)
+            escalations.resolve(escalation["escalation_id"], action, response, responder="alex")
+
+        threading.Thread(target=person, daemon=True).start()
+        result = engine.execute(_workflow(_task("writer", [WRITE_NOTE])), {})
+
+        assert result.success, result.error
+        assert notes == notes_written
+        assert llm.tool_results(1)[0].startswith(tool_result)
+        assert seen[0]["kind"] == "tool_approval"
+        assert seen[0]["context"] == {
+            "server": "calc",
+            "tool": "write_note",
+            "arguments": {"text": "call ACME"},
+        }
+        assert [a["id"] for a in seen[0]["actions"]] == ["approve", "reject"]
 
     def test_invalid_engine_configuration(self) -> None:
         with pytest.raises(MCPConfigError):

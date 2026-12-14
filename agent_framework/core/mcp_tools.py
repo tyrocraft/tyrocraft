@@ -53,7 +53,9 @@ from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Union
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union
+
+from .workflow_exceptions import WorkflowCancelledError
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +90,9 @@ class ToolConnectionError(RuntimeError):
     """
 
 
-ApprovalHandler = Callable[[Dict[str, Any]], bool]
+#: Approves a side-effecting tool call: returns whether it may run, or
+#: ``(approved, reason)``; the reason of a denial goes back to the model
+ApprovalHandler = Callable[[Dict[str, Any]], Union[bool, Tuple[bool, Optional[str]]]]
 ToolCallListener = Callable[[Dict[str, Any]], None]
 
 
@@ -635,7 +639,8 @@ class NodeToolbox:
         if needs_approval and approval_handler is None:
             raise MCPConfigError(
                 f"Node '{node_id}' uses side-effecting tools {needs_approval}, "
-                "but the engine has no tool_approval_handler"
+                "but the engine has no tool_approval_handler and no escalation store "
+                "(escalations) through which a person could approve the calls"
             )
         self._tools = {spec.function_name: spec for spec in specs}
 
@@ -682,9 +687,12 @@ class NodeToolbox:
             self._report(record, started, TOOL_FAILED, "invalid_arguments")
             return f"Error: invalid arguments for '{function_name}': {e}"
 
-        if spec.side_effects and not self._approved(spec, arguments):
-            self._report(record, started, TOOL_DENIED, "not_approved")
-            return f"Error: the call to '{function_name}' was not approved."
+        if spec.side_effects:
+            approved, reason = self._approved(spec, arguments)
+            if not approved:
+                self._report(record, started, TOOL_DENIED, "not_approved")
+                because = f" Reason: {reason}" if reason else ""
+                return f"Error: the call to '{function_name}' was not approved.{because}"
 
         try:
             result = self._manager.call(spec, arguments)
@@ -698,7 +706,7 @@ class NodeToolbox:
         self._report(record, started, TOOL_SUCCEEDED, None)
         return result.text
 
-    def _approved(self, spec: ToolSpec, arguments: Dict[str, Any]) -> bool:
+    def _approved(self, spec: ToolSpec, arguments: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         assert self._approval_handler is not None  # checked in __init__
         context = {
             "workflow_id": self._workflow_id,
@@ -708,10 +716,15 @@ class NodeToolbox:
             "arguments": arguments,
         }
         try:
-            return bool(self._approval_handler(context))
+            decision = self._approval_handler(context)
+        except WorkflowCancelledError:
+            raise  # the run was cancelled while the call waited for approval
         except Exception as e:  # noqa: BLE001 - a failing handler denies the call
             logger.warning("Tool approval handler failed for %s.%s: %s", spec.server, spec.name, e)
-            return False
+            return False, None
+        if isinstance(decision, tuple):
+            return bool(decision[0]), decision[1]
+        return bool(decision), None
 
     def _report(
         self, record: Dict[str, Any], started: float, status: str, error_type: Optional[str]
