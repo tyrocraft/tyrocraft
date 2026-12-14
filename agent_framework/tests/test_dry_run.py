@@ -70,3 +70,19 @@ def test_full_instance_fills_every_property_and_common_patterns() -> None:
         },
     }
     assert full_instance(schema) == {"version": "1.0.0", "items": [2]}
+
+
+def test_minimal_instances_honour_min_properties_and_pattern_examples() -> None:
+    schema = {
+        "type": "object",
+        "minProperties": 2,
+        "properties": {"a": {"type": "integer"}},
+        "additionalProperties": {
+            "type": "string",
+            "pattern": "^workflow_input(\\.\\w+)*$",
+            "examples": ["workflow_input.text"],
+        },
+    }
+
+    assert minimal_instance(schema, schema) == {"a": 0, "field_2": "workflow_input.text"}
+    assert minimal_instance({"type": "object", "minProperties": 1}, {}) == {"field_1": "x"}

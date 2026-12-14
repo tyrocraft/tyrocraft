@@ -378,58 +378,56 @@ def _execute(
 ) -> None:
     """Run a workflow in a background thread; the engine records the outcome.
 
-    With ``build_models`` (a prebuilt ``builds-workflow`` workflow), a run that
-    succeeds is followed by ``engine.build()`` of its output, the clarified task,
-    as a run of its own; the outcome goes into ``BUILDS_COLLECTION``. ``[]``
-    means the engine's model registry.
+    With ``build_models`` (a prebuilt ``builds-workflow`` workflow), the run gets
+    a record in ``BUILDS_COLLECTION`` as it starts (``waiting``). If it succeeds,
+    ``engine.build()`` of its output, the clarified task, follows as a run of its
+    own (``building``, then ``succeeded`` or ``failed``); otherwise the record
+    says why nothing was built (``skipped``). ``[]`` means the engine's model
+    registry.
     """
+    store = run_logger.store
     run_ids: List[str] = []
     report = run_logger.on_start
 
     def on_start(run_id: str) -> None:
+        if not run_ids and build_models is not None:  # before anyone can read the run
+            store.insert(
+                BUILDS_COLLECTION, {"run_id": run_id, "status": "waiting", "build_run_id": None}
+            )
         run_ids.append(run_id)
         report(run_id)
 
     run_logger.on_start = on_start
+    error: Optional[str] = None
     try:
         result = engine.execute(definition, workflow_input)
-    except Exception:  # recorded as a failed run by the engine's status logger
+    except Exception as e:  # recorded as a failed run by the engine's status logger
         logger.exception("Studio run of workflow %s failed", definition.get("workflow_id"))
+        result = None
+        error = str(e)
+    if build_models is None or not run_ids:
         return
-    if build_models is None or not result.success or not run_ids:
-        return
-    _build(engine, run_logger, run_ids[0], result.output, build_models or None)
-
-
-def _build(
-    engine: WorkflowEngine,
-    run_logger: "_RunLogger",
-    run_id: str,
-    task_clarifier_output: Any,
-    available_models: Optional[List[Dict[str, Any]]],
-) -> None:
-    """Build a workflow from a finished clarification run and record the outcome."""
-    store = run_logger.store
 
     def record(update: Dict[str, Any]) -> None:
-        store.update(BUILDS_COLLECTION, {"run_id": run_id}, update)
+        store.update(BUILDS_COLLECTION, {"run_id": run_ids[0]}, update)
 
-    store.insert(
-        BUILDS_COLLECTION,
-        {"run_id": run_id, "status": "building", "build_run_id": None, "started_at": _now()},
-    )
+    if result is None or not result.success:
+        reason = error if result is None else result.error
+        record({"status": "skipped", "error": f"Nothing was built: the run failed ({reason})"})
+        return
+    record({"status": "building", "started_at": _now()})
     run_logger.on_start = lambda build_run_id: record({"build_run_id": build_run_id})
     try:
-        result = engine.build(task_clarifier_output, available_models=available_models)
-        output = result.output or {}
+        built = engine.build(result.output, available_models=build_models or None)
+        output = built.output or {}
         outcome = {
-            "status": "succeeded" if result.success else "failed",
+            "status": "succeeded" if built.success else "failed",
             "workflow_definition": output.get("workflow_definition"),
             "validation": output.get("validation"),
-            "error": result.error,
+            "error": built.error,
         }
     except Exception as e:  # no models, unreachable MCP servers, ...
-        logger.exception("Studio build after run %s failed", run_id)
+        logger.exception("Studio build after run %s failed", run_ids[0])
         outcome = {"status": "failed", "error": str(e)}
     record({**outcome, "finished_at": _now()})
 

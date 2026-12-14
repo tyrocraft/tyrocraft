@@ -4771,3 +4771,111 @@ class TestPreflight:
         assert "MCP server 'calc'" in engine.preflight(workflow, example)[0]
         workflow["nodes"][0]["dependencies"] = ["nowhere"]
         assert any("nowhere" in error for error in engine.preflight(workflow, example))
+
+
+# ------------------------------------------------ branch outputs under the branch's own ID
+
+
+def _branching_workflow(container: dict) -> dict:
+    """A count loop whose body is a container (conditional or switch) running ``step``.
+
+    ``step`` maps its own previous output, and ``last_step`` reads it after the loop.
+    """
+    schema = {
+        "type": "object",
+        "required": ["turn"],
+        "properties": {"turn": {"type": "integer"}, "previous": {}},
+    }
+    inline = {"source_type": "inline", "inline": schema}
+    return {
+        "workflow_id": "branches",
+        "workflow_name": "Branches",
+        "version": "1.0.0",
+        "execution_strategy": "dag",
+        "workflow_input": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+        "workflow_output": {
+            "schema": {"source_type": "inline", "inline": {"type": "object"}},
+            "source_nodes": ["last_step"],
+        },
+        "nodes": [
+            {
+                "node_id": "turns",
+                "node_type": "loop",
+                "dependencies": [],
+                "loop_config": {
+                    "condition_type": "count",
+                    "count": 2,
+                    "max_iterations": 2,
+                    "loop_body": ["route", "step"],
+                },
+            },
+            {"node_id": "route", "dependencies": [], **container},
+            {
+                "node_id": "step",
+                "node_type": "task",
+                "dependencies": [],
+                "input_mapping": {
+                    "previous": {"from": "step.output", "optional": True},
+                },
+                "agent_component": {
+                    "input_schema": {
+                        "source_type": "inline",
+                        "inline": {"type": "object", "properties": {"previous": {}}},
+                    },
+                    "output_schema": inline,
+                    "system_prompt": {
+                        "source_type": "inline",
+                        "inline": "Count the turns of this loop: answer with the turn number, starting at one, as JSON.",
+                    },
+                    "model_requirements": {
+                        "required_capabilities": ["json_output"],
+                        "reasoning_depth": "basic",
+                    },
+                },
+            },
+            {
+                "node_id": "last_step",
+                "node_type": "aggregator",
+                "dependencies": ["turns", "step"],
+                "aggregation_config": {"strategy": "first_success", "source_nodes": ["step"]},
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "container",
+    [
+        {"node_type": "conditional", "conditional_config": {"condition": "", "if_true": "step"}},
+        {
+            "node_type": "switch",
+            "switch_config": {
+                "switch_field": "workflow_input.kind",
+                "cases": {},
+                "default": "step",
+            },
+        },
+    ],
+    ids=["conditional", "switch"],
+)
+def test_a_branch_output_is_stored_under_the_branch_node_id(container: dict) -> None:
+    inputs = []
+
+    def create(**kwargs):
+        inputs.append(kwargs["messages"][-1]["content"])
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps({"turn": len(inputs)})
+        response.choices[0].message.tool_calls = None
+        response.usage = Mock(total_tokens=1)
+        return response
+
+    client = Mock()
+    client.chat.completions.create.side_effect = create
+    engine = WorkflowEngine(llm_client=client, default_model="m")
+
+    result = engine.execute(_branching_workflow(container), {"kind": "any"})
+
+    assert result.success, result.error
+    assert result.output == {"turn": 2}  # readable after the loop, as step.output
+    assert '"turn": 1' in inputs[1]  # the second turn saw the first one's output
