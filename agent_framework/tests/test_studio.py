@@ -211,13 +211,46 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/graph.js").status_code == 200
     assert client.get("/edit.js").status_code == 200
     assert client.get("/style.css").status_code == 200
-    # Graphs are drawn by graph.js: no third-party script
+    assert client.get("/theme.js").status_code == 200
+    # Graphs are drawn by graph.js: no third-party script; theme.js runs before the first paint
     assert re.findall(r"<script\b[^>]*>", index.text) == [
+        '<script src="theme.js">',
         '<script src="graph.js" defer>',
         '<script src="edit.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
+
+
+def test_ui_loads_nothing_from_elsewhere() -> None:
+    # Works offline: icons are inline SVG, no web fonts, CDNs or remote images. The only
+    # URL is the SVG namespace, an identifier that is never fetched.
+    for path in STATIC_DIR.glob("*.*"):
+        if path.suffix not in {".html", ".css", ".js"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        urls = set(re.findall(r"https?://[^\s\"'`)]+", text))
+        assert urls <= {"http://www.w3.org/2000/svg"}, (path.name, urls)
+        assert "@import" not in text, path.name
+        for target in re.findall(r"url\(\s*[\"']?([^\"')]*)", text):
+            assert target.startswith(("data:", "#")), (path.name, target)  # inline, or in the page
+
+
+def test_app_bar_has_tab_icons_and_a_theme_switch(client: TestClient) -> None:
+    index = client.get("/").text
+    for section in ["runs", "workflows", "create", "schemas", "inbox"]:
+        tab = re.search(rf'<a [^>]*data-section="{section}">(.*?)</a>', index, re.S)
+        assert tab is not None and "<svg" in tab.group(1) and 'aria-hidden="true"' in tab.group(1)
+    switch = re.search(r'<button id="theme" type="button"[^>]*>(.*?)</button>', index, re.S)
+    assert switch is not None
+    # one icon per choice; theme.js shows the current one and names it (title, aria-label)
+    assert re.findall(r'class="i (system|light|dark)"', switch.group(1)) == [
+        "system",
+        "light",
+        "dark",
+    ]
+    theme = client.get("/theme.js").text
+    assert "localStorage" in theme and '"system", "light", "dark"' in theme
 
 
 def test_load_workflows_skips_files_that_are_not_definitions(tmp_path: Path) -> None:

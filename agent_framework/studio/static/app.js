@@ -36,6 +36,66 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Button icons (24×24 line paths), drawn inline so the studio needs no network
+const ICONS = {
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  fit: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
+  copy: "M8 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2zM4 16V4a2 2 0 0 1 2-2h10",
+  check: "M20 6 9 17l-5-5",
+  edit: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z",
+  play: "M6 4l14 8-14 8z",
+  flask: "M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7 15h10",
+  file: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M12 12v6M9 15h6",
+  folder: "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z",
+  validate: "M22 11.1V12a10 10 0 1 1-5.9-9.1M22 4 12 14l-3-3",
+  undo: "M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-4",
+  redo: "m15 14 5-5-5-5M20 9H9a5 5 0 0 0 0 10h4",
+  save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8",
+  claim: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM19 8v6M22 11h-6",
+  release: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 11h-6",
+  close: "M18 6 6 18M6 6l12 12",
+  stop: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9h6v6H9z",
+  up: "M12 19V5M5 12l7-7 7 7",
+  down: "M12 5v14M19 12l-7 7-7-7",
+  send: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
+  skip: "M5 4l10 8-10 8zM19 5v14",
+  retry: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
+  move: "M2 9V5a2 2 0 0 1 2-2h4l2 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1M2 13h10M9 10l3 3-3 3",
+  sparkles: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z",
+};
+// The icon for an escalation's action: by its id, else by its outcome
+const ACTION_ICONS = { approve: "check", continue: "check", edit: "edit", provide_output: "edit", reject: "close",
+  deny: "close", fail: "close", retry: "retry", skip: "skip" };
+function actionIcon(action) {
+  return icon(ACTION_ICONS[action.id] || ACTION_ICONS[action.outcome] || "send");
+}
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "i" })) svg.setAttribute(k, v);
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+// A page's key facts as a grid of tiles: [term, value] pairs (null skipped). Long values
+// span two columns (WIDE_FACTS) or the whole row (Description).
+const WIDE_FACTS = new Set(["Workflow", "Run ID", "Run", "File", "Source", "Started", "Finished", "Created", "Times out",
+  "Critical path"]);
+function facts(pairs) {
+  return el("dl", { class: "summary facts" }, pairs.filter(Boolean).map(([term, value]) =>
+    el("div", { class: term === "Description" ? "fact full" : WIDE_FACTS.has(term) ? "fact wide" : "fact" },
+      el("dt", {}, term), el("dd", {}, value))));
+}
+
+// Related buttons joined into one segmented control
+function group(label, ...buttons) {
+  return el("div", { class: "btn-group", role: "group", "aria-label": label }, buttons);
+}
+
 function badge(status, label = status) {
   return el("span", { class: `status ${status}` }, label || "unknown");
 }
@@ -62,16 +122,16 @@ function schemaLink(name, text = name) {
 
 // A button that copies text (or what text() returns) to the clipboard and says whether it worked
 function copyButton(label, text, title) {
-  const button = el("button", { type: "button", title });
-  button.textContent = label;
+  const text_ = el("span", {}, label);
+  const button = el("button", { type: "button", title }, icon("copy"), text_);
   button.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(typeof text === "function" ? text() : text);
-      button.textContent = "Copied";
+      text_.textContent = "Copied";
     } catch {
-      button.textContent = "Copy failed";
+      text_.textContent = "Copy failed";
     }
-    setTimeout(() => { button.textContent = label; }, 1500);
+    setTimeout(() => { text_.textContent = label; }, 1500);
   });
   return button;
 }
@@ -251,9 +311,10 @@ function graphElement(graph, missing, options = {}) {
   drawing.style.minWidth = `${Math.round(fit.width * 0.6)}px`; // nor too small to read: the box scrolls
   view.append(
     el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom, click a node to find it below" },
-      el("button", { type: "button", title: "Zoom in", onclick: () => zoom(1.25) }, "+"),
-      el("button", { type: "button", title: "Zoom out", onclick: () => zoom(0.8) }, "−"),
-      el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, "Fit"),
+      group("Zoom",
+        el("button", { type: "button", class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => zoom(1.25) }, icon("plus")),
+        el("button", { type: "button", class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoom(0.8) }, icon("minus")),
+        el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, icon("fit"), "Fit")),
       options.diagram
         ? copyButton("Copy as Mermaid", () => state.options.diagram,
           "Copy the graph as a Mermaid flowchart (renders on GitHub)")
@@ -399,7 +460,7 @@ function show(...children) {
 
 function setLive(state) {
   liveIndicator.className = state ? `live ${state}` : "live";
-  liveIndicator.textContent = { on: "● Live", offline: "Reconnecting…" }[state] || "";
+  liveIndicator.textContent = { on: "Live", offline: "Reconnecting…" }[state] || "";
 }
 
 function renderList(data, params) {
@@ -455,7 +516,7 @@ function renderList(data, params) {
 }
 
 async function renderRun(run) {
-  const summary = el("dl", { class: "summary" },
+  const summary = facts(
     [
       ["Workflow", run.workflow_file
         ? el("a", { href: `#/workflows/${workflowPath(run.workflow_file)}` },
@@ -470,7 +531,7 @@ async function renderRun(run) {
       ["Nodes", ACTIVE_RUN_STATUSES.includes(run.status)
         ? `${run.nodes.length} node executions so far`
         : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
-    ].map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
+    ]);
 
   // Tooltip lines for a node of the graph: its executions in this run
   const executions = {};
@@ -665,9 +726,9 @@ async function renderWorkflow(detail) {
     el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
     el("h2", {}, (detail.definition || {}).workflow_name || detail.file),
     detail.definition && typeof detail.definition === "object"
-      ? el("div", { class: "create-actions" },
-        el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, "Edit"),
-        el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, "Duplicate"))
+      ? el("div", { class: "create-actions" }, group("Change this workflow",
+        el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
+        el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate")))
       : null,
     detail.valid ? runForm(detail) : null,
     await workflowSections(detail));
@@ -717,8 +778,8 @@ function runForm(detail) {
   };
   buttons.push(
     el("button", { onclick: () => start(false), ...(run.available ? {} : { disabled: "" }) },
-      run.model ? `Run with ${run.model}` : "Run"),
-    el("button", { onclick: () => start(true) }, "Dry run"));
+      icon("play"), run.model ? `Run with ${run.model}` : "Run"),
+    el("button", { onclick: () => start(true) }, icon("flask"), "Dry run"));
   return el("details", { class: "run-form", open: "" },
     el("summary", {}, "Run"),
     el("p", { class: "muted" },
@@ -727,7 +788,7 @@ function runForm(detail) {
         : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
       " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
     input,
-    el("div", { class: "create-actions" }, buttons),
+    el("div", { class: "create-actions" }, group("Start a run", buttons)),
     message);
 }
 
@@ -740,15 +801,15 @@ async function workflowSections(detail, withGraph = true) {
   const nodes = Array.isArray(definition.nodes) ? definition.nodes.filter((n) => n && typeof n === "object") : [];
   const plan = detail.plan;
 
-  const summary = el("dl", { class: "summary" },
+  const summary = facts(
     [
       detail.file ? ["File", el("span", { class: "mono" }, detail.file)] : null,
       ["Workflow ID", definition.workflow_id ?? ""],
       ["Version", definition.version ?? ""],
       ["Strategy", definition.execution_strategy ?? ""],
-      ["Description", definition.description ?? ""],
       ["Validation", validity(detail.valid, detail.errors.length)],
-    ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
+      ["Description", definition.description ?? ""],
+    ]);
 
   const graph = withGraph
     ? graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram })
@@ -756,13 +817,13 @@ async function workflowSections(detail, withGraph = true) {
 
   const planSection = plan
     ? [
-      el("p", {}, "Stages: the nodes in a stage can run in parallel (top-level nodes only)."),
-      el("ol", { class: "stages" }, plan.parallel_groups.map((group) => el("li", {}, group.join(", ")))),
-      el("dl", { class: "summary" },
-        Object.entries(plan.contained_nodes).map(([container, children]) =>
-          [el("dt", {}, `${container} runs`), el("dd", {}, children.join(", "))]),
-        el("dt", {}, "Critical path"), el("dd", {}, plan.critical_path.join(" → ")),
-        el("dt", {}, "Output nodes"), el("dd", {}, plan.output_nodes.join(", "))),
+      el("p", { class: "muted" }, "Stages: the nodes in a stage can run in parallel (top-level nodes only)."),
+      facts([
+        ...plan.parallel_groups.map((group, index) => [`Stage ${index + 1}`, group.join(", ")]),
+        ...Object.entries(plan.contained_nodes).map(([container, children]) => [`${container} runs`, children.join(", ")]),
+        ["Critical path", plan.critical_path.join(" → ")],
+        ["Output nodes", plan.output_nodes.join(", ")],
+      ]),
     ]
     : el("p", { class: "muted" }, "No execution plan until the validation errors are fixed.");
 
@@ -919,7 +980,7 @@ function renderSchema(schema) {
   show(
     el("p", {}, el("a", { href: "#/schemas" }, "← All schemas")),
     el("h2", { class: "mono" }, schema.name),
-    el("dl", { class: "summary" },
+    facts(
       [
         ["File", el("span", { class: "mono" }, schema.path)],
         ["Source", schema.source === "yours"
@@ -927,7 +988,7 @@ function renderSchema(schema) {
           : "the package"],
         schema.title ? ["Title", schema.title] : null,
         schema.description ? ["Description", schema.description] : null,
-      ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)])),
+      ]),
     schema.error ? el("p", { class: "error" }, `The engine can't use this schema: ${schema.error}`) : null,
     el("h3", {}, "Used by"),
     schema.used_by.length
@@ -1159,19 +1220,19 @@ function nodeForms(definition, commit, openCards) {
       el("summary", {},
         el("span", { class: "mono" }, node.node_id), " ", el("span", { class: "muted" }, type),
         el("span", { class: "card-actions" },
-          el("button", { class: "link", title: "Move up", onclick: (e) => { e.preventDefault(); move(-1); } }, "↑"),
-          el("button", { class: "link", title: "Move down", onclick: (e) => { e.preventDefault(); move(1); } }, "↓"),
+          el("button", { class: "link", title: "Move up", onclick: (e) => { e.preventDefault(); move(-1); } }, icon("up")),
+          el("button", { class: "link", title: "Move down", onclick: (e) => { e.preventDefault(); move(1); } }, icon("down")),
           el("button", { class: "link", title: "Duplicate", onclick: (e) => {
             e.preventDefault();
             openCards.add(WorkflowEdit.duplicateNode(definition, node.node_id));
             commit({ redraw: true });
-          } }, "⧉"),
+          } }, icon("copy")),
           el("button", { class: "link", title: "Remove", onclick: (e) => {
             e.preventDefault();
             if (!confirm(`Remove node '${node.node_id}'?`)) return;
             WorkflowEdit.removeNode(definition, node.node_id);
             commit({ redraw: true });
-          } }, "✕"))),
+          } }, icon("close")))),
       fields);
     details.addEventListener("toggle", () => {
       if (details.open) openCards.add(node.node_id); else openCards.delete(node.node_id);
@@ -1191,7 +1252,7 @@ function nodeForms(definition, commit, openCards) {
     el("p", { class: "muted" },
       "Edits here are written into the JSON above. Renaming a node updates the references to it."),
     nodes.map(card),
-    el("div", { class: "create-actions" }, newType, el("button", { onclick: add }, "Add node")),
+    el("div", { class: "create-actions add-node" }, newType, el("button", { onclick: add }, icon("plus"), "Add node")),
     message);
 }
 
@@ -1207,9 +1268,9 @@ function dropMenu(event, choices) {
   const menu = el("div", {
     class: "drop-menu", role: "menu", style: `left: ${event.clientX}px; top: ${event.clientY}px`,
     onkeydown: (e) => { if (e.key === "Escape") close(); },
-  }, choices.map(([label, action]) => el("button", {
+  }, choices.map(([label, action, symbol]) => el("button", {
     type: "button", role: "menuitem", onclick: () => { close(); action(); },
-  }, label)));
+  }, symbol ? icon(symbol) : null, label)));
   view.append(menu);
   document.addEventListener("pointerdown", outside, true);
   menu.querySelector("button").focus();
@@ -1293,8 +1354,8 @@ function renderCreate(data) {
 
   // Undo and redo: the JSON text at each check (typing, a form or canvas edit)
   const history = { past: [], future: [], last: textarea.value };
-  const undoButton = el("button", { title: "Undo (Ctrl+Z)", onclick: () => travel(history.past, history.future) }, "Undo");
-  const redoButton = el("button", { title: "Redo (Ctrl+Shift+Z)", onclick: () => travel(history.future, history.past) }, "Redo");
+  const undoButton = el("button", { title: "Undo (Ctrl+Z)", onclick: () => travel(history.past, history.future) }, icon("undo"), "Undo");
+  const redoButton = el("button", { title: "Redo (Ctrl+Shift+Z)", onclick: () => travel(history.future, history.past) }, icon("redo"), "Redo");
   const record = () => {
     if (textarea.value !== history.last) {
       history.past.push(history.last);
@@ -1350,7 +1411,7 @@ function renderCreate(data) {
     }
   };
   const palette = el("div", { class: "palette", role: "toolbar", "aria-label": "Add a node" },
-    el("span", { class: "muted" }, "Add"),
+    el("span", { class: "muted palette-label" }, "Add"),
     NODE_TYPES.map((type) => el("button", {
       type: "button",
       title: `Add a ${type} node (after the selected node, if one is selected)`,
@@ -1363,12 +1424,12 @@ function renderCreate(data) {
           selectedNode = id;
         });
       },
-    }, type)));
+    }, icon("plus"), type)));
   // Copy node from: a saved or prebuilt workflow, then one of its nodes (copied after the selected node)
   const fromWorkflow = el("select", { "aria-label": "Workflow to copy a node from" },
     el("option", { value: "" }, "Copy a node from…"));
   const fromNode = el("select", { "aria-label": "Node to copy", disabled: "" });
-  const copyNodeButton = el("button", { type: "button", disabled: "" }, "Copy");
+  const copyNodeButton = el("button", { type: "button", disabled: "" }, icon("copy"), "Copy");
   let sourceNodes = [];
   fetchJson("api/workflows").then((list) => {
     for (const workflow of list.workflows) {
@@ -1406,7 +1467,7 @@ function renderCreate(data) {
       : "";
   });
   const copyNote = el("p", { class: "muted", role: "status" });
-  const copyFrom = el("div", { class: "palette", title: "Copies the node: later changes to the original don't follow" },
+  const copyFrom = el("div", { class: "palette copy-from", title: "Copies the node: later changes to the original don't follow" },
     fromWorkflow, fromNode, copyNodeButton);
 
   const canvasOptions = (body) => {
@@ -1440,8 +1501,8 @@ function renderCreate(data) {
             return;
           }
           dropMenu(event, [
-            [`Move ${from} into ${to}`, () => edit((d) => WorkflowEdit.moveInto(d, from, to))],
-            [`${to} depends on ${from}`, connect],
+            [`Move ${from} into ${to}`, () => edit((d) => WorkflowEdit.moveInto(d, from, to)), "move"],
+            [`${to} depends on ${from}`, connect, "link"],
           ]);
         },
         disconnect: (from, to) => edit((d) => { WorkflowEdit.disconnect(d, from, to); }),
@@ -1514,7 +1575,7 @@ function renderCreate(data) {
     return el("div", { class: "save" },
       el("label", {}, `Save into ${data.directory} as `, name),
       " ",
-      el("button", { onclick: save }, "Save"),
+      el("button", { class: "primary", onclick: save }, icon("save"), "Save"),
       el("p", { class: "muted" }, "Saves only a valid workflow, as a new file; existing files are never overwritten."),
       message);
   }
@@ -1531,11 +1592,11 @@ function renderCreate(data) {
       "To change a saved workflow, use Edit (next version) or Duplicate on its page. " +
       "The draft is kept in this browser."),
     el("div", { class: "create-actions" },
-      el("button", { onclick: startNew }, "New"),
-      el("button", { onclick: () => fileInput.click() }, "Open file…"),
-      el("button", { onclick: () => check() }, "Check"),
-      undoButton,
-      redoButton,
+      group("Draft",
+        el("button", { onclick: startNew }, icon("file"), "New"),
+        el("button", { onclick: () => fileInput.click() }, icon("folder"), "Open file…")),
+      el("button", { onclick: () => check() }, icon("validate"), "Check"),
+      group("History", undoButton, redoButton),
       fileInput),
     textarea,
     el("div", { class: "editor" },
@@ -1732,8 +1793,8 @@ function answerControls(e, act, enabled) {
       action.description ? el("p", { class: "muted" }, action.description) : null,
       schemaForm(action.response_schema, state),
       el("div", { class: "create-actions" },
-        el("button", { onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, `Submit: ${action.label}`),
-        el("button", { onclick: () => { state.open = false; fill(actionArea); } }, "Cancel"))));
+        el("button", { onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, icon("send"), `Submit: ${action.label}`),
+        el("button", { onclick: () => { state.open = false; fill(actionArea); } }, icon("close"), "Cancel"))));
   };
   const buttons = e.actions.map((action) => el("button", {
     ...(enabled ? {} : { disabled: "" }),
@@ -1742,7 +1803,7 @@ function answerControls(e, act, enabled) {
       if (action.response_schema) openForm(action);
       else act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() });
     },
-  }, action.label));
+  }, actionIcon(action), action.label));
   if (enabled) {
     const reopen = e.actions.find((a) => a.response_schema && responseDrafts.get(`${e.escalation_id}:${a.id}`)?.open);
     if (reopen) openForm(reopen);
@@ -1761,15 +1822,15 @@ function renderEscalation(e) {
 
   const claim = active
     ? (e.status === "claimed"
-      ? (mine ? el("button", { onclick: () => act("release") }, "Release") : null)
-      : el("button", { onclick: () => act("claim") }, "Claim"))
+      ? (mine ? el("button", { onclick: () => act("release") }, icon("release"), "Release") : null)
+      : el("button", { onclick: () => act("claim") }, icon("claim"), "Claim"))
     : null;
   const graph = graphElement(e.graph, "No definition of this run's workflow version in the workflows directory.", { diagram: e.diagram });
   const run = e.run;
   show(
     el("p", {}, el("a", { href: "#/inbox" }, "← Inbox")),
     el("h2", {}, e.title),
-    el("dl", { class: "summary" }, [
+    facts([
       ["Status", [badge(e.status), " ", badge(`severity-${e.severity}`, e.severity)]],
       ["Kind", e.kind.replace("_", " ")],
       ["Workflow", e.workflow_file
@@ -1780,7 +1841,7 @@ function renderEscalation(e) {
       [active ? "Waiting" : "Resolved", active ? waited(e.created_at) : time(e.resolution?.resolved_at)],
       ["Claimed by", e.claimed_by ?? ""],
       e.timeout_at ? ["Times out", `${time(e.timeout_at)} (then: ${e.on_timeout})`] : null,
-    ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)])),
+    ]),
     e.message ? el("p", { class: "escalation-message" }, e.message) : null,
     el("h3", {}, "Context"),
     e.context === null || e.context === undefined
@@ -1789,7 +1850,7 @@ function renderEscalation(e) {
     el("h3", {}, active ? "Your answer" : "Answer"),
     active
       ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
-        el("div", { class: "create-actions" }, claim, actionButtons), actionArea]
+        el("div", { class: "create-actions answer-actions" }, claim, actionButtons.length ? group("Answer", actionButtons) : null), actionArea]
       : e.resolution
         ? el("div", {},
           el("p", {}, `${e.resolution.responder} chose `, el("strong", {}, e.resolution.action), ` (${e.resolution.outcome}).`),
@@ -1819,7 +1880,7 @@ function runEscalations(run) {
         const { response, body } = await postJson(`api/runs/${encodeURIComponent(run.run_id)}/cancel`, { responder: responder() });
         if (response.ok) route(); else fill(message, problems(body));
       },
-    }, "Cancel run")
+    }, icon("stop"), "Cancel run")
     : null;
   if (!waiting.length && !cancel) return null;
   return el("div", { class: waiting.length ? "banner" : "" },
@@ -1853,7 +1914,7 @@ function answerPanel(run) {
       ? el("div", { class: "json" }, jsonTree(open.context, `answer:${open.escalation_id}`, 0, null, 1))
       : null,
     heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
-    el("div", { class: "create-actions" }, buttons), area, message);
+    el("div", { class: "create-actions answer-actions" }, buttons.length ? group("Answer", buttons) : null), area, message);
 }
 
 // What the assistant said when it asked e: its latest open question, else the escalation's message
@@ -1927,13 +1988,13 @@ function chatPanel(run, chat, open) {
       heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
       send ? box : null,
       el("div", { class: "create-actions" },
-        send ? el("button", { ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, send.action.label) : null,
+        send ? el("button", { ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, icon("send"), send.action.label) : null,
         others.map((action) => el("button", {
           class: open.context?.ready ? "primary" : "",
           title: action.description || "",
           ...(heldByOther ? { disabled: "" } : {}),
           onclick: () => act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() }),
-        }, action.label)),
+        }, actionIcon(action), action.label)),
         progress),
       message);
   }
@@ -1988,7 +2049,7 @@ function buildPanel(run) {
         class: "primary",
         title: "Open it on the Create page, to review and save it as a new file",
         onclick: () => openDraft(definition, `${definition.workflow_id}.json`),
-      }, "Create as new workflow")));
+      }, icon("sparkles"), "Create as new workflow")));
 }
 
 // Shows the page for the current hash and keeps it up to date: refetches its
