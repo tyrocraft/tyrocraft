@@ -139,7 +139,7 @@ def full_instance(schema: Any) -> Any:
 
 def _string(schema: Dict[str, Any]) -> str:
     """A short string of at least ``minLength``, matching a common ``pattern`` if one is set."""
-    min_length = schema.get("minLength", 1)
+    min_length: int = schema.get("minLength", 1)
     for candidate in _PATTERN_CANDIDATES if "pattern" in schema else []:
         if re.search(schema["pattern"], candidate) and len(candidate) >= min_length:
             return candidate

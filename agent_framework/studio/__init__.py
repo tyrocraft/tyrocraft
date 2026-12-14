@@ -491,7 +491,8 @@ def create_app(
                 status_code=400,
             )
         file, dry_run = document["file"], document.get("dry_run", False)
-        if not dry_run and llm_client is None:
+        client: Optional[ChatCompletionsClient] = DryRunClient() if dry_run else llm_client
+        if client is None:
             return JSONResponse(
                 {
                     "error": "No model configured: start the studio with --base-url "
@@ -503,9 +504,9 @@ def create_app(
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
         definition, workflow_input = entry["definition"], document.get("input", {})
-        run_ids: "queue.Queue[str]" = queue.Queue()
+        run_ids: queue.Queue[str] = queue.Queue()
         engine = WorkflowEngine(
-            llm_client=DryRunClient() if dry_run else llm_client,
+            llm_client=client,
             default_model="dry-run" if dry_run else default_model,
             status_logger=_RunLogger(run_store(), run_ids.put),
             schema_dirs=schema_dirs,
