@@ -1,4 +1,4 @@
-"""Tests for agent_framework.visualization (Mermaid diagrams of workflows)."""
+"""Tests for agent_framework.visualization (workflow graphs and Mermaid diagrams)."""
 
 import json
 import re
@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+from jsonschema import Draft7Validator
 
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
 from agent_framework.tests.test_example_workflows import (
@@ -13,7 +14,11 @@ from agent_framework.tests.test_example_workflows import (
     EXAMPLES_DIR,
     schema_driven_llm,
 )
-from agent_framework.visualization import node_status, to_mermaid
+from agent_framework.visualization import node_status, to_graph, to_mermaid
+
+GRAPH_SCHEMA = json.loads(
+    (Path(__file__).parents[1] / "schemas" / "workflow_graph_schema.json").read_text()
+)
 
 
 def _load(path: Path) -> Dict[str, Any]:
@@ -241,3 +246,230 @@ def test_no_status_classes_without_node_status() -> None:
     assert "    START --> only\n" in diagram
     assert "    only --> END_only\n" in diagram
     assert not re.search(r"^    class \S+ (succeeded|not_run|box_\w+)$", diagram, re.MULTILINE)
+
+
+# --- to_graph: the neutral graph model ---------------------------------------
+
+
+def _graph(workflow: Dict[str, Any], statuses: Any = None) -> Dict[str, Any]:
+    """to_graph's graph, checked against the schema and for consistency."""
+    graph = to_graph(workflow, statuses)
+    assert list(Draft7Validator(GRAPH_SCHEMA).iter_errors(graph)) == []
+    elements = {element["id"]: element for element in graph["nodes"]}
+    assert len(elements) == len(graph["nodes"]), "element IDs are unique"
+    for element in graph["nodes"]:
+        if element["parent"] is not None:
+            assert elements[element["parent"]]["kind"] == "box"
+    for edge in graph["edges"]:
+        assert edge["source"] in elements and edge["target"] in elements, edge
+    edge_keys = [tuple(edge.values()) for edge in graph["edges"]]
+    assert len(set(edge_keys)) == len(edge_keys), "edges are unique"
+    return graph
+
+
+def _elements(graph: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    return {element["id"]: element for element in graph["nodes"]}
+
+
+def _edges(graph: Dict[str, Any], kind: str = "sequence") -> set[tuple[str, str]]:
+    return {(e["source"], e["target"]) for e in graph["edges"] if e["kind"] == kind}
+
+
+@pytest.mark.parametrize("path", ALL_WORKFLOWS, ids=lambda p: p.name)
+def test_every_example_has_a_valid_graph(path: Path) -> None:
+    workflow = _load(path)
+    graph = _graph(workflow)
+
+    assert graph["nodes"][0] == {
+        "id": "START",
+        "kind": "start",
+        "label": "",
+        "marker": None,
+        "node_id": None,
+        "parent": None,
+        "status": None,
+    }
+    assert {n["node_id"] for n in workflow["nodes"]} <= set(_elements(graph))
+    assert any(element["kind"] == "end" for element in graph["nodes"])
+
+
+def test_triage_graph() -> None:
+    graph = _graph(_load(EXAMPLES_DIR / "support_ticket_triage.json"))
+    elements = _elements(graph)
+
+    assert {("START", "classify_ticket"), ("START", "summarize_history")} <= _edges(graph)
+    assert elements["classify_ticket"]["kind"] == "task"
+    assert elements["assemble_context"]["marker"] == "Σ"
+    assert elements["assemble_context"]["label"] == "assemble_context"
+    # Exclusive gateways and their labelled branches
+    for gateway in ("route_by_category", "check_urgency"):
+        assert elements[gateway]["kind"] == "exclusive_gateway"
+        assert elements[gateway]["marker"] == "×"
+    branches = {
+        (e["source"], e["label"], e["target"]) for e in graph["edges"] if e["kind"] == "branch"
+    }
+    assert ("route_by_category", "billing", "handle_billing") in branches
+    assert ("route_by_category", "default", "handle_general") in branches
+    assert ("check_urgency", "false", "standard_sla") in branches
+    # Parallel group: split (the group's ID) and join, edges routed through them
+    assert elements["gather_context"]["kind"] == "parallel_split"
+    join = elements["JOIN_gather_context"]
+    assert (join["kind"], join["marker"], join["node_id"]) == (
+        "parallel_join",
+        "+",
+        "gather_context",
+    )
+    for member in ("find_articles", "account_hints"):
+        assert ("gather_context", member) in _edges(graph)
+        assert (member, "JOIN_gather_context") in _edges(graph)
+    assert ("classify_ticket", "gather_context") in _edges(graph)
+    assert ("JOIN_gather_context", "assemble_context") in _edges(graph)
+    # Loop with a body: a box marked ↻ containing it
+    assert (elements["summarize_history"]["kind"], elements["summarize_history"]["marker"]) == (
+        "box",
+        "↻",
+    )
+    assert elements["summarize_message"]["parent"] == "summarize_history"
+    # End event after the output node
+    end = elements["END_compose_reply"]
+    assert (end["kind"], end["node_id"]) == ("end", "compose_reply")
+    assert ("compose_reply", "END_compose_reply") in _edges(graph)
+    assert [e["id"] for e in graph["nodes"] if e["kind"] == "end"] == ["END_compose_reply"]
+
+
+def test_graph_of_nested_boxes_fallbacks_and_reserved_ids() -> None:
+    workflow = {
+        "nodes": [
+            {"node_id": "outer", "node_type": "group", "group_nodes": ["inner", "first"]},
+            {"node_id": "inner", "node_type": "loop", "loop_config": {"loop_body": ["fan"]}},
+            {
+                "node_id": "fan",
+                "node_type": "group",
+                "group_execution": "parallel",
+                "group_nodes": ["body", "other"],
+            },
+            _task("first", error_handling={"strategy": "fallback", "fallback_node": "end"}),
+            _task("body"),
+            _task("other"),
+            _task("end"),
+            {
+                "node_id": "pick",
+                "node_type": "switch",
+                "dependencies": ["outer"],
+                "switch_config": {"switch_field": "x", "cases": {'say "hi"': "first"}},
+            },
+        ]
+    }
+    graph = _graph(workflow)
+    elements = _elements(graph)
+
+    # Drawing order: each box before its contents
+    assert [e["id"] for e in graph["nodes"][1:8]] == [
+        "outer",
+        "inner",
+        "fan",
+        "body",
+        "other",
+        "JOIN_fan",
+        "first",
+    ]
+    parents = {e["id"]: e["parent"] for e in graph["nodes"]}
+    assert parents["outer"] is None and parents["inner"] == "outer"
+    assert parents["first"] == "outer"
+    # A parallel group draws no box: its gateways and members sit in the enclosing box
+    assert parents["fan"] == parents["body"] == parents["JOIN_fan"] == "inner"
+    assert (elements["outer"]["kind"], elements["outer"]["marker"]) == ("box", None)
+    assert ("inner", "first") in _edges(graph)  # members of a sequential group in order
+    # Node IDs that are Mermaid keywords keep their ID; labels keep their text
+    assert elements["end"]["label"] == "end"
+    assert _edges(graph, "fallback") == {("first", "end")}
+    assert [e["label"] for e in graph["edges"] if e["kind"] == "fallback"] == ["fallback"]
+    assert {(e["label"], e["target"]) for e in graph["edges"] if e["kind"] == "branch"} == {
+        ('say "hi"', "first")
+    }
+    assert ("outer", "pick") in _edges(graph)
+
+
+def test_graph_of_a_loop_without_a_body_is_a_task_with_a_loop_marker() -> None:
+    graph = _graph(_load(EXAMPLES_DIR / "workflow_builder_template.json"))
+    element = _elements(graph)["method_recommender_parallel"]
+
+    assert (element["kind"], element["marker"]) == ("task", "↻")
+    assert ("recommend_methods", "method_recommender_parallel") in _edges(graph)
+    assert ("method_recommender_parallel", "JOIN_recommend_methods") in _edges(graph)
+
+
+def test_graph_of_a_parallel_group_as_output_ends_after_its_join() -> None:
+    workflow = {
+        "nodes": [
+            _task("start_step"),
+            {
+                "node_id": "fan",
+                "node_type": "group",
+                "group_execution": "parallel",
+                "dependencies": ["start_step"],
+                "group_nodes": ["left", "right"],
+            },
+            _task("left"),
+            _task("right"),
+        ]
+    }
+    graph = _graph(workflow)
+
+    assert ("JOIN_fan", "END_fan") in _edges(graph)
+    assert ("fan", "END_fan") not in _edges(graph)
+    assert _elements(graph)["END_fan"]["node_id"] == "fan"
+
+
+def test_graph_of_a_containment_cycle_draws_every_node() -> None:
+    workflow = {
+        "nodes": [
+            {"node_id": "a", "node_type": "group", "group_nodes": ["b"]},
+            {"node_id": "b", "node_type": "group", "group_nodes": ["a", "c"]},
+            _task("c"),
+        ]
+    }
+    elements = _elements(_graph(workflow))
+
+    assert {"a", "b", "c"} <= set(elements)
+
+
+def test_graph_without_node_status_has_no_status() -> None:
+    graph = _graph(_load(EXAMPLES_DIR / "support_ticket_triage.json"))
+
+    assert {element["status"] for element in graph["nodes"]} == {None}
+
+
+def test_graph_status_of_a_recorded_run() -> None:
+    workflow = _load(EXAMPLES_DIR / "support_ticket_triage.json")
+    status = WorkflowStatusLogger()
+    engine = WorkflowEngine(
+        default_model="gpt-4", llm_client=schema_driven_llm(workflow), status_logger=status
+    )
+    result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
+    assert result.success, result.error
+
+    statuses = node_status(status.get_node_runs(result.metadata["run_id"]))
+    elements = _elements(_graph(workflow, statuses))
+
+    assert elements["START"]["status"] is None
+    for element_id in (
+        "classify_ticket",
+        "summarize_history",
+        "JOIN_gather_context",
+        "END_compose_reply",
+    ):
+        assert elements[element_id]["status"] == "succeeded", element_id
+    not_run = {node["node_id"] for node in workflow["nodes"]} - set(statuses)
+    assert not_run and {elements[n]["status"] for n in not_run} == {"not_run"}
+
+
+def test_graph_status_falls_back_to_not_run() -> None:
+    workflow = {
+        "nodes": [_task("a"), _task("b", dependencies=["a"]), _task("c", dependencies=["b"])]
+    }
+    elements = _elements(_graph(workflow, {"a": "failed", "b": "bogus"}))
+
+    assert elements["a"]["status"] == "failed"
+    assert elements["b"]["status"] == elements["c"]["status"] == "not_run"
+    assert elements["END_c"]["status"] == "not_run"
