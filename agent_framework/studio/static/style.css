@@ -261,7 +261,7 @@ td .muted { font-size: 12.5px; }
 .status.running, .status.severity-medium { color: var(--info); background: var(--info-bg); }
 .status.running::before { animation: pulse 1.6s infinite; }
 .status.waiting, .status.suspended, .status.open, .status.claimed, .status.severity-high { color: var(--wait); background: var(--wait-bg); }
-.status.cancelled, .status.abandoned, .status.severity-low, .legend .status.not_run { color: var(--idle); background: var(--idle-bg); }
+.status.cancelled, .status.abandoned, .status.unset, .status.severity-low, .legend .status.not_run { color: var(--idle); background: var(--idle-bg); }
 
 /* ── Summaries & cards ───────────────────────────────────────────────── */
 dl.summary {

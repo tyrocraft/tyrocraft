@@ -111,7 +111,7 @@ function projectSection(data) {
     let hint = field.hint;
     if (data.overridden.includes(field.name)) hint += " Set by a command-line flag for this launch; saving here replaces it.";
     if (field.name === "api_key_env") {
-      hint = [hint, " ", data.api_key_set ? badge("succeeded", "set") : badge("skipped", "not set")];
+      hint = [hint, " ", data.api_key_set ? badge("succeeded", "set") : badge("unset", "not set"), " ", el("span", {}, "Fine for servers that need no key, such as most local ones.")];
     }
     (groups[field.group] ||= []).push(settingRow(field.label, row, hint), errors[field.name]);
   }
