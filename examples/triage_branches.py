@@ -83,7 +83,7 @@ def main() -> None:
         print(f"  route_by_category ran {branches['route_by_category']}")
         print(f"  check_urgency ran {branches['check_urgency']}")
         print("  trace:")
-        print_trace(run["nodes"], indent="    ")
+        print_trace(run["nodes"], indent="    ", order=[n["node_id"] for n in workflow["nodes"]])
         print(f"  success: {result.success}\n")
         if not result.success:
             raise SystemExit(f"Workflow failed: {result.error}")

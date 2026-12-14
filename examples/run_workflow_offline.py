@@ -19,7 +19,7 @@ is used. Outputs are placeholders ("x", 0, ...): use a real model for real resul
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 from fake_llm import schema_llm
 
@@ -40,17 +40,38 @@ def load_workflow(name_or_path: str) -> Dict[str, Any]:
         return json.load(f)  # type: ignore[no-any-return]
 
 
-def print_trace(nodes: List[Dict[str, Any]], indent: str = "  ") -> None:
-    """The node executions, indented under the container that ran them."""
-    depth: Dict[str, int] = {}
+def print_trace(
+    nodes: List[Dict[str, Any]], indent: str = "  ", order: Optional[List[str]] = None
+) -> None:
+    """The node executions as a tree, each under the container that ran it.
+
+    Siblings follow ``order`` (the workflow's node IDs; executions of the same
+    node, e.g. loop iterations, keep their start order), so the output doesn't
+    depend on how parallel branches happened to interleave.
+    """
+    position = {node_id: i for i, node_id in enumerate(order or [])}
+    ran = {node["node_id"] for node in nodes}
+    children: Dict[str, List[Dict[str, Any]]] = {}
     for node in nodes:
-        level = depth.get(node["parent_node_id"], -1) + 1 if node["parent_node_id"] else 0
-        depth[node["node_id"]] = level
-        iteration = node.get("loop_iteration")
-        where = f" [iteration {iteration}]" if iteration is not None else ""
-        print(
-            f"{indent}{'  ' * level}{node['node_id']} ({node['node_type']}): {node['status']}{where}"
-        )
+        parent = node["parent_node_id"] if node["parent_node_id"] in ran else ""
+        children.setdefault(parent, []).append(node)
+    expanded: Set[str] = set()  # a container run several times lists its children once
+
+    def visit(parent: str, level: int) -> None:
+        for node in sorted(
+            children.get(parent, []), key=lambda n: position.get(n["node_id"], len(position))
+        ):
+            iteration = node.get("loop_iteration")
+            where = f" [iteration {iteration}]" if iteration is not None else ""
+            print(
+                f"{indent}{'  ' * level}{node['node_id']} ({node['node_type']}): "
+                f"{node['status']}{where}"
+            )
+            if node["node_id"] not in expanded:
+                expanded.add(node["node_id"])
+                visit(node["node_id"], level + 1)
+
+    visit("", 0)
 
 
 def main() -> None:
@@ -94,7 +115,7 @@ def main() -> None:
     run = status.get_run(result.metadata["run_id"])
     assert run is not None
     print("\nWhat ran:")
-    print_trace(run["nodes"])
+    print_trace(run["nodes"], order=[node["node_id"] for node in workflow["nodes"]])
     ran = {node["node_id"] for node in run["nodes"]}
     skipped = [node["node_id"] for node in workflow["nodes"] if node["node_id"] not in ran]
     print(f"Not run: {', '.join(skipped) or 'none'}")
