@@ -82,6 +82,7 @@ import logging
 import queue
 import threading
 from contextlib import asynccontextmanager, contextmanager, nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import (
     Any,
@@ -133,6 +134,12 @@ MAX_VALIDATE_BYTES = 2 * 1024 * 1024
 
 #: Longest wait for a started run to be recorded, before POST /api/runs gives up
 RUN_START_TIMEOUT_SECONDS = 30
+#: Prebuilt workflows with this tag are followed by WorkflowEngine.build() of their output
+BUILDS_WORKFLOW_TAG = "builds-workflow"
+#: Where the outcome of such a build is recorded, by the run it follows
+BUILDS_COLLECTION = "studio_builds"
+#: What the studio's --model is assumed to do when there is no model registry
+ASSUMED_MODEL_CAPABILITIES = ("reasoning", "json_output", "instruction_following")
 #: How the studio addresses the package's prebuilt workflows (PREBUILT_WORKFLOWS_DIR)
 PREBUILT_PREFIX = "prebuilt:"
 
@@ -322,25 +329,109 @@ def _graph(
 
 
 class _RunLogger(WorkflowStatusLogger):
-    """Records a studio run, with payloads, and reports its run ID once recorded."""
+    """Records a studio run, with payloads, and reports each run ID once recorded.
+
+    ``on_start`` may be replaced between runs of the same engine (the chained
+    build of a ``builds-workflow`` run).
+    """
 
     def __init__(self, store: TinyDBEngine, on_start: Callable[[str], None]):
         super().__init__(store=store, capture_payloads=True)
-        self._on_start = on_start
+        self.on_start = on_start
 
     def workflow_started(self, run_id: str, workflow_definition: Dict[str, Any]) -> None:
         try:
             super().workflow_started(run_id, workflow_definition)
         finally:
-            self._on_start(run_id)
+            self.on_start(run_id)
 
 
-def _execute(engine: WorkflowEngine, definition: Dict[str, Any], workflow_input: Any) -> None:
-    """Run a workflow in a background thread; the engine records the outcome."""
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _assumed_models(model: Optional[str]) -> List[Dict[str, Any]]:
+    """The studio's one model, for building without a model registry.
+
+    Its capabilities are assumed (no tool calling), so built workflows use no tools.
+    """
+    if not model:
+        return []
+    return [
+        {
+            "model_id": model,
+            "model_name": model,
+            "provider": "openai-compatible",
+            "capabilities": list(ASSUMED_MODEL_CAPABILITIES),
+            "context_window": 128000,
+            "max_tokens_limit": 8000,
+        }
+    ]
+
+
+def _execute(
+    engine: WorkflowEngine,
+    run_logger: "_RunLogger",
+    definition: Dict[str, Any],
+    workflow_input: Any,
+    build_models: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Run a workflow in a background thread; the engine records the outcome.
+
+    With ``build_models`` (a prebuilt ``builds-workflow`` workflow), a run that
+    succeeds is followed by ``engine.build()`` of its output, the clarified task,
+    as a run of its own; the outcome goes into ``BUILDS_COLLECTION``. ``[]``
+    means the engine's model registry.
+    """
+    run_ids: List[str] = []
+    report = run_logger.on_start
+
+    def on_start(run_id: str) -> None:
+        run_ids.append(run_id)
+        report(run_id)
+
+    run_logger.on_start = on_start
     try:
-        engine.execute(definition, workflow_input)
+        result = engine.execute(definition, workflow_input)
     except Exception:  # recorded as a failed run by the engine's status logger
         logger.exception("Studio run of workflow %s failed", definition.get("workflow_id"))
+        return
+    if build_models is None or not result.success or not run_ids:
+        return
+    _build(engine, run_logger, run_ids[0], result.output, build_models or None)
+
+
+def _build(
+    engine: WorkflowEngine,
+    run_logger: "_RunLogger",
+    run_id: str,
+    task_clarifier_output: Any,
+    available_models: Optional[List[Dict[str, Any]]],
+) -> None:
+    """Build a workflow from a finished clarification run and record the outcome."""
+    store = run_logger.store
+
+    def record(update: Dict[str, Any]) -> None:
+        store.update(BUILDS_COLLECTION, {"run_id": run_id}, update)
+
+    store.insert(
+        BUILDS_COLLECTION,
+        {"run_id": run_id, "status": "building", "build_run_id": None, "started_at": _now()},
+    )
+    run_logger.on_start = lambda build_run_id: record({"build_run_id": build_run_id})
+    try:
+        result = engine.build(task_clarifier_output, available_models=available_models)
+        output = result.output or {}
+        outcome = {
+            "status": "succeeded" if result.success else "failed",
+            "workflow_definition": output.get("workflow_definition"),
+            "validation": output.get("validation"),
+            "error": result.error,
+        }
+    except Exception as e:  # no models, unreachable MCP servers, ...
+        logger.exception("Studio build after run %s failed", run_id)
+        outcome = {"status": "failed", "error": str(e)}
+    record({**outcome, "finished_at": _now()})
 
 
 def create_app(
@@ -351,6 +442,7 @@ def create_app(
     llm_client: Optional[ChatCompletionsClient] = None,
     default_model: Optional[str] = None,
     mcp_servers: Optional[Union[str, Path, Dict[str, Any]]] = None,
+    model_registry_path: Optional[Path] = None,
 ) -> Starlette:
     """The studio as an ASGI app.
 
@@ -423,6 +515,7 @@ def create_app(
             run["tool_calls"] = logger.get_tool_calls(run_id)
             run["payloads"] = logger.get_payloads(run_id)
             run["escalations"] = EscalationStore(logger.store).query(run_id=run_id)
+            run["build"] = logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
         entry = _by_id_and_version(_workflow_files(workflows_dir)).get(
             (run["workflow_id"], str(run.get("version")))
         )
@@ -586,15 +679,20 @@ def create_app(
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
         definition, workflow_input = entry["definition"], document.get("input", {})
         run_ids: queue.Queue[str] = queue.Queue()
+        engine_model = "dry-run" if dry_run else default_model
         engine = WorkflowEngine(
             llm_client=client,
-            default_model="dry-run" if dry_run else default_model,
-            status_logger=_RunLogger(run_store(), run_ids.put),
+            default_model=engine_model,
+            status_logger=(run_logger := _RunLogger(run_store(), run_ids.put)),
             schema_dirs=schema_dirs,
             prompt_dirs=prompt_dirs,
             escalations=EscalationStore(run_store()),
             mcp_servers=mcp_servers,
+            model_registry_path=str(model_registry_path) if model_registry_path else None,
         )
+        build_models = None
+        if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):
+            build_models = [] if model_registry_path else _assumed_models(engine_model)
         errors = (
             [entry["error"]]
             if entry["error"] is not None
@@ -606,7 +704,7 @@ def create_app(
             definition = {**definition, "tags": [*definition.get("tags", []), "dry-run"]}
         threading.Thread(
             target=_execute,
-            args=(engine, definition, workflow_input),
+            args=(engine, run_logger, definition, workflow_input, build_models),
             name=f"studio-run-{file}",
             daemon=True,
         ).start()

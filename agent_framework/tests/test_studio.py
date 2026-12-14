@@ -306,6 +306,8 @@ def test_shows_a_run_in_progress_and_its_final_state(store_path: Path) -> None:
 
 
 PREBUILT = "prebuilt:workflow_builder.json"
+#: Every prebuilt workflow, as the studio lists them (after your own files)
+PREBUILT_FILES = sorted(f"prebuilt:{p.name}" for p in PREBUILT_WORKFLOWS_DIR.glob("*.json"))
 
 
 def _own(workflows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -431,7 +433,7 @@ def test_files_added_after_start_show_up(store_path: Path, tmp_path: Path) -> No
 
         assert [w["file"] for w in client.get("/api/workflows").json()["workflows"]] == [
             "late.json",
-            PREBUILT,
+            *PREBUILT_FILES,
         ]
         assert client.get("/api/workflows/late.json").json()["valid"]
 
@@ -441,7 +443,7 @@ def test_no_workflows_directory_lists_only_prebuilt_ones(store_path: Path) -> No
         data = client.get("/api/workflows").json()
 
     assert data["directory"] is None
-    assert [w["file"] for w in data["workflows"]] == [PREBUILT]
+    assert [w["file"] for w in data["workflows"]] == PREBUILT_FILES
 
 
 # ---------------------------------------------------------------- prebuilt workflows
@@ -479,7 +481,7 @@ def test_your_file_with_the_same_id_and_version_wins_for_run_graphs(
         run_id = _start(client, PREBUILT, input=example, dry_run=True).json()["run_id"]
         run = _finished(client, run_id, timeout=30)
 
-    assert files == ["mine.json", PREBUILT]
+    assert files == ["mine.json", *PREBUILT_FILES]
     assert run["workflow_file"] == "mine.json"
 
 
@@ -988,14 +990,14 @@ def test_cli_configures_the_model(
         ["studio", "--store", str(store_path), "--base-url", "http://llm:8000/v1", "--model", "m"]
     )
 
-    llm_client, model, mcp = create_app_spy.call_args.args[4:]
+    llm_client, model, mcp = create_app_spy.call_args.args[4:7]
     assert (str(llm_client.base_url), llm_client.api_key, model) == (
         "http://llm:8000/v1/",
         "sk-test",
         "m",
     )
     cli.main(["studio", "--store", str(store_path)])
-    assert create_app_spy.call_args.args[4:] == (None, None, None)
+    assert create_app_spy.call_args.args[4:] == (None, None, None, None)
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(store_path), "--model", "m"])
 
