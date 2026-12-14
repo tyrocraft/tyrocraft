@@ -1364,6 +1364,51 @@ function renderCreate(data) {
         });
       },
     }, type)));
+  // Copy node from: a saved or prebuilt workflow, then one of its nodes (copied after the selected node)
+  const fromWorkflow = el("select", { "aria-label": "Workflow to copy a node from" },
+    el("option", { value: "" }, "Copy a node from…"));
+  const fromNode = el("select", { "aria-label": "Node to copy", disabled: "" });
+  const copyNodeButton = el("button", { type: "button", disabled: "" }, "Copy");
+  let sourceNodes = [];
+  fetchJson("api/workflows").then((list) => {
+    for (const workflow of list.workflows) {
+      const name = workflow.workflow_name || workflow.workflow_id || workflow.file;
+      fromWorkflow.append(el("option", { value: workflow.file },
+        `${name} (${workflow.file.replace(/^prebuilt:/, "prebuilt: ")})`));
+    }
+  }).catch(() => { /* no list: nothing to copy from */ });
+  fromWorkflow.addEventListener("change", async () => {
+    sourceNodes = [];
+    fill(fromNode);
+    fromNode.disabled = copyNodeButton.disabled = true;
+    if (!fromWorkflow.value) return;
+    const detail = await fetchJson(`api/workflows/${workflowPath(fromWorkflow.value)}`);
+    sourceNodes = (detail.definition?.nodes || []).filter((n) => n && typeof n === "object" && n.node_id);
+    fill(fromNode, sourceNodes.map((n, i) => el("option", { value: String(i) },
+      [n.node_id, n.node_type || "task", n.name && n.name !== n.node_id ? n.name : null].filter(Boolean).join(" · "))));
+    fromNode.disabled = copyNodeButton.disabled = !sourceNodes.length;
+  });
+  copyNodeButton.addEventListener("click", () => {
+    const source = sourceNodes[Number(fromNode.value)];
+    if (!source) return;
+    let id = null;
+    edit((definition) => {
+      const after = selectedNode !== null && definition.nodes.some((n) => n?.node_id === selectedNode) ? selectedNode : null;
+      id = WorkflowEdit.copyNode(definition, source, after);
+      openCards.add(id);
+      selectedNode = id;
+    });
+    // Its input mapping is copied as it was: validation doesn't check workflow input fields
+    const reads = Object.entries(source.input_mapping || {}).map(([field, mapping]) =>
+      `${field} ← ${typeof mapping === "string" ? mapping : mapping?.from ?? JSON.stringify(mapping)}`);
+    copyNote.textContent = id && reads.length
+      ? `Copied ${id}. Its input mapping reads ${reads.join(", ")}: check that this workflow has these.`
+      : "";
+  });
+  const copyNote = el("p", { class: "muted", role: "status" });
+  const copyFrom = el("div", { class: "palette", title: "Copies the node: later changes to the original don't follow" },
+    fromWorkflow, fromNode, copyNodeButton);
+
   const canvasOptions = (body) => {
     const definition = body.definition;
     const ids = definition.nodes.filter((n) => n && typeof n === "object").map((n) => n.node_id);
@@ -1497,9 +1542,12 @@ function renderCreate(data) {
       el("section", { class: "canvas-pane", "aria-label": "Canvas" },
         el("h3", {}, "Canvas"),
         palette,
+        copyFrom,
+        copyNote,
         el("p", { class: "muted" },
           "Drag from one node onto another to make the second depend on the first; " +
           "onto a group or loop to move it in, onto the empty canvas to take it out. " +
+          "A node added or copied follows the selected node. " +
           "Click a node to open its form; click a line or a node and press Delete to remove it. " +
           "Branch targets and mappings are edited in the forms or the JSON."),
         canvasMessage,

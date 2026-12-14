@@ -73,6 +73,36 @@
     return copy.node_id;
   }
 
+  // Copies a node from another workflow: its ID kept, or made unique; depending on after (if
+  // given) or nothing; member lists, branch targets, consumed_by and its fallback emptied of
+  // node IDs the definition doesn't have. Schema and prompt sources and mappings are copied as they are.
+  // Returns its ID.
+  function copyNode(definition, node, after = null) {
+    const copy = structuredClone(node);
+    const has = (id) => Boolean(nodeOf(definition, id));
+    copy.node_id = uniqueId(definition, String(node.node_id));
+    copy.dependencies = after !== null && has(after) ? [after] : [];
+    const members = MEMBER_LISTS[copy.node_type];
+    if (members && Array.isArray(members.get(copy))) members.set(copy, members.get(copy).filter(has));
+    const conditional = copy.conditional_config;
+    if (conditional) {
+      for (const key of ["if_true", "if_false"]) if (conditional[key] && !has(conditional[key])) conditional[key] = "";
+    }
+    const switchConfig = copy.switch_config;
+    if (switchConfig) {
+      for (const [key, target] of Object.entries(switchConfig.cases || {})) if (!has(target)) delete switchConfig.cases[key];
+      if (switchConfig.default && !has(switchConfig.default)) switchConfig.default = "";
+    }
+    if (Array.isArray(copy.output_mapping?.consumed_by)) {
+      copy.output_mapping.consumed_by = copy.output_mapping.consumed_by.filter(has);
+    }
+    if (copy.error_handling?.fallback_node && !has(copy.error_handling.fallback_node)) {
+      delete copy.error_handling.fallback_node;
+    }
+    definition.nodes.push(copy);
+    return copy.node_id;
+  }
+
   // Renames a node and every reference to it: dependencies, member lists, branch targets,
   // fallbacks, and paths that start with the node ID (input mappings, conditions, switch fields)
   function renameNode(definition, from, to) {
@@ -198,7 +228,7 @@
   }
 
   const api = {
-    MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems,
+    MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, copyNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WorkflowEdit = api;

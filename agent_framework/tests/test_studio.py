@@ -2085,3 +2085,65 @@ def test_moving_into_another_container_leaves_the_first(edit_client: TestClient)
     _, [found] = _edit(nested, ["problems", errors, list(nodes)])
     assert {"group_1", "loop_1"} <= set(found["nodes"])
     assert "group_1 loop_1" in found["pairs"]
+
+
+# ------------------------------------------------ copy a node from another workflow (#195)
+
+PREBUILT_DIR = Path(__file__).parent.parent / "workflows"
+
+
+def _prebuilt_node(workflow: str, node_id: str) -> Dict[str, Any]:
+    definition = json.loads((PREBUILT_DIR / f"{workflow}.json").read_text())
+    return next(n for n in definition["nodes"] if n["node_id"] == node_id)  # type: ignore[no-any-return]
+
+
+@needs_node
+def test_a_copied_node_from_a_prebuilt_workflow_keeps_a_workflow_valid(
+    edit_client: TestClient,
+) -> None:
+    source = _prebuilt_node("workflow_builder", "decompose_task")
+    assert source["output_mapping"]["consumed_by"] == ["design_contracts"]
+    definition, [copied] = _edit(_new_workflow(), ["copyNode", source, "first_task"])
+    assert copied == "decompose_task"
+    node = definition["nodes"][-1]
+    assert node["dependencies"] == ["first_task"]
+    assert node["output_mapping"]["consumed_by"] == []  # not in this workflow
+    # Schema and prompt sources are copied as they are: shared files stay shared
+    assert node["agent_component"] == source["agent_component"]
+    body = edit_client.post("/api/validate", json=definition).json()
+    assert body["valid"], body["errors"]
+
+
+@needs_node
+def test_a_copy_gets_a_free_id_and_no_dangling_references(edit_client: TestClient) -> None:
+    start = _new_workflow()
+    clash = dict(start["nodes"][0], dependencies=["somewhere_else"])
+    loop = _prebuilt_node("workflow_builder", "subtask_processing")
+    switch = _prebuilt_node("workflow_builder", "route_to_prompt_builder")
+    conditional = _prebuilt_node("build_a_workflow", "route_message")
+    assert loop["loop_config"]["loop_body"] and switch["switch_config"]["cases"]
+    definition, results = _edit(
+        start,
+        ["copyNode", clash],
+        ["copyNode", clash, "no_such_node"],
+        ["copyNode", loop],
+        ["copyNode", switch],
+        ["copyNode", conditional],
+    )
+    assert results == [
+        "first_task_2",
+        "first_task_3",
+        "subtask_processing",
+        "route_to_prompt_builder",
+        "route_message",
+    ]
+    nodes = {n["node_id"]: n for n in definition["nodes"]}
+    assert nodes["first_task_2"]["dependencies"] == nodes["first_task_3"]["dependencies"] == []
+    assert nodes["subtask_processing"]["loop_config"]["loop_body"] == []
+    assert nodes["route_to_prompt_builder"]["switch_config"]["cases"] == {}
+    assert nodes["route_to_prompt_builder"]["switch_config"]["default"] == ""
+    config = nodes["route_message"]["conditional_config"]
+    assert config["if_true"] == ""  # was clarifier
+    # What is left to connect shows up in validation, not as references to missing nodes
+    errors = edit_client.post("/api/validate", json=definition).json()["errors"]
+    assert not any("non-existent node" in e and "input mapping" not in e for e in errors), errors
