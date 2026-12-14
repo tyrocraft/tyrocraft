@@ -26,7 +26,7 @@ flowchart TB
     resolver --> promptLoader[PromptLoader]
     executor --> router
     executor --> aggregator[ResultAggregator]
-    executor --> registry[(ModelRegistry<br/>TinyDB)]
+    executor --> registry[(ModelRegistry<br/>NoSQLEngine)]
     executor --> agent[AgentComponent]
     engine -.->|"optional"| status[(WorkflowStatusLogger<br/>NoSQLEngine + logging)]
     executor -.-> status

@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from ..core.nosql_engine import SQLITE_SCHEME, store_file, store_problem
+
 SETTINGS_FILE = "studio.json"
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -29,6 +31,7 @@ class SettingsError(ValueError):
 class StudioSettings:
     """What ``studio.json`` holds; each field has a matching command-line flag."""
 
+    store: Optional[str] = None  # --store (read at start: a change applies after a restart)
     workflows: Optional[str] = None  # --workflows
     schemas: List[str] = field(default_factory=list)  # --schemas (searched in order)
     prompts: List[str] = field(default_factory=list)  # --prompts (searched in order)
@@ -78,12 +81,23 @@ class StudioSettings:
         """A path setting as a path, relative ones relative to ``root``."""
         return None if value is None else root / Path(value).expanduser()
 
+    def resolve_store(self, root: Path, value: Optional[str]) -> Optional[str]:
+        """A store location (``store``, ``model_registry``) with its path resolved against
+        ``root``; ``sqlite:///`` is kept, as ``Path`` would fold its slashes."""
+        if value is None or store_file(value) == ":memory:":
+            return value
+        scheme = SQLITE_SCHEME if value.startswith(SQLITE_SCHEME) else ""
+        return scheme + str(root / Path(store_file(value)).expanduser())
+
     def problems(self, root: Path) -> Dict[str, str]:
         """Each field that can't be used as it is, and why (missing paths, ...)."""
         errors: Dict[str, str] = {}
+        for name in ("store", "model_registry"):
+            location = self.resolve_store(root, getattr(self, name))
+            if location is not None and (problem := store_problem(location, name == "store")):
+                errors[name] = problem
         checks = [("workflows", self.workflows, Path.is_dir, "directory")]
         checks += [("mcp", self.mcp, Path.is_file, "file")]
-        checks += [("model_registry", self.model_registry, Path.is_file, "file")]
         for name, value, exists, kind in checks:
             path = self.resolve(root, value)
             if path is not None and not exists(path):

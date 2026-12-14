@@ -42,7 +42,7 @@ agent_framework/
 │   ├── agent_component.py         # AgentComponent: one validated LLM call (with optional tools)
 │   ├── prebuilt_agent_component.py  # PrebuiltAgentComponent: bundled schemas and prompts by name
 │   ├── core_exceptions.py         # InputValidationError, OutputValidationError, LLMError
-│   ├── nosql_engine.py            # NoSQLEngine interface and TinyDBEngine
+│   ├── nosql_engine.py            # NoSQLEngine, TinyDBEngine, SQLiteEngine, open_store
 │   ├── model_registry.py          # Model metadata registry with capability matching
 │   ├── workflow_engine.py         # WorkflowEngine: validate, build and execute workflows
 │   ├── workflow_validator.py, dependency_graph.py, data_router.py,
@@ -817,7 +817,7 @@ Pass your own `SchemaLoader`/`PromptLoader` to load a component's files from oth
 Generic database interface for persistent storage of JSON data with support for collections, queries, and CRUD operations.
 
 **Design Goals**:
-- **Database Agnostic**: Abstract interface allows swapping backends (TinyDB, MongoDB, etc.)
+- **Database Agnostic**: Abstract interface allows swapping backends (TinyDB, SQLite, MongoDB, etc.); `open_store(location)` picks TinyDB or SQLite from the location (see *Choosing a store* in the README)
 - **Type Safe**: Full type hints for all operations
 - **Thread Safe**: Safe for concurrent operations
 - **Simple API**: Intuitive methods matching common NoSQL patterns
@@ -836,8 +836,10 @@ Generic database interface for persistent storage of JSON data with support for 
 - `drop_collection(collection)`: Remove an entire collection
 - `list_collections()`: List all collection names
 - `close()`: Close database connection
+- `transaction()`: Re-entrant context manager for check-then-write sequences (atomic within the process by default; across processes for SQLite)
+- `refresh()`: Drop cached data so the next read sees other processes' writes (TinyDB clears its query caches; SQLite needs nothing)
 
-**Query Operators** (TinyDB implementation):
+**Query Operators** (TinyDB and SQLite implementations):
 - `$eq`: Equal (default if no operator specified)
 - `$gt`: Greater than
 - `$gte`: Greater than or equal
@@ -975,6 +977,28 @@ cached = engine.find_one("component_cache", {
 })
 ```
 
+#### SQLiteEngine
+
+SQLite from Python's standard library, for large histories and stores shared by several processes.
+
+**Features**:
+- No server and no extra dependency; file-based or in-memory (`sqlite:///:memory:`)
+- WAL mode: readers never wait; `transaction()` is `BEGIN IMMEDIATE`, atomic across processes
+- A field queried by equality or `$in` gets an expression index with the next write
+- Same query and update semantics as TinyDBEngine, except that comparing values of different types matches nothing instead of raising, and `$contains` matches array elements only
+- Keep the file on a local disk: WAL doesn't work on network file systems
+
+```python
+from agent_framework.core import SQLiteEngine, open_store
+
+engine = SQLiteEngine(db_path="./data/agent.sqlite")
+engine = open_store("./data/agent.sqlite")  # the same, chosen by location
+
+with engine.transaction():  # check-then-write, atomic across processes
+    if not engine.find_one("locks", {"name": "job"}):
+        engine.insert("locks", {"name": "job"})
+```
+
 **Extending with MongoDB**:
 
 The abstract `NoSQLEngine` interface makes it simple to add MongoDB support:
@@ -1035,10 +1059,11 @@ with ThreadPoolExecutor(max_workers=5) as executor:
        pass  # Automatically closed
    ```
 
-2. **Create indexes** for frequently queried fields (when using production databases):
+2. **Use SQLite for large or shared stores**: `SQLiteEngine` indexes the fields you look up by equality automatically; TinyDB has no indexes and rewrites its file on every write:
    ```python
-   # TinyDB doesn't support indexes, but MongoDB does
-   # Design queries with this in mind for migration
+   from agent_framework.core import open_store
+
+   engine = open_store("./data/agent.sqlite")
    ```
 
 3. **Validate data** before inserting:

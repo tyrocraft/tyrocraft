@@ -10,6 +10,8 @@ This package provides the foundational components for building LLM-based agents:
 - PrebuiltAgentComponent: File-based AgentComponent with schema/prompt loading
 - NoSQLEngine: Generic NoSQL database interface
 - TinyDBEngine: TinyDB implementation of NoSQL engine
+- SQLiteEngine: SQLite implementation (JSON documents, indexes, WAL)
+- open_store: Open a store by location with the engine it calls for
 - ModelRegistry: Registry for storing and querying model metadata
 - WorkflowEngine: Workflow orchestration engine for agent workflows
   (e.g. ``WorkflowEngine(llm_client=client, default_model="my-served-model")``)
@@ -30,7 +32,7 @@ from .dependency_graph import DependencyGraph
 from .mcp_tools import MCPConfigError, MCPToolManager, ToolConnectionError, load_mcp_config
 from .model_registry import ModelRegistry
 from .node_executor import NodeExecutionResult, NodeExecutor
-from .nosql_engine import NoSQLEngine, TinyDBEngine
+from .nosql_engine import NoSQLEngine, SQLiteEngine, TinyDBEngine, open_store
 from .prebuilt_agent_component import PrebuiltAgentComponent
 from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
@@ -122,7 +124,9 @@ __all__ = [
     "LLMError",
     # Storage
     "NoSQLEngine",
+    "SQLiteEngine",
     "TinyDBEngine",
+    "open_store",
     "MCPConfigError",
     "MCPToolManager",
     "ModelRegistry",

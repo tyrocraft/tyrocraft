@@ -31,11 +31,28 @@ Example:
     ... })
 """
 
+import hashlib
+import json
+import sqlite3
 import threading
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, cast
+from typing import (
+    Any,
+    ContextManager,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Self,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 
 
 def _utc_now_iso() -> str:
@@ -226,6 +243,29 @@ class NoSQLEngine(ABC):
             List of collection names
         """
         pass
+
+    def transaction(self) -> ContextManager[Any]:
+        """A re-entrant block whose reads and writes no other user of the store interleaves.
+
+        Use it for check-then-write sequences. The default is a lock per
+        instance, so it is atomic within one process only; engines with real
+        transactions override it.
+        """
+        lock = self.__dict__.setdefault("_transaction_lock", threading.RLock())
+        return cast("ContextManager[Any]", lock)
+
+    def refresh(self) -> None:
+        """Drop anything cached, so the next read sees what other processes wrote."""
+        return None  # nothing cached by default
+
+    def __enter__(self) -> Self:
+        """Context manager support: the engine closes when the block ends."""
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
+        """Context manager cleanup."""
+        self.close()
+        return False
 
     @abstractmethod
     def close(self) -> None:
@@ -518,16 +558,375 @@ class TinyDBEngine(NoSQLEngine):
             tables = self._db.tables()
             return [t for t in tables if t != "_default" or len(self._db.table(t)) > 0]
 
+    def transaction(self) -> ContextManager[Any]:
+        """The engine's own lock: atomic within this process, not across processes."""
+        return cast("ContextManager[Any]", self._lock)
+
+    def refresh(self) -> None:
+        """Clear the query cache of every table (TinyDB keeps one per table)."""
+        with self._lock:
+            for name in self._db.tables():
+                self._db.table(name).clear_cache()
+
     def close(self) -> None:
         """Close the database connection."""
         with self._lock:
             self._db.close()
 
-    def __enter__(self) -> "TinyDBEngine":
-        """Context manager support."""
-        return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
-        """Context manager cleanup."""
-        self.close()
-        return False
+class SQLiteEngine(NoSQLEngine):
+    """
+    SQLite implementation of NoSQLEngine: JSON documents, indexes, WAL.
+
+    Uses only the standard library. All collections share one table of JSON
+    documents. A field gets an index once a query has filtered on it by
+    equality or ``$in`` (created with the next write). Queries give the same
+    results as :class:`TinyDBEngine`, except that comparing values of
+    different types (a string with a number) matches nothing instead of
+    raising, and ``$contains`` matches array elements only (TinyDB also
+    matches the characters of a string and the keys of an object).
+
+    Several processes can share a file: readers never wait, writers take
+    turns, and :meth:`transaction` is atomic across processes. WAL does not
+    work on network file systems; keep the file on a local disk.
+
+    Args:
+        db_path: Path to the database file, or ":memory:" for in-memory storage
+        auto_create_dir: Create the parent directory if it doesn't exist
+
+    Example:
+        >>> engine = SQLiteEngine(db_path="./data/agent.sqlite")
+        >>> engine.insert("users", {"name": "Alice", "age": 30})
+    """
+
+    def __init__(self, db_path: str = ":memory:", auto_create_dir: bool = True):
+        """Open (or create) the database."""
+        self._db_path = db_path
+        self._lock = threading.RLock()
+        self._depth = 0  # nesting of transaction() in this instance
+        self._indexed: Set[str] = set()  # fields with an index
+        self._wanted: Set[str] = set()  # fields the next write indexes
+        if db_path != ":memory:" and auto_create_dir:
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
+        self._conn.create_function("json_equal", 2, _json_equal, deterministic=True)
+        self._conn.execute("PRAGMA busy_timeout = 30000")
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute("PRAGMA synchronous = NORMAL")
+        if not self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'documents'"
+        ).fetchone():
+            with self.transaction():
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS documents (id INTEGER PRIMARY KEY,"
+                    " collection TEXT NOT NULL, doc TEXT NOT NULL)"
+                )
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS documents_collection ON documents (collection)"
+                )
+
+    # ------------------------------------------------------------ transactions
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """A write transaction (BEGIN IMMEDIATE), atomic across processes; re-entrant."""
+        with self._lock:
+            if self._depth:
+                self._depth += 1
+                try:
+                    yield
+                finally:
+                    self._depth -= 1
+                return
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._depth = 1
+            try:
+                self._create_wanted_indexes()
+                yield
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+            finally:
+                self._depth = 0
+
+    def _create_wanted_indexes(self) -> None:
+        # Only inside a write transaction: creating an index needs the write
+        # lock, and a read must never wait for it
+        for field in sorted(self._wanted - self._indexed):
+            name = "documents_" + hashlib.sha1(field.encode()).hexdigest()[:16]
+            self._conn.execute(
+                f"CREATE INDEX IF NOT EXISTS {name} ON documents (collection, {_value(field)})"
+            )
+            self._indexed.add(field)
+        self._wanted.clear()
+
+    # ------------------------------------------------------------------ queries
+
+    def _where(self, collection: str, query: Optional[Dict[str, Any]]) -> Tuple[str, List[Any]]:
+        """The WHERE clause and its parameters for a query dictionary."""
+        clauses = ["collection = ?"]
+        params: List[Any] = [collection]
+        for field, value in (query or {}).items():
+            operators = value if isinstance(value, dict) else {"$eq": value}
+            for op, op_value in operators.items():
+                if op in ("$eq", "$in") and field not in self._indexed:
+                    self._wanted.add(field)
+                clause, clause_params = _condition(field, op, op_value)
+                clauses.append(clause)
+                params.extend(clause_params)
+        return " AND ".join(clauses), params
+
+    def _ids(self, collection: str, query: Optional[Dict[str, Any]], limit: int = -1) -> List[int]:
+        where, params = self._where(collection, query)
+        rows = self._conn.execute(
+            f"SELECT id FROM documents WHERE {where} ORDER BY id LIMIT ?", [*params, limit]
+        )
+        return [row[0] for row in rows]
+
+    # --------------------------------------------------------------------- CRUD
+
+    def insert(self, collection: str, document: Dict[str, Any]) -> str:
+        """Insert a document into a collection."""
+        return self.insert_many(collection, [document])[0]
+
+    def insert_many(self, collection: str, documents: List[Dict[str, Any]]) -> List[str]:
+        """Insert multiple documents into a collection."""
+        with self.transaction():
+            ids = []
+            for document in documents:
+                now = _utc_now_iso()
+                doc = json.dumps({**document, "_created_at": now, "_updated_at": now})
+                cursor = self._conn.execute(
+                    "INSERT INTO documents (collection, doc) VALUES (?, ?)", (collection, doc)
+                )
+                ids.append(str(cursor.lastrowid))
+            return ids
+
+    def find(
+        self,
+        collection: str,
+        query: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
+        skip: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Find documents in a collection matching a query, in insertion order."""
+        with self._lock:
+            where, params = self._where(collection, query)
+            rows = self._conn.execute(
+                f"SELECT doc FROM documents WHERE {where} ORDER BY id LIMIT ? OFFSET ?",
+                [*params, limit or -1, skip or 0],
+            )
+            return [json.loads(row[0]) for row in rows]
+
+    def find_one(self, collection: str, query: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Find a single document matching a query."""
+        found = self.find(collection, query, limit=1)
+        return found[0] if found else None
+
+    def update(self, collection: str, query: Dict[str, Any], update_data: Dict[str, Any]) -> int:
+        """Update documents matching a query (top-level fields are replaced)."""
+        with self.transaction():
+            where, params = self._where(collection, query)
+            setter, set_params = _setter({**update_data, "_updated_at": _utc_now_iso()})
+            cursor = self._conn.execute(
+                f"UPDATE documents SET doc = {setter} WHERE {where}", [*set_params, *params]
+            )
+            return cursor.rowcount
+
+    def update_one(
+        self, collection: str, query: Dict[str, Any], update_data: Dict[str, Any]
+    ) -> bool:
+        """Update a single document matching a query."""
+        with self.transaction():
+            ids = self._ids(collection, query, limit=1)
+            if not ids:
+                return False
+            setter, set_params = _setter({**update_data, "_updated_at": _utc_now_iso()})
+            self._conn.execute(
+                f"UPDATE documents SET doc = {setter} WHERE id = ?", [*set_params, ids[0]]
+            )
+            return True
+
+    def delete(self, collection: str, query: Dict[str, Any]) -> int:
+        """Delete documents matching a query (an empty query deletes all)."""
+        with self.transaction():
+            where, params = self._where(collection, query)
+            return self._conn.execute(f"DELETE FROM documents WHERE {where}", params).rowcount
+
+    def delete_one(self, collection: str, query: Dict[str, Any]) -> bool:
+        """Delete a single document matching a query."""
+        with self.transaction():
+            ids = self._ids(collection, query, limit=1)
+            if ids:
+                self._conn.execute("DELETE FROM documents WHERE id = ?", ids)
+            return bool(ids)
+
+    def count(self, collection: str, query: Optional[Dict[str, Any]] = None) -> int:
+        """Count documents in a collection matching a query."""
+        with self._lock:
+            where, params = self._where(collection, query)
+            row = self._conn.execute(f"SELECT count(*) FROM documents WHERE {where}", params)
+            return cast(int, row.fetchone()[0])
+
+    def drop_collection(self, collection: str) -> bool:
+        """Drop/delete an entire collection."""
+        return self.delete(collection, {}) > 0
+
+    def list_collections(self) -> List[str]:
+        """List all collections that hold documents."""
+        with self._lock:
+            rows = self._conn.execute("SELECT DISTINCT collection FROM documents ORDER BY 1")
+            return [row[0] for row in rows]
+
+    def close(self) -> None:
+        """Close the database connection."""
+        with self._lock:
+            self._conn.close()
+
+
+def _literal(text: str) -> str:
+    """A string as an SQL literal."""
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _path(field: str) -> str:
+    """The JSON path of a top-level field (a dot is part of the name, as in TinyDB)."""
+    if '"' in field:
+        raise ValueError(f"Field names with double quotes are not supported: {field!r}")
+    return _literal('$."' + field + '"')
+
+
+def _value(field: str) -> str:
+    """The SQL expression for a field's value (true and false read as 1 and 0)."""
+    return f"json_extract(doc, {_path(field)})"
+
+
+def _type(field: str) -> str:
+    """The SQL expression for a field's JSON type (NULL when the field is missing)."""
+    return f"json_type(doc, {_path(field)})"
+
+
+def _json_equal(stored: str, wanted: str) -> bool:
+    """Python equality of two JSON texts (SQL function json_equal)."""
+    return bool(json.loads(stored) == json.loads(wanted))
+
+
+def _equals(value_sql: str, type_sql: str, value: Any) -> Tuple[str, List[Any]]:
+    """Python equality of a stored JSON value with ``value``, as TinyDB compares."""
+    if value is None:
+        return f"{type_sql} = 'null'", []
+    if isinstance(value, (bool, int, float)):  # True == 1 == 1.0, as in Python
+        return f"{type_sql} IN ('integer', 'real', 'true', 'false') AND {value_sql} = ?", [value]
+    if isinstance(value, str):
+        return f"{type_sql} = 'text' AND {value_sql} = ?", [value]
+    # Objects and arrays: compared in Python, so key order doesn't matter
+    return f"{type_sql} IN ('object', 'array') AND json_equal({value_sql}, ?)", [json.dumps(value)]
+
+
+def _condition(field: str, op: str, value: Any) -> Tuple[str, List[Any]]:
+    """One query condition as SQL with its parameters."""
+    value_sql, type_sql = _value(field), _type(field)
+    if op == "$eq":
+        return _equals(value_sql, type_sql, value)
+    if op == "$ne":  # the field must exist, as in TinyDB
+        clause, params = _equals(value_sql, type_sql, value)
+        return f"{type_sql} IS NOT NULL AND NOT coalesce({clause}, 0)", params
+    if op in _COMPARISONS:
+        if isinstance(value, (bool, int, float)):
+            types = "'integer', 'real', 'true', 'false'"
+        elif isinstance(value, str):
+            types = "'text'"
+        else:
+            return "0", []
+        return f"{type_sql} IN ({types}) AND {value_sql} {_COMPARISONS[op]} ?", [value]
+    if op == "$in":
+        parts = [_equals(value_sql, type_sql, item) for item in value]
+        if not parts:
+            return "0", []
+        clause = " OR ".join(f"({c})" for c, _ in parts)
+        return f"({clause})", [p for _, ps in parts for p in ps]
+    if op == "$contains":  # an array with an element equal to the value
+        clause, params = _equals("value", "type", value)
+        return (
+            f"{type_sql} = 'array' AND EXISTS"
+            f" (SELECT 1 FROM json_each(doc, {_path(field)}) WHERE {clause})",
+            params,
+        )
+    if op == "$exists":
+        return f"{type_sql} IS {'NOT ' if value else ''}NULL", []
+    raise ValueError(f"Unsupported query operator: {op}")
+
+
+_COMPARISONS = {"$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}
+
+
+def _setter(update: Dict[str, Any]) -> Tuple[str, List[Any]]:
+    """``json_set`` replacing each top-level field (a None value is stored as null)."""
+    parts, params = [], []
+    for field, value in update.items():
+        parts.append(f"{_path(field)}, json(?)")
+        params.append(json.dumps(value))
+    return f"json_set(doc, {', '.join(parts)})", params
+
+
+SQLITE_SCHEME = "sqlite:///"
+SQLITE_SUFFIXES = (".sqlite", ".sqlite3")
+_SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+def store_file(location: Union[str, Path]) -> str:
+    """The file (or ":memory:") a store location names, without its scheme."""
+    location = str(location)
+    return location[len(SQLITE_SCHEME) :] if location.startswith(SQLITE_SCHEME) else location
+
+
+def is_sqlite_store(location: Union[str, Path]) -> bool:
+    """Whether :func:`open_store` opens ``location`` with :class:`SQLiteEngine`.
+
+    ``sqlite:///path`` always does. Otherwise an existing, non-empty file is
+    SQLite if it starts with SQLite's header; a new or empty file is SQLite
+    if its name ends in .sqlite or .sqlite3. Everything else is TinyDB.
+    """
+    if str(location).startswith(SQLITE_SCHEME):
+        return True
+    path = Path(location)
+    if str(location) != ":memory:" and path.is_file() and path.stat().st_size:
+        with path.open("rb") as file:
+            return file.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
+    return path.suffix.lower() in SQLITE_SUFFIXES
+
+
+def store_problem(location: str, creatable: bool = False) -> Optional[str]:
+    """Why the store at ``location`` can't be opened, or None.
+
+    With ``creatable``, a missing SQLite store (``sqlite:///path``, *.sqlite,
+    *.sqlite3) is fine if its directory exists: opening it creates it.
+    """
+    path = Path(store_file(location))
+    if str(path) == ":memory:" or path.is_file():
+        return None
+    if creatable and is_sqlite_store(location):
+        return None if path.parent.is_dir() else f"no directory at {path.parent}"
+    return f"no file at {path}"
+
+
+def open_store(
+    location: Union[str, Path] = ":memory:", auto_create_dir: bool = True
+) -> NoSQLEngine:
+    """Open the store at ``location`` with the engine that location calls for.
+
+    Every part of the framework that opens a store by location goes through
+    here, so a new engine only needs to be added in this function. See
+    :func:`is_sqlite_store` for which locations open SQLite; the rest open
+    TinyDB.
+
+    Args:
+        location: A file path, ``sqlite:///path`` (``sqlite:///:memory:`` for
+            an SQLite store that is not kept), or ``":memory:"`` for a TinyDB
+            store that is not kept
+        auto_create_dir: Create the file's parent directory if it is missing
+    """
+    engine = SQLiteEngine if is_sqlite_store(location) else TinyDBEngine
+    return engine(db_path=store_file(location), auto_create_dir=auto_create_dir)

@@ -3,6 +3,8 @@
 agent-framework studio --store ./data/status.json --workflows ./workflows
 agent-framework studio --store ./data/status.json --workflows ./workflows \
     --base-url http://localhost:8000/v1 --model Qwen/Qwen2.5-7B-Instruct
+agent-framework studio --store sqlite:///data/status.sqlite  # created if missing
+agent-framework studio --settings ./studio.json  # with "store" set in it
 """
 
 import argparse
@@ -18,7 +20,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         "studio", help="Serve the Workflow Studio, a web view of workflows and their runs"
     )
     studio.add_argument(
-        "--store", required=True, type=Path, help="TinyDB file a WorkflowStatusLogger writes to"
+        "--store",
+        help="Status store a WorkflowStatusLogger writes to: a TinyDB .json file, or SQLite "
+        "(a .sqlite file or sqlite:///path, created if missing); default: the settings' store",
     )
     studio.add_argument(
         "--workflows", type=Path, help="Directory with workflow definitions, to draw run graphs"
@@ -56,7 +60,6 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     studio.add_argument(
         "--model-registry",
-        type=Path,
         metavar="FILE",
         help="Model registry (see populate_model_registry.py) the prebuilt 'Build a workflow' "
         "chooses models from; without it, only --model, assumed to call no tools",
@@ -65,15 +68,22 @@ def main(argv: Optional[List[str]] = None) -> None:
         "--settings",
         type=Path,
         metavar="FILE",
-        help="Settings file the Settings page edits (default: studio.json beside --store); "
+        help="Settings file the Settings page edits (default: studio.json beside --store, "
+        "else in the current directory); "
         "the flags above override it until the next save there",
     )
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
     args = parser.parse_args(argv)
 
-    if not args.store.is_file():
-        parser.error(f"no status store at {args.store}")
+    from .core.nosql_engine import store_file, store_problem
+
+    if args.store is not None and (problem := store_problem(args.store, creatable=True)):
+        parser.error(
+            f"no status store at {args.store}"
+            if problem.startswith("no file")
+            else f"status store: {problem}"
+        )
     if args.workflows is not None and not args.workflows.is_dir():
         parser.error(f"no workflows directory at {args.workflows}")
     for option, directories in (("--schemas", args.schemas), ("--prompts", args.prompts)):
@@ -82,8 +92,8 @@ def main(argv: Optional[List[str]] = None) -> None:
                 parser.error(f"no {option} directory at {directory}")
     if args.mcp is not None and not args.mcp.is_file():
         parser.error(f"no MCP configuration at {args.mcp}")
-    if args.model_registry is not None and not args.model_registry.is_file():
-        parser.error(f"no model registry at {args.model_registry}")
+    if args.model_registry is not None and store_problem(args.model_registry):
+        parser.error(f"no model registry at {store_file(args.model_registry)}")
     try:
         import uvicorn
 
@@ -102,7 +112,8 @@ def main(argv: Optional[List[str]] = None) -> None:
             args.mcp,
             args.model_registry,
             base_url=args.base_url,
-            settings_path=args.settings or args.store.parent / SETTINGS_FILE,
+            settings_path=args.settings
+            or (Path(store_file(args.store)).parent if args.store else Path()) / SETTINGS_FILE,
         )
     except SettingsError as e:
         parser.error(f"settings: {e}")

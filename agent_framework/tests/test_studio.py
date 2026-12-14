@@ -1734,7 +1734,7 @@ def test_cli_passes_the_model_registry(
 
     cli.main(["studio", "--store", str(store_path), "--model-registry", str(registry)])
 
-    assert create_app_spy.call_args.args[7] == registry
+    assert create_app_spy.call_args.args[7] == str(registry)
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(store_path), "--model-registry", str(tmp_path / "no")])
 

@@ -106,7 +106,7 @@ uv pip install -e ".[studio]"
 
 - `jsonschema>=4.18.0` and `referencing>=0.28.4` - JSON Schema validation and `$ref` resolution
 - `openai>=1.0.0,<2.0.0` - LLM client (OpenAI-compatible)
-- `tinydb>=4.8.0` - NoSQL database for the model registry and status logging
+- `tinydb>=4.8.0` - NoSQL database for the model registry and status logging (the default; SQLite stores use Python's built-in `sqlite3`, see [Choosing a store](#choosing-a-store))
 - `jsonpath-ng>=1.5.3` - JSONPath expression evaluation
 - `mcp>=2.3.0` (optional, `[mcp]` extra) - MCP SDK for [tools in workflow nodes](#mcp-tools)
 - `starlette` and `uvicorn` (optional, `[studio]` extra) - web server for the [Workflow Studio](#workflow-studio)
@@ -910,7 +910,7 @@ for escalation in escalations.query(status="open"):
 - **Cancelling.** `escalations.cancel_run(run_id, by)` cancels the run's open escalations, and the run stops at once if it is waiting, or before its next node starts (a running node is not interrupted). The run ends `cancelled`, with `result.metadata["cancelled"]`.
 - **Runs live in their process.** The run waits in the process that executes it, refreshing its `heartbeat_at`. If that process stops, `escalations.mark_abandoned()` turns suspended runs without a recent heartbeat into `abandoned` ones and cancels their escalations. Resuming a run in another process is not supported.
 - **Without a store.** A workflow with human nodes (or `wait_for_human`) is still valid, but `engine.preflight()` and `execute()` refuse to run it. A dry run (`DryRunClient`) needs no store: each human node takes its first action, with a placeholder response, and failures escalate without waiting.
-- **Several processes.** Claims and resolutions are atomic within one process. Processes sharing a TinyDB file check separately, so let one process answer, or use a database with atomic updates, if two people might answer at the same instant.
+- **Several processes.** Claims and resolutions are atomic within one process, and across processes on a SQLite store (`open_store("./data/status.sqlite")`, see [Choosing a store](#choosing-a-store)). Processes sharing a TinyDB file check separately, so with TinyDB let one process answer if two people might answer at the same instant.
 
 **When a node fails.** With the error handling strategy `escalate` and `"wait_for_human": true`, a node whose retries are used up waits for a person instead of failing (the `escalation_handler`, if any, is still called first, e.g. to notify someone):
 
@@ -954,7 +954,7 @@ for node in run["nodes"]:
 failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2026-01-01")
 ```
 
-- **Two outputs per event.** Each event is stored as a document through a `NoSQLEngine`. The default store is in-memory TinyDB; pass a file-backed `TinyDBEngine` (or another `NoSQLEngine` implementation) to keep the history. Each event is also emitted as a Python `logging` record on the `agent_framework.status` logger, with the stored document in `record.status_event`.
+- **Two outputs per event.** Each event is stored as a document through a `NoSQLEngine`. The default store is in-memory TinyDB; pass a file-backed store (`open_store(path)`, see [Choosing a store](#choosing-a-store), or another `NoSQLEngine` implementation) to keep the history. Each event is also emitted as a Python `logging` record on the `agent_framework.status` logger, with the stored document in `record.status_event`.
 - **Log levels.** Run start and success are `INFO`, node start is `DEBUG`, a skipped node is `WARNING`, and failures are `ERROR`.
 - **Run documents** (`workflow_runs`) hold: `run_id`, `workflow_id`, `workflow_name`, `version`, `tags`, `status` (`running`, `succeeded` or `failed`; with [human nodes](#human-in-the-loop) also `suspended`, `cancelled` or `abandoned`), `started_at`, `finished_at`, `duration_ms`, `nodes_executed`, `nodes_failed` and `error`.
 - **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`, and `waiting` while a human node waits), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `error_cause` (the error a node failure started with, e.g. `InputValidationError` when the node's input failed its schema or `DataRoutingError` when its input mapping could not be resolved; `error_type` is then `NodeExecutionError`), `model`, `endpoint_host`, `total_tokens` and `tool_calls`.
@@ -1013,6 +1013,8 @@ The Workflow Studio is a local web view of the runs a [status logger](#workflow-
 
 ```bash
 agent-framework studio --store ./data/workflow_status.json --workflows ./workflows
+# or a SQLite store, created if missing
+agent-framework studio --store sqlite:///data/workflow_status.sqlite --workflows ./workflows
 # Workflow Studio on http://127.0.0.1:8765
 
 # to start runs with a model too (the API key, if any, from OPENAI_API_KEY)
@@ -1077,7 +1079,8 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 - **Prompt templates.** In a workflow's Nodes table (and on the Create page), *Prompt ▸* opens what a task node's first attempt sends: its resolved system prompt, the workflow's inherited constraints and the output schema guidance, with a placeholder for its input. It is built by the engine's own code (`task_prompt_template`), so it matches what a run sends; at run time memory may add "Lessons from previous runs", and retries send fuller schema guidance. A prompt that can't be built shows why.
 - **Settings** (*Settings* in the header) has three parts:
   - **You**, kept in this browser: your name (the same as the header field), theme, how often lists refresh, runs per page, which Inbox tab opens first, whether workflow pages offer a dry run first, and browser notifications of new Inbox items.
-  - **Project**, kept in `studio.json` beside `--store` (or the file given with `--settings FILE`): `workflows`, `prompts`, `schemas`, `mcp`, `model_registry`, `base_url`, `model` and `api_key_env` (the name of the environment variable holding the API key, `OPENAI_API_KEY` by default; the key itself is never stored). Relative paths are relative to the file, so you can commit it with your workflows. **Browse…** (**Add…** for the lists) next to each path opens a folder browser of the machine the studio runs on, anywhere on its disk (`GET /api/browse?path=&files=1`, names only, never contents; a browser's own file dialog can't give the page a real path). A path inside the settings file's folder is filled in relative to it. Each field has the command-line flag of the same name; a flag overrides the file until you save on this page. **Save** checks the values (directories and files must exist, a model needs a base URL), writes the file and applies it to the next request, with no restart. The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
+  - **Project**, kept in `studio.json` beside `--store` (without `--store`, in the current directory; or the file given with `--settings FILE`): `store`, `workflows`, `prompts`, `schemas`, `mcp`, `model_registry`, `base_url`, `model` and `api_key_env` (the name of the environment variable holding the API key, `OPENAI_API_KEY` by default; the key itself is never stored). Relative paths are relative to the file, so you can commit it with your workflows. **Browse…** (**Add…** for the lists) next to each path opens a folder browser of the machine the studio runs on, anywhere on its disk (`GET /api/browse?path=&files=1`, names only, never contents; a browser's own file dialog can't give the page a real path). A path inside the settings file's folder is filled in relative to it. Each field has the command-line flag of the same name; a flag overrides the file until you save on this page. **Save** checks the values (directories and files must exist, a model needs a base URL), writes the file and applies it to the next request, with no restart. The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
+    `store` is the status store, as for `--store`: a TinyDB `.json` file, or SQLite (a `.sqlite` file or `sqlite:///path`, created if missing; see [Choosing a store](#choosing-a-store)). With it set, `--store` can be left out. Unlike the other fields it is read only when the studio starts: a new store saved here applies after a restart, and *Server* shows which one until then. Data is not copied from the old store.
   - **Server**, read-only: the status store, the settings file and the address, set when the studio starts.
 
   For example, a `studio.json` that replaces the flags of the example above:
@@ -1117,7 +1120,7 @@ memory.clear("feedback_pipeline", node_id="summarize")     # forget them
 - **Relevance.** A lesson counts at most once per workflow run (`run_id`), so a loop repeating an error does not inflate it. A node gets up to `max_injected` lessons, most frequent first, then most recent.
 - **Traceable.** Each lesson keeps `count`, `first_seen`, `last_seen`, `last_run_id` and, with a status logger, `node_run_id`.
 - **Opt out** per node with `"agent_component": {"memory": false}`, or for the workflow with `"enabled": false`.
-- **Storage.** In-memory TinyDB by default; pass any `NoSQLEngine` (a file-backed `TinyDBEngine` or your own backend). Recording is thread-safe within a process. A file-backed TinyDB is rewritten on every write, so for large histories or several processes use a server-backed engine.
+- **Storage.** In-memory TinyDB by default; pass any `NoSQLEngine` (`open_store(path)` or your own backend). Recording is thread-safe within a process. A file-backed TinyDB is rewritten on every write, so for large histories or several processes use a SQLite store (see [Choosing a store](#choosing-a-store)).
 - **Never breaks a workflow.** A failing memory store is logged as a warning; the node still runs.
 
 ### MCP Tools
@@ -1187,6 +1190,31 @@ mypy agent_framework                     # strict type checking (targets Python 
 CI (`.github/workflows/ci.yml`) runs the lint job and the tests on Python 3.11–3.14 for every push and pull request. Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip them in `git blame`.
 
 ## Recommendations
+
+### Choosing a store
+
+Everything that keeps documents (the status logger, escalations, node memory, the model registry, the studio) does so through a `NoSQLEngine`. Where the framework opens a store from a location (`--store`, the studio's `store` and `model_registry` settings, `model_registry_path`, `ModelRegistry(db_path=...)`), `open_store()` chooses the engine:
+
+| Location | Engine |
+|---|---|
+| `sqlite:///path` (`sqlite:////abs/path`, `sqlite:///:memory:`) | `SQLiteEngine` |
+| an existing file | by its content: SQLite's header means `SQLiteEngine`, anything else `TinyDBEngine` |
+| a new or empty file ending in `.sqlite` or `.sqlite3` | `SQLiteEngine` |
+| anything else, and `":memory:"` | `TinyDBEngine` |
+
+So existing `.json` and `.db` TinyDB files keep working, and a `.db` file made by SQLite opens as SQLite.
+
+```python
+from agent_framework.core import WorkflowStatusLogger, open_store
+
+store = open_store("./data/status.sqlite")  # or "sqlite:///data/status.db"
+status = WorkflowStatusLogger(store=store)
+```
+
+- **`TinyDBEngine`** (the default): one JSON file, readable by hand. Each write rewrites the whole file and each query reads every document, so it slows down as the history grows. Atomic within one process only.
+- **`SQLiteEngine`**: SQLite from Python's standard library, in WAL mode. Documents are stored as JSON, and a field you look up by equality (or `$in`), such as `run_id`, gets an index with the next write. Several processes can share the file: readers never wait, and `store.transaction()` (which escalation claims use) is atomic across processes. Keep the file on a local disk, as WAL doesn't work on network file systems. Queries return what TinyDB returns, except that comparing values of different types (a string with a number) matches nothing instead of raising, and `$contains` matches array elements only.
+
+For example, recording 2,000 runs with five status updates each took 36 s with a TinyDB file and 0.5 s with SQLite. Changing engines doesn't move existing data.
 
 ### Storing Workflow Definitions with NoSQLEngine
 

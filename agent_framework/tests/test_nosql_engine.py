@@ -1,5 +1,6 @@
 """Tests for NoSQL Engine classes."""
 
+import re
 import tempfile
 import threading
 import time
@@ -7,16 +8,24 @@ from pathlib import Path
 
 import pytest
 
-from agent_framework.core.nosql_engine import NoSQLEngine, TinyDBEngine
+from agent_framework.core.nosql_engine import (
+    NoSQLEngine,
+    SQLiteEngine,
+    TinyDBEngine,
+    is_sqlite_store,
+    open_store,
+)
 
 
 class TestTinyDBEngine:
-    """Test suite for TinyDBEngine class."""
+    """Test suite for TinyDBEngine class (TestSQLiteEngine runs it for SQLiteEngine)."""
+
+    Engine: type = TinyDBEngine
 
     @pytest.fixture
     def in_memory_engine(self):
         """Create an in-memory TinyDB engine for testing."""
-        engine = TinyDBEngine(db_path=":memory:")
+        engine = self.Engine(db_path=":memory:")
         yield engine
         engine.close()
 
@@ -25,7 +34,7 @@ class TestTinyDBEngine:
         """Create a file-based TinyDB engine for testing."""
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "test.db"
-            engine = TinyDBEngine(db_path=str(db_path))
+            engine = self.Engine(db_path=str(db_path))
             yield engine
             engine.close()
 
@@ -315,12 +324,12 @@ class TestTinyDBEngine:
             db_path = Path(tmpdir) / "persist.db"
 
             # Create engine and insert data
-            engine1 = TinyDBEngine(db_path=str(db_path))
+            engine1 = self.Engine(db_path=str(db_path))
             engine1.insert("test", {"name": "persistent"})
             engine1.close()
 
             # Create new engine and verify data
-            engine2 = TinyDBEngine(db_path=str(db_path))
+            engine2 = self.Engine(db_path=str(db_path))
             docs = engine2.find("test")
             assert len(docs) == 1
             assert docs[0]["name"] == "persistent"
@@ -335,7 +344,7 @@ class TestTinyDBEngine:
             assert not db_path.parent.exists()
 
             # Create engine (should create directory)
-            engine = TinyDBEngine(db_path=str(db_path), auto_create_dir=True)
+            engine = self.Engine(db_path=str(db_path), auto_create_dir=True)
             assert db_path.parent.exists()
 
             engine.close()
@@ -344,7 +353,7 @@ class TestTinyDBEngine:
 
     def test_context_manager(self):
         """Test using the engine as a context manager."""
-        with TinyDBEngine(db_path=":memory:") as engine:
+        with self.Engine(db_path=":memory:") as engine:
             engine.insert("test", {"name": "context"})
             docs = engine.find("test")
             assert len(docs) == 1
@@ -589,3 +598,224 @@ class TestNoSQLEngineInterface:
             assert callable(method)
 
         engine.close()
+
+
+class TestOpenStore:
+    """open_store: the one place the framework opens a store by location."""
+
+    def test_memory_and_file_open_tinydb(self, tmp_path):
+        with open_store() as memory, open_store(tmp_path / "a" / "s.json") as file:
+            assert isinstance(memory, TinyDBEngine) and isinstance(file, TinyDBEngine)
+            file.insert("runs", {"run_id": "r1"})
+        assert (tmp_path / "a" / "s.json").is_file()
+
+    def test_no_parent_directory_without_auto_create(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            open_store(tmp_path / "missing" / "s.json", auto_create_dir=False)
+
+    def test_no_store_opened_or_reached_into_elsewhere(self):
+        """Only nosql_engine.py names TinyDBEngine or reaches into an engine's privates."""
+        package = Path(__file__).resolve().parents[1]
+        pattern = re.compile(r"TinyDBEngine\(|\b(store|engine)\._(lock|db)\b")
+        offenders = [
+            f"{path.relative_to(package)}:{number}"
+            for path in package.rglob("*.py")
+            if "tests" not in path.parts and path.name != "nosql_engine.py"
+            for number, line in enumerate(path.read_text().splitlines(), 1)
+            if pattern.search(line) and not line.lstrip().startswith(">>>")
+        ]
+        assert offenders == []
+
+
+class TestTransactionAndRefresh:
+    def test_tinydb_transaction_is_its_reentrant_lock(self):
+        with open_store() as engine:
+            with engine.transaction(), engine.transaction():
+                engine.insert("runs", {"run_id": "r1"})
+            assert engine.transaction() is engine._lock
+
+    def test_base_transaction_is_one_reentrant_lock_per_instance(self):
+        with open_store() as a, open_store() as b:
+            lock = NoSQLEngine.transaction(a)
+            assert NoSQLEngine.transaction(a) is lock
+            assert NoSQLEngine.transaction(b) is not lock
+            with lock, lock:
+                pass
+
+    def test_refresh_sees_other_writers_in_every_collection(self, tmp_path):
+        path = tmp_path / "s.json"
+        with open_store(path) as reader, open_store(path) as writer:
+            assert reader.find("escalations", {"status": "open"}) == []  # cached
+            writer.insert("escalations", {"status": "open"})
+            assert reader.find("escalations", {"status": "open"}) == []
+            reader.refresh()
+            assert len(reader.find("escalations", {"status": "open"})) == 1
+
+
+class TestSQLiteEngine(TestTinyDBEngine):
+    """The TinyDBEngine suite, run for SQLiteEngine."""
+
+    Engine = SQLiteEngine
+
+    @pytest.mark.skip(reason="TinyDB's optional import; sqlite3 is in the standard library")
+    def test_import_error_handling(self, monkeypatch):
+        pass
+
+
+@pytest.fixture(params=[TinyDBEngine, SQLiteEngine])
+def any_engine(request):
+    with request.param(":memory:") as engine:
+        yield engine
+
+
+class TestEngineParity:
+    """Query and update semantics SQLiteEngine must share with TinyDBEngine."""
+
+    def ids(self, engine, query):
+        return [doc["id"] for doc in engine.find("c", query)]
+
+    @pytest.fixture
+    def engine(self, any_engine):
+        any_engine.insert_many(
+            "c",
+            [
+                {"id": 1, "v": None, "flag": True, "tags": ["a", "b"], "a.b": "dot"},
+                {"id": 2, "v": 1, "flag": 1, "tags": "a", "meta": {"x": 1, "y": [1, 2]}},
+                {"id": 3, "v": "1", "flag": False, "tags": [], "meta": {"y": [1, 2], "x": 1}},
+                {"id": 4, "n": 2.5},
+            ],
+        )
+        return any_engine
+
+    def test_none_matches_null_not_missing(self, engine):
+        assert self.ids(engine, {"v": None}) == [1]
+        assert self.ids(engine, {"v": {"$exists": True}}) == [1, 2, 3]
+        assert self.ids(engine, {"v": {"$exists": False}}) == [4]
+
+    def test_ne_needs_the_field(self, engine):
+        assert self.ids(engine, {"v": {"$ne": 1}}) == [1, 3]
+        assert self.ids(engine, {"v": {"$ne": None}}) == [2, 3]
+
+    def test_python_equality_of_numbers_and_booleans(self, engine):
+        assert self.ids(engine, {"flag": True}) == [1, 2]
+        assert self.ids(engine, {"flag": 0}) == [3]
+        assert self.ids(engine, {"v": 1}) == [2]
+        assert self.ids(engine, {"v": "1"}) == [3]
+        assert self.ids(engine, {"n": {"$gt": 2}}) == [4]
+
+    def test_in_and_contains(self, engine):
+        assert self.ids(engine, {"v": {"$in": [None, "1"]}}) == [1, 3]
+        assert self.ids(engine, {"v": {"$in": []}}) == []
+        assert self.ids(engine, {"tags": {"$contains": "b"}}) == [1]
+
+    def test_objects_compare_by_content(self, engine):
+        assert self.ids(engine, {"meta": {"$eq": {"x": 1, "y": [1, 2]}}}) == [2, 3]
+
+    def test_dotted_field_is_one_name(self, engine):
+        assert self.ids(engine, {"a.b": "dot"}) == [1]
+
+    def test_update_replaces_top_level_fields_and_keeps_none(self, engine):
+        assert engine.update("c", {"id": 2}, {"v": None, "meta": {"z": 3}}) == 1
+        doc = engine.find_one("c", {"id": 2})
+        assert doc["v"] is None and doc["meta"] == {"z": 3} and doc["tags"] == "a"
+        assert engine.update("c", {"id": 99}, {"v": 0}) == 0
+        assert engine.update("c", {}, {"seen": True}) == 4
+
+    def test_insertion_order_skip_and_limit(self, engine):
+        assert [d["id"] for d in engine.find("c", skip=1, limit=2)] == [2, 3]
+        assert engine.find_one("c", {}) == engine.find("c")[0]
+
+
+class TestSQLiteStore:
+    def test_detection(self, tmp_path):
+        tiny = tmp_path / "tiny.db"
+        with TinyDBEngine(str(tiny)) as engine:
+            engine.insert("c", {"x": 1})
+        lite = tmp_path / "lite.db"
+        with SQLiteEngine(str(lite)) as engine:
+            engine.insert("c", {"x": 1})
+        (tmp_path / "empty.sqlite").touch()
+        assert not is_sqlite_store(tiny) and is_sqlite_store(lite)  # by content
+        assert is_sqlite_store(tmp_path / "new.sqlite3") and is_sqlite_store(
+            tmp_path / "empty.sqlite"
+        )
+        assert not is_sqlite_store(tmp_path / "new.json") and not is_sqlite_store(":memory:")
+        assert is_sqlite_store("sqlite:///:memory:") and is_sqlite_store(f"sqlite:///{tiny}")
+        with open_store(f"sqlite:///{tmp_path / 'u.json'}") as engine:
+            assert isinstance(engine, SQLiteEngine)
+        assert is_sqlite_store(tmp_path / "u.json")  # by content from now on
+        with open_store(lite) as engine:
+            assert isinstance(engine, SQLiteEngine) and engine.count("c") == 1
+
+    def test_equality_fields_get_an_index_with_the_next_write(self, tmp_path):
+        with open_store(tmp_path / "s.sqlite") as engine:
+            engine.find("runs", {"run_id": "r1", "n": {"$gt": 1}})
+            engine.insert("runs", {"run_id": "r1"})
+            sql = "SELECT id FROM documents WHERE collection = ? AND json_extract(doc, '$.\"run_id\"') = ?"
+            plan = engine._conn.execute(f"EXPLAIN QUERY PLAN {sql}", ("runs", "r1")).fetchall()
+            assert "USING INDEX documents_" in plan[0][-1]
+            indexes = engine._conn.execute(
+                "SELECT count(*) FROM sqlite_master WHERE name LIKE 'documents_%'"
+            ).fetchone()[0]
+            assert indexes == 2  # collection, run_id; not n
+
+    def test_transaction_rolls_back_and_nests(self):
+        with open_store("sqlite:///:memory:") as engine:
+            with pytest.raises(RuntimeError), engine.transaction():
+                engine.insert("c", {"x": 1})
+                with engine.transaction():
+                    engine.update("c", {}, {"x": 2})
+                raise RuntimeError
+            assert engine.count("c") == 0
+
+    def test_transaction_is_atomic_across_connections(self, tmp_path):
+        path = tmp_path / "s.sqlite"
+        with open_store(path) as first, open_store(path) as second:
+            entered = threading.Event()
+
+            def write_second():
+                with second.transaction():
+                    entered.set()
+                    second.insert("c", {"by": "second"})
+
+            with first.transaction():
+                first.insert("c", {"by": "first"})
+                thread = threading.Thread(target=write_second)
+                thread.start()
+                assert not entered.wait(0.3)  # waits for the first to commit
+                with open_store(path) as reader:  # readers never wait
+                    assert reader.find("c", {"by": "first"}) == []
+            thread.join(5)
+            assert [d["by"] for d in first.find("c")] == ["first", "second"]
+
+    def test_contains_matches_array_elements_only(self):
+        with open_store("sqlite:///:memory:") as engine:  # TinyDB also matches "abc", {"a": 1}
+            engine.insert_many("c", [{"t": ["a"]}, {"t": "abc"}, {"t": {"a": 1}}])
+            assert engine.find("c", {"t": {"$contains": "a"}}) == [engine.find("c")[0]]
+
+    def test_framework_runs_on_sqlite(self, tmp_path):
+        from agent_framework.core import NodeMemory, WorkflowStatusLogger
+        from agent_framework.core.escalations import EscalationStore
+        from agent_framework.core.model_registry import ModelRegistry
+
+        path = tmp_path / "data" / "store.sqlite"
+        actions = [{"id": "approve", "label": "Approve", "outcome": "continue"}]
+        with open_store(path) as store:
+            WorkflowStatusLogger(store=store).workflow_started("r1", {"workflow_id": "wf"})
+            escalations = EscalationStore(store)
+            created = escalations.create("approval", "Ship it?", actions, run_id="r1")
+            escalations.claim(created["escalation_id"], "ana")
+            NodeMemory(store=store).record("wf", "1", "a", ["lesson"], run_id="r1")
+        with ModelRegistry(db_path=f"sqlite:///{tmp_path / 'models.db'}") as registry:
+            registry.engine.insert("models", {"model_id": "m"})
+        with open_store(path) as store:
+            assert isinstance(store, SQLiteEngine)
+            assert store.find_one("workflow_runs", {"run_id": "r1"})["status"] == "running"
+            assert EscalationStore(store).query()[0]["claimed_by"] == "ana"
+            assert store.count("agent_memories") == 1
+        with open_store(tmp_path / "models.db") as models:
+            assert isinstance(models, SQLiteEngine) and models.count("models") == 1
+        assert {p.name for p in tmp_path.rglob("*") if p.suffix in (".json", ".db", ".sqlite")} == {
+            "models.db",
+            "store.sqlite",
+        }

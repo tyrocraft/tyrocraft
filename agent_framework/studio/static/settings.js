@@ -74,6 +74,7 @@ function preferencesSection() {
 }
 
 const PROJECT_FIELDS = [
+  { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path, created if missing). Read at start: a new store applies after a restart." },
   { group: "Directories", name: "workflows", browse: "dir", label: "Workflows", hint: "Workflow definitions; new workflows are saved here." },
   { group: "Directories", name: "prompts", browse: "dir", label: "Prompt directories", list: true, hint: "One per line, searched in order before the bundled prompts." },
   { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
@@ -151,7 +152,10 @@ function serverSection(data) {
     el("h3", {}, "Server"),
     el("p", { class: "muted" }, "Set when the studio starts; restart it to change these."),
     el("dl", { class: "settings-facts" },
-      el("dt", {}, "Status store"), el("dd", { class: "mono" }, data.store),
+      el("dt", {}, "Status store"), el("dd", { class: "mono" }, data.store,
+        data.store_after_restart !== data.store
+          ? el("div", { class: "muted" }, "After a restart: ", el("code", {}, data.store_after_restart))
+          : null),
       el("dt", {}, "Settings file"), el("dd", { class: "mono" }, data.file || "none"),
       el("dt", {}, "Address"), el("dd", { class: "mono" }, location.host)));
 }

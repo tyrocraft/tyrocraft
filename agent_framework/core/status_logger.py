@@ -39,7 +39,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
 
-from .nosql_engine import NoSQLEngine, TinyDBEngine
+from .nosql_engine import NoSQLEngine, open_store
 from .workflow_exceptions import root_cause
 
 if TYPE_CHECKING:
@@ -157,7 +157,7 @@ class WorkflowStatusLogger:
         max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
         payloads_collection: str = "workflow_payloads",
     ):
-        self.store = store if store is not None else TinyDBEngine(":memory:")
+        self.store = store if store is not None else open_store()
         self.logger = logger or logging.getLogger(STATUS_LOGGER_NAME)
         self.runs_collection = runs_collection
         self.nodes_collection = nodes_collection

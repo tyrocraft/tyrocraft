@@ -139,9 +139,6 @@ class EscalationStore:
         self.runs_collection = runs_collection
         self.redact_keys = frozenset(key.lower() for key in redact_keys)
         self.poll_seconds = poll_seconds
-        # The store's own lock (TinyDBEngine), so every EscalationStore on the
-        # same store instance checks and writes atomically
-        self._lock: Any = getattr(store, "_lock", None) or threading.RLock()
 
     # ------------------------------------------------------------------ create
 
@@ -210,7 +207,7 @@ class EscalationStore:
             "claimed_at": None,
             "resolution": None,
         }
-        with self._lock:
+        with self.store.transaction():
             self.store.insert(self.escalations_collection, escalation)
             self._event(escalation["escalation_id"], "created", None)
         return escalation
@@ -273,7 +270,7 @@ class EscalationStore:
             EscalationConflict: If someone else holds it, or it is no longer active
         """
         responder = _responder(responder)
-        with self._lock:
+        with self.store.transaction():
             escalation = self._get(escalation_id)
             if escalation["status"] == CLAIMED and escalation["claimed_by"] == responder:
                 return escalation
@@ -290,7 +287,7 @@ class EscalationStore:
             EscalationConflict: If someone else holds it, or it is no longer active
         """
         responder = _responder(responder)
-        with self._lock:
+        with self.store.transaction():
             escalation = self._get(escalation_id)
             if escalation["status"] == OPEN:
                 return escalation
@@ -337,7 +334,7 @@ class EscalationStore:
         status: str = RESOLVED,
     ) -> Dict[str, Any]:
         responder = _responder(responder)
-        with self._lock:
+        with self.store.transaction():
             escalation = self._get(escalation_id)
             resolution = escalation.get("resolution")
             if (
@@ -392,7 +389,7 @@ class EscalationStore:
         here. Returns the number of escalations cancelled.
         """
         by = _responder(by)
-        with self._lock:
+        with self.store.transaction():
             self.store.update(
                 self.runs_collection,
                 {"run_id": run_id},
@@ -418,7 +415,7 @@ class EscalationStore:
         """
         cutoff = (_now() - timedelta(seconds=max_heartbeat_age_seconds)).isoformat()
         abandoned: List[str] = []
-        with self._lock:
+        with self.store.transaction():
             for run in self.store.find(self.runs_collection, {"status": SUSPENDED}):
                 if (run.get("heartbeat_at") or run.get("started_at") or "") >= cutoff:
                     continue

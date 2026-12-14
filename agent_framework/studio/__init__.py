@@ -1,7 +1,7 @@
 """Workflow Studio: a local web view of workflow runs and definitions, and an Inbox.
 
 The studio reads the runs a :class:`~agent_framework.core.WorkflowStatusLogger`
-stored in a file-backed TinyDB store and shows them in the browser: a run list
+stored in a file-backed store (TinyDB or SQLite) and shows them in the browser: a run list
 with filters and, per run, its workflow graph coloured by node status (see
 :mod:`agent_framework.visualization`) plus its node executions and tool calls.
 It also shows the workflow definitions in a directory: each one's validation
@@ -134,7 +134,7 @@ from ..core.escalations import (
     EscalationValidationError,
 )
 from ..core.node_executor import task_prompt_template
-from ..core.nosql_engine import TinyDBEngine
+from ..core.nosql_engine import NoSQLEngine, open_store
 from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
@@ -437,7 +437,7 @@ class _RunLogger(WorkflowStatusLogger):
     build of a ``builds-workflow`` run).
     """
 
-    def __init__(self, store: TinyDBEngine, on_start: Callable[[str], None]):
+    def __init__(self, store: NoSQLEngine, on_start: Callable[[str], None]):
         super().__init__(store=store, capture_payloads=True)
         self.on_start = on_start
 
@@ -476,7 +476,7 @@ class _Live:
         self.mcp_servers: Optional[Union[Path, Dict[str, Any]]] = (
             path(settings.mcp) or self._inline_mcp
         )
-        self.model_registry_path = path(settings.model_registry)
+        self.model_registry_path = settings.resolve_store(self.root, settings.model_registry)
         self.default_model = settings.model
         self.validator = WorkflowValidator(SchemaLoader(self.schema_dirs))
         self.settings = settings
@@ -576,21 +576,25 @@ def _execute(
 
 
 def create_app(
-    store_path: Path,
+    store_path: Optional[Union[str, Path]] = None,
     workflows_dir: Optional[Path] = None,
     schema_dirs: Optional[Sequence[Path]] = None,
     prompt_dirs: Optional[Sequence[Path]] = None,
     llm_client: Optional[ChatCompletionsClient] = None,
     default_model: Optional[str] = None,
     mcp_servers: Optional[Union[str, Path, Dict[str, Any]]] = None,
-    model_registry_path: Optional[Path] = None,
+    model_registry_path: Optional[Union[str, Path]] = None,
     base_url: Optional[str] = None,
     settings_path: Optional[Path] = None,
 ) -> Starlette:
     """The studio as an ASGI app.
 
     Args:
-        store_path: The TinyDB file a ``WorkflowStatusLogger`` writes to
+        store_path: The store a ``WorkflowStatusLogger`` writes to, a location
+            :func:`~agent_framework.core.nosql_engine.open_store` opens (TinyDB
+            file, SQLite file or ``sqlite:///path``); without it, the settings'
+            ``store``. Read once: a store saved on the Settings page applies
+            after a restart
         workflows_dir: Directory with workflow definition files, to show them
             and to draw each run's graph (matched by ``workflow_id`` and
             ``version``)
@@ -615,39 +619,48 @@ def create_app(
 
     Raises:
         SettingsError: The settings file can't be read, or with the arguments
-            names paths that don't exist
+            names paths that don't exist, or no store is given
     """
 
     def absolute(value: Optional[Union[str, Path]]) -> Optional[str]:
         return str(Path(value).resolve()) if value is not None else None
+
+    def absolute_store(value: Optional[Union[str, Path]]) -> Optional[str]:
+        return None if value is None else StudioSettings().resolve_store(Path.cwd(), str(value))
 
     overrides: Dict[str, Any] = {  # the arguments given, e.g. command-line flags
         "workflows": absolute(workflows_dir),
         "schemas": [absolute(d) for d in schema_dirs or []],
         "prompts": [absolute(d) for d in prompt_dirs or []],
         "mcp": absolute(mcp_servers) if isinstance(mcp_servers, (str, Path)) else None,
-        "model_registry": absolute(model_registry_path),
+        "store": absolute_store(store_path),
+        "model_registry": absolute_store(model_registry_path),
         "base_url": base_url,
         "model": default_model,
     }
-    overridden = sorted(k for k, v in overrides.items() if v not in (None, []))
+    # The fields a saved value replaces at once; not the store, which a
+    # flag sets again at the restart a new store needs
+    overridden = sorted(k for k, v in overrides.items() if v not in (None, []) and k != "store")
     root = settings_path.resolve().parent if settings_path else Path.cwd()
     initial = (load_settings(settings_path) if settings_path else StudioSettings()).merged(
         overrides
     )
     if settings_path and (problems := initial.problems(root)):
         raise SettingsError(problems)
+    store = initial.resolve_store(root, initial.store)
+    if store is None:
+        raise SettingsError({"store": "not set: pass a store or set one in the settings"})
     inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
     live = _Live(root, initial, llm_client, inline_mcp)
     # The store runs started here write to: one instance, opened on the first
     # run, whose lock serializes all writes of this process.
-    run_stores: List[TinyDBEngine] = []
+    run_stores: List[NoSQLEngine] = []
     run_stores_guard = threading.Lock()
 
-    def run_store() -> TinyDBEngine:
+    def run_store() -> NoSQLEngine:
         with run_stores_guard:
             if not run_stores:
-                run_stores.append(TinyDBEngine(str(store_path), auto_create_dir=False))
+                run_stores.append(open_store(store, auto_create_dir=False))
             return run_stores[0]
 
     @contextmanager
@@ -655,20 +668,20 @@ def create_app(
         # A fresh store per request: TinyDB caches query results per instance
         # and would not see runs another process records meanwhile. Reads wait
         # for this process's run writes, so they never see a half-written file.
-        writing: ContextManager[Any] = run_stores[0]._lock if run_stores else nullcontext()
-        with writing, TinyDBEngine(str(store_path), auto_create_dir=False) as store:
-            yield WorkflowStatusLogger(store=store)
+        writing: ContextManager[Any] = run_stores[0].transaction() if run_stores else nullcontext()
+        with writing, open_store(store, auto_create_dir=False) as reading:
+            yield WorkflowStatusLogger(store=reading)
 
     @contextmanager
     def escalations() -> Iterator[EscalationStore]:
         """The escalation store for changes, on the store studio runs write to.
 
-        Under its lock, with TinyDB's query cache cleared, so it sees what
-        other processes wrote; waiting runs of this process wake at once.
+        In a transaction, refreshed first, so it sees what other processes
+        wrote; waiting runs of this process wake at once.
         """
         store = run_store()
-        with store._lock:
-            store._db.clear_cache()
+        with store.transaction():
+            store.refresh()
             yield EscalationStore(store)
 
     def list_runs(request: Request) -> JSONResponse:
@@ -1067,7 +1080,9 @@ def create_app(
             "file": str(settings_path) if settings_path else None,
             "editable": settings_path is not None,
             "root": str(root),
-            "store": str(store_path),
+            "store": store,
+            # differs from "store" once another store is saved: it applies after a restart
+            "store_after_restart": live.settings.resolve_store(root, live.settings.store) or store,
             "settings": settings.to_dict(),
             "overridden": overridden,
             "problems": settings.problems(root),

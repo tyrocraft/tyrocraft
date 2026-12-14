@@ -27,7 +27,7 @@ import threading
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 
-from .nosql_engine import NoSQLEngine, TinyDBEngine
+from .nosql_engine import NoSQLEngine, open_store
 
 DEFAULT_MAX_INJECTED = 5
 MAX_LESSON_LENGTH = 300
@@ -67,7 +67,7 @@ class NodeMemory:
     """
 
     def __init__(self, store: Optional[NoSQLEngine] = None, collection: str = "agent_memories"):
-        self.store = store if store is not None else TinyDBEngine(":memory:")
+        self.store = store if store is not None else open_store()
         self.collection = collection
         # Reading and updating a lesson's count must not interleave between threads
         self._lock = threading.Lock()

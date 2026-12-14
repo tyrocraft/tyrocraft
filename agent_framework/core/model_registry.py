@@ -27,7 +27,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Literal, Optional, cast
 
-from agent_framework.core.nosql_engine import TinyDBEngine
+from agent_framework.core.nosql_engine import open_store
 
 
 def _utc_now_iso() -> str:
@@ -90,7 +90,7 @@ class ModelRegistry:
         """Initialize the model registry."""
         self.db_path = db_path
         self.collection_name = collection_name
-        self.engine = TinyDBEngine(db_path=db_path, auto_create_dir=auto_create_dir)
+        self.engine = open_store(db_path, auto_create_dir=auto_create_dir)
         logger.info(f"Model registry initialized at {db_path}")
 
     def add_model(self, model_metadata: Dict[str, Any]) -> str:

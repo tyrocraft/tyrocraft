@@ -163,3 +163,73 @@ def test_browse_lists_folders_anywhere(client: TestClient, project: Path) -> Non
     outside = client.get("/api/browse", params={"path": str(project.parent)}).json()
     assert project.name in outside["folders"] and outside["relative"] is None
     assert client.get("/api/browse", params={"path": "nowhere"}).status_code == 404
+
+
+def test_store_locations_resolve_against_the_file(project: Path) -> None:
+    settings = StudioSettings(store="sqlite:///data/new.sqlite", model_registry="models.db")
+    assert settings.resolve_store(project, settings.store) == f"sqlite:///{project}/data/new.sqlite"
+    assert settings.resolve_store(project, "sqlite:///:memory:") == "sqlite:///:memory:"
+    problems = settings.problems(project)
+    assert problems == {
+        "store": f"no directory at {project / 'data'}",
+        "model_registry": f"no file at {project / 'models.db'}",
+    }
+    (project / "data").mkdir()
+    assert StudioSettings(store="data/new.sqlite").problems(project) == {}  # SQLite: created
+    assert "store" in StudioSettings(store="data/new.json").problems(project)  # TinyDB: must exist
+
+
+def test_the_settings_store_is_used_and_a_new_one_applies_after_restart(project: Path) -> None:
+    from agent_framework.core.nosql_engine import SQLiteEngine, open_store
+    from agent_framework.tests.test_studio import _finished, _start
+
+    save_settings(project / "studio.json", StudioSettings(store="runs.sqlite", workflows="flows"))
+    example = json.loads((project / "flows" / "single_task_summary.json").read_text())
+    with TestClient(create_app(settings_path=project / "studio.json")) as client:
+        body = client.get("/api/settings").json()
+        assert body["store"] == body["store_after_restart"] == str(project / "runs.sqlite")
+        assert body["overridden"] == [] and body["problems"] == {}
+        started = _start(
+            client,
+            "single_task_summary.json",
+            input=example["workflow_input"]["examples"][0],
+            dry_run=True,
+        )
+        run_id = started.json()["run_id"]
+        assert _finished(client, run_id)["status"] == "succeeded"
+
+        saved = client.put("/api/settings", json={"store": "status.json", "workflows": "flows"})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["store"] == str(project / "runs.sqlite")  # still in effect
+        assert saved.json()["store_after_restart"] == str(project / "status.json")
+        assert client.get(f"/api/runs/{run_id}").status_code == 200
+    with open_store(project / "runs.sqlite") as store:
+        assert isinstance(store, SQLiteEngine)
+        assert store.find_one("workflow_runs", {"run_id": run_id}) is not None
+
+
+def test_a_store_is_required(tmp_path: Path) -> None:
+    with pytest.raises(SettingsError) as error:
+        create_app(settings_path=tmp_path / "studio.json")
+    assert set(error.value.errors) == {"store"}
+
+
+def test_cli_takes_the_store_from_the_settings_or_creates_sqlite(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.chdir(project)
+    save_settings(project / "studio.json", StudioSettings(store="status.json"))
+    cli.main(["studio"])  # studio.json in the current directory
+    with TestClient(serve.call_args.args[0]) as client:
+        assert client.get("/api/settings").json()["store"] == str(project / "status.json")
+
+    with pytest.raises(SystemExit):  # its directory must exist
+        cli.main(["studio", "--store", "sqlite:///new/s.sqlite"])
+    assert not (project / "new").exists()
+    (project / "new").mkdir()
+    cli.main(["studio", "--store", "sqlite:///new/s.sqlite"])
+    with TestClient(serve.call_args.args[0]) as client:
+        assert client.get("/api/settings").json()["store"] == f"sqlite:///{project}/new/s.sqlite"
+        assert client.get("/api/runs").status_code == 200
+    assert (project / "new" / "s.sqlite").is_file()
