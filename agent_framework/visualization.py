@@ -39,6 +39,13 @@ from .core.dependency_graph import DependencyGraph, collect_child_node_ids
 #: iterations) takes them: any failed execution makes the node failed, etc.
 STATUS_PRIORITY = ("failed", "running", "skipped", "succeeded")
 NOT_RUN = "not_run"
+#: Errors with which a node rejects its input (a node run's ``error_cause``)
+INPUT_ERRORS = ("InputValidationError", "DataRoutingError")
+#: Edge colours in Mermaid: data passed (both ends succeeded), input rejected
+_EDGE_STYLES = {
+    "succeeded": "stroke:#2b8a3e,stroke-width:2.5px",
+    "rejected": "stroke:#c92a2a,stroke-width:2.5px",
+}
 
 _CLASS_DEFS = {
     "succeeded": "fill:#d3f9d8,stroke:#2b8a3e",
@@ -103,8 +110,30 @@ def node_status(node_runs: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
     return statuses
 
 
+def input_rejected(node_runs: Iterable[Mapping[str, Any]]) -> Set[str]:
+    """The nodes that rejected their input in a workflow run.
+
+    Args:
+        node_runs: Node execution records, as for :func:`node_status`
+
+    Returns:
+        IDs of the nodes with an execution that failed or was skipped because
+        its input failed validation or could not be routed (``error_cause``
+        in :data:`INPUT_ERRORS`)
+    """
+    return {
+        run["node_id"]
+        for run in node_runs
+        if isinstance(run.get("node_id"), str)
+        and run.get("status") in ("failed", "skipped")
+        and run.get("error_cause") in INPUT_ERRORS
+    }
+
+
 def to_graph(
-    workflow_definition: Dict[str, Any], node_status: Optional[Mapping[str, str]] = None
+    workflow_definition: Dict[str, Any],
+    node_status: Optional[Mapping[str, str]] = None,
+    input_rejected: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """Describe a workflow definition as a BPMN-style graph of plain data.
 
@@ -115,6 +144,8 @@ def to_graph(
     Args:
         workflow_definition: The workflow definition
         node_status: Optional node ID -> status, as for :func:`to_mermaid`
+        input_rejected: With ``node_status``: the nodes that rejected their
+            input, e.g. from :func:`input_rejected`
 
     Returns:
         ``{"nodes": [...], "edges": [...]}``. Each drawn element in ``nodes``
@@ -129,8 +160,12 @@ def to_graph(
         ``node_status``, otherwise the node's status or ``not_run``. Nodes are
         listed in drawing order, each box before its contents. Each edge has a
         ``source`` and ``target`` (element IDs), a ``kind`` (``sequence``,
-        ``branch`` for a gateway's case, ``fallback``) and a ``label`` (the
-        case, ``fallback``, or None).
+        ``branch`` for a gateway's case, ``fallback``), a ``label`` (the
+        case, ``fallback``, or None) and a ``status``: ``succeeded`` when both
+        ends succeeded (the start event counts as succeeded), ``rejected``
+        when the source succeeded and the target failed or was skipped
+        because it rejected its input, otherwise (and without
+        ``node_status``) None.
     """
     nodes = _nodes(workflow_definition)
     child_ids = collect_child_node_ids(workflow_definition)
@@ -236,17 +271,42 @@ def to_graph(
         add(f"{END}{output}", "end", "", None, output, None)
         edge(exit_(output), f"{END}{output}")
 
+    by_id = {element["id"]: element for element in drawn}
+    rejected = set(input_rejected)
+
+    def edge_status(source: str, target: str) -> Optional[str]:
+        if node_status is None:
+            return None
+        if source != START and by_id[source]["status"] != "succeeded":
+            return None
+        if by_id[target]["status"] == "succeeded":
+            return "succeeded"
+        if (
+            by_id[target]["status"] in ("failed", "skipped")
+            and by_id[target]["node_id"] in rejected
+        ):
+            return "rejected"
+        return None
+
     return {
         "nodes": drawn,
         "edges": [
-            {"source": source, "target": target, "kind": kind, "label": label}
+            {
+                "source": source,
+                "target": target,
+                "kind": kind,
+                "label": label,
+                "status": edge_status(source, target),
+            }
             for source, target, kind, label in edges
         ],
     }
 
 
 def to_mermaid(
-    workflow_definition: Dict[str, Any], node_status: Optional[Mapping[str, str]] = None
+    workflow_definition: Dict[str, Any],
+    node_status: Optional[Mapping[str, str]] = None,
+    input_rejected: Iterable[str] = (),
 ) -> str:
     """Render a workflow definition as a BPMN-style Mermaid flowchart.
 
@@ -257,12 +317,15 @@ def to_mermaid(
         node_status: Optional node ID -> status (``succeeded``, ``failed``,
             ``skipped``, ``running``), e.g. from :func:`node_status`. When
             given, nodes are coloured by status and nodes without one are
-            shown as not run.
+            shown as not run, and edges are coloured: green where both ends
+            succeeded, red where the target rejected its input.
+        input_rejected: With ``node_status``: the nodes that rejected their
+            input, e.g. from :func:`input_rejected`
 
     Returns:
         Mermaid flowchart text (starting with ``flowchart TD``)
     """
-    graph = to_graph(workflow_definition, node_status)
+    graph = to_graph(workflow_definition, node_status, input_rejected)
     lines = ["flowchart TD"]
     boxes: List[str] = []  # in the order they close
     gateways: List[str] = []
@@ -300,14 +363,15 @@ def to_mermaid(
             lines.append(f'{indent}{mid}("{marker}{label}")')
     close(None)
 
-    edges: Dict[str, None] = {}  # ordered set
+    edges: Dict[str, Optional[str]] = {}  # ordered set: Mermaid link -> its status
     for edge in graph["edges"]:
         source, target = _mid(edge["source"]), _mid(edge["target"])
         if edge["kind"] == "sequence":
-            edges[f"{source} --> {target}"] = None
+            link = f"{source} --> {target}"
         else:
             arrow = "-.->" if edge["kind"] == "fallback" else "-->"
-            edges[f'{source} {arrow}|"{_text(edge["label"])}"| {target}'] = None
+            link = f'{source} {arrow}|"{_text(edge["label"])}"| {target}'
+        edges.setdefault(link, edge["status"])
     lines.extend(f"    {edge}" for edge in edges)
 
     lines.extend(f"    classDef {name} {style}" for name, style in _CLASS_DEFS.items())
@@ -335,6 +399,11 @@ def to_mermaid(
                 by_status.setdefault(status, []).extend(_mid(e["id"]) for e in elements)
         for status, node_ids in by_status.items():
             lines.append(f"    class {','.join(node_ids)} {status}")
+    # Mermaid styles links by their position in the text
+    for status, style in _EDGE_STYLES.items():
+        links = [str(i) for i, link_status in enumerate(edges.values()) if link_status == status]
+        if links:
+            lines.append(f"    linkStyle {','.join(links)} {style}")
     lines.extend(f"    style {_mid(b)} stroke-dasharray:5 4" for b in boxes)
     return "\n".join(lines) + "\n"
 

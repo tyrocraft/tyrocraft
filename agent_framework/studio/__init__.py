@@ -73,6 +73,7 @@ from typing import (
     Callable,
     ContextManager,
     Dict,
+    Iterable,
     Iterator,
     List,
     Optional,
@@ -99,7 +100,7 @@ from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_engine import WorkflowEngine
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import DryRunClient, full_instance
-from ..visualization import node_status, to_graph, to_mermaid
+from ..visualization import input_rejected, node_status, to_graph, to_mermaid
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -254,20 +255,26 @@ def _create_file(target: Path, body: bytes) -> None:
         f.write(body)
 
 
-def _diagram(definition: Dict[str, Any], status: Optional[Dict[str, str]] = None) -> Optional[str]:
+def _diagram(
+    definition: Dict[str, Any],
+    status: Optional[Dict[str, str]] = None,
+    rejected: Iterable[str] = (),
+) -> Optional[str]:
     """The Mermaid diagram of a definition, or None if it is too malformed to draw."""
     try:
-        return to_mermaid(definition, status)
+        return to_mermaid(definition, status, rejected)
     except Exception:  # a viewer must show any file, however malformed
         return None
 
 
 def _graph(
-    definition: Dict[str, Any], status: Optional[Dict[str, str]] = None
+    definition: Dict[str, Any],
+    status: Optional[Dict[str, str]] = None,
+    rejected: Iterable[str] = (),
 ) -> Optional[Dict[str, Any]]:
     """The graph of a definition as data, or None if it is too malformed to draw."""
     try:
-        return to_graph(definition, status)
+        return to_graph(definition, status, rejected)
     except Exception:  # as _diagram
         return None
 
@@ -362,9 +369,9 @@ def create_app(
             (run["workflow_id"], str(run.get("version")))
         )
         run["workflow_file"] = entry["file"] if entry else None
-        statuses = node_status(run["nodes"])
-        run["diagram"] = _diagram(entry["definition"], statuses) if entry else None
-        run["graph"] = _graph(entry["definition"], statuses) if entry else None
+        statuses, rejected = node_status(run["nodes"]), input_rejected(run["nodes"])
+        run["diagram"] = _diagram(entry["definition"], statuses, rejected) if entry else None
+        run["graph"] = _graph(entry["definition"], statuses, rejected) if entry else None
         return JSONResponse(run)
 
     def validate(entry: Dict[str, Any]) -> Tuple[bool, List[str]]:

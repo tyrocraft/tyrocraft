@@ -7,7 +7,6 @@ const liveIndicator = document.getElementById("live");
 const RUN_STATUSES = ["running", "succeeded", "failed"];
 const LIST_REFRESH_MS = 5000; // the run list, always
 const RUN_REFRESH_MS = 2000; // a run's detail, while it is running
-let diagramCount = 0;
 let generation = 0; // bumped on navigation: stops the previous page's refreshes
 let timer = null;
 let resume = null; // refreshes the current page (when the tab becomes visible again)
@@ -17,8 +16,6 @@ const runInputs = new Map(); // workflow file -> the run input being edited (kep
 const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
 const expandedPrompts = new Set(); // workflow node prompt rows the user opened
 const LONG_STRING = 300; // strings longer than this are clipped until "show more"
-
-mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
 
 // A DOM element; string and number children become text, never HTML.
 function el(tag, attrs = {}, ...children) {
@@ -54,19 +51,66 @@ function workflowPath(file) {
   return file.split("/").map(encodeURIComponent).join("/");
 }
 
-async function diagramElement(text, missing) {
-  const graph = el("div", { class: "diagram" });
-  if (!text) {
-    graph.append(el("p", { class: "muted" }, missing));
-    return graph;
+// A workflow graph (the API's `graph`, see graph.js), scaled to the page width (from 60% to 100% of its size).
+// Drag to pan; Ctrl + scroll (or pinch) and the buttons zoom; Fit shows all of it again.
+function graphElement(graph, missing) {
+  const view = el("div", { class: "diagram" });
+  if (!graph) {
+    view.append(el("p", { class: "muted" }, missing));
+    return view;
   }
+  let drawing;
   try {
-    const { svg } = await mermaid.render(`graph-${diagramCount++}`, text);
-    graph.innerHTML = svg; // sanitized by Mermaid (securityLevel "strict")
+    drawing = WorkflowGraph.render(graph);
   } catch (error) {
-    graph.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
+    view.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
+    return view;
   }
-  return graph;
+  const full = drawing.viewBox.baseVal;
+  const fit = { x: full.x, y: full.y, width: full.width, height: full.height };
+  let box = { ...fit };
+  const show = () => drawing.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`);
+  // Zoom by factor (> 1: in) around a point given as fractions of the view (default: its centre)
+  const zoom = (factor, fx = 0.5, fy = 0.5) => {
+    const width = Math.min(fit.width * 4, Math.max(fit.width / 8, box.width / factor));
+    const height = width * (fit.height / fit.width);
+    box = { x: box.x + (box.width - width) * fx, y: box.y + (box.height - height) * fy, width, height };
+    show();
+  };
+  drawing.addEventListener("wheel", (event) => {
+    if (!event.ctrlKey && !event.metaKey) return; // plain scrolling scrolls the page
+    event.preventDefault();
+    const rect = drawing.getBoundingClientRect();
+    zoom(Math.exp(-event.deltaY / 300), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+  }, { passive: false });
+  let drag = null;
+  drawing.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || event.pointerType !== "mouse") return; // touch: the page scrolls
+    drag = { x: event.clientX, y: event.clientY, box: { ...box } };
+    drawing.setPointerCapture(event.pointerId);
+    drawing.classList.add("dragging");
+  });
+  drawing.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    const scale = box.width / drawing.getBoundingClientRect().width;
+    box = { ...drag.box, x: drag.box.x - (event.clientX - drag.x) * scale, y: drag.box.y - (event.clientY - drag.y) * scale };
+    show();
+  });
+  const stop = () => {
+    drag = null;
+    drawing.classList.remove("dragging");
+  };
+  drawing.addEventListener("pointerup", stop);
+  drawing.addEventListener("pointercancel", stop);
+  drawing.style.maxWidth = `${fit.width}px`; // never larger than 1:1
+  drawing.style.minWidth = `${Math.round(fit.width * 0.6)}px`; // nor too small to read: the box scrolls
+  view.append(
+    el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom" },
+      el("button", { type: "button", title: "Zoom in", onclick: () => zoom(1.25) }, "+"),
+      el("button", { type: "button", title: "Zoom out", onclick: () => zoom(0.8) }, "−"),
+      el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, "Fit")),
+    drawing);
+  return view;
 }
 
 // A JSON value as a collapsible tree. key identifies it across refreshes. openLevels: how
@@ -242,7 +286,7 @@ async function renderRun(run) {
         : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
     ].map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
 
-  const graph = await diagramElement(run.diagram,
+  const graph = graphElement(run.graph,
     `No definition of ${run.workflow_id} version ${run.version} in the workflows directory, ` +
     "so the graph can't be drawn.");
 
@@ -337,10 +381,13 @@ async function renderRun(run) {
     run.error ? el("p", { class: "error" }, run.error) : null,
     el("h3", {}, "Graph"),
     graph,
-    run.diagram
+    run.graph
       ? el("div", { class: "legend" },
         ["succeeded", "failed", "skipped", "running", "not_run"].map((s) =>
-          el("span", { class: `status ${s}` }, s.replace("_", " "))))
+          el("span", { class: `status ${s}` }, s.replace("_", " "))),
+        el("span", { class: "edge-key succeeded" }, "data passed"),
+        el("span", { class: "edge-key rejected" }, "input rejected"),
+        el("span", { class: "edge-key" }, "not run or failed"))
       : null,
     el("h3", {}, "Input and output"),
     captured
@@ -496,7 +543,7 @@ async function workflowSections(detail) {
       ["Validation", validity(detail.valid, detail.errors.length)],
     ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
 
-  const graph = await diagramElement(detail.diagram, "This file can't be drawn as a workflow graph.");
+  const graph = graphElement(detail.graph, "This file can't be drawn as a workflow graph.");
 
   const planSection = plan
     ? [
@@ -579,7 +626,7 @@ async function workflowSections(detail) {
       : null,
     el("h3", {}, "Graph"),
     graph,
-    detail.diagram ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
+    detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
     el("h3", {}, "Execution plan"),
     planSection,
     nodes.length

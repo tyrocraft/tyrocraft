@@ -142,6 +142,15 @@ class NodeExecutionError(WorkflowError):
         super().__init__(message, workflow_id)
 
 
+def root_cause(error: BaseException) -> BaseException:
+    """The error a node failure started with, unwrapping :class:`NodeExecutionError` (nested too)."""
+    seen = set()
+    while isinstance(error, NodeExecutionError) and id(error) not in seen:
+        seen.add(id(error))
+        error = error.original_error
+    return error
+
+
 class AggregationError(WorkflowError):
     """Raised when result aggregation fails."""
 

@@ -56,7 +56,7 @@
     },
     "edge": {
       "type": "object",
-      "required": ["source", "target", "kind", "label"],
+      "required": ["source", "target", "kind", "label", "status"],
       "additionalProperties": false,
       "properties": {
         "source": { "description": "Element id", "type": "string", "minLength": 1 },
@@ -68,6 +68,10 @@
         "label": {
           "description": "The case of a branch, \"fallback\" for a fallback, otherwise null",
           "type": ["string", "null"]
+        },
+        "status": {
+          "description": "succeeded: both ends succeeded (the start event counts as succeeded); rejected: the source succeeded and the target failed or was skipped because it rejected its input; null otherwise and when the graph shows no run",
+          "enum": ["succeeded", "rejected", null]
         }
       }
     }
@@ -81,9 +85,9 @@
         { "id": "END_reply", "kind": "end", "label": "", "marker": null, "node_id": "reply", "parent": null, "status": null }
       ],
       "edges": [
-        { "source": "START", "target": "check", "kind": "sequence", "label": null },
-        { "source": "check", "target": "reply", "kind": "branch", "label": "true" },
-        { "source": "reply", "target": "END_reply", "kind": "sequence", "label": null }
+        { "source": "START", "target": "check", "kind": "sequence", "label": null, "status": null },
+        { "source": "check", "target": "reply", "kind": "branch", "label": "true", "status": null },
+        { "source": "reply", "target": "END_reply", "kind": "sequence", "label": null, "status": null }
       ]
     }
   ]

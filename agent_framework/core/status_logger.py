@@ -40,6 +40,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
 
 from .nosql_engine import NoSQLEngine, TinyDBEngine
+from .workflow_exceptions import root_cause
 
 if TYPE_CHECKING:
     from .node_executor import NodeExecutionResult
@@ -245,6 +246,7 @@ class WorkflowStatusLogger:
                     "status": FAILED,
                     "error": str(error) if error is not None else None,
                     "error_type": type(error).__name__ if error is not None else None,
+                    "error_cause": type(root_cause(error)).__name__ if error is not None else None,
                 }
             )
         else:
@@ -260,6 +262,7 @@ class WorkflowStatusLogger:
                     "attempts": result.attempts,
                     "error": skipped if skipped is not None else result.error,
                     "error_type": metadata.get("error_type"),
+                    "error_cause": metadata.get("error_cause"),
                     "model": metadata.get("model"),
                     "endpoint_host": metadata.get("endpoint_host"),
                     "total_tokens": metadata.get("total_tokens"),

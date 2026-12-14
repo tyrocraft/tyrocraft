@@ -12,6 +12,7 @@ from openai import OpenAI
 
 from agent_framework.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.node_executor import NodeExecutionResult
+from agent_framework.core.workflow_exceptions import NodeExecutionError
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR, schema_driven_llm
 
 TRIAGE = EXAMPLES_DIR / "support_ticket_triage.json"
@@ -144,6 +145,32 @@ class TestRunRecords:
         assert second["status"] == "failed"
         assert "LLM unavailable" in second["error"]
         assert second["error_type"] == "NodeExecutionError"
+        assert second["error_cause"] not in (None, "NodeExecutionError")  # the unwrapped error
+        assert first["error_cause"] is None
+
+    @pytest.mark.parametrize("strategy", ["fail", "skip"])
+    def test_rejected_input_is_recorded_as_the_cause(
+        self, status: WorkflowStatusLogger, strategy: str
+    ) -> None:
+        """A node whose input fails validation or can't be routed records why (error_cause)."""
+        workflow = _load(EXAMPLES_DIR / "simple_sequential_workflow.json")
+        llm = schema_driven_llm(workflow)
+        schema = workflow["nodes"][1]["agent_component"]["input_schema"]["inline"]
+        schema["required"].append("never_provided")
+        schema["properties"]["never_provided"] = {"type": "string"}
+        workflow["nodes"][1]["error_handling"] = {"strategy": strategy}
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=llm, status_logger=status)
+        result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
+
+        nodes = {n["node_id"]: n for n in status.get_node_runs(result.metadata["run_id"])}
+        rejected = nodes["analyze_patterns"]
+        assert rejected["status"] == ("failed" if strategy == "fail" else "skipped")
+        assert (rejected["error_type"], rejected["error_cause"]) == (
+            "NodeExecutionError",
+            "InputValidationError",
+        )
+        if strategy == "skip":  # the next node finds no output to map from
+            assert nodes["generate_report"]["error_cause"] == "DataRoutingError"
 
     def test_skipped_node(self, status: WorkflowStatusLogger) -> None:
         """The executor's skip strategy returns a successful result marking the error."""
@@ -152,14 +179,19 @@ class TestRunRecords:
             "n",
             "task",
             success=True,
-            metadata={"skipped_due_to_error": "LLM unavailable", "error_type": "RuntimeError"},
+            metadata={
+                "skipped_due_to_error": "LLM unavailable",
+                "error_type": "RuntimeError",
+                "error_cause": "RuntimeError",
+            },
         )
         status.node_finished(node_run_id, result=skipped)
 
         node = status.get_node_runs("run")[0]
-        assert (node["status"], node["error"], node["error_type"]) == (
+        assert (node["status"], node["error"], node["error_type"], node["error_cause"]) == (
             "skipped",
             "LLM unavailable",
+            "RuntimeError",
             "RuntimeError",
         )
 
@@ -358,13 +390,15 @@ class TestRobustness:
 
     def test_node_finished_from_exception(self, status: WorkflowStatusLogger) -> None:
         node_run_id = status.node_started("run", "wf", {"node_id": "n", "node_type": "task"})
-        status.node_finished(node_run_id, error=ValueError("boom"))
+        wrapped = NodeExecutionError("n", "task", ValueError("boom"))
+        status.node_finished(node_run_id, error=wrapped)
         node = status.get_node_runs("run")[0]
-        assert (node["status"], node["error"], node["error_type"]) == (
+        assert (node["status"], node["error_type"], node["error_cause"]) == (
             "failed",
-            "boom",
+            "NodeExecutionError",
             "ValueError",
         )
+        assert node["error"].endswith("boom")
 
     def test_failed_result_without_exception(self, status: WorkflowStatusLogger) -> None:
         node_run_id = status.node_started("run", "wf", {"node_id": "n"})

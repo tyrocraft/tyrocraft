@@ -2,10 +2,11 @@
 
 import json
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, List
 from unittest.mock import Mock
 
 import pytest
@@ -115,6 +116,34 @@ def test_run_detail_has_nodes_tool_calls_and_coloured_diagram(
     assert statuses["handle_technical"] == statuses["handle_general"] == "not_run"
 
 
+def test_run_graph_marks_the_edge_whose_input_was_rejected(tmp_path: Path) -> None:
+    from agent_framework.tests.test_visualization import _rejecting_run
+
+    workflow, _ = _rejecting_run()
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "rejecting.json").write_text(json.dumps(workflow))
+    store_path = tmp_path / "status.json"
+    with TinyDBEngine(str(store_path)) as store:
+        engine = WorkflowEngine(
+            default_model="gpt-4",
+            llm_client=schema_driven_llm(_load("simple_sequential_workflow")),
+            status_logger=WorkflowStatusLogger(store=store),
+        )
+        run_id = engine.execute(workflow, workflow["workflow_input"]["examples"][0]).metadata[
+            "run_id"
+        ]
+
+    with TestClient(create_app(store_path, workflows)) as test_client:
+        run = test_client.get(f"/api/runs/{run_id}").json()
+
+    _graph_status(run["graph"])  # valid
+    edges = {(e["source"], e["target"]): e["status"] for e in run["graph"]["edges"]}
+    assert edges[("START", "extract_insights")] == "succeeded"
+    assert edges[("extract_insights", "analyze_patterns")] == "rejected"
+    assert "linkStyle" in run["diagram"]
+
+
 def test_failed_run_shows_the_failed_node(client: TestClient, runs: Dict[str, str]) -> None:
     run = client.get(f"/api/runs/{runs['failed']}").json()
 
@@ -166,6 +195,7 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert index.status_code == 200
     assert "<title>Workflow Studio</title>" in index.text
     assert client.get("/app.js").status_code == 200
+    assert client.get("/graph.js").status_code == 200
     assert client.get("/style.css").status_code == 200
     assert client.get("/vendor/mermaid.min.js").status_code == 200
 
@@ -958,3 +988,122 @@ def test_serves_the_skeleton_and_node_templates(client: TestClient) -> None:
         "switch",
         "aggregator",
     }
+
+
+# ------------------------------------------------------------ graph layout (graph.js, #174)
+
+_LAYOUT_SCRIPT = """
+const { layout } = require(process.argv[1]);
+const graphs = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const placed = {};
+for (const [name, graph] of Object.entries(graphs)) {
+  const result = layout(graph);
+  placed[name] = {
+    width: result.width,
+    height: result.height,
+    nodes: Object.fromEntries([...result.nodes].map(([id, b]) => [id, [b.x, b.y, b.w, b.h]])),
+    edges: result.edges.map((e) => ({ source: e.edge.source, target: e.edge.target, back: e.back, points: e.points })),
+  };
+}
+process.stdout.write(JSON.stringify(placed));
+"""
+
+
+def _layouts(graphs: Dict[str, Any]) -> Dict[str, Any]:
+    """graph.js's layout() of each graph, run in Node."""
+    import subprocess
+
+    done = subprocess.run(
+        ["node", "-e", _LAYOUT_SCRIPT, str(STATIC_DIR / "graph.js")],
+        input=json.dumps(graphs),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)  # type: ignore[no-any-return]
+
+
+def _inside(inner: List[float], outer: List[float]) -> bool:
+    x, y, w, h = inner
+    ox, oy, ow, oh = outer
+    return ox <= x and oy <= y and x + w <= ox + ow + 1e-6 and y + h <= oy + oh + 1e-6
+
+
+def _overlap(a: List[float], b: List[float]) -> bool:
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None, reason="needs Node.js to run the studio's graph.js"
+)
+def test_graph_layout_places_every_element_clear_of_the_others() -> None:
+    from agent_framework.tests.test_example_workflows import ALL_WORKFLOWS
+    from agent_framework.visualization import to_graph
+
+    def task(node_id: str, **fields: Any) -> Dict[str, Any]:
+        return {"node_id": node_id, "node_type": "task", **fields}
+
+    definitions = {path.name: json.loads(path.read_text()) for path in ALL_WORKFLOWS}
+    definitions["nested boxes"] = {
+        "nodes": [
+            {"node_id": "outer", "node_type": "group", "group_nodes": ["inner", "first"]},
+            {"node_id": "inner", "node_type": "loop", "loop_config": {"loop_body": ["fan"]}},
+            {
+                "node_id": "fan",
+                "node_type": "group",
+                "group_execution": "parallel",
+                "group_nodes": ["body", "other"],
+            },
+            task("first", error_handling={"strategy": "fallback", "fallback_node": "end"}),
+            task("body"),
+            task("other"),
+            task("end"),
+            task("after", dependencies=["outer"]),
+        ]
+    }
+    # Invalid definitions are drawn too: a dependency cycle, a containment cycle, an empty box
+    definitions["dependency cycle"] = {
+        "nodes": [
+            task("a", dependencies=["c"]),
+            task("b", dependencies=["a"]),
+            task("c", dependencies=["b"]),
+        ]
+    }
+    definitions["containment cycle"] = {
+        "nodes": [
+            {"node_id": "a", "node_type": "group", "group_nodes": ["b"]},
+            {"node_id": "b", "node_type": "group", "group_nodes": ["a", "c"]},
+            task("c"),
+        ]
+    }
+    definitions["empty"] = {"nodes": []}
+    graphs = {name: to_graph(definition) for name, definition in definitions.items()}
+
+    for name, placed in _layouts(graphs).items():
+        elements = {element["id"]: element for element in graphs[name]["nodes"]}
+        boxes = placed["nodes"]
+        assert set(boxes) == set(elements), name
+        canvas = [0, 0, placed["width"], placed["height"]]
+        ids = list(boxes)
+        for i, a in enumerate(ids):
+            assert boxes[a][2] > 0 and boxes[a][3] > 0 and _inside(boxes[a], canvas), (name, a)
+            parent = elements[a]["parent"]
+            if parent is not None:
+                assert _inside(boxes[a], boxes[parent]), (name, a, parent)
+            for b in ids[i + 1 :]:
+                if elements[a]["parent"] == elements[b]["parent"]:
+                    assert not _overlap(boxes[a], boxes[b]), (name, a, b)
+        assert len(placed["edges"]) == len(graphs[name]["edges"]), name
+        for edge in placed["edges"]:
+            assert len(edge["points"]) >= 2, (name, edge)
+        if name in {path.name for path in ALL_WORKFLOWS}:
+            # Valid workflows flow downwards: every edge but a fallback leaves below its source
+            kinds = {(e["source"], e["target"]): e["kind"] for e in graphs[name]["edges"]}
+            for edge in placed["edges"]:
+                if kinds[(edge["source"], edge["target"])] == "fallback":
+                    continue
+                source, target = boxes[edge["source"]], boxes[edge["target"]]
+                assert not edge["back"] and target[1] >= source[1] + source[3], (name, edge)
+    assert any(edge["back"] for edge in _layouts({"c": graphs["dependency cycle"]})["c"]["edges"])

@@ -46,6 +46,7 @@ from .workflow_exceptions import (
     NodeExecutionError,
     TokenBudgetExhaustedError,
     WorkflowTimeoutError,
+    root_cause,
 )
 
 logger = logging.getLogger(__name__)
@@ -508,6 +509,7 @@ class NodeExecutor:
                     "error_handling_strategy": "skip",
                     "skipped_due_to_error": str(error),
                     "error_type": type(error).__name__,
+                    "error_cause": type(root_cause(error)).__name__,
                 },
             )
             self._complete(node, result, start_time)

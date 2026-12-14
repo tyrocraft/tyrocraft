@@ -870,7 +870,7 @@ failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2
 - **Two outputs per event.** Each event is stored as a document through a `NoSQLEngine`. The default store is in-memory TinyDB; pass a file-backed `TinyDBEngine` (or another `NoSQLEngine` implementation) to keep the history. Each event is also emitted as a Python `logging` record on the `agent_framework.status` logger, with the stored document in `record.status_event`.
 - **Log levels.** Run start and success are `INFO`, node start is `DEBUG`, a skipped node is `WARNING`, and failures are `ERROR`.
 - **Run documents** (`workflow_runs`) hold: `run_id`, `workflow_id`, `workflow_name`, `version`, `tags`, `status` (`running`, `succeeded` or `failed`), `started_at`, `finished_at`, `duration_ms`, `nodes_executed`, `nodes_failed` and `error`.
-- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `model`, `endpoint_host`, `total_tokens` and `tool_calls`.
+- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `error_cause` (the error a node failure started with, e.g. `InputValidationError` when the node's input failed its schema or `DataRoutingError` when its input mapping could not be resolved; `error_type` is then `NodeExecutionError`), `model`, `endpoint_host`, `total_tokens` and `tool_calls`.
 - **Tool call documents** (`workflow_tool_calls`, via `status.get_tool_calls(run_id)`) hold one record per [MCP tool](#mcp-tools) call: `node_run_id`, `node_id`, `server`, `tool`, `status` (`succeeded`, `failed` or `denied`), `error_type`, `duration_ms`, `argument_chars` and `result_chars`. They never hold the arguments or results.
 - **Metadata only, unless you capture payloads.** By default records never contain workflow input, node inputs or node outputs. With `WorkflowStatusLogger(capture_payloads=True)` the logger also records the workflow input and output and each node execution's input (a task node's, after `input_mapping`) and output, per loop iteration, in a separate `workflow_payloads` collection (`status.get_payloads(run_id, node_run_id=None)`):
   - **Redaction.** Values of keys named in `redact_keys` are stored as `"[redacted]"`, case-insensitively and at any depth (default: `password`, `secret`, `token`, `api_key`, `apikey`, `authorization`, `access_token`, `refresh_token`, `private_key`, `credential`, `credentials`).
@@ -888,18 +888,19 @@ status.purge_payloads(before="2026-12-01")   # or run_id=...
 `to_mermaid` renders a workflow definition as a [Mermaid](https://mermaid.js.org) flowchart, which GitHub, many editors and the browser render without extra dependencies. Pass the statuses of a recorded run to colour its nodes:
 
 ```python
-from agent_framework.visualization import node_status, to_mermaid
+from agent_framework.visualization import input_rejected, node_status, to_mermaid
 
 print(to_mermaid(workflow))  # the definition
 
 result = engine.execute(workflow, workflow_input)  # engine with a status_logger
 runs = status.get_node_runs(result.metadata["run_id"])
-print(to_mermaid(workflow, node_status(runs)))  # the run
+print(to_mermaid(workflow, node_status(runs), input_rejected(runs)))  # the run
 ```
 
 - **BPMN style**: a start event (thin circle) before every top-level node without dependencies and an end event (thick circle) after each workflow output node; tasks as rounded rectangles (an aggregator marked `Σ`); conditional and switch nodes as exclusive gateways (diamonds marked `×`); a parallel group as a `+` split gateway before its members and a `+` join gateway after them; a sequential group as a light dashed box with its members chained in order, and a loop as such a box marked `↻`.
 - **Edges**: `dependencies` are solid arrows; conditional branches (`true`/`false`) and switch cases (and `default`) are labelled; `fallback_node` is a dotted `fallback` edge.
 - **Run status**: `node_status` takes the status logger's node runs (nested nodes and loop iterations included) and gives one status per node: a node that ran several times takes the first of `failed`, `running`, `skipped`, `succeeded` that any run has. Nodes without a status are shown as not run (e.g. branches not taken). An end event takes its output node's colour, a parallel group's split and join gateways the group's, and a sequential group or loop box shows its status in its border only.
+- **Edge status**: with a run's statuses, an edge whose two ends succeeded is green (data passed) and an edge whose source succeeded but whose target failed or was skipped because it rejected its input is red (input rejected); both are drawn thicker. `input_rejected` takes the node runs and returns those nodes: their `error_cause` is `InputValidationError` or `DataRoutingError`. Other edges keep the default colour. The start event counts as succeeded.
 
 `python examples/run_workflow_offline.py --mermaid` prints the diagram of an offline run.
 
@@ -908,15 +909,16 @@ print(to_mermaid(workflow, node_status(runs)))  # the run
 ```python
 from agent_framework.visualization import to_graph
 
-graph = to_graph(workflow, node_status(runs))
+graph = to_graph(workflow, node_status(runs), input_rejected(runs))
 # {"id": "JOIN_gather_context", "kind": "parallel_join", "label": "", "marker": "+",
 #  "node_id": "gather_context", "parent": None, "status": "succeeded"}, ...
-# {"source": "route_by_category", "target": "handle_billing", "kind": "branch", "label": "billing"}, ...
+# {"source": "route_by_category", "target": "handle_billing", "kind": "branch",
+#  "label": "billing", "status": "succeeded"}, ...
 ```
 
 - **Elements** (`nodes`), in drawing order with each box before its contents: `start` and `end` events, `task`, `exclusive_gateway`, `parallel_split` and `parallel_join`, and `box` (a sequential group or loop with members). Their IDs are those of the diagram (`START`, `END_<node>`, `JOIN_<group>`, otherwise the node ID); `node_id` is the workflow node an element belongs to, `parent` the box it is drawn in, `marker` one of `Σ`, `↻`, `×`, `+`.
 - **Edges**: `sequence`, `branch` (labelled with the case) and `fallback`.
-- **Status**: `null` without `node_status`; otherwise the node's status or `not_run`, the same colours the diagram shows. The graph has no layout and no colours.
+- **Status**: `null` without `node_status`; otherwise the node's status or `not_run`, the same colours the diagram shows. Each edge's `status` is `succeeded`, `rejected` (see *Edge status* above; pass `input_rejected(runs)` as the third argument) or `null`. The graph has no layout and no colours.
 
 ### Workflow Studio
 
@@ -932,9 +934,10 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 ```
 
 - **Run list**: workflow, version, status, start, duration and node counts, most recent first, filtered by workflow and status.
-- **Run detail**: the run summary and error; the workflow graph coloured by node status ([Workflow Visualization](#workflow-visualization)); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; the run's MCP tool calls; and, for runs recorded with `capture_payloads=True`, the workflow input and output and each node execution's input and output.
+- **Run detail**: the run summary and error; the workflow graph coloured by node status (see **Graphs** below); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; the run's MCP tool calls; and, for runs recorded with `capture_payloads=True`, the workflow input and output and each node execution's input and output.
 - **Workflow list** (*Workflows* in the header): every `*.json` file in `--workflows` (searched recursively) with its workflow ID, name, version, node count and whether it is valid. Files that aren't valid JSON, aren't objects or have no `workflow_id` are listed too, with the reason.
 - **Workflow page**: the summary; every validation error (`WorkflowValidator`); the graph; the execution plan for a valid workflow (stages of nodes that can run in parallel, the nodes each container runs, the critical path and the output nodes, as `execution_plan()` computes them); the nodes with their dependencies and model requirements; the definition itself; and a link to the workflow's runs. Model requirements and the definition use the same collapsible JSON tree as captured inputs and outputs (the definition opens at its top level). Hook and escalation handler names are listed as *checked by your engine*: they name functions your application registers, which the studio can't see.
+- **Graphs**: the studio draws the API's `graph` ([`to_graph`](#workflow-visualization)) itself as SVG (`static/graph.js`, no dependencies), in the same BPMN style as the Mermaid diagram. It fits the page width (between 60% and 100% of its full size; a wider graph scrolls sideways); drag it to pan, zoom with Ctrl + scroll (or pinch) or the **+** / **−** buttons, and **Fit** shows all of it again. Hover over an element to see its node, kind and status. A run's edges are coloured as in [Workflow Visualization](#workflow-visualization): green where data passed, red where the next node rejected its input.
 - **Create** (in the header): write or edit a workflow definition, checked with the engine's validation as you type; the result shows the same sections as a workflow page.
   - **Start from**: **New** (a minimal valid workflow with one task node), a pasted definition, or a `.json` file you open or drop on the box. On a workflow page, **Edit** opens a copy with the next patch version, suggested as `<file>_v<version>.json`, and **Duplicate** opens a copy with a new `workflow_id`.
   - **Node forms** under the JSON box edit the common fields and write them back into the JSON:
