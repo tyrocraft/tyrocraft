@@ -1042,6 +1042,7 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
   - **Canvas** under the JSON box, beside the node forms: the workflow graph, laid out automatically, edited directly. Every edit is written into the JSON and checked again.
     - **Add** a node of any type from the palette; it follows the selected node (depends on it), if one is selected.
     - **Connect**: drag from one node onto another to make the second depend on the first.
+    - **Containers**: drag a node onto a group or loop and choose **Move into** (it becomes the last member, leaves any other container, and no longer depends on the container or the container on it) or **depends on**; drag a member onto the empty canvas to take it out.
     - **Disconnect or remove**: click a dependency line or a node and press Delete.
     - **Select**: click a node to open its form.
     - Validation errors are marked on the nodes they name, and on the lines of a dependency cycle.

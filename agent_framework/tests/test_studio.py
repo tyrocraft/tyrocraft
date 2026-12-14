@@ -2006,3 +2006,82 @@ def test_problems_point_at_the_nodes_an_error_names(edit_client: TestClient) -> 
     _, [found] = _edit(definition, ["problems", errors, ["first_task", "first"]])
     assert list(found["nodes"]) == ["first_task"]  # a whole ID, not part of one
     assert found["pairs"] == []
+
+
+@needs_node
+@pytest.mark.parametrize("container", ["group", "loop"])
+def test_moving_nodes_into_and_out_of_containers(edit_client: TestClient, container: str) -> None:
+    task = _template("task")
+    definition, _ = _edit(
+        _new_workflow(),
+        ["addNode", container, _template(container), "first_task"],
+        ["addNode", "task", task],
+        ["addNode", "task", task],
+    )
+    box = f"{container}_1"
+    # A member no longer waits for its container (nor the container for it)
+    waiting, _ = _edit(
+        definition,
+        ["connect", box, "task_1"],
+        ["connect", "task_2", box],
+        ["moveInto", "task_1", box],
+    )
+    nodes = {n["node_id"]: n for n in waiting["nodes"]}
+    assert nodes["task_1"]["dependencies"] == []
+    assert nodes[box]["dependencies"] == ["first_task", "task_2"]
+    _, [none] = _edit(waiting, ["moveInto", "task_2", box])
+    assert none is None
+
+    moved, results = _edit(
+        definition,
+        ["moveInto", "task_1", box],
+        ["moveInto", "task_2", box],
+        ["moveInto", "task_1", box],
+        ["moveInto", box, box],
+        ["moveInto", "task_2", "first_task"],
+        ["containerOf", "task_2"],
+        ["containerOf", "first_task"],
+    )
+    assert results == [
+        None,
+        None,
+        f"'task_1' is already in '{box}'",
+        "A node can't contain itself",
+        "'first_task' is not a group or loop",
+        box,
+        None,
+    ]
+    body = edit_client.post("/api/validate", json=moved).json()
+    assert body["valid"], body["errors"]
+    parents = {e["id"]: e["parent"] for e in body["graph"]["nodes"]}
+    if container == "loop":  # a group starts parallel: its members sit between split and join
+        assert parents["task_1"] == parents["task_2"] == box
+
+    # Out again: back to the definition before
+    out, results = _edit(moved, ["moveOut", "task_1"], ["moveOut", "task_2"], ["moveOut", "task_2"])
+    assert results == [True, True, False]
+    assert out == definition
+
+
+@needs_node
+def test_moving_into_another_container_leaves_the_first(edit_client: TestClient) -> None:
+    definition, _ = _edit(
+        _new_workflow(),
+        ["addNode", "group", _template("group")],
+        ["addNode", "loop", _template("loop")],
+        ["moveInto", "first_task", "group_1"],
+        ["moveInto", "first_task", "loop_1"],
+    )
+    nodes = {n["node_id"]: n for n in definition["nodes"]}
+    assert nodes["group_1"]["group_nodes"] == []
+    assert nodes["loop_1"]["loop_config"]["loop_body"] == ["first_task"]
+
+    # A container inside its own member: a cycle, reported and pointed at
+    nested, _ = _edit(
+        definition, ["moveInto", "group_1", "loop_1"], ["moveInto", "loop_1", "group_1"]
+    )
+    errors = edit_client.post("/api/validate", json=nested).json()["errors"]
+    assert any("cycle" in e for e in errors), errors
+    _, [found] = _edit(nested, ["problems", errors, list(nodes)])
+    assert {"group_1", "loop_1"} <= set(found["nodes"])
+    assert "group_1 loop_1" in found["pairs"]

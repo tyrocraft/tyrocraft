@@ -104,8 +104,9 @@ function showSelection(scroll = false) {
 // options.diagram: the API's Mermaid text, for a Copy button; options.describe(nodeId): tooltip lines.
 // While only statuses change (live refreshes), the drawing on screen is kept and updated: zoom,
 // pan and focus stay. options.key: the drawing is kept only while it stays the same too.
-// options.edit (the Create page's canvas, see editable): drag from a node to another to connect
-// them; Delete removes the focused node or dependency edge.
+// options.edit (the Create page's canvas, see editable): a drag from a node calls
+// edit.drop(from, to, event) with the node ID it ends on (null: the empty canvas); Delete removes
+// the focused node or dependency edge.
 function graphElement(graph, missing, options = {}) {
   if (shownGraph && graph && WorkflowGraph.sameShape(shownGraph.graph, graph) &&
       shownGraph.options.key === options.key) {
@@ -191,9 +192,11 @@ function graphElement(graph, missing, options = {}) {
     if (drag?.line) {
       drag.line.remove();
       for (const node of drawing.querySelectorAll("g.node.target")) node.classList.remove("target");
-      const to = event.type === "pointerup"
-        ? document.elementFromPoint(event.clientX, event.clientY)?.closest(LINKABLE) : null;
-      if (to && to !== drag.from) state.options.edit.connect(drag.from.dataset.nodeId, to.dataset.nodeId);
+      const under = event.type === "pointerup" ? document.elementFromPoint(event.clientX, event.clientY) : null;
+      const to = under?.closest(LINKABLE);
+      if (under && drawing.contains(under) && to !== drag.from) {
+        state.options.edit.drop(drag.from.dataset.nodeId, to ? to.dataset.nodeId : null, event);
+      }
     }
     drag = null;
     drawing.classList.remove("dragging");
@@ -1192,6 +1195,26 @@ function nodeForms(definition, commit, openCards) {
     message);
 }
 
+// A small menu at a pointer event's position: choices are [label, action]; Escape, a click
+// elsewhere or a choice closes it
+function dropMenu(event, choices) {
+  view.querySelector(".drop-menu")?.remove();
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("pointerdown", outside, true);
+  };
+  const outside = (e) => { if (!menu.contains(e.target)) close(); };
+  const menu = el("div", {
+    class: "drop-menu", role: "menu", style: `left: ${event.clientX}px; top: ${event.clientY}px`,
+    onkeydown: (e) => { if (e.key === "Escape") close(); },
+  }, choices.map(([label, action]) => el("button", {
+    type: "button", role: "menuitem", onclick: () => { close(); action(); },
+  }, label)));
+  view.append(menu);
+  document.addEventListener("pointerdown", outside, true);
+  menu.querySelector("button").focus();
+}
+
 function renderCreate(data) {
   const result = el("div", { class: "create-result" });
   const forms = el("div", { class: "forms-pane" });
@@ -1353,7 +1376,29 @@ function renderCreate(data) {
           const now = definitionNow();
           return now && Array.isArray(now.nodes) ? WorkflowEdit.dependencyOf(body.graph, now, graphEdge) : null;
         },
-        connect: (from, to) => edit((d) => WorkflowEdit.connect(d, from, to)),
+        // Onto a node: it depends on from; onto a group or loop: a choice (move into it, or depend);
+        // onto the empty canvas: from leaves its container
+        drop: (from, to, event) => {
+          const now = definitionNow();
+          if (from === to || !now || !Array.isArray(now.nodes)) return;
+          if (to === null) {
+            if (WorkflowEdit.containerOf(now, from) !== null) edit((d) => { WorkflowEdit.moveOut(d, from); });
+            return;
+          }
+          const target = now.nodes.find((n) => n?.node_id === to);
+          const members = WorkflowEdit.CONTAINERS.includes(target?.node_type)
+            ? WorkflowEdit.MEMBER_LISTS[target.node_type].get(target) : null;
+          if (Array.isArray(members) && members.includes(from)) return; // dropped inside its own box
+          const connect = () => edit((d) => WorkflowEdit.connect(d, from, to));
+          if (!WorkflowEdit.CONTAINERS.includes(target?.node_type)) {
+            connect();
+            return;
+          }
+          dropMenu(event, [
+            [`Move ${from} into ${to}`, () => edit((d) => WorkflowEdit.moveInto(d, from, to))],
+            [`${to} depends on ${from}`, connect],
+          ]);
+        },
         disconnect: (from, to) => edit((d) => { WorkflowEdit.disconnect(d, from, to); }),
         remove: (id) => {
           if (!confirm(`Remove node '${id}'?`)) return;
@@ -1453,9 +1498,10 @@ function renderCreate(data) {
         el("h3", {}, "Canvas"),
         palette,
         el("p", { class: "muted" },
-          "Drag from one node onto another to make the second depend on the first. " +
+          "Drag from one node onto another to make the second depend on the first; " +
+          "onto a group or loop to move it in, onto the empty canvas to take it out. " +
           "Click a node to open its form; click a line or a node and press Delete to remove it. " +
-          "Branch targets, members and mappings are edited in the forms or the JSON."),
+          "Branch targets and mappings are edited in the forms or the JSON."),
         canvasMessage,
         canvas),
       forms),

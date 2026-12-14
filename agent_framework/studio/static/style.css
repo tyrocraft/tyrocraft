@@ -193,6 +193,10 @@ svg.graph .edge-hit:focus { outline: none; stroke: rgba(24, 100, 171, 0.3); }
 svg.graph line.connecting { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
 svg.graph g.node.target :is(rect, circle, polygon) { stroke: var(--accent); stroke-width: 3; }
 svg.graph g.node.invalid :is(rect, circle, polygon) { stroke: #c92a2a; stroke-width: 2.5; }
+.drop-menu { position: fixed; z-index: 10; display: flex; flex-direction: column; background: #fff;
+  border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); padding: 4px; }
+.drop-menu button:not(.link) { text-align: left; border: 0; background: none; padding: 4px 10px; }
+.drop-menu button:hover, .drop-menu button:focus { background: var(--bg-soft); }
 svg.graph .edge.invalid { stroke: #c92a2a; stroke-width: 2.5; stroke-dasharray: 6 3; }
 
 /* Inbox (#173) */

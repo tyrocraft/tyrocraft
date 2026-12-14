@@ -126,6 +126,43 @@
     }
   }
 
+  // Containers whose members are drawn inside them (and run by them)
+  const CONTAINERS = ["group", "loop"];
+  const membersOf = (node) => (CONTAINERS.includes(node?.node_type) && Array.isArray(MEMBER_LISTS[node.node_type].get(node))
+    ? MEMBER_LISTS[node.node_type].get(node) : []);
+
+  // The group or loop that lists node id as a member (the first, as the graph draws it), or null
+  function containerOf(definition, id) {
+    return definition.nodes.find((node) => membersOf(node).includes(id))?.node_id ?? null;
+  }
+
+  // Takes a node out of every group or loop that lists it. Returns whether one did.
+  function moveOut(definition, id) {
+    let found = false;
+    for (const node of definition.nodes) {
+      if (!membersOf(node).includes(id)) continue;
+      MEMBER_LISTS[node.node_type].set(node, membersOf(node).filter((member) => member !== id));
+      found = true;
+    }
+    return found;
+  }
+
+  // Makes a node the last member of a group or loop, taking it out of any other one first, and
+  // drops dependencies between the two (the container runs it). Returns why it can't (nothing
+  // changed), or null. A containment cycle is left for validation.
+  function moveInto(definition, id, container) {
+    const target = nodeOf(definition, container);
+    if (!nodeOf(definition, id) || !target) return "No such node";
+    if (!CONTAINERS.includes(target.node_type)) return `'${container}' is not a group or loop`;
+    if (id === container) return "A node can't contain itself";
+    if (membersOf(target).includes(id)) return `'${id}' is already in '${container}'`;
+    moveOut(definition, id);
+    MEMBER_LISTS[target.node_type].set(target, [...membersOf(target), id]);
+    disconnect(definition, container, id);
+    disconnect(definition, id, container);
+    return null;
+  }
+
   // The dependency a graph edge (of the API's graph) draws: {from, to} node IDs, or null for
   // other edges (from the start, between a box's members, to an end, branches, fallbacks)
   function dependencyOf(graph, definition, edge) {
@@ -139,7 +176,7 @@
   }
 
   // Where validation errors point: {nodes: Map node ID -> its errors, pairs: Set of "a b" for the
-  // neighbouring nodes of a reported cycle "a -> b -> a" (both orders)}
+  // neighbouring nodes of a reported cycle "a -> b -> a" (both orders; dependencies or containment)}
   function problems(errors, ids) {
     const nodes = new Map();
     const pairs = new Set();
@@ -150,7 +187,7 @@
         if (!nodes.has(id)) nodes.set(id, []);
         nodes.get(id).push(error);
       }
-      const cycle = /dependency detected: (.*)$/i.exec(error);
+      const cycle = /(?:dependency detected|in a cycle): ([^(]*)/i.exec(error);
       const chain = cycle ? cycle[1].split(" -> ").map((s) => s.trim()) : [];
       for (let i = 1; i < chain.length; i++) {
         pairs.add(`${chain[i - 1]} ${chain[i]}`);
@@ -161,7 +198,7 @@
   }
 
   const api = {
-    MEMBER_LISTS, uniqueId, addNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems,
+    MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WorkflowEdit = api;
