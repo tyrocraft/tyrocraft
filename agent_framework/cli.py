@@ -6,7 +6,6 @@ agent-framework studio --store ./data/status.json --workflows ./workflows \
 """
 
 import argparse
-import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -42,7 +41,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         "--base-url",
         metavar="URL",
         help="OpenAI-compatible endpoint for runs started in the studio (API key: the "
-        "OPENAI_API_KEY environment variable); without it only dry runs can be started",
+        "variable api_key_env names in the settings, OPENAI_API_KEY by default); without it "
+        "only dry runs can be started",
     )
     studio.add_argument(
         "--model", help="Model for task nodes that choose none (the engine's default_model)"
@@ -61,6 +61,13 @@ def main(argv: Optional[List[str]] = None) -> None:
         help="Model registry (see populate_model_registry.py) the prebuilt 'Build a workflow' "
         "chooses models from; without it, only --model, assumed to call no tools",
     )
+    studio.add_argument(
+        "--settings",
+        type=Path,
+        metavar="FILE",
+        help="Settings file the Settings page edits (default: studio.json beside --store); "
+        "the flags above override it until the next save there",
+    )
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
     args = parser.parse_args(argv)
@@ -77,31 +84,29 @@ def main(argv: Optional[List[str]] = None) -> None:
         parser.error(f"no MCP configuration at {args.mcp}")
     if args.model_registry is not None and not args.model_registry.is_file():
         parser.error(f"no model registry at {args.model_registry}")
-    if args.model and not args.base_url:
-        parser.error("--model needs --base-url")
     try:
         import uvicorn
 
         from .studio import create_app
+        from .studio.settings import SETTINGS_FILE, SettingsError
     except ImportError as e:
         parser.exit(1, f'{e}\nThe studio needs: pip install "agent-framework[studio]"\n')
+    try:
+        app = create_app(
+            args.store,
+            args.workflows,
+            args.schemas,
+            args.prompts,
+            None,
+            args.model,
+            args.mcp,
+            args.model_registry,
+            base_url=args.base_url,
+            settings_path=args.settings or args.store.parent / SETTINGS_FILE,
+        )
+    except SettingsError as e:
+        parser.error(f"settings: {e}")
     print(f"Workflow Studio on http://{args.host}:{args.port}")
-    llm_client = None
-    if args.base_url:
-        from openai import OpenAI
-
-        api_key = os.environ.get("OPENAI_API_KEY") or "not-needed"
-        llm_client = OpenAI(base_url=args.base_url, api_key=api_key)
-    app = create_app(
-        args.store,
-        args.workflows,
-        args.schemas,
-        args.prompts,
-        llm_client,
-        args.model,
-        args.mcp,
-        args.model_registry,
-    )
     uvicorn.run(app, host=args.host, port=args.port)
 
 

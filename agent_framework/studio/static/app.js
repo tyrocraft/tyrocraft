@@ -1,6 +1,7 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 //         #/workflows[/<file>]   #/create   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
+//         #/settings
 "use strict";
 
 const view = document.getElementById("view");
@@ -8,7 +9,7 @@ const liveIndicator = document.getElementById("live");
 const RUN_STATUSES = ["running", "suspended", "succeeded", "failed", "cancelled", "abandoned"];
 // A run in one of these may still change: its page keeps refreshing
 const ACTIVE_RUN_STATUSES = ["running", "suspended"];
-const LIST_REFRESH_MS = 5000; // the run list, always
+const listRefreshMs = () => prefs().refreshSeconds * 1000; // lists, always (Settings)
 const RUN_REFRESH_MS = 2000; // a run's detail, while it is running
 let generation = 0; // bumped on navigation: stops the previous page's refreshes
 let timer = null;
@@ -788,7 +789,7 @@ function runForm(detail) {
         : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
       " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
     input,
-    el("div", { class: "create-actions" }, group("Start a run", buttons)),
+    el("div", { class: "create-actions" }, group("Start a run", prefs().dryRunFirst ? [...buttons].reverse() : buttons)),
     message);
 }
 
@@ -1665,12 +1666,19 @@ function waited(iso) {
   return `${(seconds / 86400).toFixed(1)} d`;
 }
 
+let shownOpenCount = null; // to notify of new items only
 async function updateInboxCount() {
   const count = document.getElementById("inbox-count");
   if (!count) return;
   try {
     const data = await fetchJson("api/escalations?status=open,claimed&limit=1");
     count.textContent = data.open_count ? String(data.open_count) : "";
+    if (prefs().notify && shownOpenCount !== null && data.open_count > shownOpenCount
+      && "Notification" in window && Notification.permission === "granted") {
+      new Notification("Workflow Studio", { body: `${data.open_count - shownOpenCount} new Inbox item(s)` })
+        .onclick = () => { window.focus(); location.hash = "#/inbox"; };
+    }
+    shownOpenCount = data.open_count;
   } catch { /* shown again on the next refresh */ }
 }
 
@@ -2065,7 +2073,7 @@ async function route() {
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
   const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
   const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create"
-    : hash.startsWith("/schemas") ? "schemas"
+    : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
       : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
   updateInboxCount();
   for (const link of document.querySelectorAll("nav a")) {
@@ -2077,13 +2085,13 @@ async function route() {
     page = {
       url: `api/workflows/${workflowPath(file)}`,
       render: renderWorkflow,
-      interval: () => LIST_REFRESH_MS,
+      interval: () => listRefreshMs(),
     };
   } else if (schemaMatch) {
     const name = schemaMatch[1].split("/").map(decodeURIComponent).join("/");
-    page = { url: `api/schemas/${workflowPath(name)}`, render: renderSchema, interval: () => LIST_REFRESH_MS };
+    page = { url: `api/schemas/${workflowPath(name)}`, render: renderSchema, interval: () => listRefreshMs() };
   } else if (hash === "/schemas") {
-    page = { url: "api/schemas", render: renderSchemas, interval: () => LIST_REFRESH_MS };
+    page = { url: "api/schemas", render: renderSchemas, interval: () => listRefreshMs() };
   } else if (escalationMatch) {
     page = {
       url: `api/escalations/${encodeURIComponent(decodeURIComponent(escalationMatch[1]))}`,
@@ -2092,17 +2100,20 @@ async function route() {
     };
   } else if (hash.startsWith("/inbox")) {
     const params = new URLSearchParams(hash.split("?")[1] || "");
-    const filter = INBOX_FILTERS[params.get("filter")] ? params.get("filter") : "open";
+    const filter = INBOX_FILTERS[params.get("filter")] ? params.get("filter")
+      : INBOX_FILTERS[prefs().inboxFilter] ? prefs().inboxFilter : "open";
     page = {
       url: `api/escalations?${new URLSearchParams(INBOX_FILTERS[filter].query())}`,
       render: (data) => renderInbox(data, filter),
-      interval: () => LIST_REFRESH_MS,
+      interval: () => listRefreshMs(),
     };
+  } else if (hash === "/settings") {
+    page = { url: "api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
   } else if (hash === "/create") {
     // Rendered once (the draft is the user's); the workflows list says where saves go
     page = { url: "api/workflows", render: renderCreate, interval: () => null };
   } else if (hash === "/workflows") {
-    page = { url: "api/workflows", render: renderWorkflows, interval: () => LIST_REFRESH_MS };
+    page = { url: "api/workflows", render: renderWorkflows, interval: () => listRefreshMs() };
   } else if (match) {
     page = {
       url: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
@@ -2114,10 +2125,11 @@ async function route() {
     const params = new URLSearchParams(hash.split("?")[1] || "");
     const query = new URLSearchParams();
     for (const key of ["workflow_id", "status"]) if (params.get(key)) query.set(key, params.get(key));
+    if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
     page = {
       url: `api/runs?${query}`,
       render: (data) => renderList(data, params),
-      interval: () => LIST_REFRESH_MS,
+      interval: () => listRefreshMs(),
     };
   }
 
@@ -2144,7 +2156,7 @@ async function route() {
         show(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("p", { class: "error" }, error.message));
         return;
       }
-      interval = LIST_REFRESH_MS; // keep what is shown, retry (e.g. the server restarts)
+      interval = listRefreshMs(); // keep what is shown, retry (e.g. the server restarts)
       setLive("offline");
     }
     if (interval !== null) timer = setTimeout(refresh, interval);
@@ -2162,6 +2174,7 @@ if (responderInput) {
   });
 }
 window.addEventListener("hashchange", route);
+setInterval(() => { if (prefs().notify) updateInboxCount(); }, 15000); // notifications while on any page
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();
 });

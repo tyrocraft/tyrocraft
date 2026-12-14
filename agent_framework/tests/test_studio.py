@@ -212,11 +212,13 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/edit.js").status_code == 200
     assert client.get("/style.css").status_code == 200
     assert client.get("/theme.js").status_code == 200
+    assert client.get("/settings.js").status_code == 200
     # Graphs are drawn by graph.js: no third-party script; theme.js runs before the first paint
     assert re.findall(r"<script\b[^>]*>", index.text) == [
         '<script src="theme.js">',
         '<script src="graph.js" defer>',
         '<script src="edit.js" defer>',
+        '<script src="settings.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
@@ -1025,19 +1027,21 @@ def test_cli_configures_the_model(
 ) -> None:
     create_app_spy = Mock(wraps=create_app)
     monkeypatch.setattr("agent_framework.studio.create_app", create_app_spy)
-    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr("uvicorn.run", serve := Mock())
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
 
     cli.main(
         ["studio", "--store", str(store_path), "--base-url", "http://llm:8000/v1", "--model", "m"]
     )
 
-    llm_client, model, mcp = create_app_spy.call_args.args[4:7]
-    assert (str(llm_client.base_url), llm_client.api_key, model) == (
-        "http://llm:8000/v1/",
-        "sk-test",
+    assert create_app_spy.call_args.args[5] == "m"
+    assert create_app_spy.call_args.kwargs["base_url"] == "http://llm:8000/v1"
+    settings = TestClient(serve.call_args.args[0]).get("/api/settings").json()
+    assert (settings["settings"]["base_url"], settings["settings"]["model"]) == (
+        "http://llm:8000/v1",
         "m",
     )
+    assert settings["api_key_set"] and settings["overridden"] == ["base_url", "model"]
     cli.main(["studio", "--store", str(store_path)])
     assert create_app_spy.call_args.args[4:] == (None, None, None, None)
     with pytest.raises(SystemExit):

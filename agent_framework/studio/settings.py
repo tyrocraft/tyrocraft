@@ -1,0 +1,122 @@
+"""The studio's project settings, kept in a JSON file (``studio.json``).
+
+Shared settings live in the file: the directories and files the studio reads
+and the model endpoint for runs started in it. Relative paths are relative to
+the file's directory, so the file can be checked in next to the workflows.
+Personal preferences (your name, theme, refresh rate) stay in the browser.
+"""
+
+import json
+import os
+import re
+from dataclasses import asdict, dataclass, field, fields, replace
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional
+
+SETTINGS_FILE = "studio.json"
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class SettingsError(ValueError):
+    """Settings that can't be used; ``errors`` maps each field to why."""
+
+    def __init__(self, errors: Dict[str, str]):
+        super().__init__("; ".join(f"{name}: {why}" for name, why in errors.items()))
+        self.errors = errors
+
+
+@dataclass
+class StudioSettings:
+    """What ``studio.json`` holds; each field has a matching command-line flag."""
+
+    workflows: Optional[str] = None  # --workflows
+    schemas: List[str] = field(default_factory=list)  # --schemas (searched in order)
+    prompts: List[str] = field(default_factory=list)  # --prompts (searched in order)
+    mcp: Optional[str] = None  # --mcp
+    model_registry: Optional[str] = None  # --model-registry
+    base_url: Optional[str] = None  # --base-url
+    model: Optional[str] = None  # --model
+    api_key_env: str = "OPENAI_API_KEY"  # the variable the API key is read from, never the key
+
+    @classmethod
+    def from_dict(cls, document: Any) -> "StudioSettings":
+        """Settings from JSON; raises ``SettingsError`` on unknown fields or wrong types."""
+        if not isinstance(document, dict):
+            raise SettingsError({"settings": "must be a JSON object"})
+        known = {f.name for f in fields(cls)}
+        errors = {name: "unknown setting" for name in document if name not in known}
+        for name, value in document.items():
+            if name in ("schemas", "prompts"):
+                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+                    errors[name] = "must be a list of paths"
+            elif name == "api_key_env":
+                if value not in (None, "") and not (
+                    isinstance(value, str) and _ENV_NAME.match(value)
+                ):
+                    errors[name] = "must be an environment variable name"
+            elif name in known and value is not None and not isinstance(value, str):
+                errors[name] = "must be a string or null"
+        if errors:
+            raise SettingsError(errors)
+        # Blank strings mean "not set", as an emptied form field does
+        cleaned: Dict[str, Any] = {
+            k: ([p for p in v if p.strip()] if isinstance(v, list) else (v or None))
+            for k, v in document.items()
+        }
+        if not cleaned.get("api_key_env"):
+            cleaned.pop("api_key_env", None)
+        return cls(**cleaned)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    def merged(self, overrides: Mapping[str, Any]) -> "StudioSettings":
+        """These settings with every override that is set (not ``None`` or empty)."""
+        return replace(self, **{k: v for k, v in overrides.items() if v not in (None, [])})
+
+    def resolve(self, root: Path, value: Optional[str]) -> Optional[Path]:
+        """A path setting as a path, relative ones relative to ``root``."""
+        return None if value is None else root / Path(value).expanduser()
+
+    def problems(self, root: Path) -> Dict[str, str]:
+        """Each field that can't be used as it is, and why (missing paths, ...)."""
+        errors: Dict[str, str] = {}
+        checks = [("workflows", self.workflows, Path.is_dir, "directory")]
+        checks += [("mcp", self.mcp, Path.is_file, "file")]
+        checks += [("model_registry", self.model_registry, Path.is_file, "file")]
+        for name, value, exists, kind in checks:
+            path = self.resolve(root, value)
+            if path is not None and not exists(path):
+                errors[name] = f"no {kind} at {path}"
+        for name in ("schemas", "prompts"):
+            missing = [
+                str(p)
+                for v in getattr(self, name)
+                if not (p := root / Path(v).expanduser()).is_dir()
+            ]
+            if missing:
+                errors[name] = f"no directory at {', '.join(missing)}"
+        if self.model and not self.base_url:
+            errors["model"] = "needs a base URL"
+        if self.base_url and not re.match(r"^https?://", self.base_url):
+            errors["base_url"] = "must start with http:// or https://"
+        return errors
+
+
+def load_settings(path: Path) -> StudioSettings:
+    """The settings in ``path``; defaults when there is no such file."""
+    if not path.is_file():
+        return StudioSettings()
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise SettingsError({"settings": f"can't read {path}: {e}"}) from e
+    return StudioSettings.from_dict(document)
+
+
+def save_settings(path: Path, settings: StudioSettings) -> None:
+    """Write ``settings`` to ``path`` atomically (a reader never sees half a file)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(settings.to_dict(), indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)

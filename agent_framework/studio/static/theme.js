@@ -15,14 +15,18 @@
   };
   apply();
   os.addEventListener("change", apply);
+  const set = (next) => {
+    choice = CHOICES.includes(next) ? next : "system";
+    localStorage.setItem(KEY, choice);
+    root.classList.add("theme-switching"); // every colour changes at once, not faded one by one
+    apply();
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("theme-switching")));
+  };
+  window.studioTheme = { set }; // for the Settings page
   document.addEventListener("DOMContentLoaded", () => {
     apply();
     document.getElementById("theme").addEventListener("click", () => {
-      choice = CHOICES[(CHOICES.indexOf(choice) + 1) % CHOICES.length];
-      localStorage.setItem(KEY, choice);
-      root.classList.add("theme-switching"); // every colour changes at once, not faded one by one
-      apply();
-      requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("theme-switching")));
+      set(CHOICES[(CHOICES.indexOf(choice) + 1) % CHOICES.length]);
     });
   });
 })();

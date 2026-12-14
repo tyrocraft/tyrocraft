@@ -94,6 +94,7 @@ show up; the UI polls to refresh them.
 
 import json
 import logging
+import os
 import queue
 import threading
 from contextlib import asynccontextmanager, contextmanager, nullcontext
@@ -112,6 +113,7 @@ from typing import (
     Sequence,
     Tuple,
     Union,
+    cast,
 )
 
 from starlette.applications import Starlette
@@ -141,6 +143,7 @@ from ..core.workflow_engine import WorkflowEngine
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import DryRunClient, full_instance
 from ..visualization import input_rejected, node_status, to_graph, to_mermaid
+from .settings import SettingsError, StudioSettings, load_settings, save_settings
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -445,6 +448,47 @@ class _RunLogger(WorkflowStatusLogger):
             self.on_start(run_id)
 
 
+class _Live:
+    """The settings in effect; a save on the Settings page applies to the next request."""
+
+    def __init__(
+        self,
+        root: Path,
+        settings: StudioSettings,
+        llm_client: Optional[ChatCompletionsClient],
+        inline_mcp: Optional[Dict[str, Any]],
+    ):
+        self.root, self.llm_client, self._inline_mcp = root, llm_client, inline_mcp
+        self.settings = StudioSettings()
+        self.apply(settings, keep_client=llm_client is not None)
+
+    def apply(self, settings: StudioSettings, keep_client: bool = False) -> None:
+        def path(value: Optional[str]) -> Optional[Path]:
+            return settings.resolve(self.root, value)
+
+        endpoint = (settings.base_url, settings.api_key_env)
+        if not keep_client and endpoint != (self.settings.base_url, self.settings.api_key_env):
+            self.llm_client = _openai_client(settings) if settings.base_url else None
+        self.workflows_dir = path(settings.workflows)
+        self.schema_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.schemas) if p]
+        self.prompt_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.prompts) if p]
+        self.schema_dirs, self.prompt_dirs = self.schema_dirs or None, self.prompt_dirs or None
+        self.mcp_servers: Optional[Union[Path, Dict[str, Any]]] = (
+            path(settings.mcp) or self._inline_mcp
+        )
+        self.model_registry_path = path(settings.model_registry)
+        self.default_model = settings.model
+        self.validator = WorkflowValidator(SchemaLoader(self.schema_dirs))
+        self.settings = settings
+
+
+def _openai_client(settings: StudioSettings) -> ChatCompletionsClient:
+    from openai import OpenAI
+
+    api_key = os.environ.get(settings.api_key_env) or "not-needed"
+    return cast(ChatCompletionsClient, OpenAI(base_url=settings.base_url, api_key=api_key))
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -540,6 +584,8 @@ def create_app(
     default_model: Optional[str] = None,
     mcp_servers: Optional[Union[str, Path, Dict[str, Any]]] = None,
     model_registry_path: Optional[Path] = None,
+    base_url: Optional[str] = None,
+    settings_path: Optional[Path] = None,
 ) -> Starlette:
     """The studio as an ASGI app.
 
@@ -560,8 +606,39 @@ def create_app(
         model_registry_path: Model registry the builder of a ``builds-workflow``
             run (*Build a workflow*) chooses models from; without it, only
             ``default_model``, assumed to call no tools
+        base_url: OpenAI-compatible endpoint to build the run client from, when
+            ``llm_client`` is not given
+        settings_path: The ``studio.json`` the Settings page reads and saves.
+            Its values apply where the arguments above are not given (they
+            override it until the next save); relative paths in it are
+            relative to its directory. Without it, settings are read-only.
+
+    Raises:
+        SettingsError: The settings file can't be read, or with the arguments
+            names paths that don't exist
     """
-    validator = WorkflowValidator(SchemaLoader(schema_dirs))
+
+    def absolute(value: Optional[Union[str, Path]]) -> Optional[str]:
+        return str(Path(value).resolve()) if value is not None else None
+
+    overrides: Dict[str, Any] = {  # the arguments given, e.g. command-line flags
+        "workflows": absolute(workflows_dir),
+        "schemas": [absolute(d) for d in schema_dirs or []],
+        "prompts": [absolute(d) for d in prompt_dirs or []],
+        "mcp": absolute(mcp_servers) if isinstance(mcp_servers, (str, Path)) else None,
+        "model_registry": absolute(model_registry_path),
+        "base_url": base_url,
+        "model": default_model,
+    }
+    overridden = sorted(k for k, v in overrides.items() if v not in (None, []))
+    root = settings_path.resolve().parent if settings_path else Path.cwd()
+    initial = (load_settings(settings_path) if settings_path else StudioSettings()).merged(
+        overrides
+    )
+    if settings_path and (problems := initial.problems(root)):
+        raise SettingsError(problems)
+    inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
+    live = _Live(root, initial, llm_client, inline_mcp)
     # The store runs started here write to: one instance, opened on the first
     # run, whose lock serializes all writes of this process.
     run_stores: List[TinyDBEngine] = []
@@ -616,7 +693,7 @@ def create_app(
             run["payloads"] = logger.get_payloads(run_id)
             run["escalations"] = EscalationStore(logger.store).query(run_id=run_id)
             run["build"] = logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
-        entry = _by_id_and_version(_workflow_files(workflows_dir)).get(
+        entry = _by_id_and_version(_workflow_files(live.workflows_dir)).get(
             (run["workflow_id"], str(run.get("version")))
         )
         run["workflow_file"] = entry["file"] if entry else None
@@ -634,11 +711,11 @@ def create_app(
     def validate(entry: Dict[str, Any]) -> Tuple[bool, List[str]]:
         if entry["error"] is not None:
             return False, [entry["error"]]
-        return validator.validate(entry["definition"])
+        return live.validator.validate(entry["definition"])
 
     def list_workflows(request: Request) -> JSONResponse:
         workflows = []
-        for entry in _workflow_files(workflows_dir).values():
+        for entry in _workflow_files(live.workflows_dir).values():
             definition = entry["definition"] or {}
             nodes = definition.get("nodes")
             valid, errors = validate(entry)
@@ -654,7 +731,7 @@ def create_app(
                     "error_count": len(errors),
                 }
             )
-        directory = str(workflows_dir) if workflows_dir is not None else None
+        directory = str(live.workflows_dir) if live.workflows_dir is not None else None
         return JSONResponse({"directory": directory, "workflows": workflows})
 
     def describe(entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -677,7 +754,7 @@ def create_app(
 
         Fresh loaders per request, so edits to prompt and schema files show up.
         """
-        resolver = SchemaResolver(SchemaLoader(schema_dirs), PromptLoader(prompt_dirs))
+        resolver = SchemaResolver(SchemaLoader(live.schema_dirs), PromptLoader(live.prompt_dirs))
         templates: Dict[str, Dict[str, str]] = {}
         nodes = definition.get("nodes")
         for node in nodes if isinstance(nodes, list) else []:
@@ -698,13 +775,13 @@ def create_app(
 
     def get_workflow(request: Request) -> JSONResponse:
         file = request.path_params["file"]
-        entry = _workflow_files(workflows_dir).get(file)  # only listed files
+        entry = _workflow_files(live.workflows_dir).get(file)  # only listed files
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
         detail = describe(entry)
         run = {
-            "available": llm_client is not None,
-            "model": default_model,
+            "available": live.llm_client is not None,
+            "model": live.default_model,
             "input": example_input(entry["definition"]) if detail["valid"] else None,
         }
         prebuilt = entry.get("prebuilt", False)
@@ -713,7 +790,7 @@ def create_app(
     def schema_uses() -> Dict[str, List[Dict[str, Any]]]:
         """Schema name -> where the listed workflow files (yours, then prebuilt) use it."""
         uses: Dict[str, List[Dict[str, Any]]] = {}
-        for entry in _workflow_files(workflows_dir).values():
+        for entry in _workflow_files(live.workflows_dir).values():
             definition = entry["definition"]
             if not isinstance(definition, dict):
                 continue
@@ -730,7 +807,7 @@ def create_app(
         return uses
 
     def list_schemas(request: Request) -> JSONResponse:
-        loader = SchemaLoader(schema_dirs)  # fresh per request: files may change
+        loader = SchemaLoader(live.schema_dirs)  # fresh per request: files may change
         uses = schema_uses()
         schemas = [
             {**entry, "used_by": len(uses.get(name, []))}
@@ -747,7 +824,7 @@ def create_app(
 
     def get_schema(request: Request) -> JSONResponse:
         name = request.path_params["name"].removesuffix(".json")
-        loader = SchemaLoader(schema_dirs)
+        loader = SchemaLoader(live.schema_dirs)
         entry = _schema_files(loader).get(name)  # only listed files
         if entry is None:
             return JSONResponse({"error": f"No schema '{name}'"}, status_code=404)
@@ -775,7 +852,7 @@ def create_app(
         examples = definition["workflow_input"].get("examples")
         if examples:
             return examples[0]
-        resolver = SchemaResolver(SchemaLoader(schema_dirs))
+        resolver = SchemaResolver(SchemaLoader(live.schema_dirs))
         return full_instance(resolver.resolve_workflow_schemas(definition).get("input_schema"))
 
     async def post_validate(request: Request) -> JSONResponse:
@@ -786,10 +863,10 @@ def create_app(
         return JSONResponse(await run_in_threadpool(describe, _classify(json.loads(body))))
 
     async def save_workflow(request: Request) -> JSONResponse:
-        if workflows_dir is None:
+        if live.workflows_dir is None:
             return JSONResponse({"error": "No workflows directory to save to"}, status_code=404)
         file = request.path_params["file"]
-        target = _save_path(Path(workflows_dir), file)
+        target = _save_path(Path(live.workflows_dir), file)
         if target is None:
             return JSONResponse(
                 {
@@ -832,7 +909,7 @@ def create_app(
                 status_code=400,
             )
         file, dry_run = document["file"], document.get("dry_run", False)
-        client: Optional[ChatCompletionsClient] = DryRunClient() if dry_run else llm_client
+        client: Optional[ChatCompletionsClient] = DryRunClient() if dry_run else live.llm_client
         if client is None:
             return JSONResponse(
                 {
@@ -841,25 +918,25 @@ def create_app(
                 },
                 status_code=409,
             )
-        entry = _workflow_files(workflows_dir).get(file)  # only listed files
+        entry = _workflow_files(live.workflows_dir).get(file)  # only listed files
         if entry is None:
             return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
         definition, workflow_input = entry["definition"], document.get("input", {})
         run_ids: queue.Queue[str] = queue.Queue()
-        engine_model = "dry-run" if dry_run else default_model
+        engine_model = "dry-run" if dry_run else live.default_model
         engine = WorkflowEngine(
             llm_client=client,
             default_model=engine_model,
             status_logger=(run_logger := _RunLogger(run_store(), run_ids.put)),
-            schema_dirs=schema_dirs,
-            prompt_dirs=prompt_dirs,
+            schema_dirs=live.schema_dirs,
+            prompt_dirs=live.prompt_dirs,
             escalations=EscalationStore(run_store()),
-            mcp_servers=mcp_servers,
-            model_registry_path=str(model_registry_path) if model_registry_path else None,
+            mcp_servers=live.mcp_servers,
+            model_registry_path=str(live.model_registry_path) if live.model_registry_path else None,
         )
         build_models = None
         if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):
-            build_models = [] if model_registry_path else _assumed_models(engine_model)
+            build_models = [] if live.model_registry_path else _assumed_models(engine_model)
         errors = (
             [entry["error"]]
             if entry["error"] is not None
@@ -909,7 +986,7 @@ def create_app(
             run = logger.get_run(escalation["run_id"])
         escalation["run"] = run and {k: v for k, v in run.items() if k != "nodes"}
         entry = (
-            _by_id_and_version(_workflow_files(workflows_dir)).get(
+            _by_id_and_version(_workflow_files(live.workflows_dir)).get(
                 (run["workflow_id"], str(run.get("version")))
             )
             if run
@@ -984,6 +1061,75 @@ def create_app(
 
         return await run_in_threadpool(cancel)
 
+    def settings_view() -> Dict[str, Any]:
+        settings = live.settings
+        return {
+            "file": str(settings_path) if settings_path else None,
+            "editable": settings_path is not None,
+            "root": str(root),
+            "store": str(store_path),
+            "settings": settings.to_dict(),
+            "overridden": overridden,
+            "problems": settings.problems(root),
+            "api_key_set": bool(os.environ.get(settings.api_key_env)),
+        }
+
+    def get_settings(request: Request) -> JSONResponse:
+        return JSONResponse(settings_view())
+
+    def browse(request: Request) -> JSONResponse:
+        """The folders (and, with ``files=1``, files) in ``path``, for the Settings page's picker.
+
+        Names only, never contents; relative paths are relative to the settings file's folder.
+        """
+        params = request.query_params
+        directory = (root / Path(params.get("path") or ".").expanduser()).resolve()
+        if not directory.is_dir():
+            return JSONResponse({"error": f"No folder at {directory}"}, status_code=404)
+        folders: List[str] = []
+        files: List[str] = []
+        try:
+            for child in sorted(directory.iterdir(), key=lambda c: c.name.lower()):
+                if child.name.startswith("."):
+                    continue
+                if child.is_dir():
+                    folders.append(child.name)
+                elif params.get("files") == "1" and child.is_file():
+                    files.append(child.name)
+        except OSError as e:
+            return JSONResponse({"error": f"Can't list {directory}: {e.strerror}"}, status_code=403)
+        relative = os.path.relpath(directory, root)
+        return JSONResponse(
+            {
+                "path": str(directory),
+                "relative": None if relative.startswith("..") else relative,
+                "parent": str(directory.parent) if directory.parent != directory else None,
+                "home": str(Path.home()),
+                "folders": folders,
+                "files": files,
+            }
+        )
+
+    async def save_settings_(request: Request) -> JSONResponse:
+        """PUT the whole settings object: checked, written to the file, applied at once."""
+        if settings_path is None:
+            return JSONResponse(
+                {"error": "The studio was started without a settings file"}, status_code=409
+            )
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            settings = StudioSettings.from_dict(json.loads(body))
+            if problems := settings.problems(root):
+                raise SettingsError(problems)
+        except SettingsError as e:
+            return JSONResponse({"error": str(e), "errors": e.errors}, status_code=422)
+        await run_in_threadpool(save_settings, settings_path, settings)
+        live.apply(settings)
+        overridden.clear()  # the file now holds what is in effect
+        return JSONResponse(settings_view())
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         yield
@@ -1004,6 +1150,9 @@ def create_app(
                 act_on_escalation,
                 methods=["POST"],
             ),
+            Route("/api/settings", get_settings),
+            Route("/api/browse", browse),
+            Route("/api/settings", save_settings_, methods=["PUT"]),
             Route("/api/workflows", list_workflows),
             Route("/api/schemas", list_schemas),
             Route("/api/schemas/{name:path}", get_schema),

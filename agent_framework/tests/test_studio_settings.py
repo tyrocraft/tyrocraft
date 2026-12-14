@@ -1,0 +1,165 @@
+"""The studio's project settings: studio.json, the Settings API and the --settings flag."""
+
+import json
+import shutil
+from pathlib import Path
+from typing import Iterator
+from unittest.mock import Mock
+
+import pytest
+
+pytest.importorskip("starlette")
+pytest.importorskip("httpx")
+
+from starlette.testclient import TestClient  # noqa: E402
+
+from agent_framework import cli  # noqa: E402
+from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.studio.settings import (  # noqa: E402
+    SettingsError,
+    StudioSettings,
+    load_settings,
+    save_settings,
+)
+from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A project: a status store, two workflow directories and a prompts directory."""
+    (tmp_path / "status.json").write_text("{}")
+    for name in ("flows", "other"):
+        (tmp_path / name).mkdir()
+    shutil.copy(EXAMPLES_DIR / "single_task_summary.json", tmp_path / "flows")
+    shutil.copy(EXAMPLES_DIR / "reply_approval.json", tmp_path / "other")
+    (tmp_path / "prompts").mkdir()
+    return tmp_path
+
+
+@pytest.fixture
+def client(project: Path) -> Iterator[TestClient]:
+    save_settings(project / "studio.json", StudioSettings(workflows="flows"))
+    app = create_app(project / "status.json", settings_path=project / "studio.json")
+    with TestClient(app) as client:
+        yield client
+
+
+def _files(client: TestClient) -> set[str]:
+    workflows = client.get("/api/workflows").json()["workflows"]
+    return {w["file"] for w in workflows if not w["prebuilt"]}
+
+
+def test_settings_from_json_check_names_and_types() -> None:
+    with pytest.raises(SettingsError) as error:
+        StudioSettings.from_dict({"workflow": "x", "schemas": "dir", "api_key_env": "a key"})
+    assert set(error.value.errors) == {"workflow", "schemas", "api_key_env"}
+    # Blank fields (an emptied form field) mean "not set"
+    settings = StudioSettings.from_dict({"model": "", "prompts": ["p", " "], "api_key_env": ""})
+    assert (settings.model, settings.prompts, settings.api_key_env) == (
+        None,
+        ["p"],
+        "OPENAI_API_KEY",
+    )
+
+
+def test_settings_file_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    assert load_settings(path) == StudioSettings()  # no file: defaults
+    settings = StudioSettings(workflows="flows", prompts=["a", "b"], model="m", base_url="http://x")
+    save_settings(path, settings)
+    assert load_settings(path) == settings
+    path.write_text("{not json")
+    with pytest.raises(SettingsError):
+        load_settings(path)
+
+
+def test_problems_resolve_relative_paths_against_the_file(project: Path) -> None:
+    ok = StudioSettings(workflows="flows", prompts=["prompts"])
+    assert ok.problems(project) == {}
+    bad = StudioSettings(workflows="nowhere", prompts=["prompts", "gone"], model="m")
+    assert set(bad.problems(project)) == {"workflows", "prompts", "model"}
+    assert "gone" in bad.problems(project)["prompts"]
+    assert "base_url" in StudioSettings(base_url="llm:8000").problems(project)
+
+
+def test_get_settings_shows_the_file_in_effect(client: TestClient, project: Path) -> None:
+    body = client.get("/api/settings").json()
+    assert body["editable"] and body["file"] == str(project / "studio.json")
+    assert body["settings"]["workflows"] == "flows"
+    assert body["overridden"] == [] and body["problems"] == {}
+    assert _files(client) == {"single_task_summary.json"}
+
+
+def test_saving_settings_applies_them_at_once(client: TestClient, project: Path) -> None:
+    saved = client.put("/api/settings", json={"workflows": "other", "prompts": ["prompts"]})
+    assert saved.status_code == 200
+    assert saved.json()["settings"]["prompts"] == ["prompts"]
+    assert json.loads((project / "studio.json").read_text())["workflows"] == "other"
+    assert _files(client) == {"reply_approval.json"}  # no restart
+
+
+def test_invalid_settings_are_not_saved(client: TestClient, project: Path) -> None:
+    before = (project / "studio.json").read_text()
+    response = client.put("/api/settings", json={"workflows": "nowhere", "model": "m"})
+    assert response.status_code == 422
+    assert set(response.json()["errors"]) == {"workflows", "model"}
+    assert client.put("/api/settings", json={"colour": "red"}).status_code == 422
+    assert (project / "studio.json").read_text() == before
+    assert _files(client) == {"single_task_summary.json"}
+
+
+def test_saving_a_base_url_enables_model_runs(client: TestClient) -> None:
+    file = "single_task_summary.json"
+    assert client.get(f"/api/workflows/{file}").json()["run"]["available"] is False
+    client.put("/api/settings", json={"workflows": "flows", "base_url": "http://llm/v1"})
+    assert client.get(f"/api/workflows/{file}").json()["run"]["available"] is True
+    client.put("/api/settings", json={"workflows": "flows"})
+    assert client.get(f"/api/workflows/{file}").json()["run"]["available"] is False
+
+
+def test_arguments_override_the_file_until_saved(project: Path) -> None:
+    save_settings(
+        project / "studio.json", StudioSettings(workflows="flows", model="m", base_url="http://llm")
+    )
+    app = create_app(
+        project / "status.json", project / "other", settings_path=project / "studio.json"
+    )
+    with TestClient(app) as client:
+        body = client.get("/api/settings").json()
+        assert body["overridden"] == ["workflows"]
+        assert body["settings"]["workflows"] == str((project / "other").resolve())
+        assert _files(client) == {"reply_approval.json"}
+        client.put("/api/settings", json={"workflows": "flows"})
+        assert client.get("/api/settings").json()["overridden"] == []
+
+
+def test_without_a_settings_file_settings_are_read_only(project: Path) -> None:
+    with TestClient(create_app(project / "status.json", project / "flows")) as client:
+        assert client.get("/api/settings").json()["editable"] is False
+        assert client.put("/api/settings", json={}).status_code == 409
+
+
+def test_cli_reads_the_settings_file(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    settings = project / "custom.json"
+    save_settings(settings, StudioSettings(workflows="flows", base_url="http://llm/v1"))
+    cli.main(["studio", "--store", str(project / "status.json"), "--settings", str(settings)])
+    with TestClient(serve.call_args.args[0]) as client:
+        assert _files(client) == {"single_task_summary.json"}
+        assert client.get("/api/settings").json()["file"] == str(settings)
+
+    save_settings(settings, StudioSettings(workflows="nowhere"))
+    with pytest.raises(SystemExit):
+        cli.main(["studio", "--store", str(project / "status.json"), "--settings", str(settings)])
+
+
+def test_browse_lists_folders_anywhere(client: TestClient, project: Path) -> None:
+    (project / ".hidden").mkdir()
+    here = client.get("/api/browse").json()  # the settings file's folder
+    assert here["path"] == str(project.resolve()) and here["relative"] == "."
+    assert here["folders"] == ["flows", "other", "prompts"] and here["files"] == []
+    with_files = client.get("/api/browse", params={"path": "flows", "files": "1"}).json()
+    assert with_files["relative"] == "flows" and with_files["files"] == ["single_task_summary.json"]
+    outside = client.get("/api/browse", params={"path": str(project.parent)}).json()
+    assert project.name in outside["folders"] and outside["relative"] is None
+    assert client.get("/api/browse", params={"path": "nowhere"}).status_code == 404
