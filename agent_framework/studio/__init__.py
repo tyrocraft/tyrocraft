@@ -1,4 +1,4 @@
-"""Workflow Studio: a local web view of workflow runs and definitions.
+"""Workflow Studio: a local web view of workflow runs and definitions, and an Inbox.
 
 The studio reads the runs a :class:`~agent_framework.core.WorkflowStatusLogger`
 stored in a file-backed TinyDB store and shows them in the browser: a run list
@@ -16,7 +16,7 @@ JSON API (``GET`` unless noted):
 
 - ``/api/runs?workflow_id=&status=&limit=``: runs, most recent first, and the
   workflow IDs of all runs (for filters)
-- ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``,
+- ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``, ``escalations``,
   ``payloads`` (captured inputs and outputs, if the status logger had
   ``capture_payloads`` on),
   ``diagram`` (Mermaid text), ``graph`` (the same graph as data, see
@@ -39,12 +39,24 @@ JSON API (``GET`` unless noted):
   dry run answers every task node with the smallest valid output for its schema
   (:class:`~agent_framework.dry_run.DryRunClient`) and is tagged ``dry-run``. Nothing starts if
   :meth:`~agent_framework.core.WorkflowEngine.preflight` finds a problem (422
-  with the ``errors``): runs get no MCP servers and no imported hooks. The run
+  with the ``errors``): runs get no imported hooks, MCP servers only from
+  ``mcp_servers``, and an escalation store on the store (human nodes ask in
+  the Inbox). The run
   is recorded in the store with its payloads, in a background thread; the
   response (202) has its ``run_id``. ``/api/workflows/{file}`` says under
   ``run`` whether real runs are ``available``, with which ``model``, and an
   ``input`` to start from (the first example input, else every property of
   the input schema with placeholder values).
+- ``POST /api/runs/{run_id}/cancel``: ``{"responder": ...}`` cancels a
+  running or suspended run and its open escalations (202; 409 once finished)
+- ``/api/escalations?status=&claimed_by=&unclaimed=1&run_id=&limit=``:
+  escalations (``status`` takes a comma-separated list) and ``open_count``;
+  suspended runs whose process stopped are marked abandoned first
+- ``/api/escalations/{id}``: one escalation with its ``events``, ``run`` and
+  the run's ``graph`` and ``diagram``
+- ``POST /api/escalations/{id}/claim``, ``/release``, ``/resolve``:
+  ``{"responder", "action", "response", "idempotency_key"}`` (404 unknown,
+  409 conflict, 422 with the ``errors`` of an invalid response)
 - ``POST /api/workflows/{file}``: saves a workflow definition sent as the
   request body into the workflows directory, as sent: only a valid one
   (else 422), only as a new file (an existing one gives 409; nothing is ever
