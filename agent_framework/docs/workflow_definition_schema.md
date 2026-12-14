@@ -11,7 +11,7 @@ The Workflow Definition Schema provides a comprehensive specification for defini
 ## Key Features
 
 - **Multiple Execution Strategies**: Sequential, parallel, DAG, and single-task modes
-- **Rich Node Types**: Task, group, aggregator, conditional, loop, and switch nodes
+- **Rich Node Types**: Task, group, aggregator, conditional, loop, switch, and human nodes
 - **Dependency Resolution**: Explicit execution dependencies between nodes
 - **Data Flow Management**: Input/output mappings with transformation support
 - **Result Aggregation**: Multiple strategies for combining parallel outputs
@@ -296,6 +296,54 @@ Routes execution to one of multiple branches based on a string value. This is id
 - Direct workflow to different processors based on document type
 - Select analysis strategy based on complexity level
 
+### Human Node
+
+Asks a person and waits for the answer (human-in-the-loop). The run is `suspended` until someone takes one of the node's actions through the engine's escalation store (`WorkflowEngine(..., escalations=EscalationStore(store))`; see the README's *Human-in-the-Loop* section).
+
+```json
+{
+  "node_id": "review_reply",
+  "node_type": "human",
+  "name": "Review Reply",
+  "dependencies": ["draft_reply"],
+  "input_mapping": { "reply": { "from": "draft_reply.output.reply" } },
+  "human_config": {
+    "title": "Approve the reply to the customer",
+    "message": "Check the drafted reply before it is sent.",
+    "severity": "medium",
+    "timeout_seconds": 86400,
+    "on_timeout": "reject",
+    "actions": [
+      { "id": "approve", "label": "Approve", "outcome": "continue" },
+      {
+        "id": "edit",
+        "label": "Edit and approve",
+        "outcome": "continue",
+        "response_schema": {
+          "source_type": "inline",
+          "inline": { "type": "object", "required": ["reply"], "properties": { "reply": { "type": "string" } } }
+        }
+      },
+      { "id": "reject", "label": "Reject", "outcome": "fail" }
+    ]
+  }
+}
+```
+
+**Human Configuration (`human_config`):**
+- `title` (required): One line for the person's inbox
+- `message`: What to check or decide
+- `severity`: `low`, `medium` (default), `high` or `critical`
+- `timeout_seconds` and `on_timeout` (together): after this long, the action `on_timeout` is taken (responder `"timeout"`). Waiting doesn't count against workflow or node timeouts.
+- `actions` (required, at least one, unique `id`s): each with `id`, `label`, optional `description`, `outcome` and optional `response_schema`, a schema source (`inline`, `file`, `reference`) that the person's response must satisfy
+
+**Outcomes:**
+- `continue`: the node's output is `{"action": "<id>", "response": <response or null>, "responder": "<name>"}`, so later nodes map `review_reply.output.response.reply` or branch on `review_reply.output.action`
+- `skip`: the node is skipped (status `skipped`)
+- `fail`: the node fails; its `error_handling` applies (e.g. a fallback), without retries
+
+The node's mapped input (`input_mapping`) is shown to the person as the escalation's context. Validation checks that only human nodes have a `human_config`, that action IDs are unique, that `on_timeout` names an action and comes with `timeout_seconds`, and that inline response schemas are valid JSON Schemas. A dry run takes the first action with a placeholder response.
+
 ## Data Flow
 
 ### Input Mapping
@@ -561,6 +609,12 @@ An example of an LLM-assembled builder layout, ending in an LLM `assemble_workfl
 - Complex dependency graphs
 
 It validates but is not the builder that `engine.build()` runs; that one is `agent_framework/core/workflow_builder_definition.json`.
+
+### 5. Human-in-the-Loop
+
+**File**: `examples/workflows/reply_approval.json`
+
+A task drafts a reply; a human node asks a person to approve, edit or reject it, and the run waits until they answer.
 
 ## Validation
 

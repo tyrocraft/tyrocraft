@@ -37,7 +37,7 @@ from .core.dependency_graph import DependencyGraph, collect_child_node_ids
 
 #: Node status classes, in the order a node run by several executions (loop
 #: iterations) takes them: any failed execution makes the node failed, etc.
-STATUS_PRIORITY = ("failed", "running", "skipped", "succeeded")
+STATUS_PRIORITY = ("failed", "waiting", "running", "skipped", "succeeded")
 NOT_RUN = "not_run"
 #: Errors with which a node rejects its input (a node run's ``error_cause``)
 INPUT_ERRORS = ("InputValidationError", "DataRoutingError")
@@ -52,6 +52,7 @@ _CLASS_DEFS = {
     "failed": "fill:#ffe3e3,stroke:#c92a2a",
     "skipped": "fill:#fff3bf,stroke:#e67700",
     "running": "fill:#d0ebff,stroke:#1864ab",
+    "waiting": "fill:#ffe8cc,stroke:#d9480f",
     NOT_RUN: "fill:#f1f3f5,stroke:#adb5bd,color:#868e96",
     "event": "fill:#ffffff,stroke:#495057",
     "end_event": "fill:#ffffff,stroke:#495057,stroke-width:4px",
@@ -64,6 +65,7 @@ _BOX_STATUS = {
     "failed": "fill:#fcfcfd,stroke:#c92a2a",
     "skipped": "fill:#fcfcfd,stroke:#e67700",
     "running": "fill:#fcfcfd,stroke:#1864ab",
+    "waiting": "fill:#fcfcfd,stroke:#d9480f",
     NOT_RUN: "fill:#fcfcfd,stroke:#adb5bd,color:#868e96",
 }
 
@@ -83,8 +85,8 @@ _SUBGRAPH_MEMBERS = {
 
 # Conditional and switch nodes are exclusive gateways (diamonds marked ×)
 _EXCLUSIVE_GATEWAYS = {"conditional", "switch"}
-# Markers before a task's label
-_MARKERS = {"aggregator": "Σ", "loop": "↻"}
+# Markers before a task's label (a human node is a BPMN user task)
+_MARKERS = {"aggregator": "Σ", "loop": "↻", "human": "👤"}
 
 
 def node_status(node_runs: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
@@ -96,7 +98,8 @@ def node_status(node_runs: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
 
     Returns:
         Node ID -> status; a node with several executions (loop iterations)
-        takes the first of ``failed``, ``running``, ``skipped``, ``succeeded``
+        takes the first of ``failed``, ``waiting`` (for a person),
+        ``running``, ``skipped``, ``succeeded``
         that any of them has
     """
     statuses: Dict[str, str] = {}

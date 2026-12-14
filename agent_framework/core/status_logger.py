@@ -51,6 +51,13 @@ RUNNING = "running"
 SUCCEEDED = "succeeded"
 FAILED = "failed"
 SKIPPED = "skipped"
+# Human-in-the-loop (see agent_framework.core.escalations): a run waiting for a
+# person, a node waiting for one, a run that was cancelled, and a suspended
+# run whose process stopped
+SUSPENDED = "suspended"
+WAITING = "waiting"
+CANCELLED = "cancelled"
+ABANDONED = "abandoned"
 
 # Execution context of the node being started: the container node running it
 # and the iteration of the nearest enclosing loop. Context variables keep this
@@ -184,11 +191,12 @@ class WorkflowStatusLogger:
         error: Optional[str] = None,
         nodes_executed: int = 0,
         nodes_failed: int = 0,
+        cancelled: bool = False,
     ) -> None:
-        """Record the end of a workflow run."""
+        """Record the end of a workflow run (``cancelled``: it was cancelled)."""
         run = self.store.find_one(self.runs_collection, {"run_id": run_id}) or {}
         finished_at = _now()
-        status = SUCCEEDED if success else FAILED
+        status = CANCELLED if cancelled else SUCCEEDED if success else FAILED
         update: Dict[str, Any] = {
             "status": status,
             "finished_at": finished_at,
@@ -204,6 +212,32 @@ class WorkflowStatusLogger:
             "Workflow %s run %s " + status,
             record,
         )
+
+    def run_suspended(self, run_id: str) -> None:
+        """Record that the run waits for a person (an escalation is open)."""
+        update = {"status": SUSPENDED, "heartbeat_at": _now()}
+        self.store.update(self.runs_collection, {"run_id": run_id}, update)
+        self._emit(logging.INFO, "Workflow %s run %s suspended", self._run(run_id))
+
+    def run_resumed(self, run_id: str) -> None:
+        """Record that the run no longer waits for anyone."""
+        self.store.update(self.runs_collection, {"run_id": run_id}, {"status": RUNNING})
+        self._emit(logging.INFO, "Workflow %s run %s resumed", self._run(run_id))
+
+    def node_waiting(self, node_run_id: str, escalation_id: str) -> None:
+        """Record that a node execution waits for a person (until node_finished)."""
+        self.store.update(
+            self.nodes_collection,
+            {"node_run_id": node_run_id},
+            {"status": WAITING, "escalation_id": escalation_id},
+        )
+
+    def node_resumed(self, node_run_id: str) -> None:
+        """Record that a waiting node execution runs on."""
+        self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, {"status": RUNNING})
+
+    def _run(self, run_id: str) -> Dict[str, Any]:
+        return self.store.find_one(self.runs_collection, {"run_id": run_id}) or {"run_id": run_id}
 
     def node_started(self, run_id: str, workflow_id: Optional[str], node: Dict[str, Any]) -> str:
         """Record the start of a node execution.

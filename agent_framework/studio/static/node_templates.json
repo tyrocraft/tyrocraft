@@ -49,6 +49,19 @@
     "dependencies": [],
     "switch_config": { "switch_field": "", "cases": {}, "default": "" }
   },
+  "human": {
+    "node_type": "human",
+    "dependencies": [],
+    "input_mapping": {},
+    "human_config": {
+      "title": "Check and decide",
+      "message": "What the person should check.",
+      "actions": [
+        { "id": "approve", "label": "Approve", "outcome": "continue" },
+        { "id": "reject", "label": "Reject", "outcome": "fail" }
+      ]
+    }
+  },
   "aggregator": {
     "node_type": "aggregator",
     "dependencies": [],
