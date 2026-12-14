@@ -330,6 +330,29 @@ class WorkflowEngine:
         function_errors = self._function_reference_errors(workflow_definition)
         return is_valid and not function_errors, errors + function_errors
 
+    def preflight(
+        self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
+    ) -> List[str]:
+        """The problems that would stop a run of this definition with this input.
+
+        :meth:`validate`, then the checks :meth:`execute` makes before the first
+        node runs: every MCP server the nodes' tools name is configured, and
+        the input satisfies the workflow's input schema. Use it to refuse a run
+        before starting it (e.g. in a background thread).
+
+        Returns:
+            The error messages; empty if the run can start
+        """
+        valid, errors = self.validate(workflow_definition)
+        if not valid:
+            return errors
+        try:
+            self._validate_tool_servers(workflow_definition)
+            self._validate_workflow_input(workflow_definition, workflow_input)
+        except WorkflowValidationError as e:
+            return list(e.errors)
+        return []
+
     def _function_reference_errors(self, workflow_definition: Dict[str, Any]) -> List[str]:
         """Hooks and escalation handlers that name no function this engine may call.
 

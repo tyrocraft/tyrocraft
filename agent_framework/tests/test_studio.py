@@ -3,6 +3,7 @@
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterator
 from unittest.mock import Mock
@@ -385,7 +386,7 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
 
     assert posted.status_code == 200
     from_file = client.get("/api/workflows/support_ticket_triage.json").json()
-    assert posted.json() == {k: v for k, v in from_file.items() if k != "file"}
+    assert posted.json() == {k: v for k, v in from_file.items() if k not in ("file", "run")}
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
 
 
@@ -674,3 +675,185 @@ def test_cli_passes_prompt_directories(
     cli.main(["studio", "--store", str(store_path), "--prompts", str(mine)])
 
     assert create_app_spy.call_args.args[3] == [mine]
+
+
+# ------------------------------------------------------------ starting runs (#169)
+
+
+def _start(client: TestClient, file: str, **body: Any) -> Any:
+    return client.post("/api/runs", json={"file": file, **body})
+
+
+def _finished(client: TestClient, run_id: str, timeout: float = 10) -> Dict[str, Any]:
+    """The run once it is no longer running; every read on the way must succeed."""
+    deadline = time.monotonic() + timeout
+    while True:
+        response = client.get(f"/api/runs/{run_id}")
+        assert response.status_code == 200, response.text
+        run: Dict[str, Any] = response.json()
+        if run["status"] != "running":
+            return run
+        assert time.monotonic() < deadline, "the run did not finish"
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def run_store_path(tmp_path: Path) -> Path:
+    path = tmp_path / "runs.json"
+    TinyDBEngine(str(path)).close()
+    return path
+
+
+def test_dry_run_of_a_bundled_workflow(run_store_path: Path) -> None:
+    workflow = _load("support_ticket_triage")
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        response = _start(
+            client,
+            "support_ticket_triage.json",
+            input=workflow["workflow_input"]["examples"][0],
+            dry_run=True,
+        )
+        assert response.status_code == 202, response.text
+        run = _finished(client, response.json()["run_id"])
+
+    assert run["status"] == "succeeded", run["error"]
+    assert run["workflow_file"] == "support_ticket_triage.json"
+    kinds = {payload["kind"] for payload in run["payloads"]}
+    assert {"input", "output"} <= kinds  # captured for studio runs
+
+
+def test_reads_stay_consistent_while_runs_write(run_store_path: Path) -> None:
+    """Polling during parallel runs never reads a half-written store."""
+    workflow = _load("parallel_analysis_workflow")
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        run_ids = [
+            _start(
+                client,
+                "parallel_analysis_workflow.json",
+                input=workflow["workflow_input"]["examples"][0],
+                dry_run=True,
+            ).json()["run_id"]
+            for _ in range(3)
+        ]
+        for run_id in run_ids:
+            assert _finished(client, run_id)["status"] == "succeeded"
+        assert client.get("/api/runs").status_code == 200
+
+
+def test_real_run_uses_the_configured_client_and_model(run_store_path: Path) -> None:
+    workflow = _load("simple_sequential_workflow")
+    llm = schema_driven_llm(workflow)
+    app = create_app(run_store_path, EXAMPLES_DIR, llm_client=llm, default_model="my-model")
+    with TestClient(app) as client:
+        assert client.get("/api/workflows/simple_sequential_workflow.json").json()["run"] == {
+            "available": True,
+            "model": "my-model",
+            "input": workflow["workflow_input"]["examples"][0],
+        }
+        response = _start(
+            client,
+            "simple_sequential_workflow.json",
+            input=workflow["workflow_input"]["examples"][0],
+        )
+        assert response.status_code == 202, response.text
+        run = _finished(client, response.json()["run_id"])
+
+    assert run["status"] == "succeeded", run["error"]
+    assert {call.kwargs["model"] for call in llm.chat.completions.create.call_args_list} == {
+        "my-model"
+    }
+
+
+def test_real_run_needs_a_model(run_store_path: Path) -> None:
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        detail = client.get("/api/workflows/simple_sequential_workflow.json").json()
+        response = _start(client, "simple_sequential_workflow.json", input={})
+
+    assert detail["run"]["available"] is False
+    assert detail["run"]["model"] is None
+    assert response.status_code == 409
+    assert "--base-url" in response.json()["error"]
+
+
+def _runs(store_path: Path) -> list[Any]:
+    with TinyDBEngine(str(store_path)) as store:
+        return WorkflowStatusLogger(store=store).query()
+
+
+def test_nothing_starts_with_bad_input_or_an_unknown_file(run_store_path: Path) -> None:
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        bad_input = _start(client, "simple_sequential_workflow.json", input={}, dry_run=True)
+        unknown = _start(client, "missing.json", input={}, dry_run=True)
+        outside = _start(client, "../runs.json", input={}, dry_run=True)
+
+    assert bad_input.status_code == 422
+    assert any(error.startswith("Input validation") for error in bad_input.json()["errors"])
+    assert unknown.status_code == 404
+    assert outside.status_code == 404
+    assert _runs(run_store_path) == []
+
+
+def test_runs_get_no_tools_and_no_imported_hooks(run_store_path: Path, tmp_path: Path) -> None:
+    tools = _load("simple_sequential_workflow")
+    tools["nodes"][0]["agent_component"]["tools"] = [{"server": "calc", "tool": "add"}]
+    hooked = _load("simple_sequential_workflow")
+    hooked["hooks"] = {"on_start": "os.system"}
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "tools.json").write_text(json.dumps(tools))
+    (workflows / "hooked.json").write_text(json.dumps(hooked))
+    example = tools["workflow_input"]["examples"][0]
+
+    with TestClient(create_app(run_store_path, workflows)) as client:
+        with_tools = _start(client, "tools.json", input=example, dry_run=True)
+        with_hooks = _start(client, "hooked.json", input=example, dry_run=True)
+
+    assert with_tools.status_code == 422
+    assert "MCP server 'calc'" in with_tools.json()["errors"][0]
+    assert with_hooks.status_code == 422
+    assert "unknown function 'os.system'" in with_hooks.json()["errors"][0]
+    assert _runs(run_store_path) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [[], {"input": {}}, {"file": "a.json", "input": []}, {"file": "a.json", "dry_run": "yes"}],
+)
+def test_start_needs_a_file_an_object_input_and_a_boolean(run_store_path: Path, body: Any) -> None:
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        response = client.post("/api/runs", json=body)
+        not_json = client.post("/api/runs", content=b"{}", headers={"content-type": "text/plain"})
+
+    assert response.status_code == 400
+    assert not_json.status_code == 415
+
+
+def test_cli_configures_the_model(
+    store_path: Path, runs: Dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_app_spy = Mock(wraps=create_app)
+    monkeypatch.setattr("agent_framework.studio.create_app", create_app_spy)
+    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    cli.main(
+        ["studio", "--store", str(store_path), "--base-url", "http://llm:8000/v1", "--model", "m"]
+    )
+
+    llm_client, model = create_app_spy.call_args.args[4:]
+    assert (str(llm_client.base_url), llm_client.api_key, model) == (
+        "http://llm:8000/v1/",
+        "sk-test",
+        "m",
+    )
+    cli.main(["studio", "--store", str(store_path)])
+    assert create_app_spy.call_args.args[4:] == (None, None)
+    with pytest.raises(SystemExit):
+        cli.main(["studio", "--store", str(store_path), "--model", "m"])
+
+
+def test_input_to_start_from_without_an_example(run_store_path: Path) -> None:
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        run = client.get("/api/workflows/workflow_builder_template.json").json()["run"]
+
+    assert set(run["input"]) >= {"task_description"}  # every input property, placeholders
