@@ -49,7 +49,6 @@ agent_framework/
 │   ├── node_executor.py, result_aggregator.py, schema_resolver.py,
 │   ├── workflow_exceptions.py     # Workflow execution internals
 │   ├── workflow_assembly.py       # Deterministic assembly of built workflows
-│   ├── workflow_builder_definition.json  # The builder meta-workflow used by build()
 │   ├── mcp_tools.py               # MCP server connections and node toolboxes
 │   └── status_logger.py           # WorkflowStatusLogger (run history)
 ├── components/                    # Bundled components (subclasses of PrebuiltAgentComponent)
@@ -63,10 +62,12 @@ agent_framework/
 │   ├── universal_prompt_builder_input_schema.json  # Shared by all prompt builders
 │   └── workflow_definition_schema.json
 ├── prompts/{component}/system.md  # System prompt of each bundled component
+├── workflows/                     # Prebuilt workflows (the studio lists them); workflow_builder.json is the
+│                                  #   builder meta-workflow used by build()
 ├── examples/workflows/            # Example workflow definitions
 ├── scripts/
 │   ├── populate_model_registry.py   # Populate the registry from model cards
-│   └── rebuild_workflow_builder.py  # Regenerate workflow_builder_definition.json
+│   └── rebuild_workflow_builder.py  # Regenerate workflows/workflow_builder.json
 ├── docs/                          # Workflow schema, LLM components and schema management docs
 └── tests/                         # Test suite (pytest)
 ```

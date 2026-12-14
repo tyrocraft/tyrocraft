@@ -16,9 +16,7 @@ from openai import OpenAI
 from agent_framework.core import SchemaLoader, SchemaResolver, WorkflowEngine, WorkflowValidator
 
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples" / "workflows"
-BUILDER_DEFINITION = (
-    Path(__file__).resolve().parent.parent / "core" / "workflow_builder_definition.json"
-)
+BUILDER_DEFINITION = Path(__file__).resolve().parent.parent / "workflows" / "workflow_builder.json"
 
 ALL_WORKFLOWS = sorted(EXAMPLES_DIR.glob("*.json")) + [BUILDER_DEFINITION]
 

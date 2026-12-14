@@ -610,7 +610,7 @@ An example of an LLM-assembled builder layout, ending in an LLM `assemble_workfl
 - Group and loop nodes
 - Complex dependency graphs
 
-It validates but is not the builder that `engine.build()` runs; that one is `agent_framework/core/workflow_builder_definition.json`.
+It validates but is not the builder that `engine.build()` runs; that one is `agent_framework/workflows/workflow_builder.json`.
 
 ### 5. Human-in-the-Loop
 

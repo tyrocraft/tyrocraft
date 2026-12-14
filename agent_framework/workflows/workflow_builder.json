@@ -9,7 +9,52 @@
     "schema": {
       "source_type": "file",
       "file_path": "workflow_builder_input_schema.json"
-    }
+    },
+    "examples": [
+      {
+        "task_clarifier_output": {
+          "task_specification": {
+            "task_name": "Summarize Support Tickets",
+            "task_description": "Read a customer support ticket and write a three-sentence summary with the customer's problem, what was tried and what they ask for.",
+            "clarification_history": [
+              {
+                "question": "Who reads the summary?",
+                "answer": "The support team lead"
+              }
+            ]
+          },
+          "readiness_assessment": {
+            "is_complete": true,
+            "completeness_score": 85,
+            "confidence": "high"
+          },
+          "metadata": {
+            "conversation_turns": 1,
+            "clarification_timestamp": "2026-01-01T00:00:00Z",
+            "clarifier_version": "1.0",
+            "total_clarification_time": {
+              "value": 30,
+              "unit": "seconds"
+            }
+          }
+        },
+        "available_models": [
+          {
+            "model_id": "your-model",
+            "model_name": "your-model",
+            "provider": "openai-compatible",
+            "capabilities": [
+              "reasoning",
+              "json_output",
+              "instruction_following"
+            ],
+            "context_window": 128000,
+            "max_tokens_limit": 16000
+          }
+        ],
+        "available_tools": []
+      }
+    ]
   },
   "workflow_output": {
     "schema": {
@@ -921,7 +966,7 @@
     "workflow_name": "Workflow Builder",
     "version": "3.2.0",
     "environment": "production",
-    "generated_at": "2026-12-13T12:55:03.702333+00:00",
+    "generated_at": "2026-12-14T08:56:13.155664+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

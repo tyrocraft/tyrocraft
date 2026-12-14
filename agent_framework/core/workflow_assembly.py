@@ -1,6 +1,6 @@
 """Deterministic assembly of a workflow definition from the workflow builder's outputs.
 
-The workflow builder meta-workflow (see workflow_builder_definition.json) produces
+The workflow builder meta-workflow (see workflows/workflow_builder.json) produces
 the building blocks of a new workflow with LLM components:
 
 - ``decomposition``: task decomposer output (execution plan with subtasks)
