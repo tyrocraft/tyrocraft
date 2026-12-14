@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rebuild the workflow builder workflow definition from source files.
 
-This script dynamically generates the workflow_builder_definition.json by using
+This script dynamically generates workflows/workflow_builder.json by using
 existing core components (SchemaLoader, PromptLoader, WorkflowValidator) to ensure
 that schemas and prompts are the single source of truth.
 
@@ -52,7 +52,7 @@ SCRIPT_DIR = Path(__file__).parent.resolve()
 PACKAGE_DIR = SCRIPT_DIR.parent
 SCHEMAS_DIR = PACKAGE_DIR / "schemas"
 PROMPTS_DIR = PACKAGE_DIR / "prompts"
-OUTPUT_PATH = PACKAGE_DIR / "core" / "workflow_builder_definition.json"
+OUTPUT_PATH = PACKAGE_DIR / "workflows" / "workflow_builder.json"
 
 #: The prompt builder nodes the switch routes to (one per method)
 PROMPT_BUILDER_NODE_IDS = [

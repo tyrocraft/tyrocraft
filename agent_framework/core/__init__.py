@@ -61,13 +61,17 @@ from .workflow_exceptions import (
 from .workflow_validator import WorkflowValidator
 
 
+#: The package's prebuilt workflow definitions (the studio lists them as ``prebuilt:<file>``)
+PREBUILT_WORKFLOWS_DIR = Path(__file__).resolve().parent.parent / "workflows"
+
+
 def _load_workflow_builder_definition() -> dict:
     """Load the workflow builder definition from JSON file.
 
     Returns:
         dict: The workflow builder workflow definition ready for use with WorkflowEngine.
     """
-    definition_path = Path(__file__).parent / "workflow_builder_definition.json"
+    definition_path = PREBUILT_WORKFLOWS_DIR / "workflow_builder.json"
     with open(definition_path, encoding="utf-8") as f:
         return cast(dict, json.load(f))
 
@@ -156,4 +160,5 @@ __all__ = [
     # Workflow builder definition
     "WORKFLOW_BUILDER_DEFINITION",
     "get_workflow_builder_definition",
+    "PREBUILT_WORKFLOWS_DIR",
 ]
