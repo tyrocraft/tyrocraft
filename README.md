@@ -540,7 +540,7 @@ A node's `error_handling` (or `global_config.default_error_handling` for nodes w
 | `retry` (default) | The node fails |
 | `skip` | The node succeeds with an empty output; `metadata.skipped_due_to_error` holds the error |
 | `fallback` | `fallback_node` runs in its place (required; it must be another node in the workflow and only runs as a fallback) |
-| `escalate` | `escalation_handler` (a registered name, see below) is called with the error context, then the node fails |
+| `escalate` | `escalation_handler` (a registered name, see below) is called with the error context, then the node fails; with `"wait_for_human": true` a person decides instead ([Human-in-the-Loop](#human-in-the-loop)) |
 | `fail` | Never retries: the first error fails the node |
 
 Unknown keys, unknown strategies and fallback references to missing nodes are rejected when the workflow is validated.
@@ -909,8 +909,31 @@ for escalation in escalations.query(status="open"):
 - **Timeouts.** Waiting doesn't count against the workflow's or a node's timeout: the run's clock stops while it waits for a person. Without `timeout_seconds`, the node waits until it is answered or the run is cancelled.
 - **Cancelling.** `escalations.cancel_run(run_id, by)` cancels the run's open escalations, and the run stops at once if it is waiting, or before its next node starts (a running node is not interrupted). The run ends `cancelled`, with `result.metadata["cancelled"]`.
 - **Runs live in their process.** The run waits in the process that executes it, refreshing its `heartbeat_at`. If that process stops, `escalations.mark_abandoned()` turns suspended runs without a recent heartbeat into `abandoned` ones and cancels their escalations. Resuming a run in another process is not supported.
-- **Without a store.** A workflow with human nodes is still valid, but `engine.preflight()` and `execute()` refuse to run it. A dry run (`DryRunClient`) needs no store: each human node takes its first action, with a placeholder response.
+- **Without a store.** A workflow with human nodes (or `wait_for_human`) is still valid, but `engine.preflight()` and `execute()` refuse to run it. A dry run (`DryRunClient`) needs no store: each human node takes its first action, with a placeholder response, and failures escalate without waiting.
 - **Several processes.** Claims and resolutions are atomic within one process. Processes sharing a TinyDB file check separately, so let one process answer, or use a database with atomic updates, if two people might answer at the same instant.
+
+**When a node fails.** With the error handling strategy `escalate` and `"wait_for_human": true`, a node whose retries are used up waits for a person instead of failing (the `escalation_handler`, if any, is still called first, e.g. to notify someone):
+
+```json
+"error_handling": {
+  "strategy": "escalate",
+  "max_retries": 1,
+  "wait_for_human": true,
+  "escalation": {"title": "Ticket classification failed", "severity": "high",
+                 "actions": ["retry", "provide_output", "fail"], "timeout_seconds": 3600, "on_timeout": "fail"}
+}
+```
+
+The escalation (kind `node_failure`) shows the error, the error type and the attempts so far. The person chooses one of these actions (`escalation.actions` offers a subset; the default is all four):
+
+- `retry`: the node runs once more. An optional `{"note": "..."}` is added to a task node's system prompt as "Reviewer Note". If the node fails again, the person is asked again.
+- `provide_output`: the response, checked against the node's output schema, becomes the node's output.
+- `skip`: the node is skipped.
+- `fail`: the node fails.
+
+The node's metadata records the `action`, the `responder` and `human_retries`.
+
+**Approving tool calls.** An engine with an escalation store and no `tool_approval_handler` asks a person before every call to a side-effecting [MCP tool](#mcp-tools). The escalation (kind `tool_approval`, severity `high`) shows the server, the tool and the arguments, and offers `approve` and `reject` (with an optional `{"reason": "..."}`). A rejection, with its reason, goes back to the model as the tool's result. The run's clock stops while the call waits, including the model's request deadline.
 
 ### Workflow Status Logging
 
@@ -1079,7 +1102,7 @@ engine = WorkflowEngine(
 - **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
 - **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
 - **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
-- **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run. A node with such tools fails if no approval handler is configured.
+- **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run, or `(approved, reason)` to tell the model why a call was rejected. Without a handler, an engine with an escalation store asks a person ([Human-in-the-Loop](#human-in-the-loop)). A node with such tools fails if the engine has neither.
 
 **2. List the tools a node may call** in its `agent_component`, or let `build()` choose them (see [Using the Workflow Builder](#using-the-workflow-builder)). Workflows name servers only, never commands or URLs:
 
@@ -1283,7 +1306,7 @@ The following features are planned for future releases:
 
 ### Workflow Studio: Next Steps
 
-The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer and a Create page to create, edit, check and save workflows (JSON with node forms, saved as new files), with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. The engine side of [human-in-the-loop](#human-in-the-loop) is in place; planned next are blocking escalation on failure, tool-call approval and the studio Inbox ([#173](https://github.com/mn567250/agent-framework/issues/173)). See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer and a Create page to create, edit, check and save workflows (JSON with node forms, saved as new files), with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. The engine side of [human-in-the-loop](#human-in-the-loop) is in place (human nodes, escalation on failure, tool-call approval); planned next is the studio Inbox ([#173](https://github.com/mn567250/agent-framework/issues/173)). See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
