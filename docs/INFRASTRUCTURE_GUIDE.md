@@ -43,6 +43,7 @@ agent_framework/
 │   ├── prebuilt_agent_component.py  # PrebuiltAgentComponent: bundled schemas and prompts by name
 │   ├── core_exceptions.py         # InputValidationError, OutputValidationError, LLMError
 │   ├── nosql_engine.py            # NoSQLEngine, TinyDBEngine, SQLiteEngine, open_store
+│   ├── assets.py                  # AssetCatalog: workflows, schemas, prompts in a store or directories
 │   ├── model_registry.py          # Model metadata registry with capability matching
 │   ├── workflow_engine.py         # WorkflowEngine: validate, build and execute workflows
 │   ├── workflow_validator.py, dependency_graph.py, data_router.py,

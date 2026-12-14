@@ -12,6 +12,7 @@ This package provides the foundational components for building LLM-based agents:
 - TinyDBEngine: TinyDB implementation of NoSQL engine
 - SQLiteEngine: SQLite implementation (JSON documents, indexes, WAL)
 - open_store: Open a store by location with the engine it calls for
+- AssetCatalog: Workflows, schemas, prompts and MCP configs, in a store or directories
 - ModelRegistry: Registry for storing and querying model metadata
 - WorkflowEngine: Workflow orchestration engine for agent workflows
   (e.g. ``WorkflowEngine(llm_client=client, default_model="my-served-model")``)
@@ -26,6 +27,16 @@ from typing import Optional, cast
 
 from .agent_component import AgentComponent, ChatCompletionsClient
 from .agent_memory import NodeMemory
+from .assets import (
+    Asset,
+    AssetCatalog,
+    AssetError,
+    AssetNotFound,
+    AssetReferenceError,
+    DirectoryAssets,
+    StoreAssets,
+    bundled_assets,
+)
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .data_router import DataRouter
 from .dependency_graph import DependencyGraph
@@ -123,6 +134,14 @@ __all__ = [
     "OutputValidationError",
     "LLMError",
     # Storage
+    "Asset",
+    "AssetCatalog",
+    "AssetError",
+    "AssetNotFound",
+    "AssetReferenceError",
+    "DirectoryAssets",
+    "StoreAssets",
+    "bundled_assets",
     "NoSQLEngine",
     "SQLiteEngine",
     "TinyDBEngine",

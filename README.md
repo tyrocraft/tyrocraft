@@ -32,6 +32,8 @@ A production-ready framework for building, validating, and executing LLM-powered
 - [Architecture](#architecture)
 - [Development](#development)
 - [Recommendations](#recommendations)
+  - [Choosing a store](#choosing-a-store)
+  - [Project assets](#project-assets)
   - [Storing Workflow Definitions with NoSQLEngine](#storing-workflow-definitions-with-nosqlengine)
   - [Orchestrating Workflows with Prefect](#orchestrating-workflows-with-prefect)
 - [Future Implementations](#future-implementations)
@@ -1216,9 +1218,35 @@ status = WorkflowStatusLogger(store=store)
 
 For example, recording 2,000 runs with five status updates each took 36 s with a TinyDB file and 0.5 s with SQLite. Changing engines doesn't move existing data.
 
+### Project assets
+
+Your workflows, schemas, prompts and MCP configurations are *assets*: `(kind, path)` with text content, kept byte for byte. The path is the one workflows already use to name them (`"common/fields.json"`, `"triage/system.md"`). A project keeps its assets in one place, its choice:
+
+- **`StoreAssets(store)`**: in a `NoSQLEngine`, best the same store as the project's runs, so one database holds everything. Every change is a new, immutable revision (1, 2, ...) with its content hash, time (`created_at`) and author (`created_by`); saving unchanged content adds none. Revision numbers are unique across processes on a SQLite store.
+- **`DirectoryAssets({kind: directories})`**: files in directories, searched in order, as today; versions are git's job.
+
+`AssetCatalog` reads the project's assets first, then the read-only ones bundled with the package (`bundled_assets()`), so a file of yours hides a bundled one at the same path. Saving checks the path, the suffix (`.json`; prompts `.md` or `.txt`) and JSON content, and refuses an asset that references what doesn't exist: a workflow's schema and prompt sources (`file`, `reference`, `component`), and a schema's relative `$ref`s, resolved as the loaders resolve them. Nothing is ever deleted, so a reference stays valid.
+
+```python
+from agent_framework.core import AssetCatalog, StoreAssets, bundled_assets, open_store
+
+catalog = AssetCatalog(StoreAssets(open_store("./data/project.sqlite")), [bundled_assets()])
+catalog.save("schema", "ticket.json", '{"type": "object"}', author="ana")
+catalog.save("prompt", "triage/system.md", "Triage the support ticket ...", author="ana")
+catalog.save("workflow", "triage.json", workflow_json, author="ana")  # refused if a reference is missing
+
+catalog.get("schema", "ticket.json").revision  # 1
+catalog.history("schema", "ticket.json")       # every version, oldest first
+catalog.resolve("prompt", "triage/system")     # as a workflow names it
+```
+
+The engine, the loaders and the studio still read your directories as before; they move to the catalog next, and runs will record which asset versions they used.
+
 ### Storing Workflow Definitions with NoSQLEngine
 
-For production deployments, store workflow definitions in a NoSQL database for versioning, querying, and management:
+For versioned workflow definitions in a store, prefer [project assets](#project-assets).
+
+To store whole definitions with your own fields (tags, status) for querying:
 
 ```python
 from datetime import datetime, timezone
