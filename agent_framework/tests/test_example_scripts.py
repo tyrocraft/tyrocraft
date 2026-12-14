@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import List
+from typing import Any, Dict, List
 
 import pytest
 
@@ -161,3 +161,47 @@ def test_framework_mcp_server_keeps_stdout_for_the_protocol() -> None:
     run = answer["result"]["structuredContent"]["result"]
     assert run["success"], run["error"]
     assert len(run["nodes"]) == 6
+
+
+def test_offline_trace_groups_interleaved_parallel_runs(capsys: pytest.CaptureFixture[str]) -> None:
+    """Children print under the container that ran them, whatever the start order (#167)."""
+    sys.path.insert(0, str(EXAMPLES))
+    try:
+        from run_workflow_offline import print_trace
+    finally:
+        sys.path.remove(str(EXAMPLES))
+
+    def run(node_id: str, parent: str = "", iteration: Any = None) -> Dict[str, Any]:
+        return {
+            "node_id": node_id,
+            "node_type": "task",
+            "status": "succeeded",
+            "parent_node_id": parent or None,
+            "loop_iteration": iteration,
+        }
+
+    # Start order as parallel threads may produce it: children interleaved
+    nodes = [
+        run("classify"),
+        run("route"),
+        run("urgency"),
+        run("sla", "urgency"),
+        run("summaries"),
+        run("summary", "summaries", 0),
+        run("billing", "route"),
+        run("summary", "summaries", 1),
+    ]
+    order = ["classify", "route", "billing", "urgency", "sla", "summaries", "summary"]
+
+    print_trace(nodes, order=order)
+
+    assert capsys.readouterr().out == (
+        "  classify (task): succeeded\n"
+        "  route (task): succeeded\n"
+        "    billing (task): succeeded\n"
+        "  urgency (task): succeeded\n"
+        "    sla (task): succeeded\n"
+        "  summaries (task): succeeded\n"
+        "    summary (task): succeeded [iteration 0]\n"
+        "    summary (task): succeeded [iteration 1]\n"
+    )
