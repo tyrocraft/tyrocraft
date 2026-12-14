@@ -1,8 +1,11 @@
-"""Render workflow definitions as BPMN-style Mermaid flowcharts.
+"""Describe workflow definitions as BPMN-style graphs and Mermaid flowcharts.
 
-:func:`to_mermaid` turns a workflow definition into Mermaid flowchart text,
-which renders on GitHub, in many editors and in the browser, with no extra
-dependency. It follows BPMN where Mermaid allows:
+:func:`to_graph` describes a workflow definition as a graph of plain data
+(elements and edges, no layout or colours; JSON Schema
+``schemas/workflow_graph_schema.json``), for tools that draw it themselves
+such as the Workflow Studio. :func:`to_mermaid` serializes that graph as
+Mermaid flowchart text, which renders on GitHub, in many editors and in the
+browser, with no extra dependency. Both follow BPMN where Mermaid allows:
 
 - a start event (``START``, thin circle) before every top-level node without
   dependencies, and an end event (``END_<node>``, thick circle) after each
