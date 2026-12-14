@@ -1,6 +1,6 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
-//         #/workflows[/<file>]   #/create   #/inbox?filter=   #/escalations/<id>
+//         #/workflows[/<file>]   #/create   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
 "use strict";
 
 const view = document.getElementById("view");
@@ -54,6 +54,10 @@ function validity(valid, errorCount) {
 // URL of a workflow file's page / API resource ("nested/a.json" keeps its "/")
 function workflowPath(file) {
   return file.split("/").map(encodeURIComponent).join("/");
+}
+// A link to a schema's page ("common/fields" keeps its "/")
+function schemaLink(name, text = name) {
+  return el("a", { href: `#/schemas/${workflowPath(name)}`, class: "mono" }, text);
 }
 
 // A button that copies text (or what text() returns) to the clipboard and says whether it worked
@@ -738,6 +742,16 @@ async function workflowSections(detail) {
             el("tr", {}, el("td", { class: "mono" }, ref.where), el("td", { class: "mono" }, ref.name))))),
       ]
       : null,
+    detail.schemas?.length
+      ? [
+        el("h3", {}, "Schemas"),
+        el("p", { class: "muted" }, "The schema files this workflow uses, from your schema directories or the package."),
+        el("table", {},
+          el("thead", {}, el("tr", {}, el("th", {}, "Where"), el("th", {}, "Schema"))),
+          el("tbody", {}, detail.schemas.map((ref) =>
+            el("tr", {}, el("td", { class: "mono" }, ref.where), el("td", {}, schemaLink(ref.name)))))),
+      ]
+      : null,
     el("h3", {}, "Graph"),
     graph,
     detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
@@ -764,6 +778,101 @@ async function workflowSections(detail) {
         "Runs of this workflow →"))
       : null,
   ];
+}
+
+// Schemas: every schema the studio's schema loader finds, yours first, then the package's
+function renderSchemas(data) {
+  const rows = data.schemas.map((schema) => {
+    const open = () => { location.hash = `#/schemas/${workflowPath(schema.name)}`; };
+    return el("tr", {
+      class: "clickable",
+      tabindex: "0",
+      onclick: open,
+      onkeydown: (event) => { if (event.key === "Enter") open(); },
+    },
+    el("td", { class: "mono" }, schema.name),
+    el("td", {}, schema.title ?? "", schema.description ? el("div", { class: "muted" }, schema.description) : null,
+      schema.error ? el("div", { class: "error" }, schema.error) : null),
+    el("td", {}, schema.source === "yours" ? "yours" : "package",
+      schema.shadows ? el("div", { class: "muted" }, "replaces the package's") : null),
+    el("td", { class: "num" }, schema.used_by || ""));
+  });
+  show(
+    el("h2", {}, "Schemas"),
+    el("p", { class: "muted" },
+      "The JSON Schemas workflows refer to by file name. They are looked up in this order, and the first match wins: ",
+      data.directories.map((d, i) => [i ? ", then " : "", el("span", { class: "mono" }, d.path),
+        d.source === "bundled" ? " (the package's)" : ""]),
+      ". Start the studio with --schemas DIR to add your own."),
+    el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Name"), el("th", {}, "Title"), el("th", {}, "Source"), el("th", { class: "num" }, "Used by"))),
+      el("tbody", {}, rows)));
+}
+
+// One schema: where it comes from and is used, its properties, examples, and the JSON as written and resolved
+function renderSchema(schema) {
+  const key = `schema:${schema.name}`;
+  const resolved = schema.resolved && typeof schema.resolved === "object" ? schema.resolved : {};
+  // Properties of the schema and of its allOf parts (a schema that extends another)
+  const parts = [resolved, ...(Array.isArray(resolved.allOf) ? resolved.allOf : [])].filter((p) => p && typeof p === "object");
+  const properties = Object.assign({}, ...parts.map((p) => (p.properties && typeof p.properties === "object" ? p.properties : {})));
+  const required = new Set(parts.flatMap((p) => (Array.isArray(p.required) ? p.required : [])));
+  const examples = parts.map((p) => p.examples).find(Array.isArray) || [];
+  const type = (property) => {
+    if (!property || typeof property !== "object") return "";
+    const t = Array.isArray(property.type) ? property.type.join(" | ") : property.type;
+    if (t === "array" && property.items?.type) return `array of ${property.items.type}`;
+    return t ?? (property.enum ? "enum" : property.oneOf || property.anyOf ? "one of" : "");
+  };
+  show(
+    el("p", {}, el("a", { href: "#/schemas" }, "← All schemas")),
+    el("h2", { class: "mono" }, schema.name),
+    el("dl", { class: "summary" },
+      [
+        ["File", el("span", { class: "mono" }, schema.path)],
+        ["Source", schema.source === "yours"
+          ? `your schema directory${schema.shadows ? ", replacing the package's schema of the same name" : ""}`
+          : "the package"],
+        schema.title ? ["Title", schema.title] : null,
+        schema.description ? ["Description", schema.description] : null,
+      ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)])),
+    schema.error ? el("p", { class: "error" }, `The engine can't use this schema: ${schema.error}`) : null,
+    el("h3", {}, "Used by"),
+    schema.used_by.length
+      ? el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Workflow"), el("th", {}, "Where"))),
+        el("tbody", {}, schema.used_by.map((use) => el("tr", {},
+          el("td", {}, el("a", { href: `#/workflows/${workflowPath(use.file)}` }, use.workflow_name || use.file),
+            el("div", { class: "muted" }, use.file)),
+          el("td", { class: "mono" }, use.where)))))
+      : el("p", { class: "muted" }, "No workflow in the workflows directory or the package refers to it by file."),
+    Object.keys(properties).length
+      ? [
+        el("h3", {}, "Properties"),
+        el("table", {},
+          el("thead", {}, el("tr", {},
+            el("th", {}, "Property"), el("th", {}, "Type"), el("th", {}, "Required"), el("th", {}, "Description"))),
+          el("tbody", {}, Object.entries(properties).map(([name, property]) => el("tr", {},
+            el("td", { class: "mono" }, name),
+            el("td", {}, type(property)),
+            el("td", {}, required.has(name) ? "yes" : ""),
+            el("td", {}, property?.description ?? ""))))),
+      ]
+      : null,
+    examples.length
+      ? [el("h3", {}, "Examples"), el("div", { class: "json" }, jsonTree(examples, `${key}:examples`, 0, null, 2))]
+      : null,
+    schema.resolved
+      ? [
+        el("h3", {}, "Resolved"),
+        el("p", { class: "muted" }, "With every $ref replaced, as the engine validates against it."),
+        el("div", { class: "json" }, jsonTree(schema.resolved, `${key}:resolved`, 0, null, 1)),
+      ]
+      : null,
+    schema.raw
+      ? [el("h3", {}, "As written"), el("div", { class: "json" }, jsonTree(schema.raw, `${key}:raw`, 0, null, 1))]
+      : null);
 }
 
 // The Create page's draft, kept in the browser (localStorage) across navigation and reloads
@@ -958,7 +1067,10 @@ function nodeForms(definition, commit, openCards) {
         }
       });
     }
-    return el("div", { class: "field" }, el("span", {}, label), el("div", { class: "source" }, kind, editor));
+    const name = inlineIsJson && value.source_type === "file" && /\.json$/.test(value.file_path || "")
+      ? value.file_path.replace(/^\.\//, "").replace(/\.json$/, "") : null;
+    return el("div", { class: "field" }, el("span", {}, label),
+      el("div", { class: "source" }, kind, editor, name ? schemaLink(name, "open ↗") : null));
   };
 
   const card = (node, index) => {
@@ -1657,8 +1769,10 @@ async function route() {
   const match = hash.match(/^\/runs\/(.+)$/);
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
+  const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
   const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create"
-    : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
+    : hash.startsWith("/schemas") ? "schemas"
+      : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
   updateInboxCount();
   for (const link of document.querySelectorAll("nav a")) {
     link.classList.toggle("active", link.dataset.section === section);
@@ -1671,6 +1785,11 @@ async function route() {
       render: renderWorkflow,
       interval: () => LIST_REFRESH_MS,
     };
+  } else if (schemaMatch) {
+    const name = schemaMatch[1].split("/").map(decodeURIComponent).join("/");
+    page = { url: `api/schemas/${workflowPath(name)}`, render: renderSchema, interval: () => LIST_REFRESH_MS };
+  } else if (hash === "/schemas") {
+    page = { url: "api/schemas", render: renderSchemas, interval: () => LIST_REFRESH_MS };
   } else if (escalationMatch) {
     page = {
       url: `api/escalations/${encodeURIComponent(decodeURIComponent(escalationMatch[1]))}`,

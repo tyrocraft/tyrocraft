@@ -5,7 +5,7 @@ stored in a file-backed TinyDB store and shows them in the browser: a run list
 with filters and, per run, its workflow graph coloured by node status (see
 :mod:`agent_framework.visualization`) plus its node executions and tool calls.
 It also shows the workflow definitions in a directory: each one's validation
-result, graph and execution plan.
+result, graph and execution plan; and the JSON schemas workflows use.
 Needs the ``studio`` extra (``pip install "agent-framework[studio]"``)::
 
     agent-framework studio --store ./data/status.json --workflows ./workflows
@@ -36,9 +36,18 @@ JSON API (``GET`` unless noted):
 - ``/api/workflows/{file}``: one of those files with its ``definition``,
   ``valid``/``errors``, ``unchecked_references`` (hook and escalation handler
   names, which only the engine that runs the workflow can check), ``diagram``,
+  ``schemas`` (the schema files it uses, ``{where, name}``),
   ``graph`` (both ``null`` if the definition is too malformed to draw) and ``plan`` (the execution plan, for a valid definition), and ``prompts``:
   each task node's prompt template (``template``, with a placeholder for its
   input) or why it can't be built (``error``)
+- ``/api/schemas``: every schema the schema loader can load (your schema
+  directories first, then the bundled ones; the first with a name wins), each
+  with its ``name``, ``source`` (``yours`` or ``bundled``), ``path``,
+  ``shadows`` (a bundled schema has the same name), ``title``,
+  ``description``, ``error`` and ``used_by`` (count), and the ``directories``
+- ``/api/schemas/{name}``: one of those with its ``raw`` and ``resolved``
+  (``$ref`` replaced) forms and ``used_by``: the listed workflow files that
+  refer to it, and ``where``
 - ``POST /api/validate``: the same for a workflow definition sent as the
   request body (``application/json``, at most 2 MiB); stores nothing
 - ``POST /api/runs``: starts a run of a listed workflow file (yours or a
@@ -125,7 +134,7 @@ from ..core.escalations import (
 from ..core.node_executor import task_prompt_template
 from ..core.nosql_engine import TinyDBEngine
 from ..core.prompt_loader import PromptLoader
-from ..core.schema_loader import SchemaLoader
+from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
 from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_engine import WorkflowEngine
@@ -255,6 +264,80 @@ def unchecked_references(definition: Dict[str, Any]) -> List[Dict[str, str]]:
         if name is not None:
             references.append({"where": f"{where}.escalation_handler", "name": str(name)})
     return references
+
+
+def schema_references(definition: Any) -> List[Dict[str, str]]:
+    """The schema files a definition references: ``{"where", "name"}`` each.
+
+    ``name`` is the schema's name for the schema loader (its path in a schema
+    directory, without ``.json``); ``where`` starts with the node ID for
+    references in a node. File references to prompts are left out.
+    """
+    references: List[Dict[str, str]] = []
+
+    def visit(value: Any, where: str) -> None:
+        if isinstance(value, list):
+            for i, item in enumerate(value):
+                node_id = (
+                    item.get("node_id") if where == "nodes" and isinstance(item, dict) else None
+                )
+                visit(item, node_id if isinstance(node_id, str) else f"{where}[{i}]")
+            return
+        if not isinstance(value, dict):
+            return
+        kind = value.get("source_type")
+        target = value.get("file_path") if kind == "file" else value.get("reference")
+        if kind in ("file", "reference") and isinstance(target, str):
+            name = target.split("#", 1)[0] if kind == "reference" else target
+            if kind == "reference" or name.endswith(".json"):  # else a prompt file
+                name = name.removeprefix("./").removesuffix(".json")
+                if name:
+                    references.append({"where": where, "name": name})
+            return
+        for key, item in value.items():
+            visit(item, f"{where}.{key}" if where else key)
+
+    visit(definition, "")
+    return references
+
+
+def _schema_files(loader: SchemaLoader) -> Dict[str, Dict[str, Any]]:
+    """Every schema the loader can load, by name, in its search order.
+
+    The first directory with a name wins, as in the loader; ``shadows`` says
+    that a later (e.g. bundled) directory has a schema of the same name.
+    Files (or symlinks) that lead out of their directory are left out.
+    """
+    schemas: Dict[str, Dict[str, Any]] = {}
+    for directory in loader.schema_directories:
+        source = "bundled" if directory == DEFAULT_SCHEMA_DIRECTORY.resolve() else "yours"
+        for path in sorted(directory.rglob("*.json")):
+            if not path.resolve().is_relative_to(directory):
+                continue
+            name = path.relative_to(directory).with_suffix("").as_posix()
+            if name in schemas:
+                schemas[name]["shadows"] = True
+                continue
+            entry: Dict[str, Any] = {
+                "name": name,
+                "source": source,
+                "path": str(path),
+                "shadows": False,
+                "title": None,
+                "description": None,
+                "error": None,
+            }
+            try:
+                document = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(document, dict):
+                    raise ValueError(f"not a JSON object but {type(document).__name__}")
+                for key in ("title", "description"):
+                    if isinstance(document.get(key), str):
+                        entry[key] = document[key]
+            except (OSError, ValueError) as e:
+                entry["error"] = f"Can't be read: {e}"
+            schemas[name] = entry
+    return schemas
 
 
 async def _read_json_body(request: Request) -> Union[bytes, JSONResponse]:
@@ -582,6 +665,7 @@ def create_app(
             "valid": valid,
             "errors": errors,
             "unchecked_references": unchecked_references(definition) if definition else [],
+            "schemas": schema_references(definition) if definition else [],
             "diagram": _diagram(definition) if definition else None,
             "graph": _graph(definition) if definition else None,
             "plan": execution_plan(definition) if valid else None,
@@ -625,6 +709,66 @@ def create_app(
         }
         prebuilt = entry.get("prebuilt", False)
         return JSONResponse({"file": file, "prebuilt": prebuilt, **detail, "run": run})
+
+    def schema_uses() -> Dict[str, List[Dict[str, Any]]]:
+        """Schema name -> where the listed workflow files (yours, then prebuilt) use it."""
+        uses: Dict[str, List[Dict[str, Any]]] = {}
+        for entry in _workflow_files(workflows_dir).values():
+            definition = entry["definition"]
+            if not isinstance(definition, dict):
+                continue
+            for reference in schema_references(definition):
+                uses.setdefault(reference["name"], []).append(
+                    {
+                        "file": entry["file"],
+                        "prebuilt": entry.get("prebuilt", False),
+                        "workflow_id": definition.get("workflow_id"),
+                        "workflow_name": definition.get("workflow_name"),
+                        "where": reference["where"],
+                    }
+                )
+        return uses
+
+    def list_schemas(request: Request) -> JSONResponse:
+        loader = SchemaLoader(schema_dirs)  # fresh per request: files may change
+        uses = schema_uses()
+        schemas = [
+            {**entry, "used_by": len(uses.get(name, []))}
+            for name, entry in _schema_files(loader).items()
+        ]
+        directories = [
+            {
+                "path": str(directory),
+                "source": "bundled" if directory == DEFAULT_SCHEMA_DIRECTORY.resolve() else "yours",
+            }
+            for directory in loader.schema_directories
+        ]
+        return JSONResponse({"directories": directories, "schemas": schemas})
+
+    def get_schema(request: Request) -> JSONResponse:
+        name = request.path_params["name"].removesuffix(".json")
+        loader = SchemaLoader(schema_dirs)
+        entry = _schema_files(loader).get(name)  # only listed files
+        if entry is None:
+            return JSONResponse({"error": f"No schema '{name}'"}, status_code=404)
+        raw: Any = None
+        resolved: Any = None
+        error = entry["error"]
+        if error is None:
+            try:
+                raw = loader.load_schema(name)
+                resolved = loader.get_resolved_schema(name)
+            except Exception as e:  # shown on the page: a schema the engine can't use
+                error = str(e)
+        return JSONResponse(
+            {
+                **entry,
+                "error": error,
+                "raw": raw,
+                "resolved": resolved,
+                "used_by": schema_uses().get(name, []),
+            }
+        )
 
     def example_input(definition: Dict[str, Any]) -> Any:
         """The first example input, else one with every property of the input schema."""
@@ -861,6 +1005,8 @@ def create_app(
                 methods=["POST"],
             ),
             Route("/api/workflows", list_workflows),
+            Route("/api/schemas", list_schemas),
+            Route("/api/schemas/{name:path}", get_schema),
             Route("/api/validate", post_validate, methods=["POST"]),
             Route("/api/workflows/{file:path}", get_workflow),
             Route("/api/workflows/{file:path}", save_workflow, methods=["POST"]),

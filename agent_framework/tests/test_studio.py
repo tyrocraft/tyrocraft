@@ -1698,3 +1698,138 @@ def test_cli_passes_the_model_registry(
     assert create_app_spy.call_args.args[7] == registry
     with pytest.raises(SystemExit):
         cli.main(["studio", "--store", str(store_path), "--model-registry", str(tmp_path / "no")])
+
+
+# ------------------------------------------------------------------ schemas (#189)
+
+#: A bundled schema whose $ref (into common/) the engine resolves
+REF_SCHEMA = "chain_of_thought_prompt_builder_input_schema"
+
+
+@pytest.fixture
+def schema_client(store_path: Path, tmp_path: Path) -> Iterator[TestClient]:
+    """Your schemas (one new, one shadowing a bundled one, one malformed) and a workflow using them."""
+    schemas, workflows = tmp_path / "my_schemas", tmp_path / "workflows"
+    (schemas / "nested").mkdir(parents=True)
+    workflows.mkdir()
+    (schemas / "nested" / "ticket.json").write_text(
+        json.dumps(
+            {"title": "Ticket", "type": "object", "properties": {"text": {"type": "string"}}}
+        )
+    )
+    (schemas / "task_clarifier_output_schema.json").write_text(
+        json.dumps({"title": "Mine", "type": "object"})
+    )
+    (schemas / "broken.json").write_text("{")
+    workflow = _load("single_task_summary")
+    workflow["workflow_input"]["schema"] = {
+        "source_type": "file",
+        "file_path": "nested/ticket.json",
+    }
+    workflow["nodes"][0]["agent_component"]["output_schema"] = {
+        "source_type": "reference",
+        "reference": f"{REF_SCHEMA}#/properties",
+    }
+    (workflows / "mine.json").write_text(json.dumps(workflow))
+    store_path.write_text("{}")
+    with TestClient(create_app(store_path, workflows, schema_dirs=[schemas])) as client:
+        yield client
+
+
+def test_schemas_lists_yours_first_then_the_bundled_ones(schema_client: TestClient) -> None:
+    from agent_framework.core.schema_loader import DEFAULT_SCHEMA_DIRECTORY
+
+    data = schema_client.get("/api/schemas").json()
+    by_name = {schema["name"]: schema for schema in data["schemas"]}
+
+    assert [d["source"] for d in data["directories"]] == ["yours", "bundled"]
+    assert data["directories"][1]["path"] == str(DEFAULT_SCHEMA_DIRECTORY.resolve())
+    assert by_name["nested/ticket"]["source"] == "yours"
+    assert by_name["nested/ticket"]["title"] == "Ticket"
+    assert by_name["nested/ticket"]["used_by"] == 1
+    # yours wins over the bundled schema of the same name, as in the engine
+    assert by_name["task_clarifier_output_schema"]["source"] == "yours"
+    assert by_name["task_clarifier_output_schema"]["shadows"] is True
+    assert by_name["task_clarifier_output_schema"]["title"] == "Mine"
+    assert by_name[REF_SCHEMA]["source"] == "bundled"
+    assert by_name[REF_SCHEMA]["shadows"] is False
+    assert "common/workflow" in by_name
+    assert by_name["broken"]["error"].startswith("Can't be read")
+
+
+def test_a_schema_comes_as_written_and_resolved(schema_client: TestClient) -> None:
+    detail = schema_client.get(f"/api/schemas/{REF_SCHEMA}").json()
+
+    assert detail["error"] is None
+    assert "$ref" in json.dumps(detail["raw"])
+    assert "$ref" not in json.dumps(detail["resolved"])
+    assert detail["resolved"]["allOf"][0]["properties"]
+    assert (
+        schema_client.get("/api/schemas/common/workflow.json").json()["name"] == "common/workflow"
+    )
+
+
+def test_an_unknown_or_malformed_schema(schema_client: TestClient) -> None:
+    assert schema_client.get("/api/schemas/nope").status_code == 404
+    broken = schema_client.get("/api/schemas/broken")
+
+    assert broken.status_code == 200
+    assert broken.json()["error"].startswith("Can't be read")
+    assert broken.json()["raw"] is None
+
+
+def test_used_by_names_the_workflows_and_nodes(schema_client: TestClient) -> None:
+    ticket = schema_client.get("/api/schemas/nested/ticket").json()["used_by"]
+    referenced = schema_client.get(f"/api/schemas/{REF_SCHEMA}").json()["used_by"]
+    clarifier = schema_client.get("/api/schemas/task_clarifier_output_schema").json()["used_by"]
+
+    assert ticket == [
+        {
+            "file": "mine.json",
+            "prebuilt": False,
+            "workflow_id": "single_task_summary",
+            "workflow_name": _load("single_task_summary")["workflow_name"],
+            "where": "workflow_input.schema",
+        }
+    ]
+    assert {(u["file"], u["where"]) for u in referenced} == {
+        ("mine.json", "summarize.agent_component.output_schema"),
+        (
+            "prebuilt:workflow_builder.json",
+            "chain_of_thought_prompt_builder.agent_component.input_schema",
+        ),
+    }
+    assert {(u["file"], u["where"]) for u in clarifier} == {
+        ("prebuilt:build_a_workflow.json", "workflow_output.schema"),
+        ("prebuilt:build_a_workflow.json", "clarifier.agent_component.output_schema"),
+    }
+
+
+def test_a_workflow_lists_its_schema_files(schema_client: TestClient) -> None:
+    schemas = schema_client.get("/api/workflows/mine.json").json()["schemas"]
+
+    # prompt files are not schemas; inline schemas have no file
+    assert schemas == [
+        {"where": "workflow_input.schema", "name": "nested/ticket"},
+        {"where": "summarize.agent_component.output_schema", "name": REF_SCHEMA},
+    ]
+    builder = schema_client.get("/api/workflows/prebuilt:workflow_builder.json").json()
+    assert {"where": "workflow_input.schema", "name": "workflow_builder_input_schema"} in builder[
+        "schemas"
+    ]
+
+
+def test_schemas_stay_inside_their_directories(store_path: Path, tmp_path: Path) -> None:
+    schemas, outside = tmp_path / "my_schemas", tmp_path / "outside"
+    schemas.mkdir()
+    outside.mkdir()
+    (outside / "secret.json").write_text(json.dumps({"title": "secret"}))
+    (schemas / "linked.json").symlink_to(outside / "secret.json")
+    (schemas / "folder").symlink_to(outside, target_is_directory=True)
+    store_path.write_text("{}")
+
+    with TestClient(create_app(store_path, None, schema_dirs=[schemas])) as client:
+        names = {schema["name"] for schema in client.get("/api/schemas").json()["schemas"]}
+        assert not {"linked", "folder/secret", "secret"} & names
+        for name in ("linked", "folder/secret", "..%2Foutside%2Fsecret", "%2E%2E/outside/secret"):
+            assert client.get(f"/api/schemas/{name}").status_code == 404
