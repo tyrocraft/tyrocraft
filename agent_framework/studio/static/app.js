@@ -79,19 +79,22 @@ function copyButton(label, text, title) {
 const NODE = "g.node[data-node-id]"; // a workflow node's element in a graph drawing
 
 // Selects a workflow node (null: none): marked in the graph and in the node tables below it
-// (rows with data-node), which scroll to it if scroll is set. Kept across live refreshes.
+// (rows with data-node; node forms open), which scroll to it if scroll is set. Kept across live refreshes.
 function selectNode(nodeId, scroll = false) {
   selectedNode = nodeId;
   showSelection(scroll);
 }
 
 function showSelection(scroll = false) {
-  for (const marked of view.querySelectorAll("svg.graph g.node.selected, tr.selected")) marked.classList.remove("selected");
+  for (const marked of view.querySelectorAll("svg.graph g.node.selected, .selected[data-node]")) marked.classList.remove("selected");
   if (selectedNode === null) return;
   const id = CSS.escape(selectedNode);
   for (const node of view.querySelectorAll(`svg.graph g.node[data-node-id="${id}"]`)) node.classList.add("selected");
-  const rows = [...view.querySelectorAll(`tr[data-node="${id}"]`)];
-  for (const row of rows) row.classList.add("selected");
+  const rows = [...view.querySelectorAll(`tr[data-node="${id}"], details[data-node="${id}"]`)];
+  for (const row of rows) {
+    row.classList.add("selected");
+    if (row.tagName === "DETAILS") row.open = true; // a node form on the Create page
+  }
   if (scroll && rows.length) rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
@@ -100,9 +103,12 @@ function showSelection(scroll = false) {
 // on) a node to select it; hover (or focus) one to trace what it depends on and what depends on it.
 // options.diagram: the API's Mermaid text, for a Copy button; options.describe(nodeId): tooltip lines.
 // While only statuses change (live refreshes), the drawing on screen is kept and updated: zoom,
-// pan and focus stay.
+// pan and focus stay. options.key: the drawing is kept only while it stays the same too.
+// options.edit (the Create page's canvas, see editable): drag from a node to another to connect
+// them; Delete removes the focused node or dependency edge.
 function graphElement(graph, missing, options = {}) {
-  if (shownGraph && graph && WorkflowGraph.sameShape(shownGraph.graph, graph)) {
+  if (shownGraph && graph && WorkflowGraph.sameShape(shownGraph.graph, graph) &&
+      shownGraph.options.key === options.key) {
     WorkflowGraph.update(shownGraph.drawing, graph, options);
     Object.assign(shownGraph, { graph, options });
     return shownGraph.view;
@@ -121,6 +127,7 @@ function graphElement(graph, missing, options = {}) {
     return view;
   }
   const state = { graph, options, view, drawing };
+  if (options.edit) editable(drawing, graph, options.edit);
   const full = drawing.viewBox.baseVal;
   const fit = { x: full.x, y: full.y, width: full.width, height: full.height };
   let box = { ...fit };
@@ -140,26 +147,54 @@ function graphElement(graph, missing, options = {}) {
   }, { passive: false });
 
   // Drag to pan (mouse; touch scrolls the page). A press that doesn't move is a click.
+  // On the canvas, a drag from a node draws a line to connect it to the node it ends on.
   let drag = null;
   let pressed = null; // the node a mouse press started on (pointer capture retargets the click)
   let dragged = false;
   drawing.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || event.pointerType !== "mouse") return;
-    drag = { x: event.clientX, y: event.clientY, box: { ...box } };
+    const from = state.options.edit ? event.target.closest(LINKABLE) : null;
+    drag = { x: event.clientX, y: event.clientY, box: { ...box }, from, line: null };
     pressed = event.target.closest(NODE);
     dragged = false;
     drawing.setPointerCapture(event.pointerId);
   });
+  // A pointer's position in the drawing's coordinates
+  const at = (event) => new DOMPoint(event.clientX, event.clientY).matrixTransform(drawing.getScreenCTM().inverse());
   drawing.addEventListener("pointermove", (event) => {
     if (!drag) return;
     if (!dragged && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
     dragged = true;
+    if (drag.from) {
+      if (!drag.line) {
+        const shape = drag.from.getBBox();
+        drag.line = document.createElementNS(drawing.namespaceURI, "line");
+        drag.line.setAttribute("class", "connecting");
+        drag.line.setAttribute("x1", shape.x + shape.width / 2);
+        drag.line.setAttribute("y1", shape.y + shape.height / 2);
+        drawing.append(drag.line);
+      }
+      const point = at(event);
+      drag.line.setAttribute("x2", point.x);
+      drag.line.setAttribute("y2", point.y);
+      const over = document.elementFromPoint(event.clientX, event.clientY)?.closest(LINKABLE);
+      for (const node of drawing.querySelectorAll("g.node.target")) node.classList.remove("target");
+      if (over && over !== drag.from) over.classList.add("target");
+      return;
+    }
     drawing.classList.add("dragging");
     const scale = box.width / drawing.getBoundingClientRect().width;
     box = { ...drag.box, x: drag.box.x - (event.clientX - drag.x) * scale, y: drag.box.y - (event.clientY - drag.y) * scale };
     show();
   });
-  const stop = () => {
+  const stop = (event) => {
+    if (drag?.line) {
+      drag.line.remove();
+      for (const node of drawing.querySelectorAll("g.node.target")) node.classList.remove("target");
+      const to = event.type === "pointerup"
+        ? document.elementFromPoint(event.clientX, event.clientY)?.closest(LINKABLE) : null;
+      if (to && to !== drag.from) state.options.edit.connect(drag.from.dataset.nodeId, to.dataset.nodeId);
+    }
     drag = null;
     drawing.classList.remove("dragging");
   };
@@ -169,11 +204,25 @@ function graphElement(graph, missing, options = {}) {
     const node = pressed || event.target.closest(NODE);
     pressed = null;
     if (dragged) return;
+    if (event.target.classList.contains("edge-hit")) { // selects it, for Delete
+      event.target.focus();
+      return;
+    }
     const nodeId = node ? node.dataset.nodeId : null;
     selectNode(nodeId === selectedNode ? null : nodeId, nodeId !== null); // again, or the background: none
   });
   drawing.addEventListener("keydown", (event) => {
     const node = event.target.closest(NODE);
+    const { edit } = state.options;
+    if (edit && (event.key === "Delete" || event.key === "Backspace")) {
+      const hit = event.target.closest(".edge-hit");
+      const dependency = hit ? edit.dependency(state.graph.edges[Number(hit.dataset.index)]) : null;
+      if (dependency) edit.disconnect(dependency.from, dependency.to);
+      else if (node) edit.remove(node.dataset.nodeId);
+      else return;
+      event.preventDefault();
+      return;
+    }
     if (!node || (event.key !== "Enter" && event.key !== " ")) return;
     event.preventDefault();
     selectNode(node.dataset.nodeId === selectedNode ? null : node.dataset.nodeId, true);
@@ -209,6 +258,42 @@ function graphElement(graph, missing, options = {}) {
     drawing);
   shownGraph = state;
   return view;
+}
+
+const LINKABLE = "g.node[data-node-id][tabindex]"; // a node a canvas line can start or end on (no end event)
+
+// The canvas (graphElement's options.edit): marks the nodes and cycle edges validation points at
+// (edit.problems, see WorkflowEdit.problems) and lays a wide, focusable line over each edge that
+// draws a dependency (edit.dependency(edge) -> {from, to} or null), to select it for Delete.
+function editable(drawing, graph, edit) {
+  for (const node of drawing.querySelectorAll(LINKABLE)) {
+    const errors = edit.problems.nodes.get(node.dataset.nodeId);
+    if (!errors) continue;
+    node.classList.add("invalid");
+    node.querySelector("title").textContent += `\n${errors.join("\n")}`;
+  }
+  const byId = new Map(graph.nodes.map((element) => [element.id, element]));
+  const hits = document.createElementNS(drawing.namespaceURI, "g");
+  hits.setAttribute("class", "edge-hits");
+  for (const path of drawing.querySelectorAll("path.edge")) {
+    const edge = graph.edges[Number(path.dataset.index)];
+    if (edit.problems.pairs.has([edge.source, edge.target].map((id) => byId.get(id)?.node_id).join(" "))) {
+      path.classList.add("invalid");
+    }
+    const dependency = edit.dependency(edge);
+    if (!dependency) continue;
+    const label = `${dependency.to} depends on ${dependency.from} (Delete removes it)`;
+    const hit = document.createElementNS(drawing.namespaceURI, "path");
+    for (const [name, value] of Object.entries({
+      class: "edge-hit", d: path.getAttribute("d"), "data-index": path.dataset.index,
+      tabindex: "0", role: "button", "aria-label": label,
+    })) hit.setAttribute(name, value);
+    const title = document.createElementNS(drawing.namespaceURI, "title");
+    title.textContent = label;
+    hit.append(title);
+    hits.append(hit);
+  }
+  drawing.querySelector("g.nodes").before(hits);
 }
 
 // A JSON value as a collapsible tree. key identifies it across refreshes. openLevels: how
@@ -645,7 +730,8 @@ function runForm(detail) {
 
 // The sections of a workflow page for a describe() response (GET /api/workflows/{file},
 // POST /api/validate): summary, errors, names left to the engine, graph, plan, nodes
-async function workflowSections(detail) {
+// withGraph false: without the graph (the Create page draws its canvas instead)
+async function workflowSections(detail, withGraph = true) {
   const definition = detail.definition || {};
   const context = detail.file ? `workflow:${detail.file}` : "draft"; // keys tree state
   const nodes = Array.isArray(definition.nodes) ? definition.nodes.filter((n) => n && typeof n === "object") : [];
@@ -661,7 +747,9 @@ async function workflowSections(detail) {
       ["Validation", validity(detail.valid, detail.errors.length)],
     ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
 
-  const graph = graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram });
+  const graph = withGraph
+    ? graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram })
+    : null;
 
   const planSection = plan
     ? [
@@ -752,9 +840,9 @@ async function workflowSections(detail) {
             el("tr", {}, el("td", { class: "mono" }, ref.where), el("td", {}, schemaLink(ref.name)))))),
       ]
       : null,
-    el("h3", {}, "Graph"),
+    graph ? el("h3", {}, "Graph") : null,
     graph,
-    detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
+    graph && detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
     el("h3", {}, "Execution plan"),
     planSection,
     nodes.length
@@ -931,74 +1019,6 @@ function duplicate(detail) {
 
 let nodeTemplates = null; // node_templates.json, fetched on first use
 const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human"];
-// Node ID lists a container's form edits, by node type
-const MEMBER_LISTS = {
-  group: { label: "Members (group_nodes)", get: (n) => n.group_nodes, set: (n, v) => { n.group_nodes = v; } },
-  loop: {
-    label: "Loop body (loop_config.loop_body)",
-    get: (n) => n.loop_config?.loop_body,
-    set: (n, v) => { n.loop_config = { ...(n.loop_config || {}), loop_body: v }; },
-  },
-  aggregator: {
-    label: "Sources (aggregation_config.source_nodes)",
-    get: (n) => n.aggregation_config?.source_nodes,
-    set: (n, v) => { n.aggregation_config = { ...(n.aggregation_config || {}), source_nodes: v }; },
-  },
-};
-
-// Renames a node and every reference to it: dependencies, member lists, branch targets,
-// fallbacks, and paths that start with the node ID (input mappings, conditions, switch fields)
-function renameNode(definition, from, to) {
-  const swap = (id) => (id === from ? to : id);
-  const swapList = (list) => (Array.isArray(list) ? list.map(swap) : list);
-  const path = new RegExp(`(^|[^\\w.])${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\.)`, "g");
-  const swapPath = (text) => (typeof text === "string" ? text.replace(path, `$1${to}`) : text);
-  const fallback = (handling) => {
-    if (handling && typeof handling === "object" && handling.fallback_node === from) handling.fallback_node = to;
-  };
-  fallback(definition.global_config?.default_error_handling);
-  for (const node of definition.nodes) {
-    if (node.node_id === from) node.node_id = to;
-    node.dependencies = swapList(node.dependencies);
-    node.group_nodes = swapList(node.group_nodes);
-    if (node.loop_config) {
-      node.loop_config.loop_body = swapList(node.loop_config.loop_body);
-      node.loop_config.iterate_over = swapPath(node.loop_config.iterate_over);
-    }
-    if (node.aggregation_config) node.aggregation_config.source_nodes = swapList(node.aggregation_config.source_nodes);
-    const conditional = node.conditional_config;
-    if (conditional) {
-      conditional.if_true = swap(conditional.if_true);
-      conditional.if_false = swap(conditional.if_false);
-      conditional.condition = swapPath(conditional.condition);
-    }
-    const switchConfig = node.switch_config;
-    if (switchConfig) {
-      for (const key of Object.keys(switchConfig.cases || {})) switchConfig.cases[key] = swap(switchConfig.cases[key]);
-      switchConfig.default = swap(switchConfig.default);
-      switchConfig.switch_field = swapPath(switchConfig.switch_field);
-    }
-    fallback(node.error_handling);
-    for (const mapping of Object.values(node.input_mapping || {})) {
-      if (mapping && typeof mapping === "object") mapping.from = swapPath(mapping.from);
-      else if (typeof mapping === "string") node.input_mapping = Object.fromEntries(
-        Object.entries(node.input_mapping).map(([k, v]) => [k, swapPath(v)]));
-    }
-  }
-}
-
-// Removes a node and the dependencies and member-list entries naming it (branch targets
-// are left for validation to report, since a branch needs some node)
-function removeNode(definition, id) {
-  definition.nodes = definition.nodes.filter((node) => node.node_id !== id);
-  const without = (list) => (Array.isArray(list) ? list.filter((item) => item !== id) : list);
-  for (const node of definition.nodes) {
-    node.dependencies = without(node.dependencies);
-    const members = MEMBER_LISTS[node.node_type];
-    if (members && Array.isArray(members.get(node))) members.set(node, without(members.get(node)));
-  }
-}
-
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
 function nodeForms(definition, commit, openCards) {
@@ -1092,7 +1112,7 @@ function nodeForms(definition, commit, openCards) {
           return;
         }
         if (openCards.delete(node.node_id)) openCards.add(value);
-        renameNode(definition, node.node_id, value);
+        WorkflowEdit.renameNode(definition, node.node_id, value);
         commit({ redraw: true });
       }),
       text("Name", node.name, (value) => { node.name = value; commit(); }),
@@ -1112,8 +1132,8 @@ function nodeForms(definition, commit, openCards) {
         source("System prompt", component, "system_prompt", false),
         source("Input schema", component, "input_schema", true),
         source("Output schema", component, "output_schema", true));
-    } else if (MEMBER_LISTS[type]) {
-      const members = MEMBER_LISTS[type];
+    } else if (WorkflowEdit.MEMBER_LISTS[type]) {
+      const members = WorkflowEdit.MEMBER_LISTS[type];
       fields.push(listField(members.label, node, members.get(node), (chosen) => members.set(node, chosen)));
       if (type === "group") {
         const mode = el("select", { onchange: () => { node.group_execution = mode.value; commit(); } },
@@ -1130,16 +1150,23 @@ function nodeForms(definition, commit, openCards) {
       fields.push(el("p", { class: "muted" },
         `Branches (${type}_config): edit the condition and targets in the JSON above.`));
     }
-    const details = el("details", { class: "node-card", ...(openCards.has(node.node_id) ? { open: "" } : {}) },
+    const details = el("details", {
+      class: "node-card", "data-node": node.node_id, ...(openCards.has(node.node_id) ? { open: "" } : {}),
+    },
       el("summary", {},
         el("span", { class: "mono" }, node.node_id), " ", el("span", { class: "muted" }, type),
         el("span", { class: "card-actions" },
           el("button", { class: "link", title: "Move up", onclick: (e) => { e.preventDefault(); move(-1); } }, "↑"),
           el("button", { class: "link", title: "Move down", onclick: (e) => { e.preventDefault(); move(1); } }, "↓"),
+          el("button", { class: "link", title: "Duplicate", onclick: (e) => {
+            e.preventDefault();
+            openCards.add(WorkflowEdit.duplicateNode(definition, node.node_id));
+            commit({ redraw: true });
+          } }, "⧉"),
           el("button", { class: "link", title: "Remove", onclick: (e) => {
             e.preventDefault();
             if (!confirm(`Remove node '${node.node_id}'?`)) return;
-            removeNode(definition, node.node_id);
+            WorkflowEdit.removeNode(definition, node.node_id);
             commit({ redraw: true });
           } }, "✕"))),
       fields);
@@ -1152,12 +1179,7 @@ function nodeForms(definition, commit, openCards) {
   const newType = el("select", {}, NODE_TYPES.map((type) => el("option", { value: type }, type)));
   const add = async () => {
     nodeTemplates ??= await fetchJson("node_templates.json");
-    const type = newType.value;
-    let number = 1;
-    while (ids.includes(`${type}_${number}`)) number += 1;
-    const id = `${type}_${number}`;
-    definition.nodes.push({ node_id: id, name: id, ...structuredClone(nodeTemplates[type]) });
-    openCards.add(id);
+    openCards.add(WorkflowEdit.addNode(definition, newType.value, nodeTemplates[newType.value]));
     commit({ redraw: true });
   };
 
@@ -1172,7 +1194,9 @@ function nodeForms(definition, commit, openCards) {
 
 function renderCreate(data) {
   const result = el("div", { class: "create-result" });
-  const forms = el("div", {});
+  const forms = el("div", { class: "forms-pane" });
+  const canvas = el("div", {}, el("p", { class: "muted" }, "The canvas appears once the JSON is checked."));
+  const canvasMessage = el("p", { class: "error", role: "status" });
   const openCards = new Set(); // node IDs whose form is open
   const textarea = el("textarea", {
     class: "draft",
@@ -1244,28 +1268,131 @@ function renderCreate(data) {
     return { response, body: await response.json() };
   }
 
+  // Undo and redo: the JSON text at each check (typing, a form or canvas edit)
+  const history = { past: [], future: [], last: textarea.value };
+  const undoButton = el("button", { title: "Undo (Ctrl+Z)", onclick: () => travel(history.past, history.future) }, "Undo");
+  const redoButton = el("button", { title: "Redo (Ctrl+Shift+Z)", onclick: () => travel(history.future, history.past) }, "Redo");
+  const record = () => {
+    if (textarea.value !== history.last) {
+      history.past.push(history.last);
+      history.future = [];
+      history.last = textarea.value;
+    }
+    undoButton.disabled = !history.past.length;
+    redoButton.disabled = !history.future.length;
+  };
+  function travel(from, to) {
+    record();
+    if (!from.length) return;
+    to.push(history.last);
+    textarea.value = history.last = from.pop();
+    changed();
+    check();
+  }
+  const page = generation;
+  const keys = (event) => {
+    if (generation !== page) {
+      document.removeEventListener("keydown", keys);
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey) || event.target.closest("textarea, input")) return;
+    const key = event.key.toLowerCase();
+    if (key !== "z" && key !== "y") return;
+    event.preventDefault();
+    if (key === "z" && !event.shiftKey) travel(history.past, history.future);
+    else travel(history.future, history.past);
+  };
+  document.addEventListener("keydown", keys);
+
+  // A canvas edit: change(definition) edits the parsed JSON in place, or returns why it can't
+  function edit(change) {
+    let definition;
+    try {
+      definition = JSON.parse(textarea.value);
+    } catch {
+      return;
+    }
+    const problem = change(definition);
+    canvasMessage.textContent = typeof problem === "string" ? problem : "";
+    if (typeof problem === "string") return;
+    textarea.value = JSON.stringify(definition, null, 2);
+    changed();
+    check();
+  }
+  const definitionNow = () => {
+    try {
+      return JSON.parse(textarea.value);
+    } catch {
+      return null;
+    }
+  };
+  const palette = el("div", { class: "palette", role: "toolbar", "aria-label": "Add a node" },
+    el("span", { class: "muted" }, "Add"),
+    NODE_TYPES.map((type) => el("button", {
+      type: "button",
+      title: `Add a ${type} node (after the selected node, if one is selected)`,
+      onclick: async () => {
+        nodeTemplates ??= await fetchJson("node_templates.json");
+        edit((definition) => {
+          const after = selectedNode !== null && definition.nodes.some((n) => n?.node_id === selectedNode) ? selectedNode : null;
+          const id = WorkflowEdit.addNode(definition, type, nodeTemplates[type], after);
+          openCards.add(id);
+          selectedNode = id;
+        });
+      },
+    }, type)));
+  const canvasOptions = (body) => {
+    const definition = body.definition;
+    const ids = definition.nodes.filter((n) => n && typeof n === "object").map((n) => n.node_id);
+    return {
+      key: JSON.stringify(body.errors),
+      diagram: body.diagram,
+      edit: {
+        problems: WorkflowEdit.problems(body.errors, ids),
+        dependency: (graphEdge) => {
+          const now = definitionNow();
+          return now && Array.isArray(now.nodes) ? WorkflowEdit.dependencyOf(body.graph, now, graphEdge) : null;
+        },
+        connect: (from, to) => edit((d) => WorkflowEdit.connect(d, from, to)),
+        disconnect: (from, to) => edit((d) => { WorkflowEdit.disconnect(d, from, to); }),
+        remove: (id) => {
+          if (!confirm(`Remove node '${id}'?`)) return;
+          if (selectedNode === id) selectedNode = null;
+          edit((d) => { WorkflowEdit.removeNode(d, id); });
+        },
+      },
+    };
+  };
+
   let checks = 0; // only the latest check's result is shown
   async function check({ forms: redrawForms = true } = {}) {
     clearTimeout(timer);
     draft.text = textarea.value;
+    record();
     if (redrawForms) drawForms();
     const current = ++checks;
     if (!textarea.value.trim()) {
       fill(result);
+      fill(canvas);
       return;
     }
     const { response, body } = await post("api/validate");
     if (current !== checks) return;
     if (!response.ok) {
       fill(result, el("p", { class: "error" }, body.error));
+      fill(canvas, el("p", { class: "muted" }, "The canvas appears once the JSON parses."));
       return;
     }
+    fill(canvas, Array.isArray(body.definition?.nodes)
+      ? graphElement(body.graph, "This draft can't be drawn as a workflow graph.", canvasOptions(body))
+      : el("p", { class: "muted" }, "The canvas needs a definition with a nodes list."));
+    showSelection();
     const workflowId = body.definition?.workflow_id;
     if (body.valid && !draft.name && workflowId) {
       draft.name = `${workflowId}.json`;
       storeDraft();
     }
-    const sections = await workflowSections(body);
+    const sections = await workflowSections(body, false);
     if (current !== checks) return;
     fill(result,
       el("h3", {}, body.definition?.workflow_name || workflowId || "Result"),
@@ -1317,9 +1444,21 @@ function renderCreate(data) {
       el("button", { onclick: startNew }, "New"),
       el("button", { onclick: () => fileInput.click() }, "Open file…"),
       el("button", { onclick: () => check() }, "Check"),
+      undoButton,
+      redoButton,
       fileInput),
     textarea,
-    forms,
+    el("div", { class: "editor" },
+      el("section", { class: "canvas-pane", "aria-label": "Canvas" },
+        el("h3", {}, "Canvas"),
+        palette,
+        el("p", { class: "muted" },
+          "Drag from one node onto another to make the second depend on the first. " +
+          "Click a node to open its form; click a line or a node and press Delete to remove it. " +
+          "Branch targets, members and mappings are edited in the forms or the JSON."),
+        canvasMessage,
+        canvas),
+      forms),
     result);
   if (draft.text.trim()) check(); else drawForms();
 }

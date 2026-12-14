@@ -1039,8 +1039,15 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 - **Graphs**: the studio draws the API's `graph` ([`to_graph`](#workflow-visualization)) itself as SVG (`static/graph.js`, no dependencies), in the same BPMN style as the Mermaid diagram. It fits the page width (between 60% and 100% of its full size; a wider graph scrolls sideways); drag it to pan, zoom with Ctrl + scroll (or pinch) or the **+** / **−** buttons, and **Fit** shows all of it again. **Click** a node (or focus it and press Enter) to select it: its rows in the node table below are highlighted and scrolled to; click it again or the background to clear. **Hover** over (or focus) a node to trace it: what it depends on and what depends on it stay, the rest fades. Its tooltip shows its kind and status and, on a run, its executions, duration, attempts and error. While a run is live, the graph keeps its zoom, position and selection and only its colours change. **Copy as Mermaid** copies the graph as a [Mermaid](https://mermaid.js.org) flowchart (`diagram` in the API, see [Workflow Visualization](#workflow-visualization)), e.g. to paste into a README or a GitHub issue. A run's edges are coloured as in [Workflow Visualization](#workflow-visualization): green where data passed, red where the next node rejected its input.
 - **Create** (in the header): write or edit a workflow definition, checked with the engine's validation as you type; the result shows the same sections as a workflow page.
   - **Start from**: **New** (a minimal valid workflow with one task node), a pasted definition, or a `.json` file you open or drop on the box. On a workflow page, **Edit** opens a copy with the next patch version, suggested as `<file>_v<version>.json`, and **Duplicate** opens a copy with a new `workflow_id`.
-  - **Node forms** under the JSON box edit the common fields and write them back into the JSON:
-    - add, remove and reorder nodes
+  - **Canvas** under the JSON box, beside the node forms: the workflow graph, laid out automatically, edited directly. Every edit is written into the JSON and checked again.
+    - **Add** a node of any type from the palette; it follows the selected node (depends on it), if one is selected.
+    - **Connect**: drag from one node onto another to make the second depend on the first.
+    - **Disconnect or remove**: click a dependency line or a node and press Delete.
+    - **Select**: click a node to open its form.
+    - Validation errors are marked on the nodes they name, and on the lines of a dependency cycle.
+    - **Undo** and **Redo** (Ctrl+Z, Ctrl+Shift+Z) step through the JSON's changes from typing, the forms and the canvas.
+  - **Node forms** edit the common fields and write them back into the JSON:
+    - add, duplicate, remove and reorder nodes
     - the node ID (renaming updates dependencies, member lists, branch targets, fallbacks and paths such as `classify.output.category` in input mappings and conditions)
     - the name and dependencies
     - "workflow output"
@@ -1327,7 +1334,7 @@ The following features are planned for future releases:
 
 ### Workflow Studio: Next Steps
 
-The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer, a Schemas section and a Create page to create, edit, check and save workflows (JSON with node forms, saved as new files), with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. The engine side of [human-in-the-loop](#human-in-the-loop) is in place (human nodes, escalation on failure, tool-call approval), answered in the studio's Inbox ([#173](https://github.com/mn567250/agent-framework/issues/173)). Possible next steps: resuming waiting runs after a restart, logins and roles, and Server-Sent Events instead of polling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer, a Schemas section and a Create page to create, edit, check and save workflows (JSON with a canvas and node forms, saved as new files), with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. The engine side of [human-in-the-loop](#human-in-the-loop) is in place (human nodes, escalation on failure, tool-call approval), answered in the studio's Inbox ([#173](https://github.com/mn567250/agent-framework/issues/173)). Possible next steps: resuming waiting runs after a restart, logins and roles, and Server-Sent Events instead of polling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 

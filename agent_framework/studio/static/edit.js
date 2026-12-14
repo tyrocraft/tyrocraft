@@ -1,0 +1,168 @@
+// The edits behind the Create page's canvas and node forms, on a parsed workflow definition
+// (changed in place). No DOM, so they run in Node too (the tests do).
+"use strict";
+
+(function (root) {
+  // Node ID lists a container edits, by node type
+  const MEMBER_LISTS = {
+    group: { label: "Members (group_nodes)", get: (n) => n.group_nodes, set: (n, v) => { n.group_nodes = v; } },
+    loop: {
+      label: "Loop body (loop_config.loop_body)",
+      get: (n) => n.loop_config?.loop_body,
+      set: (n, v) => { n.loop_config = { ...(n.loop_config || {}), loop_body: v }; },
+    },
+    aggregator: {
+      label: "Sources (aggregation_config.source_nodes)",
+      get: (n) => n.aggregation_config?.source_nodes,
+      set: (n, v) => { n.aggregation_config = { ...(n.aggregation_config || {}), source_nodes: v }; },
+    },
+  };
+
+  const nodeOf = (definition, id) => definition.nodes.find((node) => node && node.node_id === id);
+
+  // base, or base_2, base_3, ...: the first that no node has
+  function uniqueId(definition, base) {
+    const taken = new Set(definition.nodes.map((node) => node && node.node_id));
+    if (!taken.has(base)) return base;
+    let number = 2;
+    while (taken.has(`${base}_${number}`)) number += 1;
+    return `${base}_${number}`;
+  }
+
+  // Adds a node of a type from its template (node_templates.json), depending on after if given.
+  // Returns its ID (<type>_1, <type>_2, ...).
+  function addNode(definition, type, template, after = null) {
+    let number = 1;
+    while (nodeOf(definition, `${type}_${number}`)) number += 1;
+    const id = `${type}_${number}`;
+    const node = { node_id: id, name: id, ...structuredClone(template) };
+    if (after !== null && nodeOf(definition, after)) node.dependencies = [after];
+    definition.nodes.push(node);
+    return id;
+  }
+
+  // Makes node to depend on node from. Returns why it can't (nothing changed), or null.
+  // A cycle is left for validation to report.
+  function connect(definition, from, to) {
+    if (from === to) return "A node can't depend on itself";
+    const target = nodeOf(definition, to);
+    if (!nodeOf(definition, from) || !target) return "No such node";
+    const dependencies = Array.isArray(target.dependencies) ? target.dependencies : [];
+    if (dependencies.includes(from)) return `'${to}' already depends on '${from}'`;
+    target.dependencies = [...dependencies, from];
+    return null;
+  }
+
+  // Removes to's dependency on from. Returns whether there was one.
+  function disconnect(definition, from, to) {
+    const target = nodeOf(definition, to);
+    if (!target || !Array.isArray(target.dependencies) || !target.dependencies.includes(from)) return false;
+    target.dependencies = target.dependencies.filter((id) => id !== from);
+    return true;
+  }
+
+  // A copy of a node right after it, with a new ID (<id>_copy) and the same dependencies;
+  // nothing refers to the copy yet. Returns its ID.
+  function duplicateNode(definition, id) {
+    const at = definition.nodes.findIndex((node) => node && node.node_id === id);
+    if (at < 0) return null;
+    const copy = structuredClone(definition.nodes[at]);
+    copy.node_id = uniqueId(definition, `${id}_copy`);
+    if (typeof copy.name === "string") copy.name = `${copy.name} (copy)`;
+    definition.nodes.splice(at + 1, 0, copy);
+    return copy.node_id;
+  }
+
+  // Renames a node and every reference to it: dependencies, member lists, branch targets,
+  // fallbacks, and paths that start with the node ID (input mappings, conditions, switch fields)
+  function renameNode(definition, from, to) {
+    const swap = (id) => (id === from ? to : id);
+    const swapList = (list) => (Array.isArray(list) ? list.map(swap) : list);
+    const path = new RegExp(`(^|[^\\w.])${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\.)`, "g");
+    const swapPath = (text) => (typeof text === "string" ? text.replace(path, `$1${to}`) : text);
+    const fallback = (handling) => {
+      if (handling && typeof handling === "object" && handling.fallback_node === from) handling.fallback_node = to;
+    };
+    fallback(definition.global_config?.default_error_handling);
+    for (const node of definition.nodes) {
+      if (node.node_id === from) node.node_id = to;
+      node.dependencies = swapList(node.dependencies);
+      node.group_nodes = swapList(node.group_nodes);
+      if (node.loop_config) {
+        node.loop_config.loop_body = swapList(node.loop_config.loop_body);
+        node.loop_config.iterate_over = swapPath(node.loop_config.iterate_over);
+      }
+      if (node.aggregation_config) node.aggregation_config.source_nodes = swapList(node.aggregation_config.source_nodes);
+      const conditional = node.conditional_config;
+      if (conditional) {
+        conditional.if_true = swap(conditional.if_true);
+        conditional.if_false = swap(conditional.if_false);
+        conditional.condition = swapPath(conditional.condition);
+      }
+      const switchConfig = node.switch_config;
+      if (switchConfig) {
+        for (const key of Object.keys(switchConfig.cases || {})) switchConfig.cases[key] = swap(switchConfig.cases[key]);
+        switchConfig.default = swap(switchConfig.default);
+        switchConfig.switch_field = swapPath(switchConfig.switch_field);
+      }
+      fallback(node.error_handling);
+      for (const mapping of Object.values(node.input_mapping || {})) {
+        if (mapping && typeof mapping === "object") mapping.from = swapPath(mapping.from);
+        else if (typeof mapping === "string") node.input_mapping = Object.fromEntries(
+          Object.entries(node.input_mapping).map(([k, v]) => [k, swapPath(v)]));
+      }
+    }
+  }
+
+  // Removes a node and the dependencies and member-list entries naming it (branch targets
+  // are left for validation to report, since a branch needs some node)
+  function removeNode(definition, id) {
+    definition.nodes = definition.nodes.filter((node) => node.node_id !== id);
+    const without = (list) => (Array.isArray(list) ? list.filter((item) => item !== id) : list);
+    for (const node of definition.nodes) {
+      node.dependencies = without(node.dependencies);
+      const members = MEMBER_LISTS[node.node_type];
+      if (members && Array.isArray(members.get(node))) members.set(node, without(members.get(node)));
+    }
+  }
+
+  // The dependency a graph edge (of the API's graph) draws: {from, to} node IDs, or null for
+  // other edges (from the start, between a box's members, to an end, branches, fallbacks)
+  function dependencyOf(graph, definition, edge) {
+    if (edge.kind !== "sequence") return null;
+    const byId = new Map(graph.nodes.map((element) => [element.id, element]));
+    const from = byId.get(edge.source)?.node_id;
+    const to = byId.get(edge.target)?.node_id;
+    if (from == null || to == null || from === to || byId.get(edge.target).kind === "end") return null;
+    const dependencies = nodeOf(definition, to)?.dependencies;
+    return Array.isArray(dependencies) && dependencies.includes(from) ? { from, to } : null;
+  }
+
+  // Where validation errors point: {nodes: Map node ID -> its errors, pairs: Set of "a b" for the
+  // neighbouring nodes of a reported cycle "a -> b -> a" (both orders)}
+  function problems(errors, ids) {
+    const nodes = new Map();
+    const pairs = new Set();
+    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const error of errors) {
+      for (const id of ids) {
+        if (!new RegExp(`(^|[^\\w])${escape(id)}([^\\w]|$)`).test(error)) continue;
+        if (!nodes.has(id)) nodes.set(id, []);
+        nodes.get(id).push(error);
+      }
+      const cycle = /dependency detected: (.*)$/i.exec(error);
+      const chain = cycle ? cycle[1].split(" -> ").map((s) => s.trim()) : [];
+      for (let i = 1; i < chain.length; i++) {
+        pairs.add(`${chain[i - 1]} ${chain[i]}`);
+        pairs.add(`${chain[i]} ${chain[i - 1]}`);
+      }
+    }
+    return { nodes, pairs };
+  }
+
+  const api = {
+    MEMBER_LISTS, uniqueId, addNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems,
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.WorkflowEdit = api;
+})(this);

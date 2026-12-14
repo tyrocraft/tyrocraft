@@ -6,7 +6,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest.mock import Mock
 
 import pytest
@@ -209,10 +209,12 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert "<title>Workflow Studio</title>" in index.text
     assert client.get("/app.js").status_code == 200
     assert client.get("/graph.js").status_code == 200
+    assert client.get("/edit.js").status_code == 200
     assert client.get("/style.css").status_code == 200
     # Graphs are drawn by graph.js: no third-party script
     assert re.findall(r"<script\b[^>]*>", index.text) == [
         '<script src="graph.js" defer>',
+        '<script src="edit.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
@@ -1833,3 +1835,174 @@ def test_schemas_stay_inside_their_directories(store_path: Path, tmp_path: Path)
         assert not {"linked", "folder/secret", "secret"} & names
         for name in ("linked", "folder/secret", "..%2Foutside%2Fsecret", "%2E%2E/outside/secret"):
             assert client.get(f"/api/schemas/{name}").status_code == 404
+
+
+# ------------------------------------------------------------ canvas edits (#190)
+
+_EDIT_SCRIPT = """
+const edit = require(process.argv[1]);
+const { definition, steps } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const results = steps.map(([name, ...args]) => {
+  if (name === "dependencyOf") return args[0].edges.map((e) => edit.dependencyOf(args[0], definition, e));
+  if (name === "problems") {
+    const { nodes, pairs } = edit.problems(...args);
+    return { nodes: Object.fromEntries(nodes), pairs: [...pairs].sort() };
+  }
+  return edit[name](definition, ...args);
+});
+process.stdout.write(JSON.stringify({ definition, results }));
+"""
+
+needs_node = pytest.mark.skipif(
+    shutil.which("node") is None, reason="needs Node.js to run the studio's edit.js"
+)
+
+
+def _edit(definition: Dict[str, Any], *steps: List[Any]) -> Tuple[Dict[str, Any], List[Any]]:
+    """Applies edit.js's edits (["name", args...]) to a definition in Node."""
+    import subprocess
+
+    done = subprocess.run(
+        ["node", "-e", _EDIT_SCRIPT, str(STATIC_DIR / "edit.js")],
+        input=json.dumps({"definition": definition, "steps": steps}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    return out["definition"], out["results"]
+
+
+@pytest.fixture
+def edit_client(store_path: Path) -> Iterator[TestClient]:
+    with TestClient(create_app(store_path)) as test_client:
+        yield test_client
+
+
+def _new_workflow() -> Dict[str, Any]:
+    return json.loads((STATIC_DIR / "new_workflow.json").read_text())
+
+
+def _template(node_type: str) -> Dict[str, Any]:
+    return json.loads((STATIC_DIR / "node_templates.json").read_text())[node_type]  # type: ignore[no-any-return]
+
+
+@needs_node
+def test_adding_nodes_after_one_builds_a_valid_branching_workflow(edit_client: TestClient) -> None:
+    task = _template("task")
+    definition, results = _edit(
+        _new_workflow(),
+        ["addNode", "task", task, "first_task"],
+        ["addNode", "task", task, "first_task"],
+    )
+    assert results == ["task_1", "task_2"]
+    assert [n["dependencies"] for n in definition["nodes"][1:]] == [["first_task"]] * 2
+    body = edit_client.post("/api/validate", json=definition).json()
+    assert body["valid"], body["errors"]
+    sequence = {(e["source"], e["target"]) for e in body["graph"]["edges"]}
+    assert {("first_task", "task_1"), ("first_task", "task_2")} <= sequence
+    # Without a node to follow, a new node starts on its own
+    definition, _ = _edit(definition, ["addNode", "group", _template("group")])
+    assert definition["nodes"][-1]["node_id"] == "group_1"
+    assert definition["nodes"][-1]["dependencies"] == []
+
+
+@needs_node
+def test_connect_and_disconnect_edit_dependencies(edit_client: TestClient) -> None:
+    task = _template("task")
+    definition, _ = _edit(_new_workflow(), ["addNode", "task", task], ["addNode", "task", task])
+    definition, results = _edit(
+        definition,
+        ["connect", "first_task", "task_1"],
+        ["connect", "task_1", "task_2"],
+        ["connect", "first_task", "task_1"],
+        ["connect", "task_1", "task_1"],
+        ["connect", "task_1", "ghost"],
+    )
+    assert results == [
+        None,
+        None,
+        "'task_1' already depends on 'first_task'",
+        "A node can't depend on itself",
+        "No such node",
+    ]
+    assert edit_client.post("/api/validate", json=definition).json()["valid"]
+
+    # A cycle is left for validation to report, and its edges and nodes are pointed at
+    cyclic, [error] = _edit(definition, ["connect", "task_2", "first_task"])
+    assert error is None
+    errors = edit_client.post("/api/validate", json=cyclic).json()["errors"]
+    assert any("Circular dependency" in e for e in errors)
+    ids = [n["node_id"] for n in cyclic["nodes"]]
+    _, [found] = _edit(cyclic, ["problems", errors, ids])
+    assert set(found["nodes"]) == {"first_task", "task_1", "task_2"}
+    assert "first_task task_1" in found["pairs"] and "task_1 first_task" in found["pairs"]
+
+    restored, results = _edit(
+        cyclic, ["disconnect", "task_2", "first_task"], ["disconnect", "task_2", "first_task"]
+    )
+    assert results == [True, False]
+    assert restored == definition
+
+
+@needs_node
+def test_only_dependency_edges_map_to_a_dependency(edit_client: TestClient) -> None:
+    definition = _load("support_ticket_triage")
+    graph = edit_client.post("/api/validate", json=definition).json()["graph"]
+    _, [found] = _edit(definition, ["dependencyOf", graph])
+    kinds = {(e["source"], e["target"]): e["kind"] for e in graph["edges"]}
+    pairs = {(e["source"], e["target"]): f for e, f in zip(graph["edges"], found, strict=True)}
+    # A dependency on a parallel group leaves from its join
+    assert pairs[("JOIN_gather_context", "assemble_context")] == {
+        "from": "gather_context",
+        "to": "assemble_context",
+    }
+    assert pairs[("classify_ticket", "route_by_category")] == {
+        "from": "classify_ticket",
+        "to": "route_by_category",
+    }
+    # From the start, to an end, branches and the split into a group's members are no dependencies
+    for (source, target), dependency in pairs.items():
+        if source == "START" or target.startswith("END_") or kinds[(source, target)] == "branch":
+            assert dependency is None, (source, target)
+    assert pairs[("gather_context", "find_articles")] is None
+
+
+@needs_node
+def test_delete_and_duplicate_keep_a_workflow_valid(edit_client: TestClient) -> None:
+    task = _template("task")
+    definition, _ = _edit(
+        _new_workflow(),
+        ["addNode", "task", task, "first_task"],
+        ["addNode", "task", task, "task_1"],
+    )
+    copied, [copy_id] = _edit(definition, ["duplicateNode", "task_1"])
+    assert copy_id == "task_1_copy"
+    assert [n["node_id"] for n in copied["nodes"]] == [
+        "first_task",
+        "task_1",
+        "task_1_copy",
+        "task_2",
+    ]
+    assert copied["nodes"][2]["dependencies"] == ["first_task"]
+    assert copied["nodes"][2]["name"] == "task_1 (copy)"
+    _, [again] = _edit(copied, ["duplicateNode", "task_1"])
+    assert again == "task_1_copy_2"
+    assert edit_client.post("/api/validate", json=copied).json()["valid"]
+
+    removed, _ = _edit(copied, ["removeNode", "task_1"])
+    assert [n["node_id"] for n in removed["nodes"]] == ["first_task", "task_1_copy", "task_2"]
+    assert removed["nodes"][2]["dependencies"] == []
+    assert edit_client.post("/api/validate", json=removed).json()["valid"]
+
+
+@needs_node
+def test_problems_point_at_the_nodes_an_error_names(edit_client: TestClient) -> None:
+    definition = _new_workflow()
+    definition["nodes"][0]["dependencies"] = ["ghost"]
+    errors = edit_client.post("/api/validate", json=definition).json()["errors"]
+    _, [found] = _edit(definition, ["problems", errors, ["first_task", "first"]])
+    assert list(found["nodes"]) == ["first_task"]  # a whole ID, not part of one
+    assert found["pairs"] == []

@@ -176,6 +176,24 @@ pre.prompt {
 .node-card .source { display: flex; gap: 6px; flex: 1; align-items: flex-start; }
 .node-card .source textarea { flex: 1; }
 textarea.invalid { border-color: #c92a2a; }
+.node-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+/* The Create page's canvas (#190): beside the node forms on wide screens */
+.editor { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; margin: 16px 0; }
+.editor .canvas-pane { position: sticky; top: 8px; }
+.editor .canvas-pane h3, .editor .node-forms { margin-top: 0; }
+.editor .node-forms { margin-bottom: 0; }
+@media (max-width: 900px) { .editor { grid-template-columns: minmax(0, 1fr); } .editor .canvas-pane { position: static; } }
+.palette { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
+.palette button:not(.link) { padding: 2px 8px; font-size: 13px; }
+.canvas-pane p.muted { font-size: 13px; margin: 4px 0; }
+.canvas-pane p.error:empty { display: none; }
+svg.graph .edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
+svg.graph .edge-hit:focus { outline: none; stroke: rgba(24, 100, 171, 0.3); }
+svg.graph line.connecting { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
+svg.graph g.node.target :is(rect, circle, polygon) { stroke: var(--accent); stroke-width: 3; }
+svg.graph g.node.invalid :is(rect, circle, polygon) { stroke: #c92a2a; stroke-width: 2.5; }
+svg.graph .edge.invalid { stroke: #c92a2a; stroke-width: 2.5; stroke-dasharray: 6 3; }
 
 /* Inbox (#173) */
 nav .count:not(:empty) { display: inline-block; min-width: 16px; padding: 0 5px; margin-left: 2px; border-radius: 8px; background: #d9480f; color: #fff; font-size: 11px; text-align: center; }
