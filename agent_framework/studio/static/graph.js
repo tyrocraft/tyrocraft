@@ -17,6 +17,7 @@
   const DUMMY_WIDTH = 8; // a long edge's bend point, kept clear of nodes
   const MARGIN = 8;
   const GATEWAYS = new Set(["exclusive_gateway", "parallel_split", "parallel_join"]);
+  const EDGE_STATUSES = ["succeeded", "rejected"]; // edge.status: data passed, input rejected
 
   // The text drawn for an element: tasks and boxes show their marker before the label;
   // gateways show it inside the diamond
@@ -389,6 +390,11 @@
   function render(graph) {
     const placed = layout(graph, canvasMeasure());
     const arrow = `graph-arrow-${graphCount++}`;
+    // One arrowhead per edge status (an arrowhead can't take its edge's colour everywhere)
+    const markers = ["none", ...EDGE_STATUSES].map((status) => svg("marker", {
+      id: `${arrow}-${status}`, class: `arrow status-${status}`, viewBox: "0 0 10 10", refX: 9, refY: 5,
+      markerWidth: 10, markerHeight: 10, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse",
+    }, svg("path", { d: "M0,0 L10,5 L0,10 z" })));
     const root = svg("svg", {
       class: "graph",
       viewBox: `0 0 ${placed.width} ${placed.height}`,
@@ -396,9 +402,7 @@
       height: placed.height,
       role: "img",
       "aria-label": "Workflow graph",
-    }, svg("defs", {}, svg("marker", {
-      id: arrow, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse",
-    }, svg("path", { d: "M0,0 L10,5 L0,10 z" }))));
+    }, svg("defs", {}, ...markers));
 
     const boxes = svg("g", { class: "boxes" });
     const lines = svg("g", { class: "edges" });
@@ -407,10 +411,13 @@
     for (const [, box] of placed.nodes) {
       (box.element.kind === "box" ? boxes : shapes).append(shape(box.element, box));
     }
-    for (const routed of placed.edges) {
+    // Coloured edges (data passed, input rejected) are drawn over the others
+    const rank = (routed) => (routed.edge.status ? 1 : 0);
+    for (const routed of [...placed.edges].sort((a, b) => rank(a) - rank(b))) {
       const { edge, points } = routed;
+      const status = edge.status || "none";
       lines.append(svg("path", {
-        class: `edge ${edge.kind}`, d: pathOf(routed), "marker-end": `url(#${arrow})`,
+        class: `edge ${edge.kind} status-${status}`, d: pathOf(routed), "marker-end": `url(#${arrow}-${status})`,
         "data-source": edge.source, "data-target": edge.target,
       }));
       if (edge.label) {

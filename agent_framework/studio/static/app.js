@@ -384,7 +384,10 @@ async function renderRun(run) {
     run.graph
       ? el("div", { class: "legend" },
         ["succeeded", "failed", "skipped", "running", "not_run"].map((s) =>
-          el("span", { class: `status ${s}` }, s.replace("_", " "))))
+          el("span", { class: `status ${s}` }, s.replace("_", " "))),
+        el("span", { class: "edge-key succeeded" }, "data passed"),
+        el("span", { class: "edge-key rejected" }, "input rejected"),
+        el("span", { class: "edge-key" }, "not run or failed"))
       : null,
     el("h3", {}, "Input and output"),
     captured
