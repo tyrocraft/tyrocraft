@@ -116,6 +116,34 @@ def test_run_detail_has_nodes_tool_calls_and_coloured_diagram(
     assert statuses["handle_technical"] == statuses["handle_general"] == "not_run"
 
 
+def test_run_graph_marks_the_edge_whose_input_was_rejected(tmp_path: Path) -> None:
+    from agent_framework.tests.test_visualization import _rejecting_run
+
+    workflow, _ = _rejecting_run()
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "rejecting.json").write_text(json.dumps(workflow))
+    store_path = tmp_path / "status.json"
+    with TinyDBEngine(str(store_path)) as store:
+        engine = WorkflowEngine(
+            default_model="gpt-4",
+            llm_client=schema_driven_llm(_load("simple_sequential_workflow")),
+            status_logger=WorkflowStatusLogger(store=store),
+        )
+        run_id = engine.execute(workflow, workflow["workflow_input"]["examples"][0]).metadata[
+            "run_id"
+        ]
+
+    with TestClient(create_app(store_path, workflows)) as test_client:
+        run = test_client.get(f"/api/runs/{run_id}").json()
+
+    _graph_status(run["graph"])  # valid
+    edges = {(e["source"], e["target"]): e["status"] for e in run["graph"]["edges"]}
+    assert edges[("START", "extract_insights")] == "succeeded"
+    assert edges[("extract_insights", "analyze_patterns")] == "rejected"
+    assert "linkStyle" in run["diagram"]
+
+
 def test_failed_run_shows_the_failed_node(client: TestClient, runs: Dict[str, str]) -> None:
     run = client.get(f"/api/runs/{runs['failed']}").json()
 

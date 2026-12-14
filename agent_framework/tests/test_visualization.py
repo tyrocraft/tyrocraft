@@ -14,7 +14,7 @@ from agent_framework.tests.test_example_workflows import (
     EXAMPLES_DIR,
     schema_driven_llm,
 )
-from agent_framework.visualization import node_status, to_graph, to_mermaid
+from agent_framework.visualization import input_rejected, node_status, to_graph, to_mermaid
 
 GRAPH_SCHEMA = json.loads(
     (Path(__file__).parents[1] / "schemas" / "workflow_graph_schema.json").read_text()
@@ -251,9 +251,9 @@ def test_no_status_classes_without_node_status() -> None:
 # --- to_graph: the neutral graph model ---------------------------------------
 
 
-def _graph(workflow: Dict[str, Any], statuses: Any = None) -> Dict[str, Any]:
+def _graph(workflow: Dict[str, Any], statuses: Any = None, rejected: Any = ()) -> Dict[str, Any]:
     """to_graph's graph, checked against the schema and for consistency."""
-    graph = to_graph(workflow, statuses)
+    graph = to_graph(workflow, statuses, rejected)
     assert list(Draft7Validator(GRAPH_SCHEMA).iter_errors(graph)) == []
     elements = {element["id"]: element for element in graph["nodes"]}
     assert len(elements) == len(graph["nodes"]), "element IDs are unique"
@@ -473,3 +473,93 @@ def test_graph_status_falls_back_to_not_run() -> None:
     assert elements["a"]["status"] == "failed"
     assert elements["b"]["status"] == elements["c"]["status"] == "not_run"
     assert elements["END_c"]["status"] == "not_run"
+
+
+# --- edge status: data passed (green) or input rejected (red) -----------------
+
+
+def _rejecting_run(strategy: str = "fail") -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """simple_sequential_workflow with analyze_patterns rejecting its input; its node runs."""
+    workflow = _load(EXAMPLES_DIR / "simple_sequential_workflow.json")
+    llm = schema_driven_llm(workflow)
+    schema = workflow["nodes"][1]["agent_component"]["input_schema"]["inline"]
+    schema["required"].append("never_provided")
+    schema["properties"]["never_provided"] = {"type": "string"}
+    workflow["nodes"][1]["error_handling"] = {"strategy": strategy}
+    status = WorkflowStatusLogger()
+    engine = WorkflowEngine(default_model="gpt-4", llm_client=llm, status_logger=status)
+    result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
+    return workflow, status.get_node_runs(result.metadata["run_id"])
+
+
+def _edge_status(graph: Dict[str, Any]) -> Dict[tuple[str, str], Any]:
+    return {(e["source"], e["target"]): e["status"] for e in graph["edges"]}
+
+
+def test_input_rejected_lists_nodes_whose_input_failed() -> None:
+    runs = [
+        {"node_id": "schema", "status": "failed", "error_cause": "InputValidationError"},
+        {"node_id": "mapping", "status": "skipped", "error_cause": "DataRoutingError"},
+        {"node_id": "model", "status": "failed", "error_cause": "LLMError"},
+        {"node_id": "retried", "status": "succeeded", "error_cause": None},
+        {"node_id": "loop_body", "status": "succeeded"},
+        {"node_id": "loop_body", "status": "failed", "error_cause": "InputValidationError"},
+        {"status": "failed", "error_cause": "InputValidationError"},
+    ]
+
+    assert input_rejected(runs) == {"schema", "mapping", "loop_body"}
+
+
+@pytest.mark.parametrize("strategy", ["fail", "skip"])
+def test_edges_show_where_data_passed_and_where_input_was_rejected(strategy: str) -> None:
+    workflow, runs = _rejecting_run(strategy)
+    graph = _graph(workflow, node_status(runs), input_rejected(runs))
+    edges = _edge_status(graph)
+
+    assert edges[("START", "extract_insights")] == "succeeded"
+    assert edges[("extract_insights", "analyze_patterns")] == "rejected"
+    # Neither end succeeded: default (with skip, generate_report fails on routing in turn)
+    assert edges[("analyze_patterns", "generate_report")] is None
+    assert edges[("generate_report", "END_generate_report")] is None
+
+
+def test_edges_have_no_status_without_a_run() -> None:
+    workflow, runs = _rejecting_run()
+
+    assert set(_edge_status(_graph(workflow)).values()) == {None}
+    # Without input_rejected a failed target is not marked as rejecting its input
+    assert "rejected" not in _edge_status(_graph(workflow, node_status(runs))).values()
+
+
+def test_taken_branches_are_green_and_others_default() -> None:
+    workflow = _load(EXAMPLES_DIR / "support_ticket_triage.json")
+    status = WorkflowStatusLogger()
+    engine = WorkflowEngine(
+        default_model="gpt-4", llm_client=schema_driven_llm(workflow), status_logger=status
+    )
+    result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
+    runs = status.get_node_runs(result.metadata["run_id"])
+    edges = _edge_status(_graph(workflow, node_status(runs), input_rejected(runs)))
+
+    assert edges[("route_by_category", "handle_billing")] == "succeeded"
+    assert edges[("route_by_category", "handle_technical")] is None  # not run
+    assert edges[("gather_context", "find_articles")] == "succeeded"
+    assert edges[("JOIN_gather_context", "assemble_context")] == "succeeded"
+    assert edges[("compose_reply", "END_compose_reply")] == "succeeded"
+    assert "rejected" not in edges.values()
+
+
+def test_mermaid_colours_edges_with_link_styles() -> None:
+    workflow, runs = _rejecting_run()
+    diagram = to_mermaid(workflow, node_status(runs), input_rejected(runs))
+    links = [line.strip() for line in diagram.splitlines() if "-->" in line or "-.->" in line]
+    styles = dict(
+        (style, [links[int(i)] for i in indices.split(",")])
+        for indices, style in re.findall(r"^    linkStyle (\S+) (\S+)$", diagram, re.MULTILINE)
+    )
+
+    assert styles == {
+        "stroke:#2b8a3e,stroke-width:2.5px": ["START --> extract_insights"],
+        "stroke:#c92a2a,stroke-width:2.5px": ["extract_insights --> analyze_patterns"],
+    }
+    assert "linkStyle" not in to_mermaid(workflow)
