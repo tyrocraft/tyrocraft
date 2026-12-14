@@ -51,9 +51,26 @@ function workflowPath(file) {
   return file.split("/").map(encodeURIComponent).join("/");
 }
 
+// A button that copies text to the clipboard and says whether it worked
+function copyButton(label, text, title) {
+  const button = el("button", { type: "button", title });
+  button.textContent = label;
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Copy failed";
+    }
+    setTimeout(() => { button.textContent = label; }, 1500);
+  });
+  return button;
+}
+
 // A workflow graph (the API's `graph`, see graph.js), scaled to the page width (from 60% to 100% of its size).
-// Drag to pan; Ctrl + scroll (or pinch) and the buttons zoom; Fit shows all of it again.
-function graphElement(graph, missing) {
+// Drag to pan; Ctrl + scroll (or pinch) and the buttons zoom; Fit shows all of it again. With the API's
+// `diagram` (Mermaid text), a button copies it, e.g. for a README or an issue on GitHub.
+function graphElement(graph, missing, diagram = null) {
   const view = el("div", { class: "diagram" });
   if (!graph) {
     view.append(el("p", { class: "muted" }, missing));
@@ -108,7 +125,8 @@ function graphElement(graph, missing) {
     el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom" },
       el("button", { type: "button", title: "Zoom in", onclick: () => zoom(1.25) }, "+"),
       el("button", { type: "button", title: "Zoom out", onclick: () => zoom(0.8) }, "−"),
-      el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, "Fit")),
+      el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, "Fit"),
+      diagram ? copyButton("Copy as Mermaid", diagram, "Copy the graph as a Mermaid flowchart (renders on GitHub)") : null),
     drawing);
   return view;
 }
@@ -288,7 +306,7 @@ async function renderRun(run) {
 
   const graph = graphElement(run.graph,
     `No definition of ${run.workflow_id} version ${run.version} in the workflows directory, ` +
-    "so the graph can't be drawn.");
+    "so the graph can't be drawn.", run.diagram);
 
   // Node executions as a tree: each under the container that ran it (in start order)
   const runIds = new Set(run.nodes.map((node) => node.node_id));
@@ -543,7 +561,7 @@ async function workflowSections(detail) {
       ["Validation", validity(detail.valid, detail.errors.length)],
     ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
 
-  const graph = graphElement(detail.graph, "This file can't be drawn as a workflow graph.");
+  const graph = graphElement(detail.graph, "This file can't be drawn as a workflow graph.", detail.diagram);
 
   const planSection = plan
     ? [
