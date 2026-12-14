@@ -23,6 +23,7 @@ A production-ready framework for building, validating, and executing LLM-powered
 - [Workflow Execution](#workflow-execution)
   - [Failure Semantics](#failure-semantics)
   - [Intermediate Outputs](#intermediate-outputs)
+  - [Human-in-the-Loop](#human-in-the-loop)
   - [Workflow Status Logging](#workflow-status-logging)
   - [Workflow Visualization](#workflow-visualization)
   - [Workflow Studio](#workflow-studio)
@@ -49,12 +50,13 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 ## Key Features
 
 - **4 Execution Strategies**: Sequential, parallel, DAG, and single-task workflows
-- **6 Node Types**: Task, group, aggregator, conditional, switch, and loop nodes
+- **7 Node Types**: Task, group, aggregator, conditional, switch, loop, and human nodes
 - **Intelligent Model Selection**: Capability-based model matching with fallback strategies, plus model recommender nodes whose choice is injected into (or templated into) downstream tasks
 - **Graceful Degradation**: Nodes marked `can_fail_gracefully` (and not `critical_for_success`) may fail without failing the workflow
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
+- **Human-in-the-Loop**: Human nodes suspend a run until a person approves, edits or rejects, through an escalation store any application can answer
 - **Run History**: Optional status logging of every run, node execution and tool call
 - **Visualization**: Workflows and runs as Mermaid flowcharts, and the Workflow Studio, a local web view of workflows and their runs that can also start runs
 - **Multi-Engine Support**: vLLM, SGlang, LM Studio, TGI, and OpenAI-compatible APIs
@@ -683,6 +685,8 @@ Conditions are either simple paths (`node_id.output.field`, `workflow_input.fiel
 
 Strategies: `merge` (deep merge; lists are concatenated, so give sources distinct keys), `concat`, `first_success`, `all_required`, `best_score` (with `score_field`), and `custom` with `"custom_aggregator": "<name>"` (a function registered with `engine.register_custom_aggregator(name, fn)`, which receives the list of source outputs).
 
+**Human Node** - Waits for a person's decision; see [Human-in-the-Loop](#human-in-the-loop).
+
 ### Using the Workflow Builder
 
 The framework includes a workflow builder pipeline that automatically generates complete workflow definitions from task descriptions:
@@ -848,6 +852,66 @@ if result.success:
 
 With `global_config.preserve_intermediate_outputs` (default `true`), `result.metadata["intermediate_outputs"]` holds the output of every node that ran, including nodes inside groups, loops and branches. With `false`, only nodes that feed the workflow output keep their output in `node_results`, which keeps large results small. Outputs are always kept in memory while the workflow runs, because conditions, templates and parameter injection may read them.
 
+### Human-in-the-Loop
+
+A `human` node asks a person and the run waits, `suspended`, until they answer. Example: a task drafts a reply, then a person approves, edits or rejects it before it is sent (the bundled [`reply_approval`](./agent_framework/examples/workflows/reply_approval.json) workflow):
+
+```json
+{
+  "node_id": "review_reply",
+  "node_type": "human",
+  "dependencies": ["draft_reply"],
+  "input_mapping": { "reply": { "from": "draft_reply.output.reply" } },
+  "human_config": {
+    "title": "Approve the reply to the customer",
+    "message": "Check the drafted reply before it is sent.",
+    "severity": "medium",
+    "timeout_seconds": 86400,
+    "on_timeout": "reject",
+    "actions": [
+      { "id": "approve", "label": "Approve", "outcome": "continue" },
+      { "id": "edit", "label": "Edit and approve", "outcome": "continue",
+        "response_schema": { "source_type": "inline", "inline": {
+          "type": "object", "required": ["reply"], "properties": { "reply": { "type": "string" } } } } },
+      { "id": "reject", "label": "Reject", "outcome": "fail" }
+    ]
+  }
+}
+```
+
+The engine needs an **escalation store**, where the question waits and anyone sharing the store can answer it:
+
+```python
+from agent_framework.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core.escalations import EscalationStore
+
+store = TinyDBEngine("./data/workflow_status.json")
+escalations = EscalationStore(store)
+engine = WorkflowEngine(llm_client=llm_client, default_model="...",
+                        status_logger=WorkflowStatusLogger(store=store), escalations=escalations)
+result = engine.execute(workflow, workflow_input)   # blocks while the person decides
+
+# Elsewhere (another thread, process or application sharing the store):
+for escalation in escalations.query(status="open"):
+    escalations.claim(escalation["escalation_id"], "alex")         # optional: nobody else answers meanwhile
+    escalations.resolve(escalation["escalation_id"], "edit", {"reply": "..."}, responder="alex")
+```
+
+[`examples/approval_offline.py`](./examples/approval_offline.py) runs this end to end without a model.
+
+- **What the person sees.** An escalation has a `title`, `message`, `severity`, the `context` (the node's mapped input, redacted like captured payloads), the workflow, run and node, and the `actions`.
+- **Actions and outcomes.** Each action has an `id`, a `label`, an `outcome` and an optional `response_schema` (a schema source, as for task nodes). `resolve` checks the response against it.
+  - `continue`: the node outputs `{"action", "response", "responder"}`, so later nodes can use the answer (`review_reply.output.response.reply`) or branch on it (a conditional on `review_reply.output.action == 'approve'`).
+  - `skip`: the node is skipped.
+  - `fail`: the node fails, and its `error_handling` applies (e.g. a `fallback_node`). A person's decision is never retried.
+- **Lifecycle.** An escalation is `open`, then optionally `claimed` (by one responder; `release` gives it back), then `resolved`, `expired` (its `timeout_seconds` passed and `on_timeout` was taken, with responder `"timeout"`) or `cancelled`. Every change is appended to an event history (`escalations.events(id)`) that is never modified. Resolving is idempotent with an `idempotency_key`; any other second resolution raises `EscalationConflict`.
+- **Statuses.** While a node waits, the run is `suspended` and the node `waiting`; both go back to `running` once it is answered.
+- **Timeouts.** Waiting doesn't count against the workflow's or a node's timeout: the run's clock stops while it waits for a person. Without `timeout_seconds`, the node waits until it is answered or the run is cancelled.
+- **Cancelling.** `escalations.cancel_run(run_id, by)` cancels the run's open escalations, and the run stops at once if it is waiting, or before its next node starts (a running node is not interrupted). The run ends `cancelled`, with `result.metadata["cancelled"]`.
+- **Runs live in their process.** The run waits in the process that executes it, refreshing its `heartbeat_at`. If that process stops, `escalations.mark_abandoned()` turns suspended runs without a recent heartbeat into `abandoned` ones and cancels their escalations. Resuming a run in another process is not supported.
+- **Without a store.** A workflow with human nodes is still valid, but `engine.preflight()` and `execute()` refuse to run it. A dry run (`DryRunClient`) needs no store: each human node takes its first action, with a placeholder response.
+- **Several processes.** Claims and resolutions are atomic within one process. Processes sharing a TinyDB file check separately, so let one process answer, or use a database with atomic updates, if two people might answer at the same instant.
+
 ### Workflow Status Logging
 
 Pass a `WorkflowStatusLogger` to record the status of every run and every node execution, including nodes run inside groups, loops, switches and conditionals:
@@ -869,8 +933,8 @@ failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2
 
 - **Two outputs per event.** Each event is stored as a document through a `NoSQLEngine`. The default store is in-memory TinyDB; pass a file-backed `TinyDBEngine` (or another `NoSQLEngine` implementation) to keep the history. Each event is also emitted as a Python `logging` record on the `agent_framework.status` logger, with the stored document in `record.status_event`.
 - **Log levels.** Run start and success are `INFO`, node start is `DEBUG`, a skipped node is `WARNING`, and failures are `ERROR`.
-- **Run documents** (`workflow_runs`) hold: `run_id`, `workflow_id`, `workflow_name`, `version`, `tags`, `status` (`running`, `succeeded` or `failed`), `started_at`, `finished_at`, `duration_ms`, `nodes_executed`, `nodes_failed` and `error`.
-- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `error_cause` (the error a node failure started with, e.g. `InputValidationError` when the node's input failed its schema or `DataRoutingError` when its input mapping could not be resolved; `error_type` is then `NodeExecutionError`), `model`, `endpoint_host`, `total_tokens` and `tool_calls`.
+- **Run documents** (`workflow_runs`) hold: `run_id`, `workflow_id`, `workflow_name`, `version`, `tags`, `status` (`running`, `succeeded` or `failed`; with [human nodes](#human-in-the-loop) also `suspended`, `cancelled` or `abandoned`), `started_at`, `finished_at`, `duration_ms`, `nodes_executed`, `nodes_failed` and `error`.
+- **Node documents** (`workflow_node_runs`) hold: `run_id`, `node_id`, `node_type`, `status` (also `skipped`, and `waiting` while a human node waits), `parent_node_id` (the container that ran the node), `loop_iteration` (0-based, for the nearest enclosing loop), timings, `attempts`, `error`/`error_type`, `error_cause` (the error a node failure started with, e.g. `InputValidationError` when the node's input failed its schema or `DataRoutingError` when its input mapping could not be resolved; `error_type` is then `NodeExecutionError`), `model`, `endpoint_host`, `total_tokens` and `tool_calls`.
 - **Tool call documents** (`workflow_tool_calls`, via `status.get_tool_calls(run_id)`) hold one record per [MCP tool](#mcp-tools) call: `node_run_id`, `node_id`, `server`, `tool`, `status` (`succeeded`, `failed` or `denied`), `error_type`, `duration_ms`, `argument_chars` and `result_chars`. They never hold the arguments or results.
 - **Metadata only, unless you capture payloads.** By default records never contain workflow input, node inputs or node outputs. With `WorkflowStatusLogger(capture_payloads=True)` the logger also records the workflow input and output and each node execution's input (a task node's, after `input_mapping`) and output, per loop iteration, in a separate `workflow_payloads` collection (`status.get_payloads(run_id, node_run_id=None)`):
   - **Redaction.** Values of keys named in `redact_keys` are stored as `"[redacted]"`, case-insensitively and at any depth (default: `password`, `secret`, `token`, `api_key`, `apikey`, `authorization`, `access_token`, `refresh_token`, `private_key`, `credential`, `credentials`).
@@ -1219,7 +1283,7 @@ The following features are planned for future releases:
 
 ### Workflow Studio: Next Steps
 
-The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer and a Create page to create, edit, check and save workflows (JSON with node forms, saved as new files), with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. Planned next: human-in-the-loop handling. See [#144](https://github.com/mn567250/agent-framework/issues/144).
+The [Workflow Studio](#workflow-studio) is a run inspector (with captured inputs and outputs), a workflow viewer and a Create page to create, edit, check and save workflows (JSON with node forms, saved as new files), with live updates, today; it can also start runs of saved workflows, with a model or as a dry run. The engine side of [human-in-the-loop](#human-in-the-loop) is in place; planned next are blocking escalation on failure, tool-call approval and the studio Inbox ([#173](https://github.com/mn567250/agent-framework/issues/173)). See [#144](https://github.com/mn567250/agent-framework/issues/144).
 
 ### Data Retrieval Nodes
 
