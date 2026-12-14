@@ -23,6 +23,15 @@ from agent_framework.tests.test_example_workflows import (  # noqa: E402
     EXAMPLES_DIR,
     schema_driven_llm,
 )
+from agent_framework.tests.test_visualization import GRAPH_SCHEMA  # noqa: E402
+
+
+def _graph_status(graph: Dict[str, Any]) -> Dict[str, Any]:
+    """Element ID -> status of a graph the API returned, checked against the schema."""
+    from jsonschema import Draft7Validator
+
+    assert list(Draft7Validator(GRAPH_SCHEMA).iter_errors(graph)) == []
+    return {element["id"]: element["status"] for element in graph["nodes"]}
 
 
 def _load(name: str) -> Dict[str, Any]:
@@ -99,6 +108,11 @@ def test_run_detail_has_nodes_tool_calls_and_coloured_diagram(
     classes = _classes(run["diagram"])
     assert {"handle_billing", "find_articles", "summarize_message"} <= classes["succeeded"]
     assert {"handle_technical", "handle_general"} <= classes["not_run"]
+    statuses = _graph_status(run["graph"])
+    assert {statuses[n] for n in ("handle_billing", "find_articles", "summarize_message")} == {
+        "succeeded"
+    }
+    assert statuses["handle_technical"] == statuses["handle_general"] == "not_run"
 
 
 def test_failed_run_shows_the_failed_node(client: TestClient, runs: Dict[str, str]) -> None:
@@ -121,7 +135,7 @@ def test_no_diagram_without_a_matching_definition(
     for workflows_dir in (None, tmp_path / "workflows"):
         with TestClient(create_app(store_path, workflows_dir)) as test_client:
             run = test_client.get(f"/api/runs/{runs['triage']}").json()
-        assert run["diagram"] is None
+        assert run["diagram"] is None and run["graph"] is None
         assert run["nodes"]
 
 
@@ -281,6 +295,7 @@ def test_workflow_detail_of_every_example(client: TestClient, path: Path) -> Non
     assert detail["valid"] and detail["errors"] == []
     assert detail["definition"] == _load(path.stem)
     assert detail["diagram"].startswith("flowchart TD\n")
+    assert set(_graph_status(detail["graph"]).values()) == {None}
     assert detail["plan"]["total_nodes"] == len(detail["definition"]["nodes"])
 
 
@@ -315,6 +330,7 @@ def test_invalid_and_unreadable_files_are_listed_with_the_reason(
     assert any("no_such_node" in error for error in bad["errors"])
     assert bad["plan"] is None
     assert bad["diagram"].startswith("flowchart TD\n")  # still drawn
+    assert "no_such_node" not in _graph_status(bad["graph"])
     assert details["broken.json"]["errors"][0].startswith("Not readable as JSON")
     assert details["broken.json"]["definition"] is None
     assert details["list.json"]["errors"] == ["Not a JSON object"]
@@ -388,6 +404,14 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
     from_file = client.get("/api/workflows/support_ticket_triage.json").json()
     assert posted.json() == {k: v for k, v in from_file.items() if k not in ("file", "run")}
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
+
+
+def test_validate_endpoint_has_no_graph_for_what_cannot_be_drawn(client: TestClient) -> None:
+    malformed = {"workflow_id": "x", "nodes": [{"node_id": "a", "dependencies": None}]}
+    detail = _post(client, malformed).json()
+
+    assert detail["valid"] is False
+    assert detail["diagram"] is None and detail["graph"] is None
 
 
 def test_validate_endpoint_uses_the_engines_validation(client: TestClient) -> None:
