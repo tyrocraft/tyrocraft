@@ -47,6 +47,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     studio.add_argument(
         "--model", help="Model for task nodes that choose none (the engine's default_model)"
     )
+    studio.add_argument(
+        "--mcp",
+        type=Path,
+        metavar="FILE",
+        help="mcp.json with the MCP servers runs started in the studio may use; calls to "
+        "side-effecting tools wait for approval in the Inbox",
+    )
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
     args = parser.parse_args(argv)
@@ -59,6 +66,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         for directory in directories or []:
             if not directory.is_dir():
                 parser.error(f"no {option} directory at {directory}")
+    if args.mcp is not None and not args.mcp.is_file():
+        parser.error(f"no MCP configuration at {args.mcp}")
     if args.model and not args.base_url:
         parser.error("--model needs --base-url")
     try:
@@ -74,7 +83,9 @@ def main(argv: Optional[List[str]] = None) -> None:
 
         api_key = os.environ.get("OPENAI_API_KEY") or "not-needed"
         llm_client = OpenAI(base_url=args.base_url, api_key=api_key)
-    app = create_app(args.store, args.workflows, args.schemas, args.prompts, llm_client, args.model)
+    app = create_app(
+        args.store, args.workflows, args.schemas, args.prompts, llm_client, args.model, args.mcp
+    )
     uvicorn.run(app, host=args.host, port=args.port)
 
 
