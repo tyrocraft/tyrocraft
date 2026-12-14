@@ -1112,3 +1112,91 @@ def test_graph_layout_places_every_element_clear_of_the_others() -> None:
                 source, target = boxes[edge["source"]], boxes[edge["target"]]
                 assert not edge["back"] and target[1] >= source[1] + source[3], (name, edge)
     assert any(edge["back"] for edge in _layouts({"c": graphs["dependency cycle"]})["c"]["edges"])
+
+
+_RELATED_SCRIPT = """
+const { related, sameShape } = require(process.argv[1]);
+const { graph, other, ids } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const out = { same: sameShape(graph, other), related: {} };
+for (const id of ids) {
+  const found = related(graph, id);
+  out.related[id] = { ids: [...found.ids].sort(), edges: [...found.edges].map((i) => graph.edges[i]) };
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None, reason="needs Node.js to run the studio's graph.js"
+)
+def test_graph_traces_upstream_and_downstream_and_spots_status_only_changes() -> None:
+    import subprocess
+
+    from agent_framework.visualization import node_status, to_graph
+
+    workflow = _load("support_ticket_triage")
+    graph = to_graph(workflow)
+    run = to_graph(workflow, node_status([{"node_id": "classify_ticket", "status": "succeeded"}]))
+    done = subprocess.run(
+        ["node", "-e", _RELATED_SCRIPT, str(STATIC_DIR / "graph.js")],
+        input=json.dumps(
+            {
+                "graph": graph,
+                "other": run,
+                "ids": ["handle_billing", "classify_ticket", "summarize_history"],
+            }
+        ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+
+    # The same workflow with statuses has the same shape (a drawing of it can be updated)
+    assert result["same"] is True
+    # A branch target: its gateway and what led there (compose_reply depends on the gateway)
+    assert set(result["related"]["handle_billing"]["ids"]) == {
+        "START",
+        "classify_ticket",
+        "route_by_category",
+        "handle_billing",
+    }
+    assert {(e["source"], e["target"]) for e in result["related"]["handle_billing"]["edges"]} == {
+        ("START", "classify_ticket"),
+        ("classify_ticket", "route_by_category"),
+        ("route_by_category", "handle_billing"),
+    }
+    # Downstream, through gateways, a parallel group and its join, to the end
+    classify = set(result["related"]["classify_ticket"]["ids"])
+    assert {"handle_billing", "escalate", "find_articles", "JOIN_gather_context"} <= classify
+    assert {"compose_reply", "END_compose_reply"} <= classify
+    assert classify.isdisjoint({"summarize_history", "summarize_message"})
+    # A box takes its members along: edges into and out of them count
+    loop = set(result["related"]["summarize_history"]["ids"])
+    assert {"summarize_history", "summarize_message", "START", "assemble_context"} <= loop
+    assert "classify_ticket" not in loop
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None, reason="needs Node.js to run the studio's graph.js"
+)
+def test_graph_shape_changes_when_the_structure_does() -> None:
+    import subprocess
+
+    from agent_framework.visualization import to_graph
+
+    workflow = _load("simple_sequential_workflow")
+    changed = json.loads(json.dumps(workflow))
+    changed["nodes"][2]["dependencies"] = ["extract_insights"]
+    done = subprocess.run(
+        ["node", "-e", _RELATED_SCRIPT, str(STATIC_DIR / "graph.js")],
+        input=json.dumps({"graph": to_graph(workflow), "other": to_graph(changed), "ids": []}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["same"] is False

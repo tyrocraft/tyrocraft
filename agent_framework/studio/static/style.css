@@ -90,6 +90,14 @@ svg.graph .node.status-running rect, svg.graph .node.status-running circle, svg.
 svg.graph .node.status-not_run rect, svg.graph .node.status-not_run circle, svg.graph .node.status-not_run polygon { fill: #f1f3f5; stroke: #adb5bd; }
 svg.graph .node.status-not_run text { fill: #868e96; }
 svg.graph .node.box[class*="status-"] rect { fill: #fcfcfd; } /* a box shows its status in its border only */
+/* Selecting (click, Enter) and tracing (hover, focus) nodes */
+svg.graph g.node[tabindex] { cursor: pointer; }
+svg.graph g.node:focus { outline: none; }
+svg.graph g.node:focus-visible :is(rect, circle, polygon) { stroke-width: 3; }
+svg.graph g.node.selected :is(rect, circle, polygon) { stroke: var(--accent); stroke-width: 3; }
+svg.graph :is(.node, .edge, .edge-label) { transition: opacity 0.12s; }
+svg.graph.tracing .nodes .node:not(.lit), svg.graph.tracing :is(.edge, .edge-label):not(.lit) { opacity: 0.2; }
+tr.selected > td { background: #e7f5ff; }
 svg.graph .edge { fill: none; stroke: #495057; stroke-width: 1.5; }
 svg.graph .edge.fallback { stroke-dasharray: 3 3; }
 svg.graph marker path { fill: #495057; }

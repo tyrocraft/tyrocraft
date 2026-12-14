@@ -16,6 +16,8 @@ const runInputs = new Map(); // workflow file -> the run input being edited (kep
 const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
 const expandedPrompts = new Set(); // workflow node prompt rows the user opened
 const LONG_STRING = 300; // strings longer than this are clipped until "show more"
+let selectedNode = null; // the workflow node selected in the graph (see selectNode); reset on navigation
+let shownGraph = null; // the graph drawing on screen, kept while only statuses change (see graphElement)
 
 // A DOM element; string and number children become text, never HTML.
 function el(tag, attrs = {}, ...children) {
@@ -51,13 +53,13 @@ function workflowPath(file) {
   return file.split("/").map(encodeURIComponent).join("/");
 }
 
-// A button that copies text to the clipboard and says whether it worked
+// A button that copies text (or what text() returns) to the clipboard and says whether it worked
 function copyButton(label, text, title) {
   const button = el("button", { type: "button", title });
   button.textContent = label;
   button.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(typeof text === "function" ? text() : text);
       button.textContent = "Copied";
     } catch {
       button.textContent = "Copy failed";
@@ -67,10 +69,38 @@ function copyButton(label, text, title) {
   return button;
 }
 
+const NODE = "g.node[data-node-id]"; // a workflow node's element in a graph drawing
+
+// Selects a workflow node (null: none): marked in the graph and in the node tables below it
+// (rows with data-node), which scroll to it if scroll is set. Kept across live refreshes.
+function selectNode(nodeId, scroll = false) {
+  selectedNode = nodeId;
+  showSelection(scroll);
+}
+
+function showSelection(scroll = false) {
+  for (const marked of view.querySelectorAll("svg.graph g.node.selected, tr.selected")) marked.classList.remove("selected");
+  if (selectedNode === null) return;
+  const id = CSS.escape(selectedNode);
+  for (const node of view.querySelectorAll(`svg.graph g.node[data-node-id="${id}"]`)) node.classList.add("selected");
+  const rows = [...view.querySelectorAll(`tr[data-node="${id}"]`)];
+  for (const row of rows) row.classList.add("selected");
+  if (scroll && rows.length) rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
 // A workflow graph (the API's `graph`, see graph.js), scaled to the page width (from 60% to 100% of its size).
-// Drag to pan; Ctrl + scroll (or pinch) and the buttons zoom; Fit shows all of it again. With the API's
-// `diagram` (Mermaid text), a button copies it, e.g. for a README or an issue on GitHub.
-function graphElement(graph, missing, diagram = null) {
+// Drag to pan; Ctrl + scroll (or pinch) and the buttons zoom; Fit shows all of it again. Click (or Enter
+// on) a node to select it; hover (or focus) one to trace what it depends on and what depends on it.
+// options.diagram: the API's Mermaid text, for a Copy button; options.describe(nodeId): tooltip lines.
+// While only statuses change (live refreshes), the drawing on screen is kept and updated: zoom,
+// pan and focus stay.
+function graphElement(graph, missing, options = {}) {
+  if (shownGraph && graph && WorkflowGraph.sameShape(shownGraph.graph, graph)) {
+    WorkflowGraph.update(shownGraph.drawing, graph, options);
+    Object.assign(shownGraph, { graph, options });
+    return shownGraph.view;
+  }
+  shownGraph = null;
   const view = el("div", { class: "diagram" });
   if (!graph) {
     view.append(el("p", { class: "muted" }, missing));
@@ -78,11 +108,12 @@ function graphElement(graph, missing, diagram = null) {
   }
   let drawing;
   try {
-    drawing = WorkflowGraph.render(graph);
+    drawing = WorkflowGraph.render(graph, options);
   } catch (error) {
     view.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
     return view;
   }
+  const state = { graph, options, view, drawing };
   const full = drawing.viewBox.baseVal;
   const fit = { x: full.x, y: full.y, width: full.width, height: full.height };
   let box = { ...fit };
@@ -100,15 +131,23 @@ function graphElement(graph, missing, diagram = null) {
     const rect = drawing.getBoundingClientRect();
     zoom(Math.exp(-event.deltaY / 300), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
   }, { passive: false });
+
+  // Drag to pan (mouse; touch scrolls the page). A press that doesn't move is a click.
   let drag = null;
+  let pressed = null; // the node a mouse press started on (pointer capture retargets the click)
+  let dragged = false;
   drawing.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || event.pointerType !== "mouse") return; // touch: the page scrolls
+    if (event.button !== 0 || event.pointerType !== "mouse") return;
     drag = { x: event.clientX, y: event.clientY, box: { ...box } };
+    pressed = event.target.closest(NODE);
+    dragged = false;
     drawing.setPointerCapture(event.pointerId);
-    drawing.classList.add("dragging");
   });
   drawing.addEventListener("pointermove", (event) => {
     if (!drag) return;
+    if (!dragged && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+    dragged = true;
+    drawing.classList.add("dragging");
     const scale = box.width / drawing.getBoundingClientRect().width;
     box = { ...drag.box, x: drag.box.x - (event.clientX - drag.x) * scale, y: drag.box.y - (event.clientY - drag.y) * scale };
     show();
@@ -119,15 +158,49 @@ function graphElement(graph, missing, diagram = null) {
   };
   drawing.addEventListener("pointerup", stop);
   drawing.addEventListener("pointercancel", stop);
+  drawing.addEventListener("click", (event) => {
+    const node = pressed || event.target.closest(NODE);
+    pressed = null;
+    if (dragged) return;
+    const nodeId = node ? node.dataset.nodeId : null;
+    selectNode(nodeId === selectedNode ? null : nodeId, nodeId !== null); // again, or the background: none
+  });
+  drawing.addEventListener("keydown", (event) => {
+    const node = event.target.closest(NODE);
+    if (!node || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    selectNode(node.dataset.nodeId === selectedNode ? null : node.dataset.nodeId, true);
+  });
+
+  // Trace a node's upstream and downstream: everything else fades
+  let traced = null;
+  const trace = (node) => {
+    const id = node && !drag ? node.dataset.id : null;
+    if (id === traced) return;
+    traced = id;
+    drawing.classList.toggle("tracing", id !== null);
+    const { ids, edges } = id === null ? { ids: new Set(), edges: new Set() } : WorkflowGraph.related(state.graph, id);
+    for (const element of drawing.querySelectorAll("g.node")) element.classList.toggle("lit", ids.has(element.dataset.id));
+    for (const line of drawing.querySelectorAll("[data-index]")) line.classList.toggle("lit", edges.has(Number(line.dataset.index)));
+  };
+  drawing.addEventListener("pointerover", (event) => trace(event.target.closest("g.node")));
+  drawing.addEventListener("pointerleave", () => trace(null));
+  drawing.addEventListener("focusin", (event) => trace(event.target.closest("g.node")));
+  drawing.addEventListener("focusout", () => trace(null));
+
   drawing.style.maxWidth = `${fit.width}px`; // never larger than 1:1
   drawing.style.minWidth = `${Math.round(fit.width * 0.6)}px`; // nor too small to read: the box scrolls
   view.append(
-    el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom" },
+    el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom, click a node to find it below" },
       el("button", { type: "button", title: "Zoom in", onclick: () => zoom(1.25) }, "+"),
       el("button", { type: "button", title: "Zoom out", onclick: () => zoom(0.8) }, "−"),
       el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, "Fit"),
-      diagram ? copyButton("Copy as Mermaid", diagram, "Copy the graph as a Mermaid flowchart (renders on GitHub)") : null),
+      options.diagram
+        ? copyButton("Copy as Mermaid", () => state.options.diagram,
+          "Copy the graph as a Mermaid flowchart (renders on GitHub)")
+        : null),
     drawing);
+  shownGraph = state;
   return view;
 }
 
@@ -304,9 +377,24 @@ async function renderRun(run) {
         : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
     ].map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
 
+  // Tooltip lines for a node of the graph: its executions in this run
+  const executions = {};
+  for (const node of run.nodes) (executions[node.node_id] ||= []).push(node);
+  const describe = (nodeId) => {
+    const runs = executions[nodeId];
+    if (!runs) return "not run";
+    const attempts = Math.max(0, ...runs.map((node) => node.attempts || 0));
+    const facts = [
+      runs.length > 1 ? `${runs.length} executions` : null,
+      duration(runs.reduce((sum, node) => sum + (node.duration_ms || 0), 0)),
+      attempts ? `${attempts} attempt${attempts === 1 ? "" : "s"}` : null,
+    ].filter(Boolean).join(" · ");
+    const error = runs.find((node) => node.error)?.error;
+    return error ? `${facts}\n${error.length > 200 ? `${error.slice(0, 200)}…` : error}` : facts;
+  };
   const graph = graphElement(run.graph,
     `No definition of ${run.workflow_id} version ${run.version} in the workflows directory, ` +
-    "so the graph can't be drawn.", run.diagram);
+    "so the graph can't be drawn.", { diagram: run.diagram, describe });
 
   // Node executions as a tree: each under the container that ran it (in start order)
   const runIds = new Set(run.nodes.map((node) => node.node_id));
@@ -357,7 +445,7 @@ async function renderRun(run) {
         },
       }, expanded ? "Hide ▾" : "Input / output ▸")
       : null;
-    const row = el("tr", { "data-node-run": node.node_run_id },
+    const row = el("tr", { "data-node-run": node.node_run_id, "data-node": node.node_id },
       el("td", {}, el("span", { class: "indent", style: `width:${level * 16}px` }), node.node_id,
         node.loop_iteration !== null && node.loop_iteration !== undefined
           ? el("span", { class: "muted" }, ` [iteration ${node.loop_iteration}]`) : null),
@@ -561,7 +649,7 @@ async function workflowSections(detail) {
       ["Validation", validity(detail.valid, detail.errors.length)],
     ].filter(Boolean).map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
 
-  const graph = graphElement(detail.graph, "This file can't be drawn as a workflow graph.", detail.diagram);
+  const graph = graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram });
 
   const planSection = plan
     ? [
@@ -1111,6 +1199,8 @@ function renderCreate(data) {
 async function route() {
   const current = ++generation;
   clearTimeout(timer);
+  selectedNode = null;
+  shownGraph = null;
   const hash = location.hash.replace(/^#/, "") || "/";
   const match = hash.match(/^\/runs\/(.+)$/);
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
@@ -1159,6 +1249,7 @@ async function route() {
       const text = JSON.stringify(data);
       if (text !== shown) {
         await page.render(data);
+        showSelection();
         shown = text;
       }
       interval = page.interval(data);

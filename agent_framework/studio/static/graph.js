@@ -306,7 +306,7 @@
           ...middle,
           { x: target.x + target.w / 2, y: target.y },
         ];
-      return { edge, points, back };
+      return { edge, points, back, index };
     }).filter(Boolean);
 
     return { width: size.w + 2 * MARGIN, height: size.h + 2 * MARGIN, nodes, edges };
@@ -344,19 +344,35 @@
     return d;
   }
 
-  function tooltip(element) {
+  // describe(nodeId): optional extra tooltip lines for a workflow node (e.g. its executions)
+  function tooltip(element, describe) {
     const kind = element.kind.replace("_", " ");
     const name = element.node_id ?? "start";
-    return element.status ? `${name} · ${kind} · ${element.status.replace("_", " ")}` : `${name} · ${kind}`;
+    const head = element.status ? `${name} · ${kind} · ${element.status.replace("_", " ")}` : `${name} · ${kind}`;
+    const more = describe && element.node_id !== null ? describe(element.node_id) : null;
+    return more ? `${head}\n${more}` : head;
   }
 
-  function shape(element, box) {
+  function nodeClass(element) {
+    return ["node", element.kind.replace("_", "-"), element.status ? `status-${element.status}` : null]
+      .filter(Boolean).join(" ");
+  }
+
+  function edgeClass(edge) {
+    return `edge ${edge.kind} status-${edge.status || "none"}`;
+  }
+
+  function shape(element, box, describe) {
     const cx = box.x + box.w / 2;
     const cy = box.y + box.h / 2;
-    const classes = ["node", element.kind.replace("_", "-")];
-    if (element.status) classes.push(`status-${element.status}`);
-    const group = svg("g", { class: classes.join(" "), "data-id": element.id, "data-node-id": element.node_id },
-      svg("title", {}, tooltip(element)));
+    const group = svg("g", { class: nodeClass(element), "data-id": element.id, "data-node-id": element.node_id },
+      svg("title", {}, tooltip(element, describe)));
+    if (element.node_id !== null && element.kind !== "end") {
+      // A workflow node: focusable, so it can be selected with the keyboard too
+      group.setAttribute("tabindex", "0");
+      group.setAttribute("role", "button");
+      group.setAttribute("aria-label", tooltip(element, describe));
+    }
     if (element.kind === "start" || element.kind === "end") {
       group.append(svg("circle", { cx, cy, r: box.h / 2 }));
     } else if (GATEWAYS.has(element.kind)) {
@@ -386,8 +402,10 @@
     return (s) => Math.ceil(context.measureText(s).width);
   }
 
-  // The graph as an <svg> element (its size is the layout's; scale it with CSS or its viewBox)
-  function render(graph) {
+  // The graph as an <svg> element (its size is the layout's; scale it with CSS or its viewBox).
+  // options.describe(nodeId): extra tooltip lines for a workflow node.
+  function render(graph, options = {}) {
+    const { describe } = options;
     const placed = layout(graph, canvasMeasure());
     const arrow = `graph-arrow-${graphCount++}`;
     // One arrowhead per edge status (an arrowhead can't take its edge's colour everywhere)
@@ -402,6 +420,7 @@
       height: placed.height,
       role: "img",
       "aria-label": "Workflow graph",
+      "data-arrow": arrow,
     }, svg("defs", {}, ...markers));
 
     const boxes = svg("g", { class: "boxes" });
@@ -409,28 +428,102 @@
     const shapes = svg("g", { class: "nodes" });
     const labels = svg("g", { class: "edge-labels" });
     for (const [, box] of placed.nodes) {
-      (box.element.kind === "box" ? boxes : shapes).append(shape(box.element, box));
+      (box.element.kind === "box" ? boxes : shapes).append(shape(box.element, box, describe));
     }
     // Coloured edges (data passed, input rejected) are drawn over the others
     const rank = (routed) => (routed.edge.status ? 1 : 0);
     for (const routed of [...placed.edges].sort((a, b) => rank(a) - rank(b))) {
-      const { edge, points } = routed;
-      const status = edge.status || "none";
+      const { edge, points, index } = routed;
       lines.append(svg("path", {
-        class: `edge ${edge.kind} status-${status}`, d: pathOf(routed), "marker-end": `url(#${arrow}-${status})`,
-        "data-source": edge.source, "data-target": edge.target,
+        class: edgeClass(edge), d: pathOf(routed), "marker-end": `url(#${arrow}-${edge.status || "none"})`,
+        "data-index": index, "data-source": edge.source, "data-target": edge.target,
       }));
       if (edge.label) {
         const [a, b] = points;
         const at = routed.back ? { x: (a.x + b.x) / 2 + 30, y: (a.y + b.y) / 2 } : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-        labels.append(svg("text", { x: at.x, y: at.y, class: `edge-label ${edge.kind}` }, edge.label));
+        labels.append(svg("text", { x: at.x, y: at.y, class: `edge-label ${edge.kind}`, "data-index": index }, edge.label));
       }
     }
     root.append(boxes, lines, shapes, labels);
     return root;
   }
 
-  const api = { layout, render };
+  // Whether two graphs differ only in status (so a drawing of one can show the other with update())
+  function sameShape(a, b) {
+    const shapeOf = (graph) => JSON.stringify([
+      graph.nodes.map(({ status, ...rest }) => rest),
+      graph.edges.map(({ status, ...rest }) => rest),
+    ]);
+    return shapeOf(a) === shapeOf(b);
+  }
+
+  // Sets the classes render() gives (base), keeping the others (e.g. "selected") but no old status
+  function setClass(target, base) {
+    const own = new Set(base.split(" "));
+    const kept = [...target.classList].filter((name) => !own.has(name) && !name.startsWith("status-"));
+    target.setAttribute("class", [base, ...kept].join(" "));
+  }
+
+  // Shows graph's statuses in a drawing of a graph of the same shape (see sameShape), keeping
+  // everything else (zoom, focus, other classes such as a selection) as it is
+  function update(drawing, graph, options = {}) {
+    const { describe } = options;
+    const arrow = drawing.dataset.arrow;
+    for (const element of graph.nodes) {
+      const group = drawing.querySelector(`g.node[data-id="${CSS.escape(element.id)}"]`);
+      if (!group) continue;
+      setClass(group, nodeClass(element));
+      group.querySelector("title").textContent = tooltip(element, describe);
+      if (group.hasAttribute("aria-label")) group.setAttribute("aria-label", tooltip(element, describe));
+    }
+    const lines = drawing.querySelector("g.edges");
+    const paths = [...lines.querySelectorAll("path.edge")];
+    for (const path of paths) {
+      const edge = graph.edges[Number(path.dataset.index)];
+      setClass(path, edgeClass(edge));
+      path.setAttribute("marker-end", `url(#${arrow}-${edge.status || "none"})`);
+    }
+    // Coloured edges over the others, as render() draws them
+    const coloured = (path) => (graph.edges[Number(path.dataset.index)].status ? 1 : 0);
+    lines.append(...paths.sort((a, b) => coloured(a) - coloured(b)));
+  }
+
+  // The elements and edges connected to element id: everything upstream and downstream of it
+  // (and of the members of a box). Returns {ids: Set of element ids, edges: Set of edge indices}.
+  function related(graph, id) {
+    const start = new Set([id]);
+    let grew = true;
+    while (grew) { // a box's members, nested boxes too
+      grew = false;
+      for (const element of graph.nodes) {
+        if (element.parent !== null && start.has(element.parent) && !start.has(element.id)) {
+          start.add(element.id);
+          grew = true;
+        }
+      }
+    }
+    const ids = new Set(start);
+    const edges = new Set();
+    for (const [from, to] of [["source", "target"], ["target", "source"]]) { // downstream, then upstream
+      const queue = [...start];
+      const seen = new Set(start);
+      while (queue.length) {
+        const current = queue.shift();
+        graph.edges.forEach((edge, index) => {
+          if (edge[from] !== current) return;
+          edges.add(index);
+          ids.add(edge[to]);
+          if (!seen.has(edge[to])) {
+            seen.add(edge[to]);
+            queue.push(edge[to]);
+          }
+        });
+      }
+    }
+    return { ids, edges };
+  }
+
+  const api = { layout, render, update, related, sameShape };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WorkflowGraph = api;
 })(this);
