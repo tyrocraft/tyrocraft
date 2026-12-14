@@ -598,12 +598,6 @@ A multi-perspective document analysis demonstrating:
 
 Switch, conditional, group, loop and aggregator nodes in one workflow.
 
-### 5. Human-in-the-Loop
-
-**File**: `examples/workflows/reply_approval.json`
-
-A task drafts a reply; a human node asks a person to approve, edit or reject it, and the run waits until they answer.
-
 ### 4. Meta-Workflow Builder (File-Based Mode)
 
 **File:** `workflow_builder_template.json`
@@ -615,6 +609,12 @@ An example of an LLM-assembled builder layout, ending in an LLM `assemble_workfl
 - Complex dependency graphs
 
 It validates but is not the builder that `engine.build()` runs; that one is `agent_framework/core/workflow_builder_definition.json`.
+
+### 5. Human-in-the-Loop
+
+**File**: `examples/workflows/reply_approval.json`
+
+A task drafts a reply; a human node asks a person to approve, edit or reject it, and the run waits until they answer.
 
 ## Validation
 
