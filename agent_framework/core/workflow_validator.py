@@ -85,7 +85,7 @@ class WorkflowValidator:
            sources are complete and inline schemas are valid JSON Schemas
            (``validation.validate_schemas``)
         5. Aggregation source validation (always)
-        6. Switch and loop node validation (always)
+        6. Switch, loop and human node validation (always)
         7. A single_task workflow has exactly one top-level node (always)
         8. No node sets both orchestration_hints can_fail_gracefully and
            critical_for_success to true (always)
@@ -119,6 +119,7 @@ class WorkflowValidator:
             self.validate_aggregation_sources,
             self.validate_switch_nodes,
             self.validate_loop_nodes,
+            self.validate_human_nodes,
             self.validate_single_task,
             self.validate_orchestration_hints,
         ]
@@ -588,6 +589,52 @@ class WorkflowValidator:
                     errors.append(f"Task node '{node_id}' agent_component is missing '{field}'")
         is_valid = len(errors) == 0
         return is_valid, errors
+
+    def validate_human_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
+        """Validate the human_config of human nodes.
+
+        Checks that every human node has a human_config and only human nodes
+        do, that action IDs are unique, that ``timeout_seconds`` and
+        ``on_timeout`` come together and ``on_timeout`` names an action, and
+        that inline response schemas are valid JSON Schemas.
+        """
+        errors: List[str] = []
+        for node in workflow_definition.get("nodes", []):
+            node_id = node.get("node_id", "unknown")
+            config = node.get("human_config")
+            if node.get("node_type") != "human":
+                if config is not None:
+                    errors.append(f"Node '{node_id}' has a human_config but is not a human node")
+                continue
+            if not isinstance(config, dict):
+                errors.append(f"Human node '{node_id}' is missing human_config")
+                continue
+            ids = [action.get("id") for action in config.get("actions", [])]
+            duplicates = sorted({i for i in ids if ids.count(i) > 1})
+            if duplicates:
+                errors.append(f"Human node '{node_id}' has duplicate action IDs: {duplicates}")
+            if ("timeout_seconds" in config) != ("on_timeout" in config):
+                errors.append(
+                    f"Human node '{node_id}' needs timeout_seconds and on_timeout together"
+                )
+            on_timeout = config.get("on_timeout")
+            if on_timeout is not None and on_timeout not in ids:
+                errors.append(
+                    f"Human node '{node_id}' on_timeout '{on_timeout}' is not one of its "
+                    f"actions {ids}"
+                )
+            for action in config.get("actions", []):
+                source = action.get("response_schema") or {}
+                if source.get("source_type") != "inline":
+                    continue
+                try:
+                    Draft7Validator.check_schema(source.get("inline"))
+                except SchemaError as e:
+                    errors.append(
+                        f"Human node '{node_id}' action '{action.get('id')}' response_schema "
+                        f"is not a valid JSON Schema: {e.message}"
+                    )
+        return not errors, errors
 
     def validate_single_task(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate that a single_task workflow has at most one top-level node.

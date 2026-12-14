@@ -192,6 +192,18 @@ class WorkflowTimeoutError(WorkflowError):
         super().__init__(message, workflow_id)
 
 
+class WorkflowCancelledError(WorkflowError):
+    """Raised when a run is cancelled (see ``EscalationStore.cancel_run``).
+
+    Checked before each node starts and while a node waits for a person; a node
+    that is already running is not interrupted.
+    """
+
+    def __init__(self, workflow_id: Optional[str] = None, cancelled_by: Optional[str] = None):
+        self.cancelled_by = cancelled_by
+        super().__init__(f"Cancelled by {cancelled_by or 'unknown'}", workflow_id)
+
+
 class TokenBudgetExhaustedError(WorkflowError):
     """Raised when the token budget (``inherited_constraints.token_budget``) is used up.
 

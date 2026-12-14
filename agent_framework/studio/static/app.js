@@ -4,7 +4,9 @@
 
 const view = document.getElementById("view");
 const liveIndicator = document.getElementById("live");
-const RUN_STATUSES = ["running", "succeeded", "failed"];
+const RUN_STATUSES = ["running", "suspended", "succeeded", "failed", "cancelled", "abandoned"];
+// A run in one of these may still change: its page keeps refreshing
+const ACTIVE_RUN_STATUSES = ["running", "suspended"];
 const LIST_REFRESH_MS = 5000; // the run list, always
 const RUN_REFRESH_MS = 2000; // a run's detail, while it is running
 let generation = 0; // bumped on navigation: stops the previous page's refreshes
@@ -372,7 +374,7 @@ async function renderRun(run) {
       ["Started", time(run.started_at)],
       ["Finished", time(run.finished_at)],
       ["Duration", duration(run.duration_ms)],
-      ["Nodes", run.status === "running"
+      ["Nodes", ACTIVE_RUN_STATUSES.includes(run.status)
         ? `${run.nodes.length} node executions so far`
         : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
     ].map(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
@@ -489,7 +491,7 @@ async function renderRun(run) {
     graph,
     run.graph
       ? el("div", { class: "legend" },
-        ["succeeded", "failed", "skipped", "running", "not_run"].map((s) =>
+        ["succeeded", "failed", "skipped", "running", "waiting", "not_run"].map((s) =>
           el("span", { class: `status ${s}` }, s.replace("_", " "))),
         el("span", { class: "edge-key succeeded" }, "data passed"),
         el("span", { class: "edge-key rejected" }, "input rejected"),
@@ -807,7 +809,7 @@ function duplicate(detail) {
 }
 
 let nodeTemplates = null; // node_templates.json, fetched on first use
-const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator"];
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human"];
 // Node ID lists a container's form edits, by node type
 const MEMBER_LISTS = {
   group: { label: "Members (group_nodes)", get: (n) => n.group_nodes, set: (n, v) => { n.group_nodes = v; } },
@@ -995,6 +997,10 @@ function nodeForms(definition, commit, openCards) {
         mode.value = node.group_execution || "sequential";
         fields.push(el("label", { class: "field" }, el("span", {}, "Execution"), mode));
       }
+    }
+    if (type === "human") {
+      fields.push(el("p", { class: "muted" },
+        "Question and actions (human_config): edit them in the JSON above."));
     }
     if (type === "conditional" || type === "switch") {
       fields.push(el("p", { class: "muted" },
@@ -1225,7 +1231,7 @@ async function route() {
     page = {
       url: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
       render: renderRun,
-      interval: (run) => (run.status === "running" ? RUN_REFRESH_MS : null),
+      interval: (run) => (ACTIVE_RUN_STATUSES.includes(run.status) ? RUN_REFRESH_MS : null),
     };
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");

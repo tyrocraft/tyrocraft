@@ -976,10 +976,12 @@ def _with_template(node_type: str) -> Dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "node_type", ["task", "group", "loop", "conditional", "switch", "aggregator"]
+    "node_type", ["task", "group", "loop", "conditional", "switch", "aggregator", "human"]
 )
 def test_node_templates_are_valid_once_members_are_chosen(node_type: str) -> None:
-    engine = WorkflowEngine(llm_client=Mock(spec=["chat"]))
+    from agent_framework.dry_run import DryRunClient
+
+    engine = WorkflowEngine(llm_client=DryRunClient())  # human nodes need no store in a dry run
     assert engine.validate(_with_template(node_type)) == (True, [])
 
 
@@ -992,6 +994,7 @@ def test_serves_the_skeleton_and_node_templates(client: TestClient) -> None:
         "conditional",
         "switch",
         "aggregator",
+        "human",
     }
 
 

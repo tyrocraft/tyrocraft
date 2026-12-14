@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union
 
+from ..dry_run import DryRunClient
 from .agent_component import ChatCompletionsClient, validate_llm_client
 from .agent_memory import NodeMemory
 from .data_router import DataRouter
@@ -24,6 +25,7 @@ from .dependency_graph import (
     get_child_node_ids,
     upstream_node_ids,
 )
+from .escalations import EscalationStore
 from .mcp_tools import (
     ApprovalHandler,
     MCPConfigError,
@@ -49,6 +51,7 @@ from .schema_validator import SchemaValidator
 from .status_logger import WorkflowStatusLogger, report_status
 from .workflow_exceptions import (
     TokenBudgetExhaustedError,
+    WorkflowCancelledError,
     WorkflowError,
     WorkflowTimeoutError,
     WorkflowValidationError,
@@ -139,6 +142,7 @@ class WorkflowEngine:
         memory: Optional[NodeMemory] = None,
         schema_dirs: Optional[Sequence[Union[str, Path]]] = None,
         prompt_dirs: Optional[Sequence[Union[str, Path]]] = None,
+        escalations: Optional[EscalationStore] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -155,6 +159,10 @@ class WorkflowEngine:
             model_registry_path: Optional path to model registry database
             status_logger: Optional WorkflowStatusLogger recording the status of
                 every run and node execution
+            escalations: Where ``human`` nodes ask people and wait for their
+                answer (see agent_framework.core.escalations); its run records
+                also carry cancel requests, checked before each node starts.
+                Without a status_logger, one on the same store is created.
             mcp_servers: MCP servers whose tools nodes may call: a mapping or the
                 path of an mcp.json-style file (see agent_framework.core.mcp_tools).
                 Needs the optional MCP SDK (pip install agent-framework[mcp]).
@@ -246,6 +254,14 @@ class WorkflowEngine:
             raise AssertionError(
                 f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
             )
+        if escalations is not None and not isinstance(escalations, EscalationStore):
+            raise AssertionError(
+                f"Invalid escalations: {type(escalations)}. Must be EscalationStore-instance."
+            )
+        if escalations is not None and status_logger is None:
+            # Suspended runs, heartbeats and cancel requests live on the run records
+            status_logger = WorkflowStatusLogger(store=escalations.store)
+        self._escalations = escalations
 
         self._llm_client = llm_client
         self._status_logger = status_logger
@@ -319,7 +335,8 @@ class WorkflowEngine:
 
         Besides the definition itself, reports hooks and escalation handlers
         that name no registered function (or, with ``allow_import_hooks``, no
-        ``module.function`` path).
+        ``module.function`` path), and human nodes when the engine has no
+        escalation store (a dry run, with ``DryRunClient``, needs none).
 
         Args:
             workflow_definition: The workflow definition to validate
@@ -327,8 +344,21 @@ class WorkflowEngine:
             Tuple of (is_valid, error_messages)
         """
         is_valid, errors = self._validator.validate(workflow_definition)
-        function_errors = self._function_reference_errors(workflow_definition)
-        return is_valid and not function_errors, errors + function_errors
+        engine_errors = self._function_reference_errors(
+            workflow_definition
+        ) + self._escalation_errors(workflow_definition)
+        return is_valid and not engine_errors, errors + engine_errors
+
+    def _escalation_errors(self, workflow_definition: Dict[str, Any]) -> List[str]:
+        """Human nodes, which need an escalation store (except in a dry run)."""
+        if self._escalations is not None or isinstance(self._llm_client, DryRunClient):
+            return []
+        return [
+            f"Human node '{node.get('node_id')}' needs an escalation store: "
+            "WorkflowEngine(..., escalations=EscalationStore(store))"
+            for node in workflow_definition.get("nodes", [])
+            if isinstance(node, dict) and node.get("node_type") == "human"
+        ]
 
     def preflight(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
@@ -653,6 +683,7 @@ class WorkflowEngine:
                 error=result.error,
                 nodes_executed=result.nodes_executed,
                 nodes_failed=result.nodes_failed,
+                cancelled=bool(result.metadata.get("cancelled")),
             )
         return result
 
@@ -793,8 +824,10 @@ class WorkflowEngine:
             )
 
             # Extract metadata and tags from workflow definition
-            workflow_metadata = workflow_definition.get("metadata", {})
+            workflow_metadata = dict(workflow_definition.get("metadata", {}))
             workflow_tags = workflow_definition.get("tags", [])
+            if isinstance(e, WorkflowCancelledError):
+                workflow_metadata["cancelled"] = True
 
             return WorkflowExecutionResult(
                 workflow_id=workflow_id,
@@ -966,6 +999,7 @@ class WorkflowEngine:
             model_endpoints=self._model_endpoints,
             memory=self._memory,
             workflow_version=workflow_definition.get("version"),
+            escalations=self._escalations,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -1035,7 +1069,9 @@ class WorkflowEngine:
         Raises:
             WorkflowTimeoutError: If the timeout was exceeded
         """
-        if time.time() - start_time > timeout:
+        # The run's clock, which stands still while people are asked
+        now = self._node_executor.clock.now() if self._node_executor is not None else time.time()
+        if now - start_time > timeout:
             raise WorkflowTimeoutError(
                 timeout_seconds=timeout,
                 current_node=current_node,
@@ -1219,7 +1255,7 @@ class WorkflowEngine:
         """
         try:
             result = self._execute_single_node_by_id(node_id)
-        except (WorkflowTimeoutError, WorkflowValidationError):
+        except (WorkflowTimeoutError, WorkflowValidationError, WorkflowCancelledError):
             raise
         except TokenBudgetExhaustedError as e:
             # Raised by a task node inside this (container) node: it did not finish
@@ -1302,7 +1338,11 @@ class WorkflowEngine:
                         results.append(result)
                         if result.success:
                             self._router.store_output(node_id, result.output)
-                    except (WorkflowTimeoutError, TokenBudgetExhaustedError):
+                    except (
+                        WorkflowTimeoutError,
+                        TokenBudgetExhaustedError,
+                        WorkflowCancelledError,
+                    ):
                         raise
                     except Exception as e:
                         results.append(

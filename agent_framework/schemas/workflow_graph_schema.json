@@ -37,8 +37,8 @@
           "type": "string"
         },
         "marker": {
-          "description": "Σ aggregator, ↻ loop, × exclusive gateway, + parallel gateway",
-          "enum": ["Σ", "↻", "×", "+", null]
+          "description": "Σ aggregator, ↻ loop, 👤 human task, × exclusive gateway, + parallel gateway",
+          "enum": ["Σ", "↻", "👤", "×", "+", null]
         },
         "node_id": {
           "description": "The workflow node the element belongs to (an end event: its output node; a join: its group); null for the start event",
@@ -50,7 +50,7 @@
         },
         "status": {
           "description": "The node's run status; null when the graph shows no run",
-          "enum": ["succeeded", "failed", "skipped", "running", "not_run", null]
+          "enum": ["succeeded", "failed", "skipped", "running", "waiting", "not_run", null]
         }
       }
     },

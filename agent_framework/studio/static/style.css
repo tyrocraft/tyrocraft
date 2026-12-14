@@ -59,6 +59,8 @@ tr.clickable:hover, tr.clickable:focus { background: var(--bg-soft); outline: no
 .status.failed, .status.denied { background: #ffe3e3; border-color: #c92a2a; color: #c92a2a; }
 .status.skipped { background: #fff3bf; border-color: #e67700; color: #a35200; }
 .status.running { background: #d0ebff; border-color: #1864ab; color: #1864ab; }
+.status.waiting, .status.suspended { background: #ffe8cc; border-color: #d9480f; color: #d9480f; }
+.status.cancelled, .status.abandoned { background: #f1f3f5; border-color: #868e96; color: #495057; }
 
 dl.summary { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
 dl.summary dt { color: var(--muted); }
@@ -87,6 +89,7 @@ svg.graph .node.status-succeeded rect, svg.graph .node.status-succeeded circle, 
 svg.graph .node.status-failed rect, svg.graph .node.status-failed circle, svg.graph .node.status-failed polygon { fill: #ffe3e3; stroke: #c92a2a; }
 svg.graph .node.status-skipped rect, svg.graph .node.status-skipped circle, svg.graph .node.status-skipped polygon { fill: #fff3bf; stroke: #e67700; }
 svg.graph .node.status-running rect, svg.graph .node.status-running circle, svg.graph .node.status-running polygon { fill: #d0ebff; stroke: #1864ab; }
+svg.graph .node.status-waiting rect, svg.graph .node.status-waiting circle, svg.graph .node.status-waiting polygon { fill: #ffe8cc; stroke: #d9480f; }
 svg.graph .node.status-not_run rect, svg.graph .node.status-not_run circle, svg.graph .node.status-not_run polygon { fill: #f1f3f5; stroke: #adb5bd; }
 svg.graph .node.status-not_run text { fill: #868e96; }
 svg.graph .node.box[class*="status-"] rect { fill: #fcfcfd; } /* a box shows its status in its border only */

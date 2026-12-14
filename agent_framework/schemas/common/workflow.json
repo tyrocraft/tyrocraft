@@ -474,6 +474,10 @@
           "$ref": "#/$defs/switch_config",
           "description": "Multi-way switch/case routing when node_type is 'switch'"
         },
+        "human_config": {
+          "$ref": "#/$defs/human_config",
+          "description": "What to ask a person when node_type is 'human'"
+        },
         "aggregation_config": {
           "$ref": "#/$defs/aggregation_config",
           "description": "Aggregation configuration when node_type is 'aggregator'"
@@ -494,6 +498,40 @@
               "$ref": "enums.json#/$defs/time_unit"
             }
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "human_config": {
+      "type": "object",
+      "description": "A human task: the run waits until a person takes one of the actions (see agent_framework.core.escalations). The node's mapped input is shown to the person as context.",
+      "required": ["title", "actions"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "One line for the inbox" },
+        "message": { "type": "string", "description": "What the person should check or decide" },
+        "severity": { "enum": ["low", "medium", "high", "critical"], "default": "medium" },
+        "timeout_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Take on_timeout after waiting this long (needs on_timeout)"
+        },
+        "on_timeout": { "type": "string", "description": "The id of the action taken when timeout_seconds passes" },
+        "actions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/human_action" } }
+      },
+      "additionalProperties": false
+    },
+    "human_action": {
+      "type": "object",
+      "description": "One choice of the person. outcome: continue (the node outputs {action, response, responder}), skip (the node is skipped), fail (the node fails; its error_handling applies, without retries).",
+      "required": ["id", "label", "outcome"],
+      "properties": {
+        "id": { "$ref": "fields.json#/$defs/identifier" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string" },
+        "outcome": { "enum": ["continue", "skip", "fail"] },
+        "response_schema": {
+          "$ref": "#/$defs/schema_source",
+          "description": "What the person fills in for this action (a JSON Schema); the response is checked against it"
         }
       },
       "additionalProperties": false

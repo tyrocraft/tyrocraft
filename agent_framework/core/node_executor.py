@@ -9,9 +9,10 @@ import logging
 import re
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, cast
 from urllib.parse import urlsplit
 
 from jsonpath_ng import parse as jsonpath_parse
@@ -19,9 +20,11 @@ from jsonpath_ng.exceptions import JsonPathParserError
 from jsonschema import Draft7Validator
 from openai import OpenAI
 
+from ..dry_run import DryRunClient, full_instance
 from .agent_component import AgentComponent, ChatCompletionsClient, instruction_prompt
 from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons
 from .data_router import DataRouter
+from .escalations import ACTIVE, EscalationStore
 from .mcp_tools import (
     DEFAULT_MAX_TOOL_CALLS,
     ApprovalHandler,
@@ -45,6 +48,7 @@ from .workflow_exceptions import (
     LoopExecutionError,
     NodeExecutionError,
     TokenBudgetExhaustedError,
+    WorkflowCancelledError,
     WorkflowTimeoutError,
     root_cause,
 )
@@ -60,7 +64,7 @@ RETRY_BACKOFF_SECONDS = 0.1
 # Seconds per time unit (common/enums.json time_unit)
 TIME_UNIT_SECONDS = {"milliseconds": 0.001, "seconds": 1.0, "minutes": 60.0, "hours": 3600.0}
 # Errors that stop the workflow: not retried, not handled by error_handling
-_STOP_ERRORS = (WorkflowTimeoutError, TokenBudgetExhaustedError)
+_STOP_ERRORS = (WorkflowTimeoutError, TokenBudgetExhaustedError, WorkflowCancelledError)
 # inherited_constraints fields added to each task node's system prompt
 PROMPT_CONSTRAINTS = ("domain", "tone", "audience")
 
@@ -157,6 +161,49 @@ def resolve_function(
     return cast(HookFunction, getattr(importlib.import_module(module_path), func_name))
 
 
+class RunClock:
+    """A run's clock: real time minus the time the run spent waiting for people.
+
+    Deadlines (workflow and node timeouts) are kept on this clock, so waiting
+    for a human doesn't use them up. While any node of the run waits, the clock
+    stands still.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting = 0
+        self._paused = 0.0
+        self._since = 0.0
+
+    def paused_seconds(self) -> float:
+        """Seconds the run has waited for people so far."""
+        with self._lock:
+            return self._paused + (time.time() - self._since if self._waiting else 0.0)
+
+    def now(self) -> float:
+        """The run's time (``time.time()`` less the time spent waiting)."""
+        return time.time() - self.paused_seconds()
+
+    def to_real(self, run_time: float) -> float:
+        """A time on this clock as ``time.time()`` (for APIs that take real deadlines)."""
+        return run_time + self.paused_seconds()
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Stop the clock while the block runs (e.g. a node waits for a person)."""
+        with self._lock:
+            if not self._waiting:
+                self._since = time.time()
+            self._waiting += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._waiting -= 1
+                if not self._waiting:
+                    self._paused += time.time() - self._since
+
+
 @dataclass
 class NodeExecutionResult:
     """Result of executing a single node.
@@ -234,6 +281,7 @@ class NodeExecutor:
         model_endpoints: Optional[Mapping[str, ChatCompletionsClient]] = None,
         memory: Optional[NodeMemory] = None,
         workflow_version: Optional[str] = None,
+        escalations: Optional[EscalationStore] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -264,6 +312,8 @@ class NodeExecutor:
             memory: Optional agent memory: task nodes record lessons from their
                 runs and get the most relevant ones in their system prompt
             workflow_version: Version of the workflow; memory is kept per version
+            escalations: Where human nodes ask people and wait for their answer;
+                also checked for cancel requests before each node starts
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -298,6 +348,9 @@ class NodeExecutor:
         self._model_endpoints = dict(model_endpoints or {})
         self._memory = memory
         self._workflow_version = workflow_version
+        self._escalations = escalations
+        # Deadlines are on the run's clock, which stops while people are asked
+        self.clock = RunClock()
         # Clients derived from llm_client per registry endpoint_url, for this run
         self._endpoint_clients: Dict[str, ChatCompletionsClient] = {}
         self._endpoint_lock = threading.Lock()
@@ -311,7 +364,11 @@ class NodeExecutor:
         self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
 
     def set_workflow_deadline(self, timeout: float, start_time: float) -> None:
-        """Set the workflow's time budget: ``timeout`` seconds from ``start_time``."""
+        """Set the workflow's time budget: ``timeout`` seconds from ``start_time``.
+
+        Call it when the run starts (``start_time`` from ``time.time()``): the
+        run's clock equals real time until it first waits for a person.
+        """
         self._workflow_timeout = timeout
         self._workflow_deadline = start_time + timeout
 
@@ -321,6 +378,11 @@ class NodeExecutor:
         candidates = (self._workflow_deadline, enclosing[0] if enclosing else None)
         deadlines = [d for d in candidates if d is not None]
         return min(deadlines) if deadlines else None
+
+    def _real_deadline(self) -> Optional[float]:
+        """The current deadline as ``time.time()``, for LLM request timeouts."""
+        deadline = self._current_deadline()
+        return None if deadline is None else self.clock.to_real(deadline)
 
     def _timeout_error(self, node_id: str, node_type: str, limit: float) -> NodeExecutionError:
         return NodeExecutionError(
@@ -338,7 +400,7 @@ class NodeExecutor:
             NodeExecutionError: If the time limit of the enclosing node attempt is
                 used up (names that node)
         """
-        now = time.time()
+        now = self.clock.now()
         if self._workflow_deadline is not None and now > self._workflow_deadline:
             assert self._workflow_timeout is not None
             raise WorkflowTimeoutError(
@@ -420,6 +482,7 @@ class NodeExecutor:
         Raises:
             NodeExecutionError: If execution fails
         """
+        self._check_cancelled()
         if self._status_logger is None:
             return self._execute_node_with_strategy(node)
 
@@ -449,6 +512,14 @@ class NodeExecutor:
                     node_id=node.get("node_id"),
                 )
         return result
+
+    def _check_cancelled(self) -> None:
+        """Raise WorkflowCancelledError if someone asked to cancel the run."""
+        if self._escalations is None:
+            return
+        cancelled_by = self._escalations.cancel_requested(self._run_id)
+        if cancelled_by is not None:
+            raise WorkflowCancelledError(self._workflow_id, cancelled_by)
 
     def _execute_node_with_strategy(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a node with its error handling strategy (see execute_node).
@@ -483,7 +554,10 @@ class NodeExecutor:
         )
 
         start_time = time.time()
-        max_retries = 0 if strategy == "fail" else self._max_retries(error_handling)
+        # A person's decision (a human node's "fail" action) is not retried
+        max_retries = (
+            0 if strategy == "fail" or node_type == "human" else self._max_retries(error_handling)
+        )
         try:
             result = self._execute_with_retries(node, max_retries)
         except _STOP_ERRORS:
@@ -549,7 +623,7 @@ class NodeExecutor:
             if attempt > 1:
                 time.sleep(RETRY_BACKOFF_SECONDS * (attempt - 1))
             self._check_deadline(node_id)
-            deadline = time.time() + limit if limit else None
+            deadline = self.clock.now() + limit if limit else None
             enclosing = _node_deadline.get()
             token = None
             if deadline is not None and (enclosing is None or deadline < enclosing[0]):
@@ -557,13 +631,13 @@ class NodeExecutor:
                 token = _node_deadline.set((deadline, node_id, node_type, limit))
             try:
                 result = self._execute_node_impl(node)
-                if deadline is not None and time.time() > deadline:
+                if deadline is not None and self.clock.now() > deadline:
                     raise self._timeout_error(node_id, node_type, cast(float, limit))
             except _STOP_ERRORS:
                 raise
             except Exception as e:
                 # E.g. a request that timed out: report the node's time limit
-                timed_out = deadline is not None and time.time() > deadline
+                timed_out = deadline is not None and self.clock.now() > deadline
                 last_error = (
                     self._timeout_error(node_id, node_type, cast(float, limit)) if timed_out else e
                 )
@@ -755,6 +829,8 @@ class NodeExecutor:
                 result = self._execute_aggregator_node(node)
             elif node_type == "switch":
                 result = self._execute_switch_node(node)
+            elif node_type == "human":
+                result = self._execute_human_node(node)
             else:
                 raise NodeExecutionError(
                     node_id=node_id,
@@ -1282,18 +1358,7 @@ class NodeExecutor:
         # Get input data from router
         input_mapping = node.get("input_mapping", {})
         input_data = self._data_router.route_input(input_mapping, node_id)
-        status_logger = self._status_logger
-        if status_logger is not None and status_logger.capture_payloads:
-            node_run_id = current_node_run_id.get()
-            if node_run_id:
-                report_status(
-                    status_logger.record_payload,
-                    self._run_id,
-                    "input",
-                    input_data,
-                    node_run_id=node_run_id,
-                    node_id=node_id,
-                )
+        self._record_input(node_id, input_data)
 
         # Build LLM parameters from execution_config and model selection
         llm_parameters = self._build_llm_parameters(agent_config, resolved_config)
@@ -1322,7 +1387,7 @@ class NodeExecutor:
             max_retries=max_retries,
             custom_correction_prompt=resolved_config.get("correction_prompt"),
             toolbox=toolbox,
-            deadline=self._current_deadline(),
+            deadline=self._real_deadline(),
         )
         # Execute; tokens of failed attempts count toward the budget too
         try:
@@ -1802,6 +1867,133 @@ class NodeExecutor:
             return cast(List[NodeExecutionResult], self._group_executor(loop_body, "sequential"))
         finally:
             current_loop_iteration.reset(token)
+
+    def _execute_human_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """Ask a person (an escalation) and wait for the answer.
+
+        The node's mapped input is the escalation's context. The chosen action's
+        outcome decides: ``continue`` outputs ``{action, response, responder}``,
+        ``skip`` skips the node, ``fail`` fails it (then its error handling
+        applies; it is not retried). In a dry run (``DryRunClient``) the first
+        action is taken with a placeholder response, and nobody is asked.
+        """
+        node_id = node.get("node_id", "unknown")
+        config = node.get("human_config") or {}
+        context = self._data_router.route_input(node.get("input_mapping", {}), node_id)
+        self._record_input(node_id, context)
+        actions = [
+            {
+                **action,
+                "response_schema": (
+                    self._schema_resolver.resolve_schema(action["response_schema"], node_id)
+                    if action.get("response_schema")
+                    else None
+                ),
+            }
+            for action in config.get("actions", [])
+        ]
+        escalation_id = None
+        if isinstance(self._llm_client, DryRunClient):
+            first = actions[0]
+            schema = first["response_schema"]
+            resolution: Dict[str, Any] = {
+                "action": first["id"],
+                "outcome": first.get("outcome"),
+                "response": full_instance(schema) if schema else None,
+                "responder": "dry-run",
+            }
+        elif self._escalations is None:
+            raise ValueError(
+                f"Human node '{node_id}' needs an escalation store "
+                "(WorkflowEngine(..., escalations=EscalationStore(store)))"
+            )
+        else:
+            resolution, escalation_id = self._ask(node, config, actions, context)
+        action, outcome = resolution["action"], resolution.get("outcome")
+        responder = resolution.get("responder")
+        metadata = {"escalation_id": escalation_id, "action": action, "responder": responder}
+        if outcome == "fail":
+            raise ValueError(f"{responder} chose '{action}', which fails the node")
+        if outcome == "skip":
+            return NodeExecutionResult(
+                node_id=node_id,
+                node_type="human",
+                success=True,
+                output={},
+                metadata={**metadata, "skipped_due_to_error": f"{responder} chose '{action}'"},
+            )
+        return NodeExecutionResult(
+            node_id=node_id,
+            node_type="human",
+            success=True,
+            output={
+                "action": action,
+                "response": resolution.get("response"),
+                "responder": responder,
+            },
+            metadata=metadata,
+        )
+
+    def _ask(
+        self,
+        node: Dict[str, Any],
+        config: Dict[str, Any],
+        actions: List[Dict[str, Any]],
+        context: Dict[str, Any],
+    ) -> Tuple[Dict[str, Any], str]:
+        """Open the escalation of a human node and wait for it; the run's clock stops."""
+        store = cast(EscalationStore, self._escalations)
+        node_run_id = current_node_run_id.get()
+        escalation = store.create(
+            "human_task",
+            config.get("title") or node.get("name") or node.get("node_id", "unknown"),
+            actions,
+            run_id=self._run_id,
+            workflow_id=self._workflow_id,
+            version=self._workflow_version,
+            node_id=node.get("node_id"),
+            node_run_id=node_run_id,
+            message=config.get("message", ""),
+            severity=config.get("severity", "medium"),
+            context=context,
+            timeout_seconds=config.get("timeout_seconds"),
+            on_timeout=config.get("on_timeout"),
+        )
+        escalation_id = escalation["escalation_id"]
+        status = self._status_logger
+        if status is not None:
+            report_status(status.run_suspended, self._run_id)
+            if node_run_id:
+                report_status(status.node_waiting, node_run_id, escalation_id)
+        try:
+            with self.clock.paused():
+                resolution = store.wait(
+                    escalation_id,
+                    heartbeat_seconds=store.poll_seconds * 5,
+                    on_heartbeat=lambda: store.heartbeat(self._run_id),
+                )
+        finally:
+            if status is not None:
+                if node_run_id:
+                    report_status(status.node_resumed, node_run_id)
+                if not store.query(status=ACTIVE, run_id=self._run_id):
+                    report_status(status.run_resumed, self._run_id)
+        return resolution, escalation_id
+
+    def _record_input(self, node_id: str, input_data: Any) -> None:
+        """Record a node's input, if the status logger captures payloads."""
+        status_logger = self._status_logger
+        if status_logger is not None and status_logger.capture_payloads:
+            node_run_id = current_node_run_id.get()
+            if node_run_id:
+                report_status(
+                    status_logger.record_payload,
+                    self._run_id,
+                    "input",
+                    input_data,
+                    node_run_id=node_run_id,
+                    node_id=node_id,
+                )
 
     def _execute_aggregator_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute an aggregator node.
