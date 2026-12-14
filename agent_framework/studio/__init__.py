@@ -16,7 +16,11 @@ JSON API (``GET`` unless noted):
 
 - ``/api/runs?workflow_id=&status=&limit=``: runs, most recent first, and the
   workflow IDs of all runs (for filters)
-- ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``, ``escalations``,
+- ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``, ``build``
+  (for a prebuilt ``builds-workflow`` workflow such as *Build a workflow*: the
+  ``engine.build()`` that follows it, with ``status`` ``waiting``, ``building``,
+  ``succeeded``, ``failed`` or ``skipped``, ``build_run_id``,
+  ``workflow_definition``, ``validation`` and ``error``; else ``null``), ``escalations``,
   ``payloads`` (captured inputs and outputs, if the status logger had
   ``capture_payloads`` on),
   ``diagram`` (Mermaid text), ``graph`` (the same graph as data, see
@@ -458,6 +462,9 @@ def create_app(
         default_model: The engine's ``default_model`` for those runs
         mcp_servers: MCP servers whose tools those runs may call (the engine's
             ``mcp_servers``); a person approves side-effecting calls in the Inbox
+        model_registry_path: Model registry the builder of a ``builds-workflow``
+            run (*Build a workflow*) chooses models from; without it, only
+            ``default_model``, assumed to call no tools
     """
     validator = WorkflowValidator(SchemaLoader(schema_dirs))
     # The store runs started here write to: one instance, opened on the first

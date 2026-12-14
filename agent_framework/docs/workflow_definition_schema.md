@@ -255,6 +255,8 @@ Branches execution based on a condition.
 }
 ```
 
+The output is `{condition_result, branch_executed, branch_output}`. The branch's output can also be mapped by its own ID, e.g. `contract_analysis.output`, which keeps the last output of a branch inside a loop when a later iteration doesn't take it. The same holds for a switch's cases.
+
 ### Switch Node
 
 Routes execution to one of multiple branches based on a string value. This is ideal for multi-way routing scenarios like selecting prompt builders based on method recommendations (as the bundled workflow builder does).
