@@ -19,14 +19,15 @@ JSON API (``GET`` unless noted):
 - ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``,
   ``payloads`` (captured inputs and outputs, if the status logger had
   ``capture_payloads`` on),
-  ``diagram`` (Mermaid text) and ``workflow_file`` (both ``null`` without a
-  matching definition)
+  ``diagram`` (Mermaid text), ``graph`` (the same graph as data, see
+  :func:`~agent_framework.visualization.to_graph`) and ``workflow_file`` (all
+  ``null`` without a matching definition)
 - ``/api/workflows``: the definition files in the workflows directory, each
   with its ID, name, version, node count and validation result
 - ``/api/workflows/{file}``: one of those files with its ``definition``,
   ``valid``/``errors``, ``unchecked_references`` (hook and escalation handler
-  names, which only the engine that runs the workflow can check), ``diagram``
-  and ``plan`` (the execution plan, for a valid definition), and ``prompts``:
+  names, which only the engine that runs the workflow can check), ``diagram``,
+  ``graph`` (both ``null`` if the definition is too malformed to draw) and ``plan`` (the execution plan, for a valid definition), and ``prompts``:
   each task node's prompt template (``template``, with a placeholder for its
   input) or why it can't be built (``error``)
 - ``POST /api/validate``: the same for a workflow definition sent as the
@@ -98,7 +99,7 @@ from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_engine import WorkflowEngine
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import DryRunClient, full_instance
-from ..visualization import node_status, to_mermaid
+from ..visualization import node_status, to_graph, to_mermaid
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -261,6 +262,16 @@ def _diagram(definition: Dict[str, Any], status: Optional[Dict[str, str]] = None
         return None
 
 
+def _graph(
+    definition: Dict[str, Any], status: Optional[Dict[str, str]] = None
+) -> Optional[Dict[str, Any]]:
+    """The graph of a definition as data, or None if it is too malformed to draw."""
+    try:
+        return to_graph(definition, status)
+    except Exception:  # as _diagram
+        return None
+
+
 class _RunLogger(WorkflowStatusLogger):
     """Records a studio run, with payloads, and reports its run ID once recorded."""
 
@@ -351,7 +362,9 @@ def create_app(
             (run["workflow_id"], str(run.get("version")))
         )
         run["workflow_file"] = entry["file"] if entry else None
-        run["diagram"] = _diagram(entry["definition"], node_status(run["nodes"])) if entry else None
+        statuses = node_status(run["nodes"])
+        run["diagram"] = _diagram(entry["definition"], statuses) if entry else None
+        run["graph"] = _graph(entry["definition"], statuses) if entry else None
         return JSONResponse(run)
 
     def validate(entry: Dict[str, Any]) -> Tuple[bool, List[str]]:
@@ -388,6 +401,7 @@ def create_app(
             "errors": errors,
             "unchecked_references": unchecked_references(definition) if definition else [],
             "diagram": _diagram(definition) if definition else None,
+            "graph": _graph(definition) if definition else None,
             "plan": execution_plan(definition) if valid else None,
             "prompts": prompt_templates(definition) if definition else {},
         }

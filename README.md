@@ -903,6 +903,21 @@ print(to_mermaid(workflow, node_status(runs)))  # the run
 
 `python examples/run_workflow_offline.py --mermaid` prints the diagram of an offline run.
 
+`to_graph` returns the same graph as plain data, for tools that draw it themselves (the Workflow Studio's API returns it as `graph`); `to_mermaid` is built on it. It takes the same arguments and returns `{"nodes": [...], "edges": [...]}`, in the format of the JSON Schema [`workflow_graph_schema.json`](agent_framework/schemas/workflow_graph_schema.json):
+
+```python
+from agent_framework.visualization import to_graph
+
+graph = to_graph(workflow, node_status(runs))
+# {"id": "JOIN_gather_context", "kind": "parallel_join", "label": "", "marker": "+",
+#  "node_id": "gather_context", "parent": None, "status": "succeeded"}, ...
+# {"source": "route_by_category", "target": "handle_billing", "kind": "branch", "label": "billing"}, ...
+```
+
+- **Elements** (`nodes`), in drawing order with each box before its contents: `start` and `end` events, `task`, `exclusive_gateway`, `parallel_split` and `parallel_join`, and `box` (a sequential group or loop with members). Their IDs are those of the diagram (`START`, `END_<node>`, `JOIN_<group>`, otherwise the node ID); `node_id` is the workflow node an element belongs to, `parent` the box it is drawn in, `marker` one of `Σ`, `↻`, `×`, `+`.
+- **Edges**: `sequence`, `branch` (labelled with the case) and `fallback`.
+- **Status**: `null` without `node_status`; otherwise the node's status or `not_run`, the same colours the diagram shows. The graph has no layout and no colours.
+
 ### Workflow Studio
 
 The Workflow Studio is a local web view of the runs a [status logger](#workflow-status-logging) recorded in a file and of the workflow definitions in a directory, from which you can also start runs. It needs the `studio` extra (`pip install "agent-framework[studio]"`):
@@ -945,7 +960,7 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 - **Local, and writes only new files and runs.** It binds to `127.0.0.1` by default (`--host`, `--port` to change) and has no login: anyone who can reach it can start runs on your model. The only changes it makes are saving a valid workflow as a new file from the Create page and recording the runs it starts; it never overwrites or deletes anything. It shows the inputs and outputs of runs recorded with `capture_payloads=True`: the workflow's input and output side by side, and per node execution a full-width row with its input on the left and output on the right, as collapsible JSON trees (nested objects and arrays fold, long strings are clipped until "show all", `"[redacted]"` values are marked). Other runs show metadata only.
 - **Self-contained.** The UI is plain HTML and JavaScript with a bundled [Mermaid](https://mermaid.js.org) (MIT), served by the package: no Node.js and no internet access needed.
 
-`create_app(store_path, workflows_dir, schema_dirs, prompt_dirs, llm_client, default_model)` in `agent_framework.studio` returns the studio as an ASGI app for other servers. Its JSON API: `GET /api/runs?workflow_id=&status=&limit=`, `GET /api/runs/{run_id}` (with `nodes`, `tool_calls`, the Mermaid `diagram` and its `workflow_file`), `GET /api/workflows`, `GET /api/workflows/{file}` (with `definition`, `valid`, `errors`, `unchecked_references`, `diagram` and `plan`) and `POST /api/validate`, which returns the same for a workflow definition sent as the request body (`application/json`, at most 2 MiB) and stores nothing. `POST /api/workflows/{file}` saves a workflow definition sent the same way into the workflows directory, byte-for-byte: only a valid one (else 422), only as a new file (409 if it exists), only under a relative `*.json` name inside the directory (else 400). `POST /api/runs` starts a run, `{"file": ..., "input": {...}, "dry_run": false}` (same content type and limit), and returns its `run_id` (202). It returns 409 for a real run without an `llm_client`, 404 for a file not in the workflows directory, and 422 with the `errors` from `preflight()`. It serves only files listed in the workflows directory. Its validation is the engine's: `WorkflowValidator.validate()`, which `engine.validate()` and `execute()` use too; only hook and escalation handler names are left to the engine that runs the workflow.
+`create_app(store_path, workflows_dir, schema_dirs, prompt_dirs, llm_client, default_model)` in `agent_framework.studio` returns the studio as an ASGI app for other servers. Its JSON API: `GET /api/runs?workflow_id=&status=&limit=`, `GET /api/runs/{run_id}` (with `nodes`, `tool_calls`, the Mermaid `diagram`, the same as data in `graph` ([`to_graph`](#workflow-visualization)) and its `workflow_file`), `GET /api/workflows`, `GET /api/workflows/{file}` (with `definition`, `valid`, `errors`, `unchecked_references`, `diagram`, `graph` and `plan`) and `POST /api/validate`, which returns the same for a workflow definition sent as the request body (`application/json`, at most 2 MiB) and stores nothing. `POST /api/workflows/{file}` saves a workflow definition sent the same way into the workflows directory, byte-for-byte: only a valid one (else 422), only as a new file (409 if it exists), only under a relative `*.json` name inside the directory (else 400). `POST /api/runs` starts a run, `{"file": ..., "input": {...}, "dry_run": false}` (same content type and limit), and returns its `run_id` (202). It returns 409 for a real run without an `llm_client`, 404 for a file not in the workflows directory, and 422 with the `errors` from `preflight()`. It serves only files listed in the workflows directory. Its validation is the engine's: `WorkflowValidator.validate()`, which `engine.validate()` and `execute()` use too; only hook and escalation handler names are left to the engine that runs the workflow.
 
 ### Agent Memory
 
