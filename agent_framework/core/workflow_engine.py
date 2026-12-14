@@ -49,7 +49,7 @@ from .result_aggregator import ResultAggregator
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
-from .status_logger import WorkflowStatusLogger, report_status
+from .status_logger import WorkflowStatusLogger, current_run_id, report_status
 from .workflow_exceptions import (
     TokenBudgetExhaustedError,
     WorkflowCancelledError,
@@ -657,6 +657,20 @@ class WorkflowEngine:
         """
         run_id = uuid.uuid4().hex
         self._run_id = run_id
+        run_token = current_run_id.set(run_id)
+        try:
+            return self._execute_run(run_id, workflow_definition, workflow_input, timeout_seconds)
+        finally:
+            current_run_id.reset(run_token)
+
+    def _execute_run(
+        self,
+        run_id: str,
+        workflow_definition: Dict[str, Any],
+        workflow_input: Dict[str, Any],
+        timeout_seconds: Optional[float],
+    ) -> WorkflowExecutionResult:
+        """execute() for one run, with its status recorded."""
         status = self._status_logger
         capture = bool(status and status.capture_payloads)
         if status:

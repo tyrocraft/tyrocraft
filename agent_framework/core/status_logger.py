@@ -69,6 +69,8 @@ current_loop_iteration: ContextVar[Optional[int]] = ContextVar(
 )
 # The node execution record of the node now running (links tool calls to it)
 current_node_run_id: ContextVar[Optional[str]] = ContextVar("current_node_run_id", default=None)
+# The workflow run now executing (links log records to it; see StoreLogHandler)
+current_run_id: ContextVar[Optional[str]] = ContextVar("current_run_id", default=None)
 
 _internal_log = logging.getLogger(__name__)
 

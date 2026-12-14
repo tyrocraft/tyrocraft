@@ -41,6 +41,7 @@ from .assets import (
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .data_router import DataRouter
 from .dependency_graph import DependencyGraph
+from .log_handler import StoreLogHandler, log_records
 from .mcp_tools import MCPConfigError, MCPToolManager, ToolConnectionError, load_mcp_config
 from .model_registry import ModelRegistry
 from .node_executor import NodeExecutionResult, NodeExecutor
@@ -159,6 +160,8 @@ __all__ = [
     "WorkflowEngine",
     "WorkflowExecutionResult",
     "WorkflowStatusLogger",
+    "StoreLogHandler",
+    "log_records",
     "NodeMemory",
     "WorkflowValidator",
     "DependencyGraph",

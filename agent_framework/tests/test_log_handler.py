@@ -1,0 +1,138 @@
+"""Tests for StoreLogHandler: log records in the store, linked to runs."""
+
+import json
+import logging
+from pathlib import Path
+from typing import Any, Iterator
+
+import pytest
+
+from agent_framework.core import (
+    StoreLogHandler,
+    WorkflowEngine,
+    WorkflowStatusLogger,
+    log_records,
+    open_store,
+)
+from agent_framework.core.nosql_engine import NoSQLEngine
+from agent_framework.core.status_logger import current_node_run_id, current_run_id
+from agent_framework.dry_run import DryRunClient
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "workflows"
+
+
+@pytest.fixture(params=[":memory:", "sqlite:///:memory:"])
+def store(request: pytest.FixtureRequest) -> Iterator[NoSQLEngine]:
+    with open_store(request.param) as engine:
+        yield engine
+
+
+@pytest.fixture
+def log() -> Iterator[logging.Logger]:
+    logger = logging.getLogger("agent_framework.tests.log_handler")
+    level, logger.level = logger.level, logging.DEBUG
+    yield logger
+    logger.handlers.clear()
+    logger.setLevel(level)
+
+
+def test_records_are_stored_with_their_run_and_node(
+    store: NoSQLEngine, log: logging.Logger
+) -> None:
+    handler = StoreLogHandler(store)
+    log.addHandler(handler)
+
+    log.info("outside %s", "a run")
+    run_token, node_token = current_run_id.set("run-1"), current_node_run_id.set("node-run-1")
+    try:
+        log.warning("inside")
+    finally:
+        current_node_run_id.reset(node_token)
+        current_run_id.reset(run_token)
+
+    outside, inside = handler.records()
+    assert outside["message"] == "outside a run" and outside["run_id"] is None
+    assert outside["level"] == "INFO" and outside["logger"] == log.name
+    assert (inside["run_id"], inside["node_run_id"]) == ("run-1", "node-run-1")
+    assert handler.records(run_id="run-1") == [inside]
+    assert handler.records(level="warning") == [inside]
+    assert log_records(store, level=logging.ERROR) == []
+
+
+def test_exceptions_and_levels(store: NoSQLEngine, log: logging.Logger) -> None:
+    handler = StoreLogHandler(store, collection="logs", level=logging.ERROR)
+    log.addHandler(handler)
+
+    log.warning("not stored")
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        log.exception("failed")
+
+    (record,) = store.find("logs", {})
+    assert record["level"] == "ERROR" and record["message"] == "failed"
+    assert "ValueError: boom" in record["exception"]
+    json.dumps(record)  # plain JSON
+
+
+def test_a_record_logged_while_storing_is_dropped(log: logging.Logger) -> None:
+    class Noisy(NoSQLEngine):
+        """A store that logs on every insert, to the logger being handled."""
+
+        def __init__(self) -> None:
+            self.inserted: list = []
+
+        def insert(self, collection: str, document: dict) -> Any:  # type: ignore[override]
+            log.warning("inserting")
+            self.inserted.append(document)
+            return str(len(self.inserted))
+
+        def __getattr__(self, name: str) -> Any:
+            raise NotImplementedError(name)
+
+    Noisy.__abstractmethods__ = frozenset()  # type: ignore[misc]
+    store = Noisy()
+    log.addHandler(StoreLogHandler(store))
+
+    log.warning("hello")
+
+    assert [d["message"] for d in store.inserted] == ["hello"]
+
+
+def test_a_failing_store_never_breaks_logging(
+    store: NoSQLEngine, log: logging.Logger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler = StoreLogHandler(store)
+    handled = []
+    monkeypatch.setattr(handler, "handleError", handled.append)
+    monkeypatch.setattr(store, "insert", lambda *a: 1 / 0)
+    log.addHandler(handler)
+
+    log.error("still fine")
+
+    assert [r.getMessage() for r in handled] == ["still fine"]
+
+
+def test_a_runs_records_are_linked_to_it(store: NoSQLEngine) -> None:
+    status_log = logging.getLogger("agent_framework.status")
+    level = status_log.level
+    status_log.setLevel(logging.DEBUG)
+    handler = StoreLogHandler(store)
+    status_log.addHandler(handler)
+    try:
+        workflow = json.loads((EXAMPLES / "single_task_summary.json").read_text())
+        engine = WorkflowEngine(
+            llm_client=DryRunClient(),
+            default_model="dry-run",
+            status_logger=WorkflowStatusLogger(store=store),
+        )
+        run_id = engine.execute(workflow, {"text": "Logs live in the store."}).metadata["run_id"]
+    finally:
+        status_log.removeHandler(handler)
+        status_log.setLevel(level)
+
+    records = handler.records(run_id=run_id)
+    messages = [r["message"] for r in records]
+    assert messages[0].endswith("started") and messages[-1].endswith("succeeded"), messages
+    assert any(r["node_run_id"] for r in records)  # node records are linked to the node run
+    assert current_run_id.get() is None  # reset after the run

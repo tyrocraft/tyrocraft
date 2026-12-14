@@ -680,6 +680,19 @@ async function renderRun(run) {
             el("th", { class: "num" }, "Result chars"), el("th", {}, "Error"))),
           el("tbody", {}, toolRows)),
       ]
+      : null,
+    run.logs?.length
+      ? [
+        el("h3", {}, "Log"),
+        el("table", {},
+          el("thead", {}, el("tr", {},
+            el("th", {}, "Time"), el("th", {}, "Level"), el("th", {}, "Logger"), el("th", {}, "Message"))),
+          el("tbody", {}, run.logs.map((r) => el("tr", {},
+            el("td", { class: "mono" }, r.logged_at.slice(11, 23)),
+            el("td", { class: ["ERROR", "CRITICAL"].includes(r.level) ? "error" : "" }, r.level),
+            el("td", { class: "mono" }, r.logger),
+            el("td", {}, r.message, r.exception ? el("pre", { class: "mono" }, r.exception) : null))))),
+      ]
       : null);
 }
 

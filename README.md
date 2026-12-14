@@ -971,6 +971,15 @@ status = WorkflowStatusLogger(store=TinyDBEngine("./data/workflow_status.json"),
 status.purge_payloads(before="2026-12-01")   # or run_id=...
 ```
 - **Asset versions (provenance).** Each run document also holds `assets`: the `kind`, `path`, `hash`, `revision` and `source` of the workflow definition and of every schema and prompt it references (transitively, through `$ref`), as resolved when the run starts. Their content is kept in the `asset_snapshots` collection, once per hash, so `status.snapshot(hash)` returns exactly what a run used even after the files or [stored assets](#project-assets) change. Turn it off with `WorkflowStatusLogger(record_assets=False)`.
+- **Log records in the store.** To keep the log with the runs, add a `StoreLogHandler` to any logger. Each record is stored in `log_records` with `logged_at`, `level`, `logger`, `message`, `module`, `line`, `exception` (the traceback), and the `run_id` and `node_run_id` it was logged in (set while `engine.execute` runs, including in parallel nodes). The Studio shows a run's records on its page.
+
+```python
+from agent_framework.core import StoreLogHandler
+
+handler = StoreLogHandler(store, level=logging.INFO)    # the status store: one database for everything
+logging.getLogger("agent_framework").addHandler(handler)  # and/or your own loggers
+handler.records(run_id=result.metadata["run_id"], level="warning")
+```
 - **Never breaks a workflow.** A failing store or logger is reported as a warning; the workflow still runs. `result.metadata["run_id"]` is set for every run, with or without a status logger.
 
 ### Workflow Visualization

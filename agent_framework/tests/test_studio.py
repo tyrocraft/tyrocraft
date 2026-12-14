@@ -1,6 +1,7 @@
 """Tests for the Workflow Studio (agent_framework.studio) and its CLI."""
 
 import json
+import logging
 import re
 import shutil
 import threading
@@ -2308,3 +2309,19 @@ def test_assets_cli_checks_its_arguments(tmp_path: Path) -> None:
         cli.main(["assets", "import", store, "--schemas", str(tmp_path / "missing")])
     with pytest.raises(SystemExit):
         cli.main(["assets", "export", str(tmp_path / "missing.sqlite"), str(tmp_path)])
+
+
+def test_run_detail_shows_its_stored_log_records(store_path: Path) -> None:
+    from agent_framework.core import StoreLogHandler
+
+    run_id = _record(store_path, "support_ticket_triage")
+    with TinyDBEngine(str(store_path)) as store:
+        handler = StoreLogHandler(store)
+        record = logging.LogRecord("app", logging.WARNING, __file__, 1, "linked", None, None)
+        record.status_event = {"run_id": run_id}
+        handler.emit(record)
+        handler.emit(logging.LogRecord("app", logging.INFO, __file__, 1, "other", None, None))
+
+    with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
+        logs = client.get(f"/api/runs/{run_id}").json()["logs"]
+    assert [(r["level"], r["message"]) for r in logs] == [("WARNING", "linked")]

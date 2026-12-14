@@ -134,6 +134,7 @@ from ..core.escalations import (
     EscalationStore,
     EscalationValidationError,
 )
+from ..core.log_handler import log_records
 from ..core.node_executor import task_prompt_template
 from ..core.nosql_engine import NoSQLEngine, open_store
 from ..core.prompt_loader import PromptLoader
@@ -768,6 +769,7 @@ def create_app(
             if run is None:
                 return JSONResponse({"error": f"No run '{run_id}'"}, status_code=404)
             run["tool_calls"] = logger.get_tool_calls(run_id)
+            run["logs"] = log_records(logger.store, run_id)  # from a StoreLogHandler, if any
             run["payloads"] = logger.get_payloads(run_id)
             run["escalations"] = EscalationStore(logger.store).query(run_id=run_id)
             run["build"] = logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})

@@ -51,6 +51,7 @@ agent_framework/
 │   ├── workflow_exceptions.py     # Workflow execution internals
 │   ├── workflow_assembly.py       # Deterministic assembly of built workflows
 │   ├── mcp_tools.py               # MCP server connections and node toolboxes
+│   ├── log_handler.py             # StoreLogHandler (log records in the store)
 │   └── status_logger.py           # WorkflowStatusLogger (run history)
 ├── components/                    # Bundled components (subclasses of PrebuiltAgentComponent)
 │   ├── task_clarifier.py, task_decomposer.py, data_contract_designer.py,
