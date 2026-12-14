@@ -149,7 +149,9 @@ def test_directory_ignores_hidden_and_escaping_files(tmp_path: Path) -> None:
     (tmp_path / "outside.json").write_text("{}")
     (root / "link.json").symlink_to(tmp_path / "outside.json")
     backend = DirectoryAssets({"schema": root})
-    assert backend.list("schema") == [] and backend.get("schema", "link.json") is None
+    assert backend.list("schema") == []
+    with pytest.raises(AssetError, match="outside"):
+        backend.get("schema", "link.json")
 
 
 def test_read_only_directories_refuse_saves() -> None:
@@ -261,3 +263,95 @@ def test_every_bundled_and_example_reference_resolves() -> None:
             assert catalog.missing_references(kind, asset.path, asset.content) == [], asset.path
             checked += len(references(kind, asset.path, asset.content))
     assert checked > 100
+
+
+# ------------------------------------------------ loaders and engine (phase 2)
+
+
+class _Recording:
+    """A DryRunClient that records the messages of every call."""
+
+    def __init__(self) -> None:
+        from agent_framework.dry_run import DryRunClient
+
+        self._inner = DryRunClient()
+        self.calls: list = []
+        self.chat = self.completions = self
+
+    def create(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.calls.append(kwargs["messages"])
+        return self._inner.chat.completions.create(**kwargs)
+
+
+@pytest.fixture
+def project() -> Iterator[AssetCatalog]:
+    """A project whose schemas, prompt and workflow are only in the store."""
+    with open_store("sqlite:///:memory:") as engine:
+        catalog = AssetCatalog(StoreAssets(engine), [bundled_assets()])
+        catalog.save("schema", "common/list.json", '{"type": "array", "items": {"type": "string"}}')
+        catalog.save(
+            "schema",
+            "common/summary.json",
+            json.dumps(
+                {
+                    "type": "object",
+                    "required": ["headline", "points"],
+                    "properties": {"headline": {"type": "string"}, "points": {"$ref": "list.json"}},
+                }
+            ),
+        )
+        catalog.save("prompt", "summary/system.md", "STORE PROMPT: summarize the text as JSON.")
+        workflow = json.loads((EXAMPLES / "single_task_summary.json").read_text())
+        component = workflow["nodes"][0]["agent_component"]
+        component["output_schema"] = {"source_type": "file", "file_path": "common/summary.json"}
+        component["system_prompt"] = {"source_type": "file", "file_path": "summary/system.md"}
+        catalog.save("workflow", "summary.json", json.dumps(workflow))
+        yield catalog
+
+
+def test_loaders_read_the_store(project: AssetCatalog) -> None:
+    from agent_framework.core import PromptLoader, SchemaLoader
+
+    schemas = SchemaLoader(assets=project)
+    assert schemas.get_resolved_schema("common/summary")["properties"]["points"] == {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+    assert schemas.load_schema("common/fields")  # bundled fallback
+    assert schemas.schema_directories == [] and schemas.schema_directory is None
+    prompts = PromptLoader(assets=project)
+    assert prompts.load_prompt("summary").startswith("STORE PROMPT")
+    assert prompts.get_available_prompts() == {"summary": ["system"]}
+    assert prompts.validate_prompt_library() == (True, [])
+    with pytest.raises(FileNotFoundError, match="asset catalog"):
+        prompts.load_prompt("nowhere")
+    with pytest.raises(ValueError, match="not both"):
+        SchemaLoader("dir", assets=project)
+
+
+def test_a_store_ref_cannot_leave_the_assets(project: AssetCatalog) -> None:
+    from agent_framework.core import SchemaLoader, SchemaReferenceError
+
+    project.save("schema", "escape.json", '{"$ref": "../../etc/x.json"}', check_references=False)
+    project.save("schema", "abs.json", '{"$ref": "file:///etc/x.json"}', check_references=False)
+    loader = SchemaLoader(assets=project)
+    for name in ("escape", "abs"):
+        with pytest.raises(SchemaReferenceError, match="outside the schema directory"):
+            loader.get_resolved_schema(name)
+
+
+def test_the_engine_runs_a_workflow_from_the_store(project: AssetCatalog) -> None:
+    from agent_framework.core import WorkflowEngine
+
+    client = _Recording()
+    engine = WorkflowEngine(llm_client=client, default_model="dry-run", assets=project)
+    workflow = project.get("workflow", "summary.json").json()
+
+    result = engine.execute(workflow, {"text": "Assets live in the store now."})
+
+    assert result.success, result.error
+    output = result.output
+    assert isinstance(output["headline"], str) and isinstance(output["points"], list)
+    assert "STORE PROMPT" in json.dumps(client.calls[0])
+    with pytest.raises(ValueError, match="assets or the loaders and directories"):
+        WorkflowEngine(llm_client=client, schema_dirs=["x"], assets=project)

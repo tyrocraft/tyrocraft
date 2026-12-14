@@ -214,8 +214,13 @@ class DirectoryAssets(AssetBackend):
         self.read_only = read_only
 
     def _file(self, root: Path, path: str) -> Optional[Path]:
-        file = (root / path).resolve()
-        return file if file.is_relative_to(root) and file.is_file() else None
+        """The file at ``path`` in ``root``; AssetError if it leads out of root (a symlink)."""
+        file = root / path
+        if not file.exists():
+            return None
+        if not file.resolve().is_relative_to(root):
+            raise AssetError(f"{path} is outside {root}")
+        return file if file.is_file() else None
 
     def _asset(self, kind: str, path: str, file: Path, root: Path) -> Asset:
         content = file.read_bytes().decode("utf-8")

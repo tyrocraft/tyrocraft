@@ -8,6 +8,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
+from .assets import Asset, AssetCatalog, AssetError, DirectoryAssets
+
 #: Directory holding the prompts shipped with the package.
 DEFAULT_PROMPT_DIRECTORY = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -39,6 +41,7 @@ class PromptLoader:
     def __init__(
         self,
         prompt_directory: Optional[Union[str, Path, Sequence[Union[str, Path]]]] = None,
+        assets: Optional[AssetCatalog] = None,
     ):
         """Initialize the PromptLoader.
 
@@ -51,25 +54,37 @@ class PromptLoader:
                 lookup stays inside the directory it is made in. The first
                 directory is created if it doesn't exist. Defaults to the
                 bundled prompts only.
+            assets: Instead of directories, the project's asset catalog (e.g.
+                assets kept in the store, with the bundled ones as fallback)
 
         Raises:
-            ValueError: If prompt_directory path is invalid
+            ValueError: If prompt_directory path is invalid, or both are given
         """
         from .schema_loader import _search_path
 
-        self.prompt_directories = _search_path(prompt_directory, DEFAULT_PROMPT_DIRECTORY)
+        if assets is not None and prompt_directory is not None:
+            raise ValueError("Pass prompt_directory or assets, not both")
+        #: The directories searched, in order (empty with ``assets``)
+        self.prompt_directories: List[Path] = []
         #: The first (primary) directory; get_available_prompts and
-        #: validate_prompt_library look at this one
-        self.prompt_directory = (
-            Path(prompt_directory)
-            if isinstance(prompt_directory, (str, Path))
-            else self.prompt_directories[0]
-        )
+        #: validate_prompt_library look at this one (None with ``assets``)
+        self.prompt_directory: Optional[Path] = None
+        if assets is None:
+            self.prompt_directories = _search_path(prompt_directory, DEFAULT_PROMPT_DIRECTORY)
+            self.prompt_directory = (
+                Path(prompt_directory)
+                if isinstance(prompt_directory, (str, Path))
+                else self.prompt_directories[0]
+            )
+            # Create prompt directory if it doesn't exist
+            self.prompt_directory.mkdir(parents=True, exist_ok=True)
+            assets = AssetCatalog(
+                DirectoryAssets({"prompt": self.prompt_directories}, read_only=True)
+            )
+        #: Where prompts are read from: every lookup goes through it
+        self.assets = assets
         self._prompt_cache: Dict[Tuple[str, str], str] = {}
         self._lock = Lock()
-
-        # Create prompt directory if it doesn't exist
-        self.prompt_directory.mkdir(parents=True, exist_ok=True)
 
     def load_prompt(self, component_name: str, prompt_type: str = "system") -> str:
         """Load a prompt file for a specific component.
@@ -98,20 +113,7 @@ class PromptLoader:
         if cache_key in self._prompt_cache:
             return self._prompt_cache[cache_key]
 
-        prompt_path = self._find(component_name, prompt_type)
-
-        # Load prompt content
-        try:
-            with open(prompt_path, encoding="utf-8") as f:
-                content = f.read()
-        except UnicodeDecodeError as e:
-            raise UnicodeDecodeError(
-                e.encoding,
-                e.object,
-                e.start,
-                e.end,
-                f"Prompt file {prompt_path} must be UTF-8 encoded",
-            ) from e
+        content = self._find(component_name, prompt_type).content
 
         # Cache and return
         with self._lock:
@@ -119,33 +121,40 @@ class PromptLoader:
 
         return content
 
-    def _find(self, component_name: str, prompt_type: str) -> Path:
-        """The first ``component_name/prompt_type`` (.md, .txt) in the search directories.
+    def _find(self, component_name: str, prompt_type: str) -> Asset:
+        """The first ``component_name/prompt_type`` (.md, then .txt) in the sources.
 
         Each lookup must stay inside its directory (no "..", absolute paths or
         symlinks out of it), whatever a workflow's file_path says.
 
         Raises:
             ValueError: If the prompt would be outside a prompt directory
-            FileNotFoundError: If no directory has the prompt
+            FileNotFoundError: If no source has the prompt
+            UnicodeDecodeError: If the prompt file is not UTF-8
         """
-        for root in self.prompt_directories:
-            component_dir = root / component_name
-            if not (component_dir / prompt_type).resolve().is_relative_to(root):
-                raise ValueError(
-                    f"Prompt '{component_name}/{prompt_type}' is outside the prompt directory {root}"
-                )
-            for ext in (".md", ".txt"):
-                prompt_path = component_dir / f"{prompt_type}{ext}"
-                if prompt_path.exists():
-                    if not prompt_path.resolve().is_relative_to(root):
-                        raise ValueError(
-                            f"Prompt file {prompt_path} is outside the prompt directory {root}"
-                        )
-                    return prompt_path
+        name = f"{component_name}/{prompt_type}"
+        try:
+            for suffix in (".md", ".txt"):
+                try:
+                    asset = self.assets.find("prompt", name + suffix)
+                except UnicodeDecodeError as e:
+                    raise UnicodeDecodeError(
+                        e.encoding,
+                        e.object,
+                        e.start,
+                        e.end,
+                        f"Prompt file {name}{suffix} must be UTF-8 encoded",
+                    ) from e
+                if asset is not None:
+                    return asset
+        except AssetError as e:
+            raise ValueError(
+                f"Prompt '{name}' is outside the prompt directory or not a valid name: {e}"
+            ) from None
+        searched = ", ".join(str(d) for d in self.prompt_directories) or "the asset catalog"
         raise FileNotFoundError(
             f"Prompt file not found for component '{component_name}', type '{prompt_type}'\n"
-            f"Searched: {', '.join(str(d) for d in self.prompt_directories)}\n"
+            f"Searched: {searched}\n"
             f"Expected files: {component_name}/{prompt_type}.md or .txt"
         )
 
@@ -216,6 +225,13 @@ class PromptLoader:
                 ...
             }
         """
+        if self.prompt_directory is None:  # assets: the project's own prompts
+            available: Dict[str, List[str]] = {}
+            for asset in self.assets.backend.list("prompt"):
+                component, _, file = asset.path.rpartition("/")
+                if component:
+                    available.setdefault(component, []).append(Path(file).stem)
+            return {name: sorted(types) for name, types in available.items()}
         if not self.prompt_directory.exists():
             return {}
 
@@ -260,7 +276,9 @@ class PromptLoader:
             ...     for error in errors:
             ...         print(f"  - {error}")
         """
-        errors = []
+        errors: List[str] = []
+        if self.prompt_directory is None:  # assets: checked when saved (text, valid path)
+            return True, errors
 
         # Check if directory exists
         if not self.prompt_directory.exists():

@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, cast
-from urllib.parse import urlparse
-from urllib.request import url2pathname
+from urllib.parse import unquote, urlparse
 
 from jsonschema import Draft7Validator
 from jsonschema.exceptions import SchemaError
@@ -16,11 +15,16 @@ from referencing import Registry, Resource
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT7
 
+from .assets import Asset, AssetCatalog, AssetError, DirectoryAssets
+
 if TYPE_CHECKING:
     from referencing._core import Resolver  # not re-exported by referencing
 
 #: Directory holding the schemas shipped with the package.
 DEFAULT_SCHEMA_DIRECTORY = Path(__file__).resolve().parent.parent / "schemas"
+#: The base URI of schemas for $ref resolution: the asset path follows it. A
+#: relative $ref that leaves the assets ends up outside it and is refused.
+_ASSET_BASE = "file:///assets/"
 
 
 class SchemaReferenceError(Exception):
@@ -53,6 +57,7 @@ class SchemaLoader:
     def __init__(
         self,
         schema_directory: Optional[Union[str, Path, Sequence[Union[str, Path]]]] = None,
+        assets: Optional[AssetCatalog] = None,
     ):
         """Initialize the SchemaLoader.
 
@@ -66,19 +71,30 @@ class SchemaLoader:
                 paths are resolved against the current working directory; the
                 first directory is created if it doesn't exist. Defaults to
                 the bundled schemas only.
+            assets: Instead of directories, the project's asset catalog (e.g.
+                assets kept in the store, with the bundled ones as fallback)
 
         Raises:
-            ValueError: If schema_directory path is invalid
+            ValueError: If schema_directory path is invalid, or both are given
         """
-        self.schema_directories = _search_path(schema_directory, DEFAULT_SCHEMA_DIRECTORY)
-        #: The first (primary) directory
-        self.schema_directory = self.schema_directories[0]
+        if assets is not None and schema_directory is not None:
+            raise ValueError("Pass schema_directory or assets, not both")
+        #: The directories searched, in order (empty with ``assets``)
+        self.schema_directories: List[Path] = []
+        if assets is None:
+            self.schema_directories = _search_path(schema_directory, DEFAULT_SCHEMA_DIRECTORY)
+            # Create the primary schema directory if it doesn't exist
+            self.schema_directories[0].mkdir(parents=True, exist_ok=True)
+            assets = AssetCatalog(
+                DirectoryAssets({"schema": self.schema_directories}, read_only=True)
+            )
+        #: The first (primary) directory, if schemas come from directories
+        self.schema_directory: Optional[Path] = next(iter(self.schema_directories), None)
+        #: Where schemas are read from: every lookup goes through it
+        self.assets = assets
         self._schema_cache: Dict[str, Dict[str, Any]] = {}
         self._resolved_cache: Dict[str, Dict[str, Any]] = {}
         self._lock = Lock()
-
-        # Create the primary schema directory if it doesn't exist
-        self.schema_directory.mkdir(parents=True, exist_ok=True)
 
     def load_schema(self, schema_name: str) -> Dict[str, Any]:
         """Load a JSON schema file from disk.
@@ -110,22 +126,7 @@ class SchemaLoader:
             schema_file = schema_name
             schema_name = schema_name[:-5]  # Remove .json for cache key
 
-        schema_path = self._find(schema_file)
-
-        # Load schema from file
-        try:
-            with open(schema_path, encoding="utf-8") as f:
-                schema = json.load(f)
-        except json.JSONDecodeError as e:
-            raise json.JSONDecodeError(
-                f"Invalid JSON in schema file {schema_path}: {e.msg}", e.doc, e.pos
-            ) from e
-
-        # Validate that loaded data is a dict
-        if not isinstance(schema, dict):
-            raise ValueError(
-                f"Schema file {schema_path} must contain a JSON object, got {type(schema).__name__}"
-            )
+        schema = self._parse(self._find(schema_file))
 
         # Cache and return
         with self._lock:
@@ -133,47 +134,62 @@ class SchemaLoader:
 
         return schema
 
-    def _find(self, schema_file: str) -> Path:
-        """The first schema file named ``schema_file`` in the search directories.
+    def _searched(self) -> str:
+        if self.schema_directories:
+            return ", ".join(str(d) for d in self.schema_directories)
+        return ", ".join(source.__class__.__name__ for source in self.assets.sources)
 
-        A name that leaves a directory (``..``, an absolute path or a symlink
-        out of it), whatever a workflow says, raises ValueError.
+    def _find(self, schema_file: str) -> Asset:
+        """The schema at path ``schema_file`` (the first source that has it).
+
+        A name that leaves the schemas (``..``, an absolute path or a symlink
+        out of a directory), whatever a workflow says, raises ValueError.
 
         Raises:
-            FileNotFoundError: If no directory has the file
+            FileNotFoundError: If no source has the schema
         """
-        for directory in self.schema_directories:
-            path = directory / schema_file
-            if not path.resolve().is_relative_to(directory):
-                raise ValueError(f"Schema file {path} is outside the schema directory {directory}")
-            if path.exists():
-                return path
-        raise FileNotFoundError(
-            f"Schema file not found: {schema_file}\n"
-            f"Searched: {', '.join(str(d) for d in self.schema_directories)}"
-        )
-
-    def _inside(self, path: Path) -> Path:
-        """``path`` if it resolves inside one of the schema directories, else ValueError.
-
-        Keeps ``$ref`` targets inside the directories: no ``..``, absolute
-        paths or symlinks out of them, whatever a schema says.
-        """
-        resolved = path.resolve()
-        if not any(resolved.is_relative_to(d) for d in self.schema_directories):
+        try:
+            asset = self.assets.find("schema", schema_file)
+        except AssetError as e:
             raise ValueError(
-                f"Schema file {path} is outside the schema directory "
-                f"({', '.join(str(d) for d in self.schema_directories)})"
+                f"Schema {schema_file!r} is outside the schema directory or not a valid name: {e}"
+            ) from None
+        if asset is None:
+            raise FileNotFoundError(
+                f"Schema file not found: {schema_file}\nSearched: {self._searched()}"
             )
-        return path
+        return asset
 
-    def _retrieve_file(self, uri: str) -> Resource[Any]:
-        """Load the schema behind a ``file://`` URI for the reference registry."""
+    @staticmethod
+    def _parse(asset: Asset) -> Dict[str, Any]:
+        """The schema's JSON object; JSONDecodeError or ValueError otherwise."""
+        where = f"{asset.source}/{asset.path}" if asset.source != "store" else asset.path
+        try:
+            schema = json.loads(asset.content)
+        except json.JSONDecodeError as e:
+            raise json.JSONDecodeError(
+                f"Invalid JSON in schema file {where}: {e.msg}", e.doc, e.pos
+            ) from e
+        if not isinstance(schema, dict):
+            raise ValueError(
+                f"Schema file {where} must contain a JSON object, got {type(schema).__name__}"
+            )
+        return schema
+
+    def _retrieve(self, uri: str) -> Resource[Any]:
+        """Load the schema a ``$ref`` URI names, for the reference registry.
+
+        Only schemas of the catalog: ``_ASSET_BASE`` + path. A relative ``$ref``
+        that leaves the schemas, or any other URI, raises ValueError.
+        """
         parsed = urlparse(uri)
-        if parsed.scheme != "file":
-            raise ValueError(f"Only file references are supported, got {uri!r}")
-        with open(self._inside(Path(url2pathname(parsed.path))), encoding="utf-8") as f:
-            return Resource.from_contents(json.load(f), default_specification=DRAFT7)
+        if parsed.scheme != "file" or not uri.startswith(_ASSET_BASE):
+            raise ValueError(
+                f"$ref {uri!r} is outside the schema directory: "
+                "only schemas next to it can be referenced"
+            )
+        asset = self._find(unquote(uri[len(_ASSET_BASE) :]))
+        return Resource.from_contents(self._parse(asset), default_specification=DRAFT7)
 
     def get_resolved_schema(self, schema_name: str) -> Dict[str, Any]:
         """Get a fully resolved schema with all $ref pointers expanded.
@@ -206,14 +222,14 @@ class SchemaLoader:
         # Load raw schema
         schema = self.load_schema(normalized_name)
 
-        # Create resolver for this schema (relative $refs resolve next to its file)
-        schema_uri = self._find(f"{normalized_name}.json").as_uri()
+        # Create resolver for this schema (relative $refs resolve next to it)
+        schema_uri = _ASSET_BASE + self._find(f"{normalized_name}.json").path
 
         # Relative $refs resolve against the file that contains them; other
         # files are loaded on demand. (`retrieve` is the documented attrs alias
         # of Registry._retrieve, which mypy does not see.)
         registry: Registry[Any] = Registry(
-            retrieve=self._retrieve_file,  # type: ignore[call-arg]
+            retrieve=self._retrieve,  # type: ignore[call-arg]
         ).with_resource(schema_uri, Resource.from_contents(schema, default_specification=DRAFT7))
 
         # Resolve all references

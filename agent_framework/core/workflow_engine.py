@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union
 from ..dry_run import DryRunClient
 from .agent_component import ChatCompletionsClient, validate_llm_client
 from .agent_memory import NodeMemory
+from .assets import AssetCatalog
 from .data_router import DataRouter
 from .dependency_graph import (
     DependencyGraph,
@@ -143,6 +144,7 @@ class WorkflowEngine:
         schema_dirs: Optional[Sequence[Union[str, Path]]] = None,
         prompt_dirs: Optional[Sequence[Union[str, Path]]] = None,
         escalations: Optional[EscalationStore] = None,
+        assets: Optional[AssetCatalog] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -153,6 +155,10 @@ class WorkflowEngine:
                 schemas (shorthand for ``schema_loader=SchemaLoader(schema_dirs)``)
             prompt_dirs: Your prompt directories, searched before the bundled
                 prompts (shorthand for ``prompt_loader=PromptLoader(prompt_dirs)``)
+            assets: Instead of directories, the project's asset catalog that
+                workflows' schemas and prompts are read from, e.g.
+                ``AssetCatalog(StoreAssets(store), [bundled_assets()])``
+                (shorthand for both loaders with ``assets=assets``)
             llm_client: LLM client for task node execution
             max_parallel: Maximum parallel node executions
             default_timeout_seconds: Default workflow timeout
@@ -271,8 +277,12 @@ class WorkflowEngine:
             raise ValueError("Pass schema_loader or schema_dirs, not both")
         if prompt_loader is not None and prompt_dirs is not None:
             raise ValueError("Pass prompt_loader or prompt_dirs, not both")
-        self._schema_loader = schema_loader or SchemaLoader(schema_dirs)
-        self._prompt_loader = prompt_loader or PromptLoader(prompt_dirs)
+        if assets is not None and any(
+            x is not None for x in (schema_loader, schema_dirs, prompt_loader, prompt_dirs)
+        ):
+            raise ValueError("Pass assets or the loaders and directories, not both")
+        self._schema_loader = schema_loader or SchemaLoader(schema_dirs, assets=assets)
+        self._prompt_loader = prompt_loader or PromptLoader(prompt_dirs, assets=assets)
         self._max_parallel = max_parallel
         self._default_timeout_seconds = default_timeout_seconds
         self._model_registry_path = model_registry_path

@@ -161,7 +161,7 @@ print(f"Output: {json.dumps(result.output, indent=2)}")
 engine = WorkflowEngine(llm_client, schema_dirs=["./my_schemas"], prompt_dirs=["./my_prompts"])
 ```
 
-File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support/system.md"`) are looked up in your directories in order, then in the schemas and prompts bundled with the package (in `site-packages/agent_framework/` after `pip install`; don't put your files there, an upgrade replaces them). So the framework's own schemas and the bundled components keep working, and a file of yours with the same name as a bundled one (e.g. `task_decomposer/system.md`) takes its place. `SchemaLoader([...])` and `PromptLoader([...])` take the same list if you build the loaders yourself. A relative `$ref` resolves next to the file containing it. Every lookup must stay inside the directory it is made in: a path that leaves it (`..`, an absolute path or a symlink out of it), including a schema `$ref`, is refused, so a workflow cannot load other files on the machine into a prompt. The studio takes the same directories: `agent-framework studio --schemas ./my_schemas --prompts ./my_prompts`.
+File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support/system.md"`) are looked up in your directories in order, then in the schemas and prompts bundled with the package (in `site-packages/agent_framework/` after `pip install`; don't put your files there, an upgrade replaces them). So the framework's own schemas and the bundled components keep working, and a file of yours with the same name as a bundled one (e.g. `task_decomposer/system.md`) takes its place. `SchemaLoader([...])` and `PromptLoader([...])` take the same list if you build the loaders yourself. A relative `$ref` resolves next to the file containing it. Every lookup must stay inside the directory it is made in: a path that leaves it (`..`, an absolute path or a symlink out of it), including a schema `$ref`, is refused, so a workflow cannot load other files on the machine into a prompt. The studio takes the same directories: `agent-framework studio --schemas ./my_schemas --prompts ./my_prompts`. To keep them in the store instead, with versions, pass `assets=` (see [Project assets](#project-assets)).
 
 **Example workflows** in [`agent_framework/examples/workflows/`](./agent_framework/examples/workflows/):
 
@@ -1240,7 +1240,14 @@ catalog.history("schema", "ticket.json")       # every version, oldest first
 catalog.resolve("prompt", "triage/system")     # as a workflow names it
 ```
 
-The engine, the loaders and the studio still read your directories as before; they move to the catalog next, and runs will record which asset versions they used.
+`SchemaLoader` and `PromptLoader` read every schema and prompt through a catalog: from directories as before, or from the store with `assets=`. So does the engine: pass the catalog in place of `schema_dirs` and `prompt_dirs`, and workflows whose schemas and prompts are kept in the store run as they do from files. `$ref`s resolve through the catalog too, next to the schema that contains them, and never outside the assets.
+
+```python
+engine = WorkflowEngine(llm_client=client, assets=catalog)
+result = engine.execute(catalog.get("workflow", "triage.json").json(), {"ticket": "..."})
+```
+
+The studio still reads your directories; it gets a setting for where a project's assets live next, and runs will record which asset versions they used.
 
 ### Storing Workflow Definitions with NoSQLEngine
 
