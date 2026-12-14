@@ -120,3 +120,14 @@ pre.prompt {
   background: var(--bg-soft); border: 1px solid var(--border); border-radius: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5;
 }
+
+.node-forms { margin: 16px 0; }
+.node-card { border: 1px solid var(--border); border-radius: 4px; padding: 6px 10px; margin: 6px 0; }
+.node-card summary { cursor: pointer; }
+.node-card .card-actions { float: right; display: inline-flex; gap: 10px; }
+.node-card .field { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; border: 0; padding: 0; flex-wrap: wrap; }
+.node-card .field > span:first-child, .node-card legend { min-width: 110px; color: var(--muted); }
+.node-card fieldset.field label.check { margin-right: 12px; }
+.node-card .source { display: flex; gap: 6px; flex: 1; align-items: flex-start; }
+.node-card .source textarea { flex: 1; }
+textarea.invalid { border-color: #c92a2a; }

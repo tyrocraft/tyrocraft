@@ -411,6 +411,11 @@ async function renderWorkflow(detail) {
   show(
     el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
     el("h2", {}, (detail.definition || {}).workflow_name || detail.file),
+    detail.definition && typeof detail.definition === "object"
+      ? el("div", { class: "create-actions" },
+        el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, "Edit"),
+        el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, "Duplicate"))
+      : null,
     detail.valid ? runForm(detail) : null,
     await workflowSections(detail));
 }
@@ -600,25 +605,337 @@ async function workflowSections(detail) {
   ];
 }
 
-// The Create page's draft, kept when you navigate away and back
-const draft = { text: "", name: "" };
+// The Create page's draft, kept in the browser (localStorage) across navigation and reloads
+const DRAFT_KEY = "workflow-studio.draft";
+const draft = (() => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(DRAFT_KEY));
+    if (stored && typeof stored.text === "string") return { text: stored.text, name: stored.name || "" };
+  } catch { /* no or unreadable draft */ }
+  return { text: "", name: "" };
+})();
+function storeDraft() {
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch { /* storage full or off */ }
+}
 
-// Create: paste, open or drop a workflow JSON, check it with the engine's validation, save it
+// Puts a definition into the draft (asking before it replaces another one) and opens the Create page
+function openDraft(definition, name) {
+  const text = JSON.stringify(definition, null, 2);
+  if (draft.text.trim() && draft.text !== text &&
+      !confirm("Replace the draft on the Create page? It is not saved.")) return false;
+  draft.text = text;
+  draft.name = name;
+  storeDraft();
+  if (location.hash === "#/create") route(); else location.hash = "#/create";
+  return true;
+}
+
+// "1.0.0" -> "1.0.1"; other versions are left as they are
+function bumpVersion(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? ""));
+  return match ? `${match[1]}.${match[2]}.${Number(match[3]) + 1}` : version;
+}
+
+// Edit: a copy with the next version, to save as a new file (files are never overwritten)
+function editCopy(detail) {
+  const definition = structuredClone(detail.definition);
+  definition.version = bumpVersion(definition.version);
+  const stem = detail.file.replace(/\.json$/, "").replace(/_v\d+\.\d+\.\d+$/, "");
+  return openDraft(definition, `${stem}_v${definition.version}.json`);
+}
+
+// Duplicate: a copy with a new workflow_id
+function duplicate(detail) {
+  const definition = structuredClone(detail.definition);
+  definition.workflow_id = `${definition.workflow_id}_copy`;
+  if (definition.workflow_name) definition.workflow_name = `${definition.workflow_name} (copy)`;
+  const folder = detail.file.includes("/") ? detail.file.replace(/[^/]*$/, "") : "";
+  return openDraft(definition, `${folder}${definition.workflow_id}.json`);
+}
+
+let nodeTemplates = null; // node_templates.json, fetched on first use
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator"];
+// Node ID lists a container's form edits, by node type
+const MEMBER_LISTS = {
+  group: { label: "Members (group_nodes)", get: (n) => n.group_nodes, set: (n, v) => { n.group_nodes = v; } },
+  loop: {
+    label: "Loop body (loop_config.loop_body)",
+    get: (n) => n.loop_config?.loop_body,
+    set: (n, v) => { n.loop_config = { ...(n.loop_config || {}), loop_body: v }; },
+  },
+  aggregator: {
+    label: "Sources (aggregation_config.source_nodes)",
+    get: (n) => n.aggregation_config?.source_nodes,
+    set: (n, v) => { n.aggregation_config = { ...(n.aggregation_config || {}), source_nodes: v }; },
+  },
+};
+
+// Renames a node and every reference to it: dependencies, member lists, branch targets,
+// fallbacks, and paths that start with the node ID (input mappings, conditions, switch fields)
+function renameNode(definition, from, to) {
+  const swap = (id) => (id === from ? to : id);
+  const swapList = (list) => (Array.isArray(list) ? list.map(swap) : list);
+  const path = new RegExp(`(^|[^\\w.])${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\.)`, "g");
+  const swapPath = (text) => (typeof text === "string" ? text.replace(path, `$1${to}`) : text);
+  const fallback = (handling) => {
+    if (handling && typeof handling === "object" && handling.fallback_node === from) handling.fallback_node = to;
+  };
+  fallback(definition.global_config?.default_error_handling);
+  for (const node of definition.nodes) {
+    if (node.node_id === from) node.node_id = to;
+    node.dependencies = swapList(node.dependencies);
+    node.group_nodes = swapList(node.group_nodes);
+    if (node.loop_config) {
+      node.loop_config.loop_body = swapList(node.loop_config.loop_body);
+      node.loop_config.iterate_over = swapPath(node.loop_config.iterate_over);
+    }
+    if (node.aggregation_config) node.aggregation_config.source_nodes = swapList(node.aggregation_config.source_nodes);
+    const conditional = node.conditional_config;
+    if (conditional) {
+      conditional.if_true = swap(conditional.if_true);
+      conditional.if_false = swap(conditional.if_false);
+      conditional.condition = swapPath(conditional.condition);
+    }
+    const switchConfig = node.switch_config;
+    if (switchConfig) {
+      for (const key of Object.keys(switchConfig.cases || {})) switchConfig.cases[key] = swap(switchConfig.cases[key]);
+      switchConfig.default = swap(switchConfig.default);
+      switchConfig.switch_field = swapPath(switchConfig.switch_field);
+    }
+    fallback(node.error_handling);
+    for (const mapping of Object.values(node.input_mapping || {})) {
+      if (mapping && typeof mapping === "object") mapping.from = swapPath(mapping.from);
+      else if (typeof mapping === "string") node.input_mapping = Object.fromEntries(
+        Object.entries(node.input_mapping).map(([k, v]) => [k, swapPath(v)]));
+    }
+  }
+}
+
+// Removes a node and the dependencies and member-list entries naming it (branch targets
+// are left for validation to report, since a branch needs some node)
+function removeNode(definition, id) {
+  definition.nodes = definition.nodes.filter((node) => node.node_id !== id);
+  const without = (list) => (Array.isArray(list) ? list.filter((item) => item !== id) : list);
+  for (const node of definition.nodes) {
+    node.dependencies = without(node.dependencies);
+    const members = MEMBER_LISTS[node.node_type];
+    if (members && Array.isArray(members.get(node))) members.set(node, without(members.get(node)));
+  }
+}
+
+// The forms under the JSON box: one card per node, editing the definition in place;
+// commit() writes it back into the JSON box
+function nodeForms(definition, commit, openCards) {
+  const nodes = definition.nodes.filter((node) => node && typeof node === "object");
+  const ids = nodes.map((node) => node.node_id);
+  const message = el("p", { class: "error" });
+
+  // Checkboxes choosing among the other nodes (dependencies, container members)
+  const listField = (label, node, selected, set) => {
+    const others = ids.filter((id) => id !== node.node_id);
+    if (!others.length) return el("div", { class: "field" }, el("span", { class: "muted" }, `${label}: no other nodes`));
+    const boxes = others.map((id) => {
+      const box = el("input", { type: "checkbox", onchange: () => {
+        set(others.filter((other, i) => boxes[i].checked));
+        commit();
+      } });
+      box.checked = (selected || []).includes(id);
+      return box;
+    });
+    return el("fieldset", { class: "field" }, el("legend", {}, label),
+      others.map((id, i) => el("label", { class: "check" }, boxes[i], " ", id)));
+  };
+
+  const text = (label, value, onchange, attrs = {}) => {
+    const input = el("input", { type: "text", class: "mono", size: "32", ...attrs });
+    input.value = value ?? "";
+    input.addEventListener("change", () => onchange(input.value.trim(), input));
+    return el("label", { class: "field" }, el("span", {}, label), input);
+  };
+
+  // A schema or prompt reference: inline (JSON or text) or a file in your directories
+  const source = (label, owner, key, inlineIsJson) => {
+    const value = owner[key] || { source_type: "inline", inline: inlineIsJson ? { type: "object" } : "" };
+    if (!["inline", "file"].includes(value.source_type)) {
+      return el("div", { class: "field" }, el("span", {}, label),
+        el("span", { class: "muted" }, `${value.source_type} source: edit it in the JSON`));
+    }
+    const kind = el("select", { onchange: () => {
+      owner[key] = kind.value === "file"
+        ? { source_type: "file", file_path: "" }
+        : { source_type: "inline", inline: inlineIsJson ? { type: "object" } : "" };
+      commit({ redraw: true });
+    } }, el("option", { value: "inline" }, "inline"), el("option", { value: "file" }, "file"));
+    kind.value = value.source_type;
+    let editor;
+    if (value.source_type === "file") {
+      editor = el("input", { type: "text", class: "mono", size: "40", placeholder: "path in your directories" });
+      editor.value = value.file_path || "";
+      editor.addEventListener("change", () => { owner[key] = { ...value, file_path: editor.value.trim() }; commit(); });
+    } else {
+      editor = el("textarea", { class: "draft", rows: inlineIsJson ? "5" : "3", spellcheck: "false" });
+      editor.value = inlineIsJson ? JSON.stringify(value.inline, null, 2) : value.inline ?? "";
+      editor.addEventListener("change", () => {
+        if (!inlineIsJson) {
+          owner[key] = { ...value, inline: editor.value };
+          commit();
+          return;
+        }
+        try {
+          owner[key] = { ...value, inline: JSON.parse(editor.value) };
+          editor.classList.remove("invalid");
+          commit();
+        } catch (error) {
+          editor.classList.add("invalid");
+          message.textContent = `${label}: not JSON (${error.message}); not applied`;
+        }
+      });
+    }
+    return el("div", { class: "field" }, el("span", {}, label), el("div", { class: "source" }, kind, editor));
+  };
+
+  const card = (node, index) => {
+    const type = node.node_type || "task";
+    const move = (offset) => {
+      const list = definition.nodes;
+      const at = list.indexOf(node);
+      const to = at + offset;
+      if (to < 0 || to >= list.length) return;
+      [list[at], list[to]] = [list[to], list[at]];
+      commit({ redraw: true });
+    };
+    const fields = [
+      text("Node ID", node.node_id, (value, input) => {
+        if (!value || value === node.node_id) { input.value = node.node_id; return; }
+        if (ids.includes(value)) {
+          message.textContent = `There is already a node '${value}'`;
+          input.value = node.node_id;
+          return;
+        }
+        if (openCards.delete(node.node_id)) openCards.add(value);
+        renameNode(definition, node.node_id, value);
+        commit({ redraw: true });
+      }),
+      text("Name", node.name, (value) => { node.name = value; commit(); }),
+      listField("Dependencies", node, node.dependencies, (chosen) => { node.dependencies = chosen; }),
+    ];
+    const output = el("input", { type: "checkbox", onchange: () => {
+      node.output_mapping = { ...(node.output_mapping || {}), is_workflow_output: output.checked };
+      if (!output.checked) delete node.output_mapping.is_workflow_output;
+      if (!Object.keys(node.output_mapping).length) delete node.output_mapping;
+      commit();
+    } });
+    output.checked = node.output_mapping?.is_workflow_output === true;
+    fields.push(el("label", { class: "check field" }, output, " Workflow output (output_mapping.is_workflow_output)"));
+    if (type === "task") {
+      const component = node.agent_component || (node.agent_component = {});
+      fields.push(
+        source("System prompt", component, "system_prompt", false),
+        source("Input schema", component, "input_schema", true),
+        source("Output schema", component, "output_schema", true));
+    } else if (MEMBER_LISTS[type]) {
+      const members = MEMBER_LISTS[type];
+      fields.push(listField(members.label, node, members.get(node), (chosen) => members.set(node, chosen)));
+      if (type === "group") {
+        const mode = el("select", { onchange: () => { node.group_execution = mode.value; commit(); } },
+          el("option", { value: "parallel" }, "parallel"), el("option", { value: "sequential" }, "sequential"));
+        mode.value = node.group_execution || "sequential";
+        fields.push(el("label", { class: "field" }, el("span", {}, "Execution"), mode));
+      }
+    }
+    if (type === "conditional" || type === "switch") {
+      fields.push(el("p", { class: "muted" },
+        `Branches (${type}_config): edit the condition and targets in the JSON above.`));
+    }
+    const details = el("details", { class: "node-card", ...(openCards.has(node.node_id) ? { open: "" } : {}) },
+      el("summary", {},
+        el("span", { class: "mono" }, node.node_id), " ", el("span", { class: "muted" }, type),
+        el("span", { class: "card-actions" },
+          el("button", { class: "link", title: "Move up", onclick: (e) => { e.preventDefault(); move(-1); } }, "↑"),
+          el("button", { class: "link", title: "Move down", onclick: (e) => { e.preventDefault(); move(1); } }, "↓"),
+          el("button", { class: "link", title: "Remove", onclick: (e) => {
+            e.preventDefault();
+            if (!confirm(`Remove node '${node.node_id}'?`)) return;
+            removeNode(definition, node.node_id);
+            commit({ redraw: true });
+          } }, "✕"))),
+      fields);
+    details.addEventListener("toggle", () => {
+      if (details.open) openCards.add(node.node_id); else openCards.delete(node.node_id);
+    });
+    return details;
+  };
+
+  const newType = el("select", {}, NODE_TYPES.map((type) => el("option", { value: type }, type)));
+  const add = async () => {
+    nodeTemplates ??= await fetchJson("node_templates.json");
+    const type = newType.value;
+    let number = 1;
+    while (ids.includes(`${type}_${number}`)) number += 1;
+    const id = `${type}_${number}`;
+    definition.nodes.push({ node_id: id, name: id, ...structuredClone(nodeTemplates[type]) });
+    openCards.add(id);
+    commit({ redraw: true });
+  };
+
+  return el("div", { class: "node-forms" },
+    el("h3", {}, "Nodes"),
+    el("p", { class: "muted" },
+      "Edits here are written into the JSON above. Renaming a node updates the references to it."),
+    nodes.map(card),
+    el("div", { class: "create-actions" }, newType, el("button", { onclick: add }, "Add node")),
+    message);
+}
+
 function renderCreate(data) {
   const result = el("div", { class: "create-result" });
+  const forms = el("div", {});
+  const openCards = new Set(); // node IDs whose form is open
   const textarea = el("textarea", {
     class: "draft",
     rows: "16",
     spellcheck: "false",
     "aria-label": "Workflow definition (JSON)",
-    placeholder: "Paste a workflow definition (JSON) here, open a file, or drop a .json file on this box.",
+    placeholder: "Start a New workflow, paste a workflow definition (JSON) here, open a file, or drop a .json file on this box.",
   });
   textarea.value = draft.text;
-  textarea.addEventListener("input", () => { draft.text = textarea.value; });
-  textarea.addEventListener("paste", () => setTimeout(check, 0)); // after the pasted text is in
+
+  let timer = null;
+  const changed = () => {
+    draft.text = textarea.value;
+    storeDraft();
+    clearTimeout(timer);
+    timer = setTimeout(check, 500); // live check while typing
+  };
+  textarea.addEventListener("input", () => { changed(); });
+
+  // The forms edit the parsed definition; commit() writes it back into the JSON box
+  function drawForms() {
+    let definition;
+    try {
+      definition = JSON.parse(textarea.value);
+    } catch {
+      fill(forms, textarea.value.trim()
+        ? el("p", { class: "muted" }, "The node forms appear once the JSON above parses.") : null);
+      return;
+    }
+    if (!definition || typeof definition !== "object" || !Array.isArray(definition.nodes)) {
+      fill(forms);
+      return;
+    }
+    const commit = ({ redraw = false } = {}) => {
+      textarea.value = JSON.stringify(definition, null, 2);
+      draft.text = textarea.value;
+      storeDraft();
+      if (redraw) drawForms();
+      check({ forms: false });
+    };
+    fill(forms, nodeForms(definition, commit, openCards));
+  }
 
   const load = async (file) => {
     textarea.value = draft.text = await file.text();
+    storeDraft();
     await check();
   };
   const fileInput = el("input", {
@@ -644,23 +961,33 @@ function renderCreate(data) {
     return { response, body: await response.json() };
   }
 
-  async function check() {
+  let checks = 0; // only the latest check's result is shown
+  async function check({ forms: redrawForms = true } = {}) {
+    clearTimeout(timer);
     draft.text = textarea.value;
+    if (redrawForms) drawForms();
+    const current = ++checks;
     if (!textarea.value.trim()) {
       fill(result);
       return;
     }
     const { response, body } = await post("api/validate");
+    if (current !== checks) return;
     if (!response.ok) {
       fill(result, el("p", { class: "error" }, body.error));
       return;
     }
     const workflowId = body.definition?.workflow_id;
-    if (body.valid && !draft.name && workflowId) draft.name = `${workflowId}.json`;
+    if (body.valid && !draft.name && workflowId) {
+      draft.name = `${workflowId}.json`;
+      storeDraft();
+    }
+    const sections = await workflowSections(body);
+    if (current !== checks) return;
     fill(result,
       el("h3", {}, body.definition?.workflow_name || workflowId || "Result"),
       body.valid ? saveForm() : null,
-      await workflowSections(body));
+      sections);
   }
 
   function saveForm() {
@@ -670,7 +997,7 @@ function renderCreate(data) {
     }
     const name = el("input", { class: "mono", type: "text", size: "40", "aria-label": "File name" });
     name.value = draft.name;
-    name.addEventListener("input", () => { draft.name = name.value; });
+    name.addEventListener("input", () => { draft.name = name.value; storeDraft(); });
     const message = el("div", {});
     const save = async () => {
       const { response, body } = await post(`api/workflows/${workflowPath(name.value.trim())}`);
@@ -678,6 +1005,7 @@ function renderCreate(data) {
         fill(message, el("p", {}, "Saved as ",
           el("a", { href: `#/workflows/${workflowPath(body.file)}` }, body.file), "."));
         draft.name = "";
+        storeDraft();
       } else {
         fill(message, el("p", { class: "error" }, body.error),
           body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);
@@ -691,17 +1019,26 @@ function renderCreate(data) {
       message);
   }
 
+  const startNew = async () => {
+    openDraft(await fetchJson("new_workflow.json"), "");
+  };
+
   show(
     el("h2", {}, "Create"),
     el("p", { class: "muted" },
-      "Check a workflow definition with the engine's validation and save it into the workflows folder."),
-    textarea,
+      "Write or edit a workflow definition: it is checked with the engine's validation as you type, " +
+      "and a valid one can be saved into the workflows folder as a new file. " +
+      "To change a saved workflow, use Edit (next version) or Duplicate on its page. " +
+      "The draft is kept in this browser."),
     el("div", { class: "create-actions" },
-      el("button", { onclick: check }, "Check"),
+      el("button", { onclick: startNew }, "New"),
       el("button", { onclick: () => fileInput.click() }, "Open file…"),
+      el("button", { onclick: () => check() }, "Check"),
       fileInput),
+    textarea,
+    forms,
     result);
-  if (draft.text.trim()) check();
+  if (draft.text.trim()) check(); else drawForms();
 }
 
 // Shows the page for the current hash and keeps it up to date: refetches its
