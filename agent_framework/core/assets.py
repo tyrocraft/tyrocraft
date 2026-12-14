@@ -412,6 +412,36 @@ def references(kind: str, path: str, content: str) -> List[Tuple[str, str]]:
     return list(dict.fromkeys(found))  # each once, in order
 
 
+def used_assets(
+    workflow_definition: Dict[str, Any], schemas: AssetCatalog, prompts: AssetCatalog
+) -> List[Asset]:
+    """The workflow and every schema and prompt it references, transitively.
+
+    The workflow comes first, as kind ``workflow`` at its ``workflow_id``
+    (its content is the definition as canonical JSON); schemas are resolved
+    in ``schemas`` and prompts in ``prompts``, as the loaders resolve them.
+    A reference that resolves to nothing is left out.
+    """
+    content = json.dumps(workflow_definition, sort_keys=True, ensure_ascii=False, default=str)
+    workflow = Asset(
+        kind="workflow",
+        path=str(workflow_definition.get("workflow_id", "unknown")),
+        content=content,
+        hash=content_hash(content),
+        source="definition",
+    )
+    found: Dict[Tuple[str, str], Asset] = {}
+    pending = references("workflow", workflow.path, content)
+    while pending:
+        kind, name = pending.pop(0)
+        asset = (schemas if kind == "schema" else prompts).resolve(kind, name)
+        if asset is None or (kind, asset.path) in found:
+            continue
+        found[(kind, asset.path)] = asset
+        pending.extend(references(kind, asset.path, asset.content))
+    return [workflow, *found.values()]
+
+
 def check_kind(kind: str) -> str:
     """``kind`` if it is a kind of asset, else AssetError."""
     if kind not in KINDS:

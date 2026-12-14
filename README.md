@@ -970,6 +970,7 @@ failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2
 status = WorkflowStatusLogger(store=TinyDBEngine("./data/workflow_status.json"), capture_payloads=True)
 status.purge_payloads(before="2026-12-01")   # or run_id=...
 ```
+- **Asset versions (provenance).** Each run document also holds `assets`: the `kind`, `path`, `hash`, `revision` and `source` of the workflow definition and of every schema and prompt it references (transitively, through `$ref`), as resolved when the run starts. Their content is kept in the `asset_snapshots` collection, once per hash, so `status.snapshot(hash)` returns exactly what a run used even after the files or [stored assets](#project-assets) change. Turn it off with `WorkflowStatusLogger(record_assets=False)`.
 - **Never breaks a workflow.** A failing store or logger is reported as a warning; the workflow still runs. `result.metadata["run_id"]` is set for every run, with or without a status logger.
 
 ### Workflow Visualization

@@ -18,6 +18,7 @@ from agent_framework.core.assets import (
     check_path,
     content_hash,
     references,
+    used_assets,
 )
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine, open_store
 
@@ -355,3 +356,58 @@ def test_the_engine_runs_a_workflow_from_the_store(project: AssetCatalog) -> Non
     assert "STORE PROMPT" in json.dumps(client.calls[0])
     with pytest.raises(ValueError, match="assets or the loaders and directories"):
         WorkflowEngine(llm_client=client, schema_dirs=["x"], assets=project)
+
+
+# ------------------------------------------------------- run provenance (phase 3)
+
+
+def test_used_assets_follow_references_transitively(project: AssetCatalog) -> None:
+    workflow = project.get("workflow", "summary.json").json()
+
+    used = used_assets(workflow, project, project)
+
+    assert used[0].kind == "workflow" and used[0].path == workflow["workflow_id"]
+    assert [(a.kind, a.path, a.revision) for a in used[1:]] == [
+        ("schema", "common/summary.json", 1),
+        ("prompt", "summary/system.md", 1),
+        ("schema", "common/list.json", 1),
+    ]
+    assert used_assets(workflow, project, project)[0].hash == used[0].hash  # canonical JSON
+
+
+def _run_and_get_record(project: AssetCatalog, **logger_options):  # type: ignore[no-untyped-def]
+    from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+
+    status = WorkflowStatusLogger(store=open_store(), **logger_options)
+    engine = WorkflowEngine(
+        llm_client=_Recording(), default_model="dry-run", assets=project, status_logger=status
+    )
+    result = engine.execute(project.get("workflow", "summary.json").json(), {"text": "Hi."})
+    assert result.success, result.error
+    return status, status.store.find_one("workflow_runs", {"run_id": result.metadata["run_id"]})
+
+
+def test_a_run_records_and_snapshots_the_assets_it_used(project: AssetCatalog) -> None:
+    status, run = _run_and_get_record(project)
+
+    recorded = {(a["kind"], a["path"]): a for a in run["assets"]}
+    prompt = recorded[("prompt", "summary/system.md")]
+    assert prompt["revision"] == 1 and prompt["source"] == "store"
+    assert status.snapshot(prompt["hash"]) == "STORE PROMPT: summarize the text as JSON."
+    assert json.loads(status.snapshot(run["assets"][0]["hash"]))["nodes"]
+
+    # A second run of the same versions adds no snapshot; a new revision adds one.
+    count = len(status.store.find("asset_snapshots", {}))
+    status.assets_used("other", [project.get("prompt", "summary/system.md")])
+    assert len(status.store.find("asset_snapshots", {})) == count
+    project.save("prompt", "summary/system.md", "STORE PROMPT v2")
+    status.assets_used("other", [project.get("prompt", "summary/system.md")])
+    assert len(status.store.find("asset_snapshots", {})) == count + 1
+    assert status.snapshot(prompt["hash"]) == "STORE PROMPT: summarize the text as JSON."
+
+
+def test_recording_assets_can_be_turned_off(project: AssetCatalog) -> None:
+    status, run = _run_and_get_record(project, record_assets=False)
+
+    assert "assets" not in run
+    assert status.store.find("asset_snapshots", {}) == []

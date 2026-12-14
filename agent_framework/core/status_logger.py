@@ -43,6 +43,7 @@ from .nosql_engine import NoSQLEngine, open_store
 from .workflow_exceptions import root_cause
 
 if TYPE_CHECKING:
+    from .assets import Asset
     from .node_executor import NodeExecutionResult
 
 STATUS_LOGGER_NAME = "agent_framework.status"
@@ -143,6 +144,10 @@ class WorkflowStatusLogger:
         max_payload_bytes: Captured payloads larger than this (bytes of JSON)
             are stored truncated (default: 1 MB)
         payloads_collection: Collection holding one document per captured payload
+        record_assets: Record on each run the version (hash, revision) of the
+            workflow, schemas and prompts it used, and keep their content in
+            ``snapshots_collection``, once per hash (default: on)
+        snapshots_collection: Collection holding one document per asset content
     """
 
     def __init__(
@@ -156,6 +161,8 @@ class WorkflowStatusLogger:
         redact_keys: Iterable[str] = DEFAULT_REDACT_KEYS,
         max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
         payloads_collection: str = "workflow_payloads",
+        record_assets: bool = True,
+        snapshots_collection: str = "asset_snapshots",
     ):
         self.store = store if store is not None else open_store()
         self.logger = logger or logging.getLogger(STATUS_LOGGER_NAME)
@@ -166,6 +173,8 @@ class WorkflowStatusLogger:
         self.redact_keys = frozenset(key.lower() for key in redact_keys)
         self.max_payload_bytes = max_payload_bytes
         self.payloads_collection = payloads_collection
+        self.record_assets = record_assets
+        self.snapshots_collection = snapshots_collection
 
     # ------------------------------------------------------------------ events
 
@@ -183,6 +192,50 @@ class WorkflowStatusLogger:
         }
         self.store.insert(self.runs_collection, record)
         self._emit(logging.INFO, "Workflow %s run %s started", record)
+
+    def assets_used(self, run_id: str, assets: Iterable["Asset"]) -> None:
+        """Record the asset versions a run used and snapshot their content.
+
+        The run document gets ``assets``: ``kind``, ``path``, ``hash``,
+        ``revision`` and ``source`` of each. Content is stored once per hash
+        in :attr:`snapshots_collection`, so a run can be traced back to exactly
+        what it ran even after the files or store revisions change. Callers
+        check :attr:`record_assets` first.
+        """
+        used = list(assets)
+        with self.store.transaction():
+            for asset in used:
+                if self.store.find_one(self.snapshots_collection, {"hash": asset.hash}) is None:
+                    self.store.insert(
+                        self.snapshots_collection,
+                        {
+                            "hash": asset.hash,
+                            "kind": asset.kind,
+                            "content": asset.content,
+                            "recorded_at": _now(),
+                        },
+                    )
+            self.store.update(
+                self.runs_collection,
+                {"run_id": run_id},
+                {
+                    "assets": [
+                        {
+                            "kind": asset.kind,
+                            "path": asset.path,
+                            "hash": asset.hash,
+                            "revision": asset.revision,
+                            "source": asset.source,
+                        }
+                        for asset in used
+                    ]
+                },
+            )
+
+    def snapshot(self, content_hash: str) -> Optional[str]:
+        """The content recorded for ``content_hash`` (see assets_used), or None."""
+        document = self.store.find_one(self.snapshots_collection, {"hash": content_hash})
+        return document["content"] if document else None
 
     def workflow_finished(
         self,

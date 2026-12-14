@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union
 from ..dry_run import DryRunClient
 from .agent_component import ChatCompletionsClient, validate_llm_client
 from .agent_memory import NodeMemory
-from .assets import AssetCatalog
+from .assets import AssetCatalog, used_assets
 from .data_router import DataRouter
 from .dependency_graph import (
     DependencyGraph,
@@ -661,6 +661,8 @@ class WorkflowEngine:
         capture = bool(status and status.capture_payloads)
         if status:
             report_status(status.workflow_started, run_id, workflow_definition)
+            if status.record_assets:
+                report_status(self._record_assets, status, run_id, workflow_definition)
             if capture:
                 report_status(status.record_payload, run_id, "input", workflow_input)
         try:
@@ -688,6 +690,15 @@ class WorkflowEngine:
                 cancelled=bool(result.metadata.get("cancelled")),
             )
         return result
+
+    def _record_assets(
+        self, status: WorkflowStatusLogger, run_id: str, workflow_definition: Dict[str, Any]
+    ) -> None:
+        """Record the workflow, schema and prompt versions the run uses."""
+        used = used_assets(
+            workflow_definition, self._schema_loader.assets, self._prompt_loader.assets
+        )
+        status.assets_used(run_id, used)
 
     def _execute(
         self,
