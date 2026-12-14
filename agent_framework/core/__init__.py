@@ -60,7 +60,6 @@ from .workflow_exceptions import (
 )
 from .workflow_validator import WorkflowValidator
 
-
 #: The package's prebuilt workflow definitions (the studio lists them as ``prebuilt:<file>``)
 PREBUILT_WORKFLOWS_DIR = Path(__file__).resolve().parent.parent / "workflows"
 

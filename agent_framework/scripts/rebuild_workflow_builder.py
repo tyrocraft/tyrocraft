@@ -54,6 +54,44 @@ SCHEMAS_DIR = PACKAGE_DIR / "schemas"
 PROMPTS_DIR = PACKAGE_DIR / "prompts"
 OUTPUT_PATH = PACKAGE_DIR / "workflows" / "workflow_builder.json"
 
+#: A valid input, so the studio's Run form starts from something runnable
+EXAMPLE_INPUT: Dict[str, Any] = {
+    "task_clarifier_output": {
+        "task_specification": {
+            "task_name": "Summarize Support Tickets",
+            "task_description": (
+                "Read a customer support ticket and write a three-sentence summary "
+                "with the customer's problem, what was tried and what they ask for."
+            ),
+            "clarification_history": [
+                {"question": "Who reads the summary?", "answer": "The support team lead"}
+            ],
+        },
+        "readiness_assessment": {
+            "is_complete": True,
+            "completeness_score": 85,
+            "confidence": "high",
+        },
+        "metadata": {
+            "conversation_turns": 1,
+            "clarification_timestamp": "2026-01-01T00:00:00Z",
+            "clarifier_version": "1.0",
+            "total_clarification_time": {"value": 30, "unit": "seconds"},
+        },
+    },
+    "available_models": [
+        {
+            "model_id": "your-model",
+            "model_name": "your-model",
+            "provider": "openai-compatible",
+            "capabilities": ["reasoning", "json_output", "instruction_following"],
+            "context_window": 128000,
+            "max_tokens_limit": 16000,
+        }
+    ],
+    "available_tools": [],
+}
+
 #: The prompt builder nodes the switch routes to (one per method)
 PROMPT_BUILDER_NODE_IDS = [
     "rice_prompt_builder",
@@ -473,7 +511,8 @@ class WorkflowBuilder:
             "version": "3.2.0",
             "execution_strategy": "dag",
             "workflow_input": {
-                "schema": self.build_schema_reference("workflow_builder_input_schema.json")
+                "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
+                "examples": [EXAMPLE_INPUT],
             },
             "workflow_output": {
                 "schema": {
