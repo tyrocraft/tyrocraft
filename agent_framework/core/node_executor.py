@@ -63,6 +63,46 @@ DEFAULT_MAX_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 0.1
 # Seconds per time unit (common/enums.json time_unit)
 TIME_UNIT_SECONDS = {"milliseconds": 0.001, "seconds": 1.0, "minutes": 60.0, "hours": 3600.0}
+# The actions of a side-effecting tool call that waits for approval
+TOOL_APPROVAL_ACTIONS: List[Dict[str, Any]] = [
+    {"id": "approve", "label": "Approve the call", "outcome": "approve"},
+    {
+        "id": "reject",
+        "label": "Reject the call",
+        "outcome": "reject",
+        "description": "The model is told the call was rejected, with your reason",
+        "response_schema": {
+            "type": ["object", "null"],
+            "properties": {"reason": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    },
+]
+# The actions a person may take on a node whose error handling escalates and
+# waits (error_handling.wait_for_human); provide_output gets the node's output schema
+FAILURE_ACTIONS: Dict[str, Dict[str, Any]] = {
+    "retry": {
+        "id": "retry",
+        "label": "Retry",
+        "outcome": "retry",
+        "description": "Run the node once more; a note is added to a task node's prompt",
+        "response_schema": {
+            "type": ["object", "null"],
+            "properties": {"note": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    },
+    "provide_output": {
+        "id": "provide_output",
+        "label": "Provide the output",
+        "outcome": "continue",
+        "description": "Enter the node's output yourself",
+    },
+    "skip": {"id": "skip", "label": "Skip the node", "outcome": "skip"},
+    "fail": {"id": "fail", "label": "Fail the node", "outcome": "fail"},
+}
+# A note from the person who asked for a retry, added to the retried task's prompt
+_reviewer_note: ContextVar[Optional[str]] = ContextVar("reviewer_note", default=None)
 # Errors that stop the workflow: not retried, not handled by error_handling
 _STOP_ERRORS = (WorkflowTimeoutError, TokenBudgetExhaustedError, WorkflowCancelledError)
 # inherited_constraints fields added to each task node's system prompt
@@ -159,6 +199,12 @@ def resolve_function(
         )
     module_path, func_name = ref.rsplit(".", 1)
     return cast(HookFunction, getattr(importlib.import_module(module_path), func_name))
+
+
+def _reviewer_note_prompt() -> str:
+    """The note of a person who asked to retry the node, for its system prompt."""
+    note = _reviewer_note.get()
+    return f"\n\n## Reviewer Note\n\n{note}" if note else ""
 
 
 class RunClock:
@@ -530,7 +576,9 @@ class NodeExecutor:
         - ``retry``: fails the node
         - ``skip``: returns an empty successful result marking the error
         - ``fallback``: runs ``fallback_node`` in its place
-        - ``escalate``: calls ``escalation_handler``, then fails the node
+        - ``escalate``: calls ``escalation_handler``, then fails the node; with
+          ``wait_for_human`` (and an escalation store) a person decides instead
+          (see ``_decide_failure``)
         - ``fail``: fails the node after the first failed attempt
         """
         node_id = node.get("node_id", "unknown")
@@ -592,7 +640,113 @@ class NodeExecutor:
             return self._run_fallback(node, error_handling, error, start_time)
         if strategy == "escalate":
             self._escalate(node, error_handling, error)
+            if error_handling.get("wait_for_human") and self._can_ask_people():
+                return self._decide_failure(
+                    node, error_handling, error, start_time, max_retries + 1
+                )
         raise self._fail(node, error, start_time, attempts=max_retries + 1)
+
+    def _decide_failure(
+        self,
+        node: Dict[str, Any],
+        error_handling: Dict[str, Any],
+        error: Exception,
+        start_time: float,
+        attempts: int,
+    ) -> NodeExecutionResult:
+        """Ask a person what to do with a failed node (``wait_for_human``), until it ends.
+
+        ``retry`` runs the node once more (with the person's note in a task
+        node's prompt) and asks again if it fails; ``provide_output`` uses the
+        person's response as the output; ``skip`` skips the node; ``fail`` fails it.
+        """
+        node_id = node.get("node_id", "unknown")
+        node_type = node.get("node_type", "task")
+        config = error_handling.get("escalation") or {}
+        actions = [
+            {**FAILURE_ACTIONS[action_id]}
+            for action_id in config.get("actions") or list(FAILURE_ACTIONS)
+        ]
+        for action in actions:
+            if action["id"] == "provide_output":
+                action["response_schema"] = self._output_schema(node)
+        human_retries = 0
+        while True:
+            resolution, escalation_id = self._ask_person(
+                "node_failure",
+                config.get("title") or f"Node '{node_id}' failed",
+                actions,
+                node_id=node_id,
+                message=config.get("message") or f"{type(error).__name__}: {error}",
+                severity=config.get("severity", "high"),
+                context={
+                    "node_id": node_id,
+                    "node_type": node_type,
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                    "attempts": attempts + human_retries,
+                },
+                timeout_seconds=config.get("timeout_seconds"),
+                on_timeout=config.get("on_timeout"),
+            )
+            outcome = resolution.get("outcome")
+            metadata = {
+                "error_handling_strategy": "escalate",
+                "escalation_id": escalation_id,
+                "action": resolution.get("action"),
+                "responder": resolution.get("responder"),
+                "human_retries": human_retries,
+            }
+            if outcome == "retry":
+                human_retries += 1
+                note = (resolution.get("response") or {}).get("note")
+                token = _reviewer_note.set(note)
+                try:
+                    result = self._execute_with_retries(node, 0)
+                except _STOP_ERRORS:
+                    raise
+                except Exception as e:
+                    error = e
+                    continue
+                finally:
+                    _reviewer_note.reset(token)
+                result.metadata.update({**metadata, "human_retries": human_retries})
+                self._complete(node, result, start_time)
+                return result
+            if outcome == "continue":
+                result = NodeExecutionResult(
+                    node_id=node_id,
+                    node_type=node_type,
+                    success=True,
+                    output=resolution.get("response") or {},
+                    attempts=attempts + human_retries,
+                    metadata={**metadata, "output_provided_by": resolution.get("responder")},
+                )
+                self._complete(node, result, start_time)
+                return result
+            if outcome == "skip":
+                result = NodeExecutionResult(
+                    node_id=node_id,
+                    node_type=node_type,
+                    success=True,
+                    output={},
+                    attempts=attempts + human_retries,
+                    metadata={
+                        **metadata,
+                        "skipped_due_to_error": str(error),
+                        "error_type": type(error).__name__,
+                    },
+                )
+                self._complete(node, result, start_time)
+                return result
+            raise self._fail(node, error, start_time, attempts=attempts + human_retries)
+
+    def _output_schema(self, node: Dict[str, Any]) -> Dict[str, Any]:
+        """A task node's resolved output schema (any object for other nodes)."""
+        source = (node.get("agent_component") or {}).get("output_schema")
+        if not source:
+            return {"type": "object"}
+        return self._schema_resolver.resolve_schema(source, node.get("node_id"))
 
     @staticmethod
     def _max_retries(error_handling: Dict[str, Any]) -> int:
@@ -1381,13 +1535,15 @@ class NodeExecutor:
             output_schema=resolved_config["output_schema"],
             system_prompt=resolved_config["system_prompt"]
             + self._constraints_prompt()
-            + self._memory_prompt(node_id, memory),
+            + self._memory_prompt(node_id, memory)
+            + _reviewer_note_prompt(),
             llm_client=llm_client,
             llm_parameters=llm_parameters,
             max_retries=max_retries,
             custom_correction_prompt=resolved_config.get("correction_prompt"),
             toolbox=toolbox,
-            deadline=self._real_deadline(),
+            # Read before each request: the deadline moves while people are asked
+            deadline=self._real_deadline,
         )
         # Execute; tokens of failed attempts count toward the budget too
         try:
@@ -1445,7 +1601,8 @@ class NodeExecutor:
             self._mcp_tools,
             tools,
             max_tool_calls=agent_config.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS),
-            approval_handler=self._tool_approval_handler,
+            approval_handler=self._tool_approval_handler
+            or (self._approve_tool_call if self._can_ask_people() else None),
             workflow_id=self._workflow_id,
             node_id=node_id,
             listener=listener,
@@ -1908,7 +2065,17 @@ class NodeExecutor:
                 "(WorkflowEngine(..., escalations=EscalationStore(store)))"
             )
         else:
-            resolution, escalation_id = self._ask(node, config, actions, context)
+            resolution, escalation_id = self._ask_person(
+                "human_task",
+                config.get("title") or node.get("name") or node_id,
+                actions,
+                node_id=node_id,
+                message=config.get("message", ""),
+                severity=config.get("severity", "medium"),
+                context=context,
+                timeout_seconds=config.get("timeout_seconds"),
+                on_timeout=config.get("on_timeout"),
+            )
         action, outcome = resolution["action"], resolution.get("outcome")
         responder = resolution.get("responder")
         metadata = {"escalation_id": escalation_id, "action": action, "responder": responder}
@@ -1934,30 +2101,44 @@ class NodeExecutor:
             metadata=metadata,
         )
 
-    def _ask(
+    def _ask_person(
         self,
-        node: Dict[str, Any],
-        config: Dict[str, Any],
+        kind: str,
+        title: str,
         actions: List[Dict[str, Any]],
-        context: Dict[str, Any],
+        *,
+        node_id: str,
+        message: str = "",
+        severity: str = "medium",
+        context: Any = None,
+        timeout_seconds: Optional[float] = None,
+        on_timeout: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], str]:
-        """Open the escalation of a human node and wait for it; the run's clock stops."""
+        """Open an escalation and wait for its resolution; the run's clock stops.
+
+        While it waits, the run is ``suspended`` and the node execution ``waiting``.
+
+        Returns:
+            The resolution and the escalation's ID
+        Raises:
+            WorkflowCancelledError: If the run is cancelled meanwhile
+        """
         store = cast(EscalationStore, self._escalations)
         node_run_id = current_node_run_id.get()
         escalation = store.create(
-            "human_task",
-            config.get("title") or node.get("name") or node.get("node_id", "unknown"),
+            kind,
+            title,
             actions,
             run_id=self._run_id,
             workflow_id=self._workflow_id,
             version=self._workflow_version,
-            node_id=node.get("node_id"),
+            node_id=node_id,
             node_run_id=node_run_id,
-            message=config.get("message", ""),
-            severity=config.get("severity", "medium"),
+            message=message,
+            severity=severity,
             context=context,
-            timeout_seconds=config.get("timeout_seconds"),
-            on_timeout=config.get("on_timeout"),
+            timeout_seconds=timeout_seconds,
+            on_timeout=on_timeout,
         )
         escalation_id = escalation["escalation_id"]
         status = self._status_logger
@@ -1979,6 +2160,35 @@ class NodeExecutor:
                 if not store.query(status=ACTIVE, run_id=self._run_id):
                     report_status(status.run_resumed, self._run_id)
         return resolution, escalation_id
+
+    def _approve_tool_call(self, call: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+        """Ask a person to approve a side-effecting tool call (the toolbox's approval handler).
+
+        Used when the engine has an escalation store and no tool_approval_handler.
+        Returns whether it was approved and the reason given for a rejection.
+        """
+        resolution, _ = self._ask_person(
+            "tool_approval",
+            f"Approve {call['server']}.{call['tool']}",
+            TOOL_APPROVAL_ACTIONS,
+            node_id=call.get("node_id") or "unknown",
+            message=(
+                f"Node '{call.get('node_id')}' wants to call {call['server']}.{call['tool']}, "
+                "which changes something. Approve the call or reject it."
+            ),
+            severity="high",
+            context={
+                "server": call["server"],
+                "tool": call["tool"],
+                "arguments": call["arguments"],
+            },
+        )
+        reason = (resolution.get("response") or {}).get("reason")
+        return resolution.get("action") == "approve", reason
+
+    def _can_ask_people(self) -> bool:
+        """Whether nodes can wait for people: an escalation store, and not a dry run."""
+        return self._escalations is not None and not isinstance(self._llm_client, DryRunClient)
 
     def _record_input(self, node_id: str, input_data: Any) -> None:
         """Record a node's input, if the status logger captures payloads."""

@@ -8,7 +8,7 @@ class is designed for dynamic configuration without file-based schema/prompt loa
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Protocol, cast
+from typing import Any, Callable, Dict, List, Optional, Protocol, Union, cast
 
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .schema_comparator import SchemaComparator
@@ -190,7 +190,7 @@ class AgentComponent:
         max_retries: int = 4,
         custom_correction_prompt: Optional[str] = None,
         toolbox: Optional[Toolbox] = None,
-        deadline: Optional[float] = None,
+        deadline: Union[None, float, Callable[[], Optional[float]]] = None,
     ):
         """Initialize the AgentComponent.
 
@@ -205,7 +205,9 @@ class AgentComponent:
             toolbox: Optional tools the LLM may call before it answers (native
                 ``tools`` API). Tool results and errors go back to the model; the
                 budget (``toolbox.max_tool_calls``) is shared by all attempts.
-            deadline: Optional time (``time.time()``) by which execution must end.
+            deadline: Optional time (``time.time()``) by which execution must end,
+                or a function returning it (read before each request, e.g. a
+                deadline that moves while the run waits for a tool approval).
                 Every LLM request gets the time left as its ``timeout``; a request
                 that would start after it fails with LLMError.
 
@@ -370,8 +372,9 @@ class AgentComponent:
                 "node's model_requirements.selected_model or "
                 "WorkflowEngine(default_model=...)"
             )
-        if self.deadline is not None:
-            remaining = self.deadline - time.time()
+        deadline = self.deadline() if callable(self.deadline) else self.deadline
+        if deadline is not None:
+            remaining = deadline - time.time()
             if remaining <= 0:
                 raise LLMError("LLM call not started: the time limit is used up")
             extra["timeout"] = remaining

@@ -342,6 +342,8 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 - `skip`: the node is skipped (status `skipped`)
 - `fail`: the node fails; its `error_handling` applies (e.g. a fallback), without retries
 
+To let a person decide when a node of any type *fails*, use the error handling strategy `escalate` with `"wait_for_human": true` and an optional `escalation` (`title`, `message`, `severity`, `timeout_seconds` with `on_timeout`, and `actions`, a subset of `retry`, `provide_output`, `skip`, `fail`). `retry` runs the node once more, with an optional note added to a task node's prompt; `provide_output` takes a response checked against the node's output schema as its output.
+
 The node's mapped input (`input_mapping`) is shown to the person as the escalation's context. Validation checks that only human nodes have a `human_config`, that action IDs are unique, that `on_timeout` names an action and comes with `timeout_seconds`, and that inline response schemas are valid JSON Schemas. A dry run takes the first action with a placeholder response.
 
 ## Data Flow
@@ -751,7 +753,7 @@ Define error handling at both node and global levels:
 }
 ```
 
-Strategies: `retry` (default), `skip`, `fallback` (with `fallback_node`), `escalate` (with `escalation_handler`, a function registered with `engine.register_escalation_handler(name, fn)`; see [Lifecycle Hooks](#lifecycle-hooks) for unregistered names) and `fail`. `max_retries` (0-5, default 2) counts re-runs after the first attempt; every strategy except `fail` retries first. See [Error Handling](../../README.md#error-handling).
+Strategies: `retry` (default), `skip`, `fallback` (with `fallback_node`), `escalate` (with `escalation_handler`, a function registered with `engine.register_escalation_handler(name, fn)`; see [Lifecycle Hooks](#lifecycle-hooks) for unregistered names; with `wait_for_human` a person decides instead of failing the node, see [Human Node](#human-node)) and `fail`. `max_retries` (0-5, default 2) counts re-runs after the first attempt; every strategy except `fail` retries first. See [Error Handling](../../README.md#error-handling).
 
 ### 5. Orchestration Hints
 

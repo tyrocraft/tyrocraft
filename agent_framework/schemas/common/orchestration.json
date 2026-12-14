@@ -130,6 +130,30 @@
           "type": "string",
           "description": "Function called with the error context before the node fails (strategy 'escalate'): a name registered with engine.register_escalation_handler, or a module.function path if the engine allows import hooks",
           "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+        },
+        "wait_for_human": {
+          "type": "boolean",
+          "default": false,
+          "description": "Strategy 'escalate': instead of failing, the node waits until a person decides (retry, provide_output, skip or fail); needs an escalation store on the engine"
+        },
+        "escalation": {
+          "type": "object",
+          "description": "What the person sees and may do when wait_for_human is true",
+          "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "message": { "type": "string" },
+            "severity": { "enum": ["low", "medium", "high", "critical"], "default": "high" },
+            "timeout_seconds": { "type": "number", "exclusiveMinimum": 0 },
+            "on_timeout": { "enum": ["retry", "provide_output", "skip", "fail"] },
+            "actions": {
+              "type": "array",
+              "description": "The actions offered (default: all four)",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "enum": ["retry", "provide_output", "skip", "fail"] }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false,

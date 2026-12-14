@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional
 import pytest
 
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
-from agent_framework.core.escalations import EscalationStore
+from agent_framework.core.escalations import EscalationStore, EscalationValidationError
 from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.dry_run import DryRunClient
 from agent_framework.visualization import node_status, to_graph
@@ -369,3 +369,190 @@ def test_graph_draws_a_user_task_and_the_waiting_status() -> None:
     assert node_status(
         [{"node_id": "a", "status": "waiting"}, {"node_id": "a", "status": "running"}]
     ) == {"a": "waiting"}
+
+
+# ------------------------------------------------------------ escalate on failure (phase 2)
+
+
+class FlakyClient:
+    """Answers like a dry run, except that the first ``failures`` requests fail, and so
+    does every request whose prompt lacks ``needs`` (a reviewer's note)."""
+
+    def __init__(self, failures: int = 99, needs: Optional[str] = None):
+        self.failures = failures
+        self.needs = needs
+        self.prompts: List[str] = []
+        self.chat = type("Chat", (), {"completions": self})()
+
+    def create(self, **request: Any) -> Any:
+        prompt = request["messages"][0]["content"]
+        self.prompts.append(prompt)
+        if self.needs is not None and self.needs in prompt:
+            return DryRunClient().chat.completions.create(**request)
+        if self.failures > 0:
+            self.failures -= 1
+            raise ConnectionError("LLM endpoint unreachable")
+        return DryRunClient().chat.completions.create(**request)
+
+
+def _failing_workflow(**escalation: Any) -> Dict[str, Any]:
+    """The New skeleton: its one task escalates to a person when it fails."""
+    workflow = json.loads(SKELETON.read_text(encoding="utf-8"))
+    workflow["nodes"][0]["error_handling"] = {
+        "strategy": "escalate",
+        "max_retries": 0,
+        "escalation_handler": "notify",
+        "wait_for_human": True,
+        **({"escalation": escalation} if escalation else {}),
+    }
+    return workflow
+
+
+class FailureHarness(Harness):
+    def __init__(self, workflow: Dict[str, Any], client: FlakyClient):
+        super().__init__(workflow)
+        self.client = client
+        self.notified: List[Dict[str, Any]] = []
+        self.engine = WorkflowEngine(
+            llm_client=client,
+            default_model="m",
+            status_logger=self.status,
+            escalations=self.escalations,
+        )
+        self.engine.register_escalation_handler("notify", self.notified.append)
+
+
+def test_retry_with_a_note_adds_it_to_the_prompt() -> None:
+    client = FlakyClient(needs="Use the backup plan")
+    harness = FailureHarness(_failing_workflow(), client)
+    harness.answer(harness.take("retry", {"note": "Use the backup plan"}))
+
+    result = harness.run()
+
+    assert result.success, result.error
+    assert result.output == {"result": "x"}
+    assert "## Reviewer Note\n\nUse the backup plan" in client.prompts[-1]
+    escalation = harness.seen[0]
+    assert (escalation["kind"], escalation["title"]) == ("node_failure", "Node 'first_task' failed")
+    assert escalation["context"]["error_type"] == "NodeExecutionError"
+    assert [a["id"] for a in escalation["actions"]] == ["retry", "provide_output", "skip", "fail"]
+    assert harness.notified[0]["node_id"] == "first_task"  # the handler still notifies first
+    assert result.node_results["first_task"].metadata["human_retries"] == 1
+
+
+def test_a_failed_retry_asks_again() -> None:
+    harness = FailureHarness(_failing_workflow(), FlakyClient())
+    harness.answer(harness.take("retry"), harness.take("fail"))
+
+    result = harness.run()
+
+    assert not result.success
+    assert len(harness.escalations.query()) == 2
+    assert harness.seen[1]["context"]["attempts"] == 2
+
+
+def test_provide_output_is_checked_against_the_output_schema() -> None:
+    harness = FailureHarness(_failing_workflow(), FlakyClient())
+    rejected: List[str] = []
+
+    def provide(escalation: Dict[str, Any]) -> None:
+        try:
+            harness.escalations.resolve(
+                escalation["escalation_id"], "provide_output", {"wrong": 1}, responder="alex"
+            )
+        except EscalationValidationError as e:
+            rejected.extend(e.errors)
+        harness.escalations.resolve(
+            escalation["escalation_id"], "provide_output", {"result": "by hand"}, responder="alex"
+        )
+
+    harness.answer(provide)
+
+    result = harness.run()
+
+    assert result.success, result.error
+    assert result.output == {"result": "by hand"}
+    assert any("result" in error for error in rejected)
+    assert result.node_results["first_task"].metadata["output_provided_by"] == "alex"
+
+
+def test_skip_and_a_restricted_set_of_actions_with_a_timeout() -> None:
+    harness = FailureHarness(
+        _failing_workflow(actions=["skip", "fail"], timeout_seconds=0.1, on_timeout="skip"),
+        FlakyClient(),
+    )
+
+    result = harness.run()
+
+    assert result.success, result.error
+    [escalation] = harness.escalations.query()
+    assert [a["id"] for a in escalation["actions"]] == ["skip", "fail"]
+    assert escalation["status"] == "expired"
+    nodes = harness.status.get_run(result.metadata["run_id"])["nodes"]  # type: ignore[index]
+    assert nodes[0]["status"] == "skipped"
+
+
+def test_without_wait_for_human_a_failure_still_fails_at_once() -> None:
+    workflow = _failing_workflow()
+    del workflow["nodes"][0]["error_handling"]["wait_for_human"]
+    harness = FailureHarness(workflow, FlakyClient())
+
+    result = harness.run()
+
+    assert not result.success
+    assert harness.escalations.query() == []
+    assert len(harness.notified) == 1
+
+
+def test_a_dry_run_does_not_wait_on_a_failure() -> None:
+    workflow = _failing_workflow()
+    del workflow["nodes"][0]["error_handling"]["escalation_handler"]
+    workflow["nodes"][0]["input_mapping"]["text"]["from"] = "workflow_input.missing"
+
+    result = WorkflowEngine(llm_client=DryRunClient(), default_model="d").execute(
+        workflow, workflow["workflow_input"]["examples"][0]
+    )
+
+    assert not result.success  # failed as without wait_for_human
+
+
+@pytest.mark.parametrize(
+    ("handling", "message"),
+    [
+        ({"strategy": "retry", "wait_for_human": True}, "need strategy 'escalate'"),
+        ({"strategy": "escalate", "escalation": {"title": "t"}}, "needs wait_for_human true"),
+        (
+            {"strategy": "escalate", "wait_for_human": True, "escalation": {"timeout_seconds": 5}},
+            "together",
+        ),
+        (
+            {
+                "strategy": "escalate",
+                "wait_for_human": True,
+                "escalation": {"actions": ["fail"], "timeout_seconds": 5, "on_timeout": "skip"},
+            },
+            "is not one of its actions",
+        ),
+    ],
+)
+def test_validation_of_wait_for_human(handling: Dict[str, Any], message: str) -> None:
+    workflow = json.loads(SKELETON.read_text(encoding="utf-8"))
+    workflow["nodes"][0]["error_handling"] = handling
+
+    valid, errors = WorkflowEngine(llm_client=DryRunClient()).validate(workflow)
+
+    assert not valid
+    assert any(message in error for error in errors), errors
+
+
+def test_wait_for_human_needs_a_store_to_run() -> None:
+    workflow = _failing_workflow()
+    del workflow["nodes"][0]["error_handling"]["escalation_handler"]
+    engine = WorkflowEngine(llm_client=SchemaClient())
+
+    errors = engine.preflight(workflow, workflow["workflow_input"]["examples"][0])
+
+    assert errors == [
+        "Node 'first_task' error_handling waits for a person (wait_for_human) and needs an "
+        "escalation store: WorkflowEngine(..., escalations=EscalationStore(store))"
+    ]

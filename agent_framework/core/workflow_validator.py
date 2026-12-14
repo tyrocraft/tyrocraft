@@ -120,6 +120,7 @@ class WorkflowValidator:
             self.validate_switch_nodes,
             self.validate_loop_nodes,
             self.validate_human_nodes,
+            self.validate_wait_for_human,
             self.validate_single_task,
             self.validate_orchestration_hints,
         ]
@@ -634,6 +635,46 @@ class WorkflowValidator:
                         f"Human node '{node_id}' action '{action.get('id')}' response_schema "
                         f"is not a valid JSON Schema: {e.message}"
                     )
+        return not errors, errors
+
+    def validate_wait_for_human(
+        self, workflow_definition: Dict[str, Any]
+    ) -> Tuple[bool, List[str]]:
+        """Validate error handling that waits for a person (``wait_for_human``).
+
+        Checks that ``wait_for_human`` and ``escalation`` come with the
+        strategy ``escalate`` (``escalation`` also needs ``wait_for_human``),
+        that ``timeout_seconds`` and ``on_timeout`` come together, and that
+        ``on_timeout`` is one of the offered ``actions``.
+        """
+        errors: List[str] = []
+        global_config = workflow_definition.get("global_config") or {}
+        owners = [
+            ("global_config.default_error_handling", global_config.get("default_error_handling"))
+        ]
+        owners += [
+            (f"Node '{node.get('node_id')}' error_handling", node.get("error_handling"))
+            for node in workflow_definition.get("nodes", [])
+        ]
+        for owner, handling in owners:
+            if not isinstance(handling, dict):
+                continue
+            waits = handling.get("wait_for_human") is True
+            config = handling.get("escalation")
+            if (waits or config is not None) and handling.get("strategy") != "escalate":
+                errors.append(f"{owner}: wait_for_human and escalation need strategy 'escalate'")
+            if config is not None and not waits:
+                errors.append(f"{owner}: escalation needs wait_for_human true")
+            if not isinstance(config, dict):
+                continue
+            if ("timeout_seconds" in config) != ("on_timeout" in config):
+                errors.append(f"{owner}: escalation needs timeout_seconds and on_timeout together")
+            offered = config.get("actions") or ["retry", "provide_output", "skip", "fail"]
+            if "on_timeout" in config and config["on_timeout"] not in offered:
+                errors.append(
+                    f"{owner}: escalation on_timeout '{config['on_timeout']}' is not one of "
+                    f"its actions {offered}"
+                )
         return not errors, errors
 
     def validate_single_task(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
