@@ -548,3 +548,32 @@ dialog.picker::backdrop { background: rgb(0 0 0 / 0.35); }
 td.above { font-weight: 600; }
 td.baseline { white-space: nowrap; }
 td.baseline .above { font-size: 12px; }
+
+/* ── Analytics pages: tabs, line charts, segments ─────────────────────── */
+.subtabs { display: flex; gap: 28px; margin: 4px 0 20px; border-bottom: 1px solid var(--border); }
+.subtabs .tab {
+  display: inline-flex; align-items: center; gap: 8px; padding: 10px 2px; margin-bottom: -1px;
+  border-bottom: 2px solid transparent; color: var(--muted); font-weight: 500;
+  transition: color 0.15s, border-color 0.15s;
+}
+.subtabs .tab svg.i { width: 16px; height: 16px; flex: none; }
+.subtabs a.tab:hover { color: var(--fg); border-bottom-color: var(--border-strong); text-decoration: none; }
+.subtabs .tab.active, .subtabs .tab.active:hover { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.subtabs .tab.disabled { opacity: 0.5; cursor: not-allowed; }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin: 8px 0 16px; }
+.chart { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; }
+.chart h4 { margin: 0 0 4px; font-size: 13px; }
+.chart p { margin: 8px 0; font-size: 12px; }
+svg.line-chart { width: 100%; height: auto; display: block; overflow: visible; }
+svg.line-chart polyline { fill: none; stroke: var(--accent); stroke-width: 1.75; }
+svg.line-chart circle { fill: var(--accent); opacity: 0; }
+svg.line-chart circle:hover { opacity: 1; }
+svg.line-chart .axis { stroke: var(--border-strong); }
+svg.line-chart .tick, svg.line-chart .version text { fill: var(--muted); font-size: 9px; }
+svg.line-chart .version line { stroke: var(--subtle); stroke-dasharray: 3 3; }
+.analytics-node .log-heading { margin: 4px 0 0; }
+.analytics-node .log-heading h4 { margin: 0; }
+.node-analysis h4 { margin: 16px 0 4px; }
+.node-analysis h5 { margin: 12px 0 4px; font-size: 13px; }
+.node-analysis td.example { max-width: 420px; overflow-wrap: anywhere; }
+tr.degrading > td:first-child { box-shadow: inset 3px 0 0 var(--bad-line); }

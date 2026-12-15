@@ -1004,7 +1004,24 @@ kpis = workflow_analytics(status, "feedback_pipeline", run_id=run_id)   # kpis["
 - **Trends.** The newest `recent` runs (default 10) against the older ones: a node's failure or first-pass rate, or the workflow's success rate, that moved by `delta` (default 0.10, i.e. 10 percentage points) or more, with `min_executions` (default 10) in both parts, is listed in `trend` as `better` or `worse`.
 - **A run.** With `run_id`, `run` lists its `marks` (`duration_ms`, `tokens` above the workflow's p95) and, in `nodes`, those of its node executions (`duration_ms`, `tokens`, `llm_attempts` above the node's p95).
 
-The [Workflow Studio](#workflow-studio) shows them on each run's page (`GET /api/analytics/workflows/{workflow_id}?last=&run_id=`), with the project settings `analytics_last_runs`, `degradation_delta` (percentage points) and `degradation_min_executions`.
+Over a longer history, and for one node in depth:
+
+```python
+from agent_framework.core.analytics import analytics_overview, node_analysis, workflow_history
+
+analytics_overview(status)                     # one row per workflow, degrading ones first
+history = workflow_history(status, "feedback_pipeline", last=200)   # last=None: all runs
+history["nodes"][0]["points"][-1]["first_pass_rate"]
+node = node_analysis(status, "feedback_pipeline", "classify")
+node["segments"]["model"]["comparisons"]       # models compared, the other settings equal
+node["errors"][0]                              # {"source": "response", "field": "answer", "rule": "required", ...}
+```
+
+- **History.** Over the last `last` counted runs (default 200), one point per run from the `window`-th (default 10) on, over that window: the workflow's `success_rate`, `first_pass_rate` (runs whose task nodes all passed first time), `duration_p95` and `tokens` per run, and each node's `failure_rate`, `first_pass_rate`, `mean_llm_attempts` and `mean_lessons_used`. `versions` gives the run `index` where each version starts.
+- **Segments.** A node's executions compared by `model` and `system_prompt` among those whose other recorded settings (model, system prompt, LLM parameters but `max_tokens`, tool definitions) are equal, and by `capped` (`max_tokens` lowered by the token budget) and `lessons` (lessons in the prompt: `off`, `0`, `1–2`, `3–5`, `6+`) among those whose settings are all equal. Each comparison lists what it `held` equal and its segments' executions, failure and first-pass rate, mean LLM attempts, duration and tokens; `not_comparable` counts executions without another value to be compared with.
+- **Top errors.** Grouped by `source` (`response`: the last response's validation errors, `correction`: those a correction prompt quoted, `failure`: the error type a failed execution ended with), `field` and `rule` (`error_group`: array indices become `*`, quoted values are left out), most executions first, with `share`, `last_seen` and an `example`. Errors of attempts that a later attempt (2 or 3) fixed are not recorded.
+
+The [Workflow Studio](#workflow-studio) shows them on each run's page (`GET /api/analytics/workflows/{workflow_id}?last=&run_id=`), with the project settings `analytics_last_runs`, `degradation_delta` (percentage points) and `degradation_min_executions`, and in its **Analytics** section.
 
 ### Workflow Visualization
 
@@ -1070,6 +1087,7 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 ```
 
 - **Run list**: workflow, version, status, start, duration and node counts, most recent first, filtered by workflow and status.
+- **Analytics** (*Analytics* in the header): every workflow with its runs, success rate and trend, duration and tokens per run (p50 / p95), last run and degrading nodes, over its last `analytics_last_runs` runs, degrading workflows first (`GET /api/analytics/workflows`). A workflow's analytics page (`#/analytics/<workflow_id>`, also the *Analytics* tab of its workflow page and linked from a run's Baseline) charts, over the last 50, 200 (default), 1000 or all runs, a rolling window of 10 runs: the workflow's success rate, first-pass rate, duration p95 and tokens per run, and each node's failure rate, first-pass rate, LLM attempts and lessons used, with a dashed line where a version starts (`GET /api/analytics/workflows/{workflow_id}/history?last=`). *Segments and errors ▸* opens a node's comparisons by model, system prompt, capped `max_tokens` and lessons used, the other settings held equal, and its top errors (`GET /api/analytics/workflows/{workflow_id}/nodes/{node_id}?last=`); see [Workflow Analytics](#workflow-analytics).
 - **Run detail**: the run summary and error; the workflow graph coloured by node status (see **Graphs** below); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; the run's MCP tool calls; and, for runs recorded with `capture_payloads=True`, the workflow input and output and each node execution's input and output (*Input / output ▸* loads them from the node execution's endpoint, `GET /api/runs/{run_id}/nodes/{node_run_id}`, when its row opens). With agent memory, a *Memory* column shows each node execution's lessons, *used* (in its prompt) and *learned* (recorded by it), and the run summary totals them; see **Memory** below. A **Baseline** sets the run against the workflow's [analytics](#workflow-analytics) over its last finished runs: their success rate, duration and tokens per run (p50 / p95), and the versions they ran; a *Baseline* column gives each node's failure and first-pass rate (hover it for all its KPIs). ↑ / ↓ marks a rate that moved in the newest 10 runs (red: worse), and a duration, token count or number of LLM attempts of this run above the baseline's p95 is highlighted. The graph can be coloured by a node's failure or first-pass rate instead of this run's statuses.
   - **Answer here.** While the run waits for a person, its question is shown at the top of the run page and answered there in one step (as the name in the header, without claiming it first). The next question appears by itself. The Inbox lists the same escalations.
   - **Chat.** A human node with `"presentation": "chat"` is shown as a conversation: its questions (the last open question in the context's `history`, or else the node's `message`), your answers, *Thinking…* while the next step runs, a message box for its action whose response is one string, and its other actions as buttons once the conversation has started. A context `progress` (0–100) shows as a meter; `ready` with a `proposal` (`task_name`, `task_description`) shows the proposal.

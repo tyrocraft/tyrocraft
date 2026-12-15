@@ -6,7 +6,13 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from agent_framework.core import WorkflowStatusLogger
-from agent_framework.core.analytics import workflow_analytics
+from agent_framework.core.analytics import (
+    analytics_overview,
+    error_group,
+    node_analysis,
+    workflow_analytics,
+    workflow_history,
+)
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -284,3 +290,207 @@ class TestRunMarks:
     def test_unknown_run(self, rec: Recorder) -> None:
         rec.run([{}])
         assert rec.analytics(run_id="nope")["run"] is None
+
+
+# ---------------------------------------------------------------- phase 2
+
+
+def _task(**fields: Any) -> Dict[str, Any]:
+    """A task node execution with the last-request fields (#213)."""
+    return {
+        "llm_parameters": {"model": "m1", "temperature": 0.2},
+        "system_prompt_hash": "p1" * 32,
+        "tools": [],
+        "validation_errors": [],
+        "correction_errors": [],
+        **fields,
+    }
+
+
+class TestErrorGroup:
+    @pytest.mark.parametrize(
+        ("message", "group"),
+        [
+            (
+                "At 'root': 'answer' is a required property (schema path: required)",
+                ("answer", "required"),
+            ),
+            (
+                "At 'items.3': 'id' is a required property (schema path: properties.items.items.required)",
+                ("items.*.id", "required"),
+            ),
+            (
+                "At 'items.12.score': 'high' is not of type 'number' "
+                "(schema path: properties.items.items.properties.score.type)",
+                ("items.*.score", "type"),
+            ),
+            (
+                "At 'label': 'x' is not one of ['a', 'b'] (schema path: properties.label.enum)",
+                ("label", "enum"),
+            ),
+            ("Derived field 'summary' has empty value", ("summary", "empty")),
+            ("Failed to parse LLM response as JSON: Expecting value: line 1", ("", "json")),
+            ("Something 'odd' happened 3 times", ("", "Something … happened … times")),
+        ],
+    )
+    def test_groups_by_field_and_rule(self, message: str, group: Any) -> None:
+        assert error_group(message) == group
+
+
+class TestOverview:
+    def test_one_row_per_workflow_degrading_first(self, rec: Recorder) -> None:
+        for _ in range(20):
+            rec.run([{}], workflow_id="steady")
+        for _ in range(10):
+            rec.run([{}], workflow_id="drifting")
+        for _ in range(10):
+            rec.run([{"llm_attempts": 2}], workflow_id="drifting")
+        rec.run([{}], workflow_id="dry", tags=["dry-run"])
+
+        rows = analytics_overview(rec.status)
+        assert [r["workflow_id"] for r in rows] == ["drifting", "steady"]
+        drifting = rows[0]
+        assert drifting["runs"] == 20
+        assert drifting["degrading_nodes"] == ["a"]
+        assert drifting["success_rate"] == 1.0
+        assert (
+            drifting["last_run_at"] == (START + timedelta(minutes=39)).isoformat()
+        )  # not the dry run
+        assert rows[1]["degrading_nodes"] == []
+        assert set(drifting) >= {"workflow_name", "trend", "duration_ms", "tokens"}
+
+    def test_steady_workflows_by_last_run(self, rec: Recorder) -> None:
+        rec.run([{}], workflow_id="older")
+        rec.run([{}], workflow_id="newer")
+        assert [r["workflow_id"] for r in analytics_overview(rec.status)] == ["newer", "older"]
+
+
+class TestHistory:
+    def test_rolling_points_over_runs(self, rec: Recorder) -> None:
+        for _ in range(10):
+            rec.run([{}])
+        for _ in range(5):
+            rec.run([{"status": "failed", "llm_attempts": 3}], status="failed", version="2.0.0")
+
+        history = workflow_history(rec.status, "flow", window=10)
+        assert history["runs"] == 15
+        points = history["workflow"]
+        assert len(points) == 6  # one per run from the 10th on
+        assert [p["success_rate"] for p in points] == [1.0, 0.9, 0.8, 0.7, 0.6, 0.5]
+        assert [p["first_pass_rate"] for p in points] == [1.0, 0.9, 0.8, 0.7, 0.6, 0.5]
+        assert points[0]["run_id"] == "run9"
+        assert history["versions"] == [
+            {"version": "1.0.0", "index": 0, "since": START.isoformat()},
+            {"version": "2.0.0", "index": 10, "since": (START + timedelta(minutes=10)).isoformat()},
+        ]
+        [node] = history["nodes"]
+        assert node["node_id"] == "a"
+        last = node["points"][-1]
+        assert (last["failure_rate"], last["first_pass_rate"]) == (0.5, 0.5)
+        assert last["mean_llm_attempts"] == 2.0
+        assert last["mean_lessons_used"] is None  # no memory recorded
+
+    def test_lessons_used_and_last(self, rec: Recorder) -> None:
+        for i in range(12):
+            rec.run([{"memory": {"used": i % 3, "learned": 0}}])
+        history = workflow_history(rec.status, "flow", last=10, window=10)
+        assert history["runs"] == 10
+        [point] = history["nodes"][0]["points"]
+        assert point["mean_lessons_used"] == pytest.approx(1.1)  # runs 2..11: 11 lessons
+
+    def test_a_run_is_first_pass_when_all_its_task_nodes_are(self, rec: Recorder) -> None:
+        for _ in range(5):
+            rec.run([{}, {"node_id": "b"}])
+        for _ in range(4):
+            rec.run([{}, {"node_id": "b", "llm_attempts": 2}])  # succeeded, but retried
+        rec.run([{"llm_attempts": None, "node_type": "group"}])  # no task node: not counted
+        [point] = workflow_history(rec.status, "flow", window=10)["workflow"]
+        assert point["first_pass_rate"] == pytest.approx(5 / 9)
+
+    def test_too_few_runs_for_a_point(self, rec: Recorder) -> None:
+        for _ in range(3):
+            rec.run([{}])
+        history = workflow_history(rec.status, "flow", window=10)
+        assert history["workflow"] == [] and history["nodes"][0]["points"] == []
+
+
+class TestNodeAnalysis:
+    def test_model_comparison_holds_the_other_settings_equal(self, rec: Recorder) -> None:
+        for _ in range(5):
+            rec.run([_task()])
+        for _ in range(5):
+            rec.run([_task(llm_parameters={"model": "m2", "temperature": 0.2}, llm_attempts=2)])
+        # Another prompt: m3 only ran with it, so it has nothing to be compared with
+        rec.run(
+            [_task(llm_parameters={"model": "m3", "temperature": 0.2}, system_prompt_hash="p2")]
+        )
+
+        analysis = node_analysis(rec.status, "flow", "a")
+        assert analysis["executions"] == 11
+        model = analysis["segments"]["model"]
+        [comparison] = model["comparisons"]
+        assert comparison["held"]["system_prompt"] == "p1p1p1p1"
+        assert comparison["held"]["parameters"] == {"temperature": 0.2}
+        assert [(s["value"], s["executions"]) for s in comparison["segments"]] == [
+            ("m1", 5),
+            ("m2", 5),
+        ]
+        assert [s["first_pass_rate"] for s in comparison["segments"]] == [1.0, 0.0]
+        assert model["not_comparable"] == 1
+
+    def test_prompt_capped_and_lessons_segments(self, rec: Recorder) -> None:
+        for i in range(6):
+            capped = {"max_tokens_configured": 500} if i % 2 else {}  # absent when not capped
+            rec.run([_task(memory={"used": i}, **capped)])
+        rec.run([_task(system_prompt_hash="p2")], version="1.1.0")
+
+        segments = node_analysis(rec.status, "flow", "a")["segments"]
+        [prompts] = segments["system_prompt"]["comparisons"]
+        labels = [s["label"] for s in prompts["segments"]]
+        assert labels[0].startswith("p1p1p1p1 · since ") and labels[0].endswith("· 1.0.0")
+        assert labels[1].endswith("· 1.1.0")
+        [capped] = segments["capped"]["comparisons"]
+        assert [(s["value"], s["executions"]) for s in capped["segments"]] == [
+            ("capped", 3),
+            ("not capped", 3),  # the p2 execution has no other execution with its settings
+        ]
+        [lessons] = segments["lessons"]["comparisons"]
+        assert [(s["value"], s["executions"]) for s in lessons["segments"]] == [
+            ("0", 1),
+            ("1–2", 2),
+            ("3–5", 3),
+        ]
+        assert segments["lessons"]["not_comparable"] == 1  # p2's execution: alone in its group
+
+    def test_top_errors(self, rec: Recorder) -> None:
+        missing = "At 'root': 'answer' is a required property (schema path: required)"
+        for _ in range(3):
+            rec.run(
+                [
+                    _task(
+                        status="failed",
+                        validation_errors=[missing],
+                        error_type="NodeExecutionError",
+                        error_cause="OutputValidationError",
+                    )
+                ],
+                status="failed",
+            )
+        rec.run([_task(correction_errors=[missing], llm_attempts=4)])
+        rec.run([_task()])
+
+        errors = node_analysis(rec.status, "flow", "a")["errors"]
+        assert [(e["source"], e["field"], e["rule"], e["executions"]) for e in errors] == [
+            ("response", "answer", "required", 3),
+            ("failure", "", "OutputValidationError", 3),
+            ("correction", "answer", "required", 1),
+        ]
+        assert errors[0]["share"] == pytest.approx(3 / 5)
+        assert errors[0]["example"] == missing
+        assert errors[0]["last_seen"] == (START + timedelta(minutes=2)).isoformat()
+
+    def test_records_without_last_request_fields(self, rec: Recorder) -> None:
+        rec.run([{}])
+        analysis = node_analysis(rec.status, "flow", "a")
+        assert analysis["executions"] == 1
+        assert all(not s["comparisons"] for s in analysis["segments"].values())

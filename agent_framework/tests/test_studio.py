@@ -217,12 +217,14 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/style.css").status_code == 200
     assert client.get("/theme.js").status_code == 200
     assert client.get("/settings.js").status_code == 200
+    assert client.get("/analytics.js").status_code == 200
     # Graphs are drawn by graph.js: no third-party script; theme.js runs before the first paint
     assert re.findall(r"<script\b[^>]*>", index.text) == [
         '<script src="theme.js">',
         '<script src="graph.js" defer>',
         '<script src="edit.js" defer>',
         '<script src="settings.js" defer>',
+        '<script src="analytics.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
@@ -2480,3 +2482,35 @@ def test_run_detail_has_the_workflows_analytics(client: TestClient, runs: Dict[s
     run = client.get(f"/api/runs/{runs['failed']}").json()
     assert run["analytics"]["workflow_id"] == "customer_feedback_pipeline"
     assert run["analytics"]["run"]["run_id"] == runs["failed"]
+
+
+def test_analytics_overview_history_and_node_endpoints(
+    client: TestClient, runs: Dict[str, str]
+) -> None:
+    rows = client.get("/api/analytics/workflows").json()["workflows"]
+    assert {r["workflow_id"] for r in rows} == {
+        "support_ticket_triage",
+        "customer_feedback_pipeline",
+    }
+    assert all(r["last"] == 50 for r in rows)
+
+    history = client.get("/api/analytics/workflows/support_ticket_triage/history").json()
+    assert (history["runs"], history["last"], history["window"]) == (1, 200, 10)
+    assert history["workflow"] == []  # one run: not enough for a point
+    every = client.get(
+        "/api/analytics/workflows/support_ticket_triage/history", params={"last": "all"}
+    ).json()
+    assert every["last"] is None
+
+    node = client.get(
+        "/api/analytics/workflows/support_ticket_triage/nodes/classify_ticket",
+        params={"last": "50"},
+    ).json()
+    assert (node["node_id"], node["executions"], node["last"]) == ("classify_ticket", 1, 50)
+    assert set(node["segments"]) == {"model", "system_prompt", "capped", "lessons"}
+
+    for url in (
+        "/api/analytics/workflows/x/history",
+        "/api/analytics/workflows/x/nodes/y",
+    ):
+        assert client.get(url, params={"last": "0"}).status_code == 400

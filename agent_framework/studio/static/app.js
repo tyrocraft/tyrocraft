@@ -1,7 +1,7 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 //         #/workflows[/<file>]   #/create   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
-//         #/settings
+//         #/settings   #/analytics[/<workflow_id>?last=]
 "use strict";
 
 const view = document.getElementById("view");
@@ -69,6 +69,7 @@ const ICONS = {
   retry: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
   link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   move: "M2 9V5a2 2 0 0 1 2-2h4l2 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1M2 13h10M9 10l3 3-3 3",
+  chart: "M3 3v18h18M7 15l4-4 3 3 6-6",
   sparkles: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z",
 };
 // The icon for an escalation's action: by its id, else by its outcome
@@ -596,7 +597,8 @@ function baselineSection(analytics) {
   const above = (name) => (marks.includes(name)
     ? el("span", { class: "above", title: "This run is above the baseline's p95" }, " · this run is above p95") : null);
   return [
-    el("h3", {}, "Baseline"),
+    el("div", { class: "log-heading" }, el("h3", {}, "Baseline"),
+      el("a", { href: `#/analytics/${encodeURIComponent(analytics.workflow_id)}` }, "Workflow analytics ›")),
     analytics.runs
       ? facts([
         ["Runs", [`${analytics.runs} of the last ${analytics.last} finished runs`,
@@ -924,6 +926,7 @@ async function renderWorkflow(detail) {
   show(
     el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
     el("h2", {}, (detail.definition || {}).workflow_name || detail.file),
+    detail.definition?.workflow_id ? workflowTabs(detail.definition.workflow_id, detail.file, "definition") : null,
     detail.definition && typeof detail.definition === "object"
       ? el("div", { class: "create-actions" }, group("Change this workflow",
         el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
@@ -2317,7 +2320,9 @@ async function route() {
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
   const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
+  const analyticsMatch = hash.match(/^\/analytics\/([^?]+)(?:\?(.*))?$/);
   const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create"
+    : hash.startsWith("/analytics") ? "analytics"
     : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
       : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
   updateInboxCount();
@@ -2325,7 +2330,18 @@ async function route() {
     link.classList.toggle("active", link.dataset.section === section);
   }
   let page;
-  if (workflowMatch) {
+  if (analyticsMatch) {
+    const workflowId = decodeURIComponent(analyticsMatch[1]);
+    const asked = new URLSearchParams(analyticsMatch[2] || "").get("last");
+    const last = ANALYTICS_RANGES.some(([value]) => value === asked) ? asked : "200";
+    page = {
+      url: `api/analytics/workflows/${encodeURIComponent(workflowId)}/history?last=${last}`,
+      render: (history) => renderWorkflowAnalytics(history, workflowId, last),
+      interval: () => null, // charts of many runs: drawn once per visit
+    };
+  } else if (hash === "/analytics") {
+    page = { url: "api/analytics/workflows", render: renderAnalyticsOverview, interval: () => listRefreshMs() };
+  } else if (workflowMatch) {
     const file = workflowMatch[1].split("/").map(decodeURIComponent).join("/");
     page = {
       url: `api/workflows/${workflowPath(file)}`,

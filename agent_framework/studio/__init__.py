@@ -76,6 +76,14 @@ JSON API (``GET`` unless noted):
   ``run`` whether real runs are ``available``, with which ``model``, and an
   ``input`` to start from (the first example input, else every property of
   the input schema with placeholder values).
+- ``/api/analytics/workflows``: every workflow with counted runs and its KPIs
+  (:func:`~agent_framework.core.analytics.analytics_overview`), degrading ones first
+- ``/api/analytics/workflows/{workflow_id}/history``: its KPIs over a rolling
+  window of 10 runs (:func:`~agent_framework.core.analytics.workflow_history`);
+  ``/api/analytics/workflows/{workflow_id}/nodes/{node_id}``: a node's
+  executions compared by segment, and its top errors
+  (:func:`~agent_framework.core.analytics.node_analysis`). Both take ``?last=``:
+  how many runs (default 200), or ``all``
 - ``/api/analytics/workflows/{workflow_id}``: the workflow's KPIs over its last
   finished runs, all versions (:func:`~agent_framework.core.workflow_analytics`),
   with the analytics settings; ``?last=`` overrides how many runs, ``?run_id=``
@@ -142,7 +150,12 @@ from starlette.staticfiles import StaticFiles
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.agent_component import ChatCompletionsClient
 from ..core.agent_memory import NodeMemory
-from ..core.analytics import workflow_analytics
+from ..core.analytics import (
+    analytics_overview,
+    node_analysis,
+    workflow_analytics,
+    workflow_history,
+)
 from ..core.assets import (
     AssetCatalog,
     AssetError,
@@ -829,13 +842,8 @@ def create_app(
             workflow_ids = sorted({run["workflow_id"] for run in logger.query()})
         return JSONResponse({"runs": runs, "workflow_ids": workflow_ids})
 
-    def analytics(
-        logger: WorkflowStatusLogger,
-        workflow_id: str,
-        run_id: Optional[str] = None,
-        last: Optional[int] = None,
-    ) -> Dict[str, Any]:
-        """The workflow's KPIs over its last runs, with the analytics settings."""
+    def analytics_options(last: Optional[int] = None) -> Dict[str, Any]:
+        """The analytics settings as options of workflow_analytics (unset: its defaults)."""
         settings = live.settings
         options: Dict[str, Any] = {
             "last": last or settings.analytics_last_runs,
@@ -843,8 +851,52 @@ def create_app(
         }
         if settings.degradation_delta is not None:
             options["delta"] = settings.degradation_delta / 100
-        options = {k: v for k, v in options.items() if v is not None}
-        return workflow_analytics(logger, workflow_id, run_id=run_id, **options)
+        return {k: v for k, v in options.items() if v is not None}
+
+    def analytics(
+        logger: WorkflowStatusLogger,
+        workflow_id: str,
+        run_id: Optional[str] = None,
+        last: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """The workflow's KPIs over its last runs, with the analytics settings."""
+        return workflow_analytics(logger, workflow_id, run_id=run_id, **analytics_options(last))
+
+    def history_range(request: Request) -> Union[Optional[int], JSONResponse]:
+        """``?last=`` of the analytics page: a number of runs, ``all`` (None) or 200."""
+        last = request.query_params.get("last", "200")
+        if last == "all":
+            return None
+        if last.isdigit() and int(last) >= 1:
+            return int(last)
+        return JSONResponse(
+            {"error": "last must be a whole number from 1, or all"}, status_code=400
+        )
+
+    def get_analytics_overview(request: Request) -> JSONResponse:
+        """Every workflow with counted runs and its KPIs, degrading ones first."""
+        with status() as logger:
+            return JSONResponse({"workflows": analytics_overview(logger, **analytics_options())})
+
+    def get_analytics_history(request: Request) -> JSONResponse:
+        """A workflow's KPIs over a rolling window of runs (``?last=``: 200, a number or all)."""
+        last = history_range(request)
+        if isinstance(last, JSONResponse):
+            return last
+        with status() as logger:
+            result = workflow_history(logger, request.path_params["workflow_id"], last=last)
+        return JSONResponse(result)
+
+    def get_node_analysis(request: Request) -> JSONResponse:
+        """A node's executions compared by segment, and its top errors (``?last=`` as history)."""
+        last = history_range(request)
+        if isinstance(last, JSONResponse):
+            return last
+        with status() as logger:
+            result = node_analysis(
+                logger, request.path_params["workflow_id"], request.path_params["node_id"], last
+            )
+        return JSONResponse(result)
 
     def get_analytics(request: Request) -> JSONResponse:
         """KPIs of a workflow (all versions) over its last runs; ``run_id``: compare a run."""
@@ -1569,7 +1621,10 @@ def create_app(
             Route("/api/runs/{run_id}", get_run),
             Route("/api/runs/{run_id}/nodes/{node_run_id}", get_node_run),
             Route("/api/runs/{run_id}/cancel", cancel_run, methods=["POST"]),
+            Route("/api/analytics/workflows", get_analytics_overview),
             Route("/api/analytics/workflows/{workflow_id}", get_analytics),
+            Route("/api/analytics/workflows/{workflow_id}/history", get_analytics_history),
+            Route("/api/analytics/workflows/{workflow_id}/nodes/{node_id}", get_node_analysis),
             Route("/api/escalations", list_escalations),
             Route("/api/escalations/{escalation_id}", get_escalation),
             Route(
