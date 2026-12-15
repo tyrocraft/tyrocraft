@@ -6,6 +6,7 @@ import re
 import shutil
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest.mock import Mock
@@ -29,6 +30,7 @@ from agent_framework.core.agent_memory import NodeMemory  # noqa: E402
 from agent_framework.core.escalations import EscalationStore  # noqa: E402
 from agent_framework.core.model_registry import ModelRegistry  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
+from agent_framework.core.schedules import local_timezone  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
 from agent_framework.tests.test_agent_memory_engine import HEADER, LESSON, FlakyClient  # noqa: E402
 from agent_framework.tests.test_example_workflows import (  # noqa: E402
@@ -218,6 +220,7 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/theme.js").status_code == 200
     assert client.get("/settings.js").status_code == 200
     assert client.get("/analytics.js").status_code == 200
+    assert client.get("/schedules.js").status_code == 200
     # Graphs are drawn by graph.js: no third-party script; theme.js runs before the first paint
     assert re.findall(r"<script\b[^>]*>", index.text) == [
         '<script src="theme.js">',
@@ -225,6 +228,7 @@ def test_serves_the_ui(client: TestClient) -> None:
         '<script src="edit.js" defer>',
         '<script src="settings.js" defer>',
         '<script src="analytics.js" defer>',
+        '<script src="schedules.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
@@ -246,7 +250,7 @@ def test_ui_loads_nothing_from_elsewhere() -> None:
 
 def test_app_bar_has_tab_icons_and_a_theme_switch(client: TestClient) -> None:
     index = client.get("/").text
-    for section in ["runs", "workflows", "create", "schemas", "inbox"]:
+    for section in ["runs", "workflows", "create", "schemas", "schedules", "inbox"]:
         tab = re.search(rf'<a [^>]*data-section="{section}">(.*?)</a>', index, re.S)
         assert tab is not None and "<svg" in tab.group(1) and 'aria-hidden="true"' in tab.group(1)
     switch = re.search(r'<button id="theme" type="button"[^>]*>(.*?)</button>', index, re.S)
@@ -2593,3 +2597,138 @@ def test_workflow_recommendations_are_computed_for_the_page(
         "dismissed": 0,
         "item": None,
     }
+
+
+# ------------------------------------------------------------ scheduled runs (#215)
+
+LATER = datetime(2100, 1, 1, tzinfo=UTC)
+
+
+def _schedule_app(store: Path, **kwargs: Any) -> Any:
+    return create_app(store, EXAMPLES_DIR, schedule_interval_seconds=None, **kwargs)
+
+
+def _triage_input() -> Dict[str, Any]:
+    return _load("support_ticket_triage")["workflow_input"]["examples"][0]  # type: ignore[no-any-return]
+
+
+def test_schedules_are_created_listed_changed_and_deleted(run_store_path: Path) -> None:
+    with TestClient(_schedule_app(run_store_path)) as client:
+        body = {"workflow_file": "support_ticket_triage.json", "cron": "0 9 * * 1-5"}
+        created = client.post("/api/schedules", json={**body, "input": _triage_input()})
+        assert created.status_code == 201, created.text
+        schedule = created.json()
+        assert schedule["workflow_id"] == _load("support_ticket_triage")["workflow_id"]
+        assert schedule["timezone"] == local_timezone() and schedule["overlap"] == "skip"
+        assert schedule["next_run_at"] and schedule["check"]["too_often"] is False
+
+        listed = client.get("/api/schedules").json()
+        assert [s["schedule_id"] for s in listed["schedules"]] == [schedule["schedule_id"]]
+        assert listed["timezone"] == local_timezone()
+
+        url = f"/api/schedules/{schedule['schedule_id']}"
+        changed = client.put(url, json={"enabled": False, "timezone": "Europe/Berlin"})
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["next_run_at"] is None
+        assert client.get(url).json()["timezone"] == "Europe/Berlin"
+
+        assert client.delete(url).status_code == 200
+        assert client.get(url).status_code == 404
+        assert client.delete(url).status_code == 404
+        assert client.put(url, json={"enabled": True}).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "body, status, message",
+    [
+        ({"workflow_file": "nope.json"}, 404, "No workflow file"),
+        ({"input": {}}, 422, "can't start"),  # the input schema's required fields
+        ({"cron": "every day"}, 422, "cron"),
+        ({"timezone": "Mars/Base"}, 422, "timezone"),
+        ({"overlap": "queue"}, 422, "overlap"),
+        ({"dry_run": True}, 400, "Send a JSON object"),
+    ],
+)
+def test_invalid_schedules_are_refused(
+    run_store_path: Path, body: Dict[str, Any], status: int, message: str
+) -> None:
+    valid = {
+        "workflow_file": "support_ticket_triage.json",
+        "cron": "0 9 * * *",
+        "input": _triage_input(),
+    }
+    with TestClient(_schedule_app(run_store_path)) as client:
+        response = client.post("/api/schedules", json={**valid, **body})
+        assert response.status_code == status, response.text
+        assert message in response.json()["error"]
+        assert client.get("/api/schedules").json()["schedules"] == []
+
+
+def test_a_schedule_running_more_often_than_its_p95_needs_overlap_allowed(
+    run_store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_framework import studio
+
+    def slow(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        return {"workflow": {"duration_ms": {"p50": 1000, "p95": 600_000}}}  # 10 minutes
+
+    monkeypatch.setattr(studio, "workflow_analytics", slow)
+    body = {
+        "workflow_file": "support_ticket_triage.json",
+        "cron": "*/5 * * * *",
+        "input": _triage_input(),
+    }
+    with TestClient(_schedule_app(run_store_path)) as client:
+        check = client.get(
+            "/api/schedules/check",
+            params={"file": "support_ticket_triage.json", "cron": "*/5 * * * *"},
+        ).json()
+        assert check == {"interval_seconds": 300, "p95_seconds": 600, "too_often": True}
+
+        refused = client.post("/api/schedules", json=body)
+        assert refused.status_code == 422 and "p95" in refused.json()["error"]
+        assert refused.json()["check"]["too_often"] is True
+
+        allowed = client.post("/api/schedules", json={**body, "overlap": "allow"})
+        assert allowed.status_code == 201, allowed.text
+        hourly = client.post("/api/schedules", json={**body, "cron": "0 * * * *"})
+        assert hourly.status_code == 201, hourly.text
+        # Changing an allowed one back to skip is refused too
+        url = f"/api/schedules/{allowed.json()['schedule_id']}"
+        assert client.put(url, json={"overlap": "skip"}).status_code == 422
+
+
+def test_the_scheduler_starts_tagged_runs(run_store_path: Path) -> None:
+    llm = schema_driven_llm(_load("support_ticket_triage"))
+    app = _schedule_app(run_store_path, llm_client=llm, default_model="my-model")
+    with TestClient(app) as client:
+        body = {
+            "workflow_file": "support_ticket_triage.json",
+            "cron": "* * * * *",
+            "input": _triage_input(),
+        }
+        schedule = client.post("/api/schedules", json=body).json()
+        [fired] = app.state.scheduler.tick(LATER)
+        assert fired["last_outcome"] == "started", fired
+        run = _finished(client, fired["last_run_id"])
+        stored = client.get(f"/api/schedules/{schedule['schedule_id']}").json()
+
+    assert run["status"] == "succeeded", run["error"]
+    assert "scheduled" in run["tags"] and "dry-run" not in run["tags"]
+    assert stored["last_run_id"] == run["run_id"] and stored["last_outcome"] == "started"
+
+
+def test_a_scheduled_run_without_a_model_is_recorded_as_failed(run_store_path: Path) -> None:
+    app = _schedule_app(run_store_path)
+    with TestClient(app) as client:
+        body = {
+            "workflow_file": "support_ticket_triage.json",
+            "cron": "* * * * *",
+            "input": _triage_input(),
+        }
+        schedule = client.post("/api/schedules", json=body).json()
+        [fired] = app.state.scheduler.tick(LATER)
+        stored = client.get(f"/api/schedules/{schedule['schedule_id']}").json()
+
+    assert fired["last_outcome"] == "failed" and "No model configured" in fired["last_error"]
+    assert stored["last_outcome"] == "failed"

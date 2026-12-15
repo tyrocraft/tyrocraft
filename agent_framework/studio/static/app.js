@@ -1,7 +1,7 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 //         #/workflows[/<file>]   #/create   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
-//         #/settings   #/analytics[/<workflow_id>?last=]
+//         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules
 "use strict";
 
 const view = document.getElementById("view");
@@ -2372,6 +2372,7 @@ async function route() {
   const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create"
     : hash.startsWith("/analytics") ? "analytics"
     : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
+    : hash === "/schedules" ? "schedules"
       : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
   updateInboxCount();
   for (const link of document.querySelectorAll("nav a")) {
@@ -2416,6 +2417,8 @@ async function route() {
       render: (data) => renderInbox(data, filter),
       interval: () => listRefreshMs(),
     };
+  } else if (hash === "/schedules") {
+    page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // a form: rendered after changes
   } else if (hash === "/settings") {
     page = { url: "api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
   } else if (hash === "/create") {

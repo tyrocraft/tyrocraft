@@ -505,6 +505,8 @@ ul.history { padding-left: 18px; color: var(--muted); font-size: 13px; }
 .settings-group legend { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); padding: 0; }
 .setting { display: grid; grid-template-columns: 180px 1fr; gap: 4px 16px; align-items: center; margin: 10px 0; }
 .setting-label { font-weight: 500; }
+.setting:has(> textarea) { align-items: start; }
+.setting:has(> textarea) > .setting-label { padding-top: 8px; }
 .setting > input:not([type="checkbox"]), .setting > select, .setting > textarea { width: 100%; }
 .setting-hint { grid-column: 2; font-size: 12.5px; }
 .setting.unused .setting-label { color: var(--muted); }
@@ -585,3 +587,24 @@ tr.degrading > td:first-child { box-shadow: inset 3px 0 0 var(--bad-line); }
 .recommendation p { margin: 6px 0; }
 .recommendation p.example { font-size: 12px; overflow-wrap: anywhere; }
 .recommendation-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
+.nowrap { white-space: nowrap; }
+
+/* Toggle switch: a checkbox (role="switch") drawn as a track with a knob */
+.toggle {
+  appearance: none; -webkit-appearance: none; position: relative; flex: none; justify-self: start;
+  width: 36px; height: 20px; margin: 0; border-radius: 999px; cursor: pointer;
+  background: var(--border-strong); transition: background 0.15s;
+}
+.toggle::before {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--surface); box-shadow: var(--shadow-sm); transition: transform 0.15s;
+}
+.toggle:checked { background: var(--accent); }
+.toggle:checked::before { transform: translateX(16px); }
+.toggle:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
+.toggle-label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; }
+/* Buttons under a .setting form, in its control column */
+.setting-actions { margin-left: 196px; }
+@media (max-width: 640px) { .setting-actions { margin-left: 0; } }
+.schedule-check:not(:empty) { display: block; margin-top: 4px; }

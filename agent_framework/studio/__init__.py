@@ -106,6 +106,17 @@ JSON API (``GET`` unless noted):
 - ``POST /api/escalations/{id}/claim``, ``/release``, ``/resolve``:
   ``{"responder", "action", "response", "idempotency_key"}`` (404 unknown,
   409 conflict, 422 with the ``errors`` of an invalid response)
+- ``/api/schedules``: the schedules (:mod:`agent_framework.core.schedules`)
+  and the ``timezone`` new ones default to; ``POST /api/schedules``
+  ``{"workflow_file", "cron", "timezone", "input", "overlap", "enabled"}``
+  creates one (201), ``GET``/``PUT``/``DELETE /api/schedules/{id}`` reads,
+  changes (any of those fields) or deletes one. A schedule is saved only if
+  its workflow file is listed and a run of it with ``input`` passes
+  preflight (else 404/422), and, unless ``overlap`` is ``allow``, only if it
+  comes due no more often than the p95 duration of the workflow's runs (422
+  with the ``check``). ``/api/schedules/check?file=&cron=&timezone=``: that
+  ``check`` (``interval_seconds``, ``p95_seconds``, ``too_often``). While the
+  app runs, a scheduler starts due schedules' runs (tagged ``scheduled``)
 - ``POST /api/workflows/{file}``: saves a workflow definition sent as the
   request body into the workflows directory, as sent: only a valid one
   (else 422), only as a new file (an existing one gives 409; nothing is ever
@@ -147,6 +158,7 @@ from typing import (
     Union,
     cast,
 )
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -201,9 +213,18 @@ from ..core.recommendations import (
     recommendations,
     without_dismissed,
 )
+from ..core.schedules import (
+    Cron,
+    CronError,
+    ScheduleError,
+    Scheduler,
+    ScheduleStore,
+    local_timezone,
+    min_interval_seconds,
+)
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
-from ..core.status_logger import WorkflowStatusLogger
+from ..core.status_logger import RUNNING, SUSPENDED, WorkflowStatusLogger
 from ..core.workflow_engine import WorkflowEngine
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import DryRunClient, full_instance
@@ -223,6 +244,10 @@ BUILDS_WORKFLOW_TAG = "builds-workflow"
 BUILDS_COLLECTION = "studio_builds"
 #: What the studio's --model is assumed to do when there is no model registry
 ASSUMED_MODEL_CAPABILITIES = ("reasoning", "json_output", "instruction_following")
+#: How often the studio's scheduler looks for due schedules
+SCHEDULE_INTERVAL_SECONDS = 15.0
+#: Tag of the runs a schedule started
+SCHEDULED_TAG = "scheduled"
 #: How the studio addresses the package's prebuilt workflows (PREBUILT_WORKFLOWS_DIR)
 PREBUILT_PREFIX = "prebuilt:"
 
@@ -713,6 +738,14 @@ def _execute_run(
     record({**outcome, "finished_at": _now()})
 
 
+class _RunRefused(Exception):
+    """A run can't start: the HTTP status and body to answer with."""
+
+    def __init__(self, status_code: int, body: Dict[str, Any]):
+        super().__init__(body["error"])
+        self.status_code, self.body = status_code, body
+
+
 def create_app(
     store_path: Optional[Union[str, Path]] = None,
     workflows_dir: Optional[Path] = None,
@@ -725,6 +758,7 @@ def create_app(
     base_url: Optional[str] = None,
     settings_path: Optional[Path] = None,
     assets: Optional[str] = None,
+    schedule_interval_seconds: Optional[float] = SCHEDULE_INTERVAL_SECONDS,
 ) -> Starlette:
     """The studio as an ASGI app.
 
@@ -758,6 +792,9 @@ def create_app(
         assets: Where workflows, schemas and prompts live: ``"files"`` (the
             directories above; default) or ``"store"`` (the store, versioned,
             with the bundled ones as fallback; saves add a revision)
+        schedule_interval_seconds: How often the scheduler looks for due
+            schedules (``/api/schedules``) while the app runs; None: it
+            doesn't run on its own (``app.state.scheduler.tick()`` does)
 
     Raises:
         SettingsError: The settings file can't be read, or with the arguments
@@ -1325,6 +1362,78 @@ def create_app(
             }
         )
 
+    def run_engine(dry_run: bool, run_logger: Optional["_RunLogger"] = None) -> WorkflowEngine:
+        """An engine for a run started here (with ``run_logger``) or for its preflight."""
+        client: Optional[ChatCompletionsClient] = DryRunClient() if dry_run else live.llm_client
+        if client is None:
+            raise _RunRefused(
+                409,
+                {
+                    "error": "No model configured: start the studio with --base-url "
+                    "(and --model), or start a dry run"
+                },
+            )
+        return WorkflowEngine(
+            llm_client=client,
+            default_model="dry-run" if dry_run else live.default_model,
+            status_logger=run_logger,
+            assets=(assets := catalog()),
+            schema_dirs=None if assets else live.schema_dirs,
+            prompt_dirs=None if assets else live.prompt_dirs,
+            escalations=EscalationStore(run_store()),
+            mcp_servers=live.mcp_servers,
+            model_registry_path=str(live.model_registry_path) if live.model_registry_path else None,
+            # Lessons from real runs only: a dry run's placeholder outputs teach nothing
+            memory=None if dry_run or run_logger is None else NodeMemory(store=run_store()),
+            recommendations=recommendation_options(),
+        )
+
+    def checked_workflow(
+        file: str, workflow_input: Dict[str, Any], engine: WorkflowEngine
+    ) -> Dict[str, Any]:
+        """The listed workflow file's entry, if a run of it with this input can start."""
+        entry = workflow_files().get(file)  # only listed files
+        if entry is None:
+            raise _RunRefused(404, {"error": f"No workflow file '{file}'"})
+        errors = (
+            [entry["error"]]
+            if entry["error"] is not None
+            else engine.preflight(entry["definition"], workflow_input)
+        )
+        if errors:
+            raise _RunRefused(422, {"error": "The run can't start", "errors": errors})
+        return entry
+
+    def begin_run(
+        file: str, workflow_input: Dict[str, Any], dry_run: bool, tags: Sequence[str] = ()
+    ) -> str:
+        """Start a run of a listed workflow file in a background thread; its run ID.
+
+        Raises:
+            _RunRefused: No model, no such file, or preflight problems
+        """
+        run_ids: queue.Queue[str] = queue.Queue()
+        run_logger = _RunLogger(run_store(), run_ids.put)
+        engine = run_engine(dry_run, run_logger)
+        entry = checked_workflow(file, workflow_input, engine)
+        definition = entry["definition"]
+        build_models = None
+        if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):
+            model = "dry-run" if dry_run else live.default_model
+            build_models = [] if live.model_registry_path else _assumed_models(model)
+        # Recorded with the run: dry runs' placeholder outputs are recognised, scheduled runs found
+        tags = [*tags, *(["dry-run"] if dry_run else [])]
+        if tags:
+            definition = {**definition, "tags": [*definition.get("tags", []), *tags]}
+        threading.Thread(
+            target=_execute,
+            args=(engine, run_logger, definition, workflow_input, build_models),
+            kwargs={"log_level": live.settings.log_level},
+            name=f"studio-run-{file}",
+            daemon=True,
+        ).start()
+        return run_ids.get(timeout=RUN_START_TIMEOUT_SECONDS)
+
     async def start_run(request: Request) -> JSONResponse:
         body = await _read_json_body(request)
         if isinstance(body, JSONResponse):
@@ -1340,57 +1449,140 @@ def create_app(
                 {"error": 'Send {"file": "<workflow file>", "input": {...}, "dry_run": false}'},
                 status_code=400,
             )
-        file, dry_run = document["file"], document.get("dry_run", False)
-        client: Optional[ChatCompletionsClient] = DryRunClient() if dry_run else live.llm_client
-        if client is None:
-            return JSONResponse(
-                {
-                    "error": "No model configured: start the studio with --base-url "
-                    "(and --model), or start a dry run"
-                },
-                status_code=409,
+        try:
+            run_id = await run_in_threadpool(
+                begin_run,
+                document["file"],
+                document.get("input", {}),
+                document.get("dry_run", False),
             )
-        entry = workflow_files().get(file)  # only listed files
-        if entry is None:
-            return JSONResponse({"error": f"No workflow file '{file}'"}, status_code=404)
-        definition, workflow_input = entry["definition"], document.get("input", {})
-        run_ids: queue.Queue[str] = queue.Queue()
-        engine_model = "dry-run" if dry_run else live.default_model
-        engine = WorkflowEngine(
-            llm_client=client,
-            default_model=engine_model,
-            status_logger=(run_logger := _RunLogger(run_store(), run_ids.put)),
-            assets=(assets := catalog()),
-            schema_dirs=None if assets else live.schema_dirs,
-            prompt_dirs=None if assets else live.prompt_dirs,
-            escalations=EscalationStore(run_store()),
-            mcp_servers=live.mcp_servers,
-            model_registry_path=str(live.model_registry_path) if live.model_registry_path else None,
-            # Lessons from real runs only: a dry run's placeholder outputs teach nothing
-            memory=None if dry_run else NodeMemory(store=run_store()),
-            recommendations=recommendation_options(),
-        )
-        build_models = None
-        if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):
-            build_models = [] if live.model_registry_path else _assumed_models(engine_model)
-        errors = (
-            [entry["error"]]
-            if entry["error"] is not None
-            else await run_in_threadpool(engine.preflight, definition, workflow_input)
-        )
-        if errors:
-            return JSONResponse({"error": "The run can't start", "errors": errors}, status_code=422)
-        if dry_run:  # recorded with the run, so its placeholder outputs are recognised
-            definition = {**definition, "tags": [*definition.get("tags", []), "dry-run"]}
-        threading.Thread(
-            target=_execute,
-            args=(engine, run_logger, definition, workflow_input, build_models),
-            kwargs={"log_level": live.settings.log_level},
-            name=f"studio-run-{file}",
-            daemon=True,
-        ).start()
-        run_id = await run_in_threadpool(run_ids.get, timeout=RUN_START_TIMEOUT_SECONDS)
+        except _RunRefused as e:
+            return JSONResponse(e.body, status_code=e.status_code)
         return JSONResponse({"run_id": run_id}, status_code=202)
+
+    def interval_check(file: str, cron: Any, timezone: Any) -> Dict[str, Any]:
+        """How often a schedule of ``file`` would run, against the p95 duration of its runs.
+
+        ``interval_seconds``: the shortest time between two runs (None: invalid
+        cron or time zone, or fewer than two runs); ``p95_seconds``: the p95
+        duration of the workflow's last counted runs (None: too few);
+        ``too_often``: the first is shorter than the second.
+        """
+        entry = workflow_files().get(file) or {}
+        workflow_id = (entry.get("definition") or {}).get("workflow_id")
+        p95 = None
+        if isinstance(workflow_id, str):
+            with status() as logger:
+                kpis = workflow_analytics(logger, workflow_id, **analytics_options())
+            p95_ms = kpis["workflow"]["duration_ms"]["p95"]
+            p95 = p95_ms / 1000 if p95_ms is not None else None
+        try:
+            zone = ZoneInfo(timezone or local_timezone())
+            interval = min_interval_seconds(Cron(cron), zone, datetime.now(UTC))
+        except (CronError, ValueError, ZoneInfoNotFoundError):
+            interval = None
+        too_often = interval is not None and p95 is not None and interval < p95
+        return {"interval_seconds": interval, "p95_seconds": p95, "too_often": too_often}
+
+    def save_schedule(document: Any, schedule_id: Optional[str] = None) -> JSONResponse:
+        """Create (no ``schedule_id``) or change a schedule, after checking it can run."""
+        editable = ("workflow_file", "cron", "timezone", "input", "overlap", "enabled")
+        if not isinstance(document, dict) or set(document) - set(editable):
+            return JSONResponse(
+                {"error": f"Send a JSON object with some of: {', '.join(editable)}"},
+                status_code=400,
+            )
+        store = run_store()
+        with store.transaction():
+            store.refresh()
+            schedules = ScheduleStore(store)
+            current = schedules.get(schedule_id) if schedule_id else {}
+            if current is None:
+                return JSONResponse({"error": f"No schedule '{schedule_id}'"}, status_code=404)
+            merged = {"input": {}, "overlap": "skip", "timezone": None, **current, **document}
+            if not isinstance(merged.get("workflow_file"), str) or not isinstance(
+                merged["input"], dict
+            ):
+                return JSONResponse(
+                    {"error": "workflow_file (a workflow file) and input (an object) are required"},
+                    status_code=422,
+                )
+            try:
+                entry = checked_workflow(merged["workflow_file"], merged["input"], run_engine(True))
+            except _RunRefused as e:
+                return JSONResponse(e.body, status_code=e.status_code)
+            check = interval_check(merged["workflow_file"], merged.get("cron"), merged["timezone"])
+            if check["too_often"] and merged["overlap"] != "allow":
+                return JSONResponse(
+                    {
+                        "error": f"Runs every {check['interval_seconds']:g}s, but its runs take "
+                        f"up to {check['p95_seconds']:g}s (p95): choose a longer interval, "
+                        "or allow overlapping runs",
+                        "check": check,
+                    },
+                    status_code=422,
+                )
+            fields = {k: merged[k] for k in editable if k in merged}
+            fields["workflow_id"] = entry["definition"]["workflow_id"]
+            try:
+                if schedule_id:
+                    saved = schedules.update(schedule_id, fields)
+                else:
+                    saved = schedules.create(**fields)
+            except ScheduleError as e:
+                return JSONResponse({"error": str(e)}, status_code=422)
+        return JSONResponse({**saved, "check": check}, status_code=200 if schedule_id else 201)
+
+    def list_schedules(request: Request) -> JSONResponse:
+        """Every schedule, and the time zone new ones default to."""
+        with status() as logger:
+            found = ScheduleStore(logger.store).list()
+        return JSONResponse({"schedules": found, "timezone": local_timezone()})
+
+    def check_schedule(request: Request) -> JSONResponse:
+        """``?file=&cron=&timezone=``: interval_check, for the form's hint."""
+        params = request.query_params
+        result = interval_check(
+            params.get("file", ""), params.get("cron", ""), params.get("timezone")
+        )
+        return JSONResponse(result)
+
+    def get_schedule(request: Request) -> JSONResponse:
+        with status() as logger:
+            found = ScheduleStore(logger.store).get(request.path_params["schedule_id"])
+        if found is None:
+            return JSONResponse({"error": "No such schedule"}, status_code=404)
+        return JSONResponse(found)
+
+    async def post_schedule(request: Request) -> JSONResponse:
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        return await run_in_threadpool(save_schedule, json.loads(body))
+
+    async def put_schedule(request: Request) -> JSONResponse:
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        return await run_in_threadpool(
+            save_schedule, json.loads(body), request.path_params["schedule_id"]
+        )
+
+    def delete_schedule(request: Request) -> JSONResponse:
+        store = run_store()
+        with store.transaction():
+            store.refresh()
+            deleted = ScheduleStore(store).delete(request.path_params["schedule_id"])
+        if not deleted:
+            return JSONResponse({"error": "No such schedule"}, status_code=404)
+        return JSONResponse({"deleted": True})
+
+    def run_active(run_id: str) -> bool:
+        run = WorkflowStatusLogger(store=run_store()).get_run(run_id, include_nodes=False)
+        return run is not None and run.get("status") in (RUNNING, SUSPENDED)
+
+    def launch_scheduled(schedule: Dict[str, Any]) -> str:
+        return begin_run(schedule["workflow_file"], schedule["input"], False, [SCHEDULED_TAG])
 
     def list_escalations(request: Request) -> JSONResponse:
         params = request.query_params
@@ -1710,9 +1902,20 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        scheduler = Scheduler(
+            ScheduleStore(run_store()),
+            launch_scheduled,
+            run_active,
+            interval_seconds=schedule_interval_seconds or 0,
+        )
+        app.state.scheduler = scheduler
+        if schedule_interval_seconds is not None:
+            scheduler.start()
         yield
+        scheduler.stop()
         for store in run_stores:
             store.close()
+        run_stores.clear()  # the app may start again
 
     return Starlette(
         lifespan=lifespan,
@@ -1743,6 +1946,12 @@ def create_app(
                 act_on_escalation,
                 methods=["POST"],
             ),
+            Route("/api/schedules", list_schedules),
+            Route("/api/schedules", post_schedule, methods=["POST"]),
+            Route("/api/schedules/check", check_schedule),
+            Route("/api/schedules/{schedule_id}", get_schedule),
+            Route("/api/schedules/{schedule_id}", put_schedule, methods=["PUT"]),
+            Route("/api/schedules/{schedule_id}", delete_schedule, methods=["DELETE"]),
             Route("/api/settings", get_settings),
             Route("/api/browse", browse),
             Route("/api/settings", save_settings_, methods=["PUT"]),
