@@ -378,3 +378,37 @@ def test_assets_setting_is_files_or_store(tmp_path: Path) -> None:
     assert StudioSettings(assets="store").problems(tmp_path) == {}
     assert StudioSettings(assets="files").problems(tmp_path) == {}
     assert "assets" in StudioSettings(assets="database").problems(tmp_path)
+
+
+def test_log_level_is_a_logging_level(tmp_path: Path) -> None:
+    assert StudioSettings(log_level="INFO").problems(tmp_path) == {}
+    assert "log_level" in StudioSettings(log_level="verbose").problems(tmp_path)
+
+
+def test_runs_started_here_store_their_log_from_the_log_level_up(
+    client: TestClient, project: Path
+) -> None:
+    import logging
+
+    from agent_framework.tests.test_studio import _finished, _load, _start
+
+    workflow = _load("single_task_summary")
+    example = workflow["workflow_input"]["examples"][0]
+
+    def logs(level: Any) -> list[dict[str, Any]]:
+        client.put("/api/settings", json={"workflows": "flows", "log_level": level})
+        run_id = _start(client, "single_task_summary.json", input=example, dry_run=True)
+        logging.getLogger("elsewhere").warning("not in a run")  # not stored with it
+        return list(_finished(client, run_id.json()["run_id"])["logs"])
+
+    root_level = logging.getLogger().level
+    try:
+        info = logs("INFO")
+        debug = logs("DEBUG")
+        assert logs(None) == []  # unset: nothing stored, as before
+    finally:
+        logging.getLogger().setLevel(root_level)
+    assert info and {r["level"] for r in info} <= {"INFO", "WARNING", "ERROR", "CRITICAL"}
+    assert "DEBUG" in {r["level"] for r in debug}
+    assert "not in a run" not in {r["message"] for r in info + debug}
+    assert all(r["run_id"] == info[0]["run_id"] for r in info)

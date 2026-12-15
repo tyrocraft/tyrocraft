@@ -24,6 +24,8 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 #: Where a project's workflows, schemas and prompts live: "files" (directories)
 #: or "store" (the status store, versioned)
 ASSET_MODES = ("files", "store")
+#: The levels ``log_level`` takes: runs started in the studio keep their log from it up
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
 class SettingsError(ValueError):
@@ -36,7 +38,7 @@ class SettingsError(ValueError):
 
 @dataclass
 class StudioSettings:
-    """What ``studio.json`` holds; each field has a matching command-line flag."""
+    """What ``studio.json`` holds; each field but ``log_level`` has a matching command-line flag."""
 
     store: Optional[str] = None  # --store (read at start: a change applies after a restart)
     assets: Optional[str] = None  # --assets: "files" (the directories below; default) or "store"
@@ -48,6 +50,7 @@ class StudioSettings:
     base_url: Optional[str] = None  # --base-url
     model: Optional[str] = None  # --model
     api_key_env: str = "OPENAI_API_KEY"  # the variable the API key is read from, never the key
+    log_level: Optional[str] = None  # runs started here store log records from it up (no flag)
 
     @classmethod
     def from_dict(cls, document: Any) -> "StudioSettings":
@@ -134,6 +137,8 @@ class StudioSettings:
                 errors[name] = f"no directory at {', '.join(missing)}"
         if self.assets not in (None, *ASSET_MODES):
             errors["assets"] = f"must be one of {', '.join(ASSET_MODES)}"
+        if self.log_level not in (None, *LOG_LEVELS):
+            errors["log_level"] = f"must be one of {', '.join(LOG_LEVELS)}"
         if self.model and not self.base_url:
             errors["model"] = "needs a base URL"
         if self.base_url and not re.match(r"^https?://", self.base_url):

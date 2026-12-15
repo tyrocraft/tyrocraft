@@ -3,8 +3,9 @@
 // project settings, kept in studio.json on the server (GET/PUT api/settings).
 // Uses el, fill, show and icon from app.js (loaded after this file, called later).
 
+const LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
 const PREFS_KEY = "workflow-studio.prefs";
-const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 0, dryRunFirst: false, inboxFilter: "open", notify: false };
+const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 0, dryRunFirst: false, inboxFilter: "open", notify: false, logLevel: "DEBUG" };
 
 function prefs() {
   try {
@@ -83,6 +84,7 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models Build a workflow chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", hint: "For task nodes that choose none." },
+  { group: "Runs", name: "log_level", label: "Log level", options: [["", "Don't store logs"], ...LOG_LEVELS.map((l) => [l, `${l} and above`])], hint: "Runs started here store their log records from this level up; each run's page shows them. Applies to the next run." },
   { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
 ];
 

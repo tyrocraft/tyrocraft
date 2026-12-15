@@ -141,6 +141,8 @@ nav a.active { color: var(--accent); background: var(--accent-soft); }
 main { padding: 28px 32px 64px; max-width: var(--page-w); margin: 0 auto; }
 h2 { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; margin: 4px 0 16px; }
 h3 { font-size: 15px; font-weight: 600; margin: 32px 0 12px; }
+.log-heading { display: flex; align-items: center; gap: 12px; margin: 32px 0 12px; }
+.log-heading h3 { margin: 0; }
 h4 { font-weight: 600; }
 h2.mono { font-size: 20px; letter-spacing: 0; }
 p { margin: 8px 0; }

@@ -681,19 +681,33 @@ async function renderRun(run) {
           el("tbody", {}, toolRows)),
       ]
       : null,
-    run.logs?.length
-      ? [
-        el("h3", {}, "Log"),
-        el("table", {},
-          el("thead", {}, el("tr", {},
-            el("th", {}, "Time"), el("th", {}, "Level"), el("th", {}, "Logger"), el("th", {}, "Message"))),
-          el("tbody", {}, run.logs.map((r) => el("tr", {},
-            el("td", { class: "mono" }, r.logged_at.slice(11, 23)),
-            el("td", { class: ["ERROR", "CRITICAL"].includes(r.level) ? "error" : "" }, r.level),
-            el("td", { class: "mono" }, r.logger),
-            el("td", {}, r.message, r.exception ? el("pre", { class: "mono" }, r.exception) : null))))),
-      ]
-      : null);
+    run.logs?.length ? logSection(run.logs) : null);
+}
+
+// The run's log records, those below the level chosen (a preference) hidden
+function logSection(logs) {
+  const rows = logs.map((r) => el("tr", { "data-level": r.level },
+    el("td", { class: "mono" }, r.logged_at.slice(11, 23)),
+    el("td", { class: ["ERROR", "CRITICAL"].includes(r.level) ? "error" : "" }, r.level),
+    el("td", { class: "mono" }, r.logger),
+    el("td", {}, r.message, r.exception ? el("pre", { class: "mono" }, r.exception) : null)));
+  const count = el("span", { class: "muted" });
+  const apply = (level) => {
+    const minimum = LOG_LEVELS.indexOf(level);
+    const shown = rows.filter((row) => !(row.hidden = LOG_LEVELS.indexOf(row.dataset.level) < minimum)).length;
+    count.textContent = shown === rows.length ? `${rows.length} records` : `${shown} of ${rows.length} records`;
+  };
+  const level = choice(prefs().logLevel, LOG_LEVELS.map((l) => [l, `${l} and above`]),
+    (value) => { setPref("logLevel", value); apply(value); });
+  level.setAttribute("aria-label", "Lowest level shown");
+  apply(prefs().logLevel);
+  return [
+    el("div", { class: "log-heading" }, el("h3", {}, "Log"), level, count),
+    el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Time"), el("th", {}, "Level"), el("th", {}, "Logger"), el("th", {}, "Message"))),
+      el("tbody", {}, rows)),
+  ];
 }
 
 function renderWorkflows(data) {

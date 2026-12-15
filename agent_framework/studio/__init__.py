@@ -98,6 +98,7 @@ import os
 import queue
 import threading
 from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import (
@@ -141,7 +142,7 @@ from ..core.escalations import (
     EscalationStore,
     EscalationValidationError,
 )
-from ..core.log_handler import log_records
+from ..core.log_handler import StoreLogHandler, log_records
 from ..core.node_executor import task_prompt_template
 from ..core.nosql_engine import (
     NoSQLEngine,
@@ -568,14 +569,48 @@ def _assumed_models(model: Optional[str]) -> List[Dict[str, Any]]:
     ]
 
 
+# The studio run executing in this context (parallel nodes copy it): a run's log
+# handler keeps only its own records while other runs execute in other threads
+_studio_run: ContextVar[Optional[object]] = ContextVar("studio_run", default=None)
+
+
 def _execute(
     engine: WorkflowEngine,
     run_logger: "_RunLogger",
     definition: Dict[str, Any],
     workflow_input: Any,
     build_models: Optional[List[Dict[str, Any]]] = None,
+    log_level: Optional[str] = None,
 ) -> None:
-    """Run a workflow in a background thread; the engine records the outcome.
+    """Run a workflow in a background thread (see ``_execute_run``).
+
+    With ``log_level``, the run's log records from that level up, of any logger,
+    are stored with it (``StoreLogHandler``), as are those of the build that follows.
+    """
+    if log_level is None:
+        return _execute_run(engine, run_logger, definition, workflow_input, build_models)
+    marker = object()
+    _studio_run.set(marker)
+    handler = StoreLogHandler(run_logger.store, level=log_level)
+    handler.addFilter(lambda record: _studio_run.get() is marker)
+    root = logging.getLogger()
+    if root.getEffectiveLevel() > handler.level:  # else the root logger drops them first
+        root.setLevel(handler.level)
+    root.addHandler(handler)
+    try:
+        _execute_run(engine, run_logger, definition, workflow_input, build_models)
+    finally:
+        root.removeHandler(handler)
+
+
+def _execute_run(
+    engine: WorkflowEngine,
+    run_logger: "_RunLogger",
+    definition: Dict[str, Any],
+    workflow_input: Any,
+    build_models: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Run a workflow; the engine records the outcome.
 
     With ``build_models`` (a prebuilt ``builds-workflow`` workflow), the run gets
     a record in ``BUILDS_COLLECTION`` as it starts (``waiting``). If it succeeds,
@@ -1118,6 +1153,7 @@ def create_app(
         threading.Thread(
             target=_execute,
             args=(engine, run_logger, definition, workflow_input, build_models),
+            kwargs={"log_level": live.settings.log_level},
             name=f"studio-run-{file}",
             daemon=True,
         ).start()
