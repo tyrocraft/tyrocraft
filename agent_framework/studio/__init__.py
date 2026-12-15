@@ -23,11 +23,19 @@ JSON API (``GET`` unless noted):
   ``workflow_definition`` with its ``graph``, ``validation`` and ``error``; else
   ``null``), ``escalations`` (each with the ``presentation`` of its human node:
   ``form`` or ``chat``),
-  ``payloads`` (captured inputs and outputs, if the status logger had
-  ``capture_payloads`` on),
+  ``payloads`` (the run's captured input and output, if the status logger had
+  ``capture_payloads`` on; each node lists its own as ``payloads``: ``kind``,
+  ``size_bytes`` and ``truncated``, without the data),
   ``diagram`` (Mermaid text), ``graph`` (the same graph as data, see
   :func:`~agent_framework.visualization.to_graph`) and ``workflow_file`` (all
-  ``null`` without a matching definition)
+  ``null`` without a matching definition). A node that used agent memory has
+  ``memory``: the counts of lessons ``used`` (in its prompt) and ``learned``
+- ``/api/runs/{run_id}/nodes/{node_run_id}``: one node execution of the run
+  (404 if the run has none with that ID) with its captured ``payloads`` (with
+  the data), ``tool_call_records`` and ``lessons``: ``used`` (the lessons put
+  in its prompt, as they were then: ``lesson``, the ``node_id`` that learned
+  it, its ``count`` of runs, the node ``attempt`` that first got it) and
+  ``learned`` (the lessons it recorded), or ``null`` without agent memory
 - ``/api/workflows``: the definition files in the workflows directory, then
   the package's prebuilt workflows (``agent_framework/workflows/``, as
   ``prebuilt:<file>``, with ``"prebuilt": true``; listed even without a
@@ -816,6 +824,25 @@ def create_app(
             workflow_ids = sorted({run["workflow_id"] for run in logger.query()})
         return JSONResponse({"runs": runs, "workflow_ids": workflow_ids})
 
+    def get_node_run(request: Request) -> JSONResponse:
+        run_id, node_run_id = request.path_params["run_id"], request.path_params["node_run_id"]
+        with status() as logger:
+            node = logger.get_node_run(run_id, node_run_id)
+            if node is None:
+                return JSONResponse(
+                    {"error": f"No node execution '{node_run_id}' in run '{run_id}'"},
+                    status_code=404,
+                )
+            node["payloads"] = logger.get_payloads(run_id, node_run_id)
+            node["tool_call_records"] = logger.get_tool_calls(run_id, node_run_id)
+            memory = logger.get_node_memory(run_id, node_run_id)
+        node["lessons"] = (
+            {"used": memory["used"], "learned": memory["learned"], "attempts": memory["attempts"]}
+            if memory
+            else None
+        )
+        return JSONResponse(node)
+
     def get_run(request: Request) -> JSONResponse:
         run_id = request.path_params["run_id"]
         with status() as logger:
@@ -824,7 +851,15 @@ def create_app(
                 return JSONResponse({"error": f"No run '{run_id}'"}, status_code=404)
             run["tool_calls"] = logger.get_tool_calls(run_id)
             run["logs"] = log_records(logger.store, run_id)  # from a StoreLogHandler, if any
-            run["payloads"] = logger.get_payloads(run_id)
+            # The run's own payloads; a node's come with its node execution
+            payloads = logger.get_payloads(run_id)
+            run["payloads"] = [p for p in payloads if p["node_run_id"] is None]
+            for node in run["nodes"]:
+                node["payloads"] = [
+                    {k: p[k] for k in ("kind", "size_bytes", "truncated")}
+                    for p in payloads
+                    if p["node_run_id"] == node["node_run_id"]
+                ]
             run["escalations"] = EscalationStore(logger.store).query(run_id=run_id)
             run["build"] = logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
         entry = _by_id_and_version(workflow_files()).get(
@@ -1494,6 +1529,7 @@ def create_app(
             Route("/api/runs", list_runs),
             Route("/api/runs", start_run, methods=["POST"]),
             Route("/api/runs/{run_id}", get_run),
+            Route("/api/runs/{run_id}/nodes/{node_run_id}", get_node_run),
             Route("/api/runs/{run_id}/cancel", cancel_run, methods=["POST"]),
             Route("/api/escalations", list_escalations),
             Route("/api/escalations/{escalation_id}", get_escalation),

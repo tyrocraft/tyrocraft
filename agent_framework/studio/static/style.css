@@ -352,6 +352,8 @@ div.json { max-height: 480px; }
 .payload-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
 .payload { min-width: 0; }
 .payload h4 { margin: 4px 0; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.lessons ul { margin: 4px 0 12px; padding-left: 18px; }
+.lessons li { margin: 2px 0; }
 tr.payload-row > td, tr.prompt-row > td { background: var(--surface-2); padding: 10px 14px 16px; }
 .json-node > summary { cursor: pointer; list-style: revert; }
 .json-node > summary:hover { color: var(--accent); }

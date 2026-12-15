@@ -57,6 +57,23 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def format_prompt(lessons: List[Dict[str, Any]], node_id: str) -> str:
+    """The "Lessons from previous runs" prompt section of recalled lessons ("" without any).
+
+    Lessons of other nodes (``workflow_scope``) are marked ``[node_id]``.
+    """
+    if not lessons:
+        return ""
+    lines = [
+        f"- {m['lesson']}" if m["node_id"] == node_id else f"- [{m['node_id']}] {m['lesson']}"
+        for m in lessons
+    ]
+    return (
+        "\n\n## Lessons from previous runs\n"
+        "Avoid these problems seen in earlier runs:\n" + "\n".join(lines)
+    )
+
+
 class NodeMemory:
     """Stores lessons per workflow node and recalls the most relevant ones.
 
@@ -131,16 +148,8 @@ class NodeMemory:
         workflow_scope: bool = False,
     ) -> str:
         """A "Lessons from previous runs" prompt section, or "" when there are none."""
-        lessons = self.recall(workflow_id, version, node_id, limit, workflow_scope)
-        if not lessons:
-            return ""
-        lines = [
-            f"- {m['lesson']}" if m["node_id"] == node_id else f"- [{m['node_id']}] {m['lesson']}"
-            for m in lessons
-        ]
-        return (
-            "\n\n## Lessons from previous runs\n"
-            "Avoid these problems seen in earlier runs:\n" + "\n".join(lines)
+        return format_prompt(
+            self.recall(workflow_id, version, node_id, limit, workflow_scope), node_id
         )
 
     def clear(

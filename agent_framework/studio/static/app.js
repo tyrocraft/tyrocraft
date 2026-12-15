@@ -16,6 +16,10 @@ let timer = null;
 let resume = null; // refreshes the current page (when the tab becomes visible again)
 // What the user unfolded in captured inputs/outputs; kept across live refreshes
 const expandedNodes = new Set(); // node_run_ids whose input/output row is open
+const expandedMemory = new Set(); // node_run_ids whose lessons row is open
+// Node executions fetched for an open row: node_run_id -> {key, promise, detail}; fetched
+// again once the node's record changes (key), as a live run records its output and lessons
+const nodeDetails = new Map();
 const runInputs = new Map(); // workflow file -> the run input being edited (kept across redraws)
 const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
 const expandedPrompts = new Set(); // workflow node prompt rows the user opened
@@ -422,6 +426,33 @@ function payloadPanel(payload, title, key) {
       : el("div", { class: "json" }, jsonTree(payload.data, key)));
 }
 
+function memoryCounts(used, learned) {
+  return `${used} used · ${learned} learned`;
+}
+
+// A node execution's lessons: those its prompt got ("Lessons from previous runs") and those it
+// recorded. A lesson another node learned (workflow_scope) is marked [node_id], as in the prompt;
+// with several attempts (each builds its prompt anew), each names the attempt that first got it.
+function lessonsPanel(node, lessons) {
+  const used = lessons?.used ?? [];
+  const learned = lessons?.learned ?? [];
+  return el("div", { class: "payload lessons" },
+    el("h4", {}, "Used in the prompt"),
+    used.length
+      ? el("ul", {}, used.map((m) => el("li", {},
+        m.node_id !== node.node_id ? el("span", { class: "mono muted" }, `[${m.node_id}] `) : null,
+        m.lesson,
+        el("span", { class: "muted" }, [
+          m.count ? ` · seen in ${m.count} ${m.count === 1 ? "run" : "runs"}` : "",
+          lessons.attempts > 1 ? ` · from attempt ${m.attempt}` : "",
+        ].join("")))))
+      : el("p", { class: "muted" }, "None: there were no lessons yet."),
+    el("h4", {}, "Learned from this execution"),
+    learned.length
+      ? el("ul", {}, learned.map((lesson) => el("li", {}, lesson)))
+      : el("p", { class: "muted" }, "Nothing: no output was rejected or flagged for review."));
+}
+
 // Input on the left, output on the right
 function payloadPair(input, output, key, titles = ["Input", "Output"]) {
   return el("div", { class: "payload-pair" },
@@ -517,6 +548,10 @@ function renderList(data, params) {
 }
 
 async function renderRun(run) {
+  const shownIds = new Set(run.nodes.map((node) => node.node_run_id));
+  for (const id of nodeDetails.keys()) if (!shownIds.has(id)) nodeDetails.delete(id);
+  const withMemory = run.nodes.filter((node) => node.memory);
+  const sum = (key) => withMemory.reduce((total, node) => total + node.memory[key], 0);
   const summary = facts(
     [
       ["Workflow", run.workflow_file
@@ -532,6 +567,7 @@ async function renderRun(run) {
       ["Nodes", ACTIVE_RUN_STATUSES.includes(run.status)
         ? `${run.nodes.length} node executions so far`
         : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
+      withMemory.length ? ["Memory", memoryCounts(sum("used"), sum("learned"))] : null,
     ]);
 
   // Tooltip lines for a node of the graph: its executions in this run
@@ -572,36 +608,58 @@ async function renderRun(run) {
     }
   };
   visit("", 0);
-  // Captured inputs and outputs: of the run (node_run_id null) and of each node execution
+  // Captured inputs and outputs: the run's here, a node execution's fetched when its row opens
   const payloads = {};
-  for (const payload of run.payloads || []) {
-    payloads[`${payload.node_run_id ?? "run"}:${payload.kind}`] = payload;
-  }
-  const captured = (run.payloads || []).length > 0;
-  const columns = captured ? 10 : 9;
+  for (const payload of run.payloads || []) payloads[`run:${payload.kind}`] = payload;
+  const captured = (run.payloads || []).length > 0 || run.nodes.some((node) => node.payloads?.length);
+  const memoryColumn = withMemory.length > 0;
+  const columns = 9 + (captured ? 1 : 0) + (memoryColumn ? 1 : 0);
   const tbody = el("tbody", {});
 
+  // The open row of a node execution: its input/output and/or its lessons
+  const detailRow = (node) => {
+    const cell = el("td", { colspan: String(columns) }, el("p", { class: "muted" }, "Loading…"));
+    const draw = (detail) => {
+      const input = detail.payloads.find((p) => p.kind === "input");
+      const output = detail.payloads.find((p) => p.kind === "output");
+      fill(cell,
+        expandedNodes.has(node.node_run_id) ? payloadPair(input, output, node.node_run_id) : null,
+        expandedMemory.has(node.node_run_id) ? lessonsPanel(node, detail.lessons) : null);
+    };
+    const key = JSON.stringify([node.status, node.memory, node.payloads]);
+    let entry = nodeDetails.get(node.node_run_id);
+    if (!entry || entry.key !== key) {
+      const url = `api/runs/${encodeURIComponent(run.run_id)}/nodes/${encodeURIComponent(node.node_run_id)}`;
+      entry = { key, detail: entry?.detail, promise: fetchJson(url) };
+      nodeDetails.set(node.node_run_id, entry);
+      const fetched = entry;
+      fetched.promise.then((detail) => { fetched.detail = detail; });
+    }
+    if (entry.detail) draw(entry.detail); // the last fetch meanwhile, so a refresh doesn't flicker
+    entry.promise.then(draw, (error) => fill(cell, el("p", { class: "error" }, `Can't load the node execution: ${error.message}`)));
+    return el("tr", { class: "payload-row" }, cell);
+  };
+
   const nodeRow = (node, level) => {
-    const input = payloads[`${node.node_run_id}:input`];
-    const output = payloads[`${node.node_run_id}:output`];
-    const hasData = Boolean(input || output);
-    const expanded = hasData && expandedNodes.has(node.node_run_id);
-    const toggle = hasData
-      ? el("button", {
-        class: "link",
-        "aria-expanded": String(expanded),
-        onclick: () => {
-          if (expandedNodes.has(node.node_run_id)) expandedNodes.delete(node.node_run_id);
-          else expandedNodes.add(node.node_run_id);
-          const [row, detail] = nodeRow(node, level);
-          const current = tbody.querySelector(`tr[data-node-run="${node.node_run_id}"]`);
-          const next = current.nextElementSibling;
-          if (next && next.classList.contains("payload-row")) next.remove();
-          current.replaceWith(row);
-          if (detail) row.after(detail);
-        },
-      }, expanded ? "Hide ▾" : "Input / output ▸")
-      : null;
+    const hasData = Boolean(node.payloads?.length);
+    const dataOpen = hasData && expandedNodes.has(node.node_run_id);
+    const memoryOpen = Boolean(node.memory) && expandedMemory.has(node.node_run_id);
+    const redraw = () => {
+      const [row, detail] = nodeRow(node, level);
+      const current = tbody.querySelector(`tr[data-node-run="${node.node_run_id}"]`);
+      const next = current.nextElementSibling;
+      if (next && next.classList.contains("payload-row")) next.remove();
+      current.replaceWith(row);
+      if (detail) row.after(detail);
+    };
+    const opener = (set, open, label) => el("button", {
+      class: "link",
+      "aria-expanded": String(open),
+      onclick: () => {
+        if (set.has(node.node_run_id)) set.delete(node.node_run_id); else set.add(node.node_run_id);
+        redraw();
+      },
+    }, `${label} ${open ? "▾" : "▸"}`);
     const row = el("tr", { "data-node-run": node.node_run_id, "data-node": node.node_id },
       el("td", {}, el("span", { class: "indent", style: `width:${level * 16}px` }), node.node_id,
         node.loop_iteration !== null && node.loop_iteration !== undefined
@@ -614,12 +672,13 @@ async function renderRun(run) {
       el("td", { class: "num" }, node.total_tokens ?? ""),
       el("td", { class: "num" }, node.tool_calls ?? ""),
       el("td", { class: "error" }, node.error ?? ""),
-      captured ? el("td", {}, toggle) : null);
-    const detail = expanded
-      ? el("tr", { class: "payload-row" },
-        el("td", { colspan: String(columns) }, payloadPair(input, output, node.node_run_id)))
-      : null;
-    return [row, detail];
+      memoryColumn
+        ? el("td", {}, node.memory
+          ? opener(expandedMemory, memoryOpen, memoryCounts(node.memory.used, node.memory.learned))
+          : el("span", { class: "muted", title: "Agent memory was off for this node" }, "–"))
+        : null,
+      captured ? el("td", {}, hasData ? opener(expandedNodes, dataOpen, "Input / output") : null) : null);
+    return [row, dataOpen || memoryOpen ? detailRow(node) : null];
   };
   for (const [node, level] of ordered) {
     const [row, detail] = nodeRow(node, level);
@@ -656,7 +715,7 @@ async function renderRun(run) {
         el("span", { class: "edge-key" }, "not run or failed"))
       : null,
     el("h3", {}, "Input and output"),
-    captured
+    (run.payloads || []).length
       ? payloadPair(payloads["run:input"], payloads["run:output"], "run", ["Workflow input", "Workflow output"])
       : el("p", { class: "muted" },
         "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
@@ -668,6 +727,7 @@ async function renderRun(run) {
         el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
         el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
         el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
+        memoryColumn ? el("th", {}, "Memory") : null,
         captured ? el("th", {}, "Data") : null)),
       tbody),
     toolRows.length

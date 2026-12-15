@@ -646,23 +646,53 @@ def test_run_detail_has_no_payloads_without_capture(
 
 
 def test_run_detail_has_captured_payloads(store_path: Path) -> None:
+    """The run has its own payloads; a node's come from its node execution."""
     run_id = _record(store_path, "single_task_summary", capture=True)
     workflow_input = _load("single_task_summary")["workflow_input"]["examples"][0]
 
     with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
         run = client.get(f"/api/runs/{run_id}").json()
+        [node] = run["nodes"]
+        detail = client.get(f"/api/runs/{run_id}/nodes/{node['node_run_id']}").json()
 
-    [node] = run["nodes"]
-    payloads = {(p["node_run_id"], p["kind"]): p for p in run["payloads"]}
-    assert set(payloads) == {
-        (None, "input"),
-        (None, "output"),
-        (node["node_run_id"], "input"),
-        (node["node_run_id"], "output"),
-    }
-    assert payloads[(None, "input")]["data"] == workflow_input
-    assert payloads[(node["node_run_id"], "input")]["data"]["text"] == workflow_input["text"]
-    assert payloads[(None, "output")]["data"] == payloads[(node["node_run_id"], "output")]["data"]
+    run_payloads = {p["kind"]: p for p in run["payloads"]}
+    assert set(run_payloads) == {"input", "output"}
+    assert all(p["node_run_id"] is None for p in run["payloads"])
+    assert run_payloads["input"]["data"] == workflow_input
+    # The run lists what a node captured, without the data
+    assert {p["kind"] for p in node["payloads"]} == {"input", "output"}
+    assert all(set(p) == {"kind", "size_bytes", "truncated"} for p in node["payloads"])
+
+    node_payloads = {p["kind"]: p for p in detail["payloads"]}
+    assert set(node_payloads) == {"input", "output"}
+    assert node_payloads["input"]["data"]["text"] == workflow_input["text"]
+    assert node_payloads["output"]["data"] == run_payloads["output"]["data"]
+    assert node_payloads["input"]["size_bytes"] == next(
+        p["size_bytes"] for p in node["payloads"] if p["kind"] == "input"
+    )
+
+
+def test_a_node_execution_of_a_run(client: TestClient, runs: Dict[str, str]) -> None:
+    run = client.get(f"/api/runs/{runs['triage']}").json()
+    node = run["nodes"][0]
+    detail = client.get(f"/api/runs/{runs['triage']}/nodes/{node['node_run_id']}").json()
+
+    assert {k: detail[k] for k in node} == node
+    assert detail["payloads"] == [] and node["payloads"] == []  # not captured
+    assert detail["tool_call_records"] == []
+    assert detail["lessons"] is None  # no agent memory
+
+
+def test_unknown_node_executions_are_404(client: TestClient, runs: Dict[str, str]) -> None:
+    other = client.get(f"/api/runs/{runs['failed']}").json()["nodes"][0]["node_run_id"]
+    for url in (
+        f"/api/runs/{runs['triage']}/nodes/nope",
+        f"/api/runs/nope/nodes/{other}",
+        f"/api/runs/{runs['triage']}/nodes/{other}",  # a node execution of another run
+    ):
+        response = client.get(url)
+        assert response.status_code == 404, url
+        assert "error" in response.json()
 
 
 # ------------------------------------------------------- POST /api/workflows/{file}
@@ -1002,6 +1032,20 @@ def test_real_runs_learn_and_get_lessons_from_the_run_store(
     run_store_path: Path, tmp_path: Path
 ) -> None:
     llm, lessons = _memory_runs(run_store_path, tmp_path, _two_step_workflow(), False, False)
+    with TestClient(create_app(run_store_path, tmp_path)) as client:
+        _, second_run = sorted(
+            client.get("/api/runs").json()["runs"], key=lambda r: r["started_at"]
+        )
+        nodes = client.get(f"/api/runs/{second_run['run_id']}").json()["nodes"]
+        node = next(n for n in nodes if n["node_id"] == "first")
+        detail = client.get(f"/api/runs/{second_run['run_id']}/nodes/{node['node_run_id']}")
+
+    assert node["memory"] == {"used": 1, "learned": 1}
+    assert detail.json()["lessons"] == {
+        "used": [{"lesson": LESSON, "node_id": "first", "count": 1, "attempt": 1}],
+        "learned": [LESSON],
+        "attempts": 1,
+    }
 
     assert [(lesson["lesson"], lesson["count"]) for lesson in lessons] == [(LESSON, 2)]
     first_prompts = llm.prompts_of("first")

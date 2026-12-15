@@ -22,7 +22,7 @@ from openai import OpenAI
 
 from ..dry_run import DryRunClient, full_instance
 from .agent_component import AgentComponent, ChatCompletionsClient, instruction_prompt
-from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons
+from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons, format_prompt
 from .data_router import DataRouter
 from .escalations import ACTIVE, EscalationStore
 from .mcp_tools import (
@@ -1055,7 +1055,7 @@ class NodeExecutor:
         if self._memory is None or settings is None:
             return ""
         try:
-            return self._memory.prompt(
+            lessons = self._memory.recall(
                 self._workflow_id or "unknown",
                 self._workflow_version,
                 node_id,
@@ -1065,6 +1065,16 @@ class NodeExecutor:
         except Exception:
             logger.warning(f"Node {node_id}: recalling agent memory failed", exc_info=True)
             return ""
+        self._log_memory(node_id, used=lessons)  # exactly what the prompt gets
+        return format_prompt(lessons, node_id)
+
+    def _log_memory(self, node_id: str, **memory: Any) -> None:
+        """Record on the node execution the lessons it used or learned (with a status logger)."""
+        node_run_id = current_node_run_id.get()
+        if self._status_logger is not None and node_run_id:
+            report_status(
+                self._status_logger.node_memory, self._run_id, node_run_id, node_id, **memory
+            )
 
     def _remember(self, node_id: str, component: AgentComponent) -> None:
         """Record the lessons of the node's run; a memory failure never fails the node."""
@@ -1084,6 +1094,8 @@ class NodeExecutor:
             )
         except Exception:
             logger.warning(f"Node {node_id}: recording agent memory failed", exc_info=True)
+            return
+        self._log_memory(node_id, learned=lessons)
 
     def _get_node_timeout_from_constraints(self) -> Optional[float]:
         """The inherited ``max_node_execution_time_seconds`` (None if not set).

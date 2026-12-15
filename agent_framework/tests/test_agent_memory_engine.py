@@ -1,7 +1,7 @@
 """Tests for agent memory in workflow runs: recording, injection, scopes and opt-outs."""
 
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import Mock
 
 import pytest
@@ -147,3 +147,117 @@ class TestAgentMemoryInRuns:
     def test_invalid_memory(self) -> None:
         with pytest.raises(AssertionError, match="Invalid memory"):
             WorkflowEngine(llm_client=FlakyClient().client, memory="memory")  # type: ignore[arg-type]
+
+
+def _node_memory(
+    status: WorkflowStatusLogger, run_id: str, node_id: str
+) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """A node's execution record in a run and its recorded memory."""
+    run = status.get_run(run_id)
+    assert run is not None
+    node = next(n for n in run["nodes"] if n["node_id"] == node_id)
+    return node, status.get_node_memory(run_id, node["node_run_id"])
+
+
+class TestNodeExecutionMemory:
+    """Each node execution keeps the lessons its prompt got and the lessons it learned."""
+
+    def test_used_and_learned_lessons_are_recorded(self) -> None:
+        llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()
+        first = _run(llm, memory, _two_step_workflow(), status_logger=status)
+        llm.prompts.clear()
+        second = _run(llm, memory, _two_step_workflow(), status_logger=status)
+
+        node, recorded = _node_memory(status, first.metadata["run_id"], "first")
+        assert node["memory"] == {"used": 0, "learned": 1}
+        assert recorded is not None
+        assert (recorded["used"], recorded["learned"]) == ([], [LESSON])
+
+        node, recorded = _node_memory(status, second.metadata["run_id"], "first")
+        assert node["memory"] == {"used": 1, "learned": 1}
+        assert recorded is not None
+        assert recorded["used"] == [
+            {"lesson": LESSON, "node_id": "first", "count": 1, "attempt": 1}
+        ]
+        # What is recorded is what the prompt got
+        assert all(f"- {LESSON}" in p for p in llm.prompts_of("first"))
+        # Kept as it was: the lesson's count went on to 2 in the memory store
+        assert memory.recall("two_steps", "1.0.0", "first")[0]["count"] == 2
+
+        node, recorded = _node_memory(status, second.metadata["run_id"], "second")
+        assert node["memory"] == {"used": 0, "learned": 0}  # on, but nothing to use or learn
+
+    def test_a_failed_node_keeps_the_lessons_it_used(self) -> None:
+        memory, status = NodeMemory(), WorkflowStatusLogger()
+        _run(FlakyClient(), memory, _two_step_workflow(), status_logger=status)
+        llm = FlakyClient(always_invalid=True)
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=llm.client, memory=memory, status_logger=status
+        ).execute(_two_step_workflow(), {})
+        assert not result.success
+
+        node, recorded = _node_memory(status, result.metadata["run_id"], "first")
+        assert node["status"] == "failed"
+        assert recorded is not None
+        assert [m["lesson"] for m in recorded["used"]] == [LESSON]
+        assert node["memory"]["used"] == 1
+
+    def test_a_node_retry_gets_the_lesson_of_its_first_attempt(self) -> None:
+        """A retried node builds its prompt anew: the lessons of every attempt are kept."""
+        llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()
+        workflow = _two_step_workflow()
+        workflow["nodes"][0]["agent_component"]["max_retries"] = 1  # one LLM call per attempt
+        result = _run(llm, memory, workflow, status_logger=status)
+
+        node, recorded = _node_memory(status, result.metadata["run_id"], "first")
+        assert node["attempts"] == 2
+        prompts = llm.prompts_of("first")
+        assert HEADER not in prompts[0] and HEADER in prompts[1]
+        assert recorded is not None
+        assert recorded["attempts"] == 2
+        assert recorded["used"] == [
+            {"lesson": LESSON, "node_id": "first", "count": 1, "attempt": 2}
+        ]
+        assert recorded["learned"] == [LESSON]
+        assert node["memory"] == {"used": 1, "learned": 1}
+
+    def test_workflow_scope_names_the_node_a_lesson_came_from(self) -> None:
+        llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()
+        workflow = _two_step_workflow()
+        workflow["global_config"] = {"memory": {"workflow_scope": True}}
+        _run(llm, memory, workflow, status_logger=status)
+        second = _run(llm, memory, workflow, status_logger=status)
+
+        _, recorded = _node_memory(status, second.metadata["run_id"], "second")
+        assert recorded is not None
+        # "first" of this run had seen it again before "second" started
+        assert recorded["used"] == [
+            {"lesson": LESSON, "node_id": "first", "count": 2, "attempt": 1}
+        ]
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda w: w.update(global_config={"memory": {"enabled": False}}),
+            lambda w: w["nodes"][0]["agent_component"].update(memory=False),
+        ],
+        ids=["workflow_off", "node_off"],
+    )
+    def test_nothing_is_recorded_without_memory(self, change: Any) -> None:
+        memory, status = NodeMemory(), WorkflowStatusLogger()
+        workflow = _two_step_workflow()
+        change(workflow)
+        result = _run(FlakyClient(), memory, workflow, status_logger=status)
+
+        node, recorded = _node_memory(status, result.metadata["run_id"], "first")
+        assert "memory" not in node
+        assert recorded is None
+
+    def test_no_engine_memory_records_nothing(self) -> None:
+        status = WorkflowStatusLogger()
+        llm = FlakyClient()
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=llm.client, status_logger=status
+        ).execute(_two_step_workflow(), {})
+        node, recorded = _node_memory(status, result.metadata["run_id"], "first")
+        assert "memory" not in node and recorded is None

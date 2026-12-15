@@ -13,7 +13,11 @@ conditionals. Each event is
 Records hold metadata only (status, timings, attempts, errors, model,
 endpoint host, token counts), never workflow input, node inputs or node outputs. MCP tool calls are
 recorded the same way (server, tool, outcome, duration, argument and result
-sizes), never their arguments or results.
+sizes), never their arguments or results. With agent memory, a node execution
+also records the lessons its prompt got and those it learned
+(:meth:`WorkflowStatusLogger.node_memory`): lessons are about the execution
+process, but they are text from validation errors, which can quote parts of an
+output.
 
 With ``capture_payloads=True`` (off by default) the logger also records the
 workflow input and output and each node execution's input (a task node's,
@@ -150,6 +154,8 @@ class WorkflowStatusLogger:
             workflow, schemas and prompts it used, and keep their content in
             ``snapshots_collection``, once per hash (default: on)
         snapshots_collection: Collection holding one document per asset content
+        memory_collection: Collection holding, per node execution that used
+            agent memory, the lessons in its prompt and the lessons it recorded
     """
 
     def __init__(
@@ -165,6 +171,7 @@ class WorkflowStatusLogger:
         payloads_collection: str = "workflow_payloads",
         record_assets: bool = True,
         snapshots_collection: str = "asset_snapshots",
+        memory_collection: str = "workflow_node_memory",
     ):
         self.store = store if store is not None else open_store()
         self.logger = logger or logging.getLogger(STATUS_LOGGER_NAME)
@@ -177,6 +184,7 @@ class WorkflowStatusLogger:
         self.payloads_collection = payloads_collection
         self.record_assets = record_assets
         self.snapshots_collection = snapshots_collection
+        self.memory_collection = memory_collection
 
     # ------------------------------------------------------------------ events
 
@@ -421,6 +429,64 @@ class WorkflowStatusLogger:
         if not self.store.update(self.payloads_collection, key, document):
             self.store.insert(self.payloads_collection, document)
 
+    def node_memory(
+        self,
+        run_id: str,
+        node_run_id: str,
+        node_id: str,
+        used: Optional[List[Dict[str, Any]]] = None,
+        learned: Optional[List[str]] = None,
+    ) -> None:
+        """Record the agent memory of a node execution, attempt by attempt.
+
+        ``used``: the lessons one attempt put in its prompt, as recalled
+        (``lesson``, the ``node_id`` that learned it, ``count`` of runs that had
+        seen it); ``learned``: the lessons an attempt recorded. Each attempt of
+        the node (a retry builds its prompt anew) adds the lessons not recorded
+        yet; a used lesson keeps the ``attempt`` that first got it and its
+        ``count`` then. The node's record gets the counts (``memory``).
+        """
+        key = {"run_id": run_id, "node_run_id": node_run_id}
+        document = self.store.find_one(self.memory_collection, key)
+        if document is None:
+            document = {
+                **key,
+                "node_id": node_id,
+                "used": [],
+                "learned": [],
+                "attempts": 0,
+                "recorded_at": _now(),
+            }
+            self.store.insert(self.memory_collection, document)
+        changes: Dict[str, Any] = {}
+        if used is not None:
+            attempt = document["attempts"] + 1
+            seen = {(m["node_id"], m["lesson"]) for m in document["used"]}
+            changes["attempts"] = attempt
+            changes["used"] = document["used"] + [
+                {
+                    "lesson": m["lesson"],
+                    "node_id": m["node_id"],
+                    "count": m.get("count"),
+                    "attempt": attempt,
+                }
+                for m in used
+                if (m["node_id"], m["lesson"]) not in seen
+            ]
+        if learned is not None:
+            changes["learned"] = list(dict.fromkeys([*document["learned"], *learned]))
+        document = {**document, **changes}
+        self.store.update(self.memory_collection, key, changes)
+        counts = {"used": len(document["used"]), "learned": len(document["learned"])}
+        self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts})
+
+    def get_node_memory(self, run_id: str, node_run_id: str) -> Optional[Dict[str, Any]]:
+        """The agent memory of a node execution (``used``, ``learned``), or None."""
+        document = self.store.find_one(
+            self.memory_collection, {"run_id": run_id, "node_run_id": node_run_id}
+        )
+        return _public(document) if document is not None else None
+
     def get_payloads(self, run_id: str, node_run_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Captured payloads of a run (or of one node execution): inputs before outputs."""
         filters: Dict[str, Any] = {"run_id": run_id}
@@ -462,6 +528,13 @@ class WorkflowStatusLogger:
         """Node execution records of a run, in start order."""
         nodes = self.store.find(self.nodes_collection, {"run_id": run_id})
         return sorted((_public(n) for n in nodes), key=lambda n: n["started_at"])
+
+    def get_node_run(self, run_id: str, node_run_id: str) -> Optional[Dict[str, Any]]:
+        """One node execution record of a run, or None."""
+        node = self.store.find_one(
+            self.nodes_collection, {"run_id": run_id, "node_run_id": node_run_id}
+        )
+        return _public(node) if node is not None else None
 
     def get_tool_calls(
         self, run_id: str, node_run_id: Optional[str] = None
