@@ -25,14 +25,17 @@ from agent_framework.core import (  # noqa: E402
     WorkflowValidator,
     get_workflow_builder_definition,
 )
+from agent_framework.core.agent_memory import NodeMemory  # noqa: E402
 from agent_framework.core.escalations import EscalationStore  # noqa: E402
 from agent_framework.core.model_registry import ModelRegistry  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
+from agent_framework.tests.test_agent_memory_engine import HEADER, LESSON, FlakyClient  # noqa: E402
 from agent_framework.tests.test_example_workflows import (  # noqa: E402
     EXAMPLES_DIR,
     schema_driven_llm,
 )
+from agent_framework.tests.test_status_logger import _two_step_workflow  # noqa: E402
 from agent_framework.tests.test_visualization import GRAPH_SCHEMA  # noqa: E402
 from agent_framework.tests.test_workflow_build import (  # noqa: E402
     _registry_model,
@@ -975,6 +978,49 @@ def test_real_run_needs_a_model(run_store_path: Path) -> None:
     assert detail["run"]["model"] is None
     assert response.status_code == 409
     assert "--base-url" in response.json()["error"]
+
+
+def _memory_runs(
+    store_path: Path, tmp_path: Path, workflow: Dict[str, Any], *dry_runs: bool
+) -> Tuple[FlakyClient, List[Dict[str, Any]]]:
+    """Studio runs of a workflow, one per dry_runs flag; the LLM and the first node's lessons."""
+    (tmp_path / "flow.json").write_text(json.dumps(workflow))
+    llm = FlakyClient()
+    app = create_app(store_path, tmp_path, llm_client=llm.client, default_model="my-model")
+    with TestClient(app) as client:
+        for dry_run in dry_runs:
+            llm.new_run()
+            response = _start(client, "flow.json", input={}, dry_run=dry_run)
+            assert response.status_code == 202, response.text
+            run = _finished(client, response.json()["run_id"])
+            assert run["status"] == "succeeded", run["error"]
+    with TinyDBEngine(str(store_path)) as store:
+        return llm, NodeMemory(store=store).recall("two_steps", "1.0.0", "first")
+
+
+def test_real_runs_learn_and_get_lessons_from_the_run_store(
+    run_store_path: Path, tmp_path: Path
+) -> None:
+    llm, lessons = _memory_runs(run_store_path, tmp_path, _two_step_workflow(), False, False)
+
+    assert [(lesson["lesson"], lesson["count"]) for lesson in lessons] == [(LESSON, 2)]
+    first_prompts = llm.prompts_of("first")
+    assert HEADER not in first_prompts[0]
+    assert HEADER in first_prompts[2] and LESSON in first_prompts[2]  # second run's first try
+
+
+def test_dry_runs_record_no_lessons(run_store_path: Path, tmp_path: Path) -> None:
+    _, lessons = _memory_runs(run_store_path, tmp_path, _two_step_workflow(), True)
+    assert lessons == []
+
+
+def test_memory_switched_off_in_the_workflow(run_store_path: Path, tmp_path: Path) -> None:
+    workflow = _two_step_workflow()
+    workflow["global_config"] = {"memory": {"enabled": False}}
+    llm, lessons = _memory_runs(run_store_path, tmp_path, workflow, False, False)
+
+    assert lessons == []
+    assert not any(HEADER in prompt for prompt in llm.prompts)
 
 
 def _runs(store_path: Path) -> list[Any]:
@@ -2135,6 +2181,22 @@ def test_moving_into_another_container_leaves_the_first(edit_client: TestClient)
 # ------------------------------------------------ copy a node from another workflow (#195)
 
 PREBUILT_DIR = Path(__file__).parent.parent / "workflows"
+
+
+@needs_node
+def test_memory_settings_are_written_into_global_config(edit_client: TestClient) -> None:
+    definition, results = _edit(
+        _new_workflow(),
+        ["memoryOf"],
+        ["setMemory", {"enabled": False}],
+        ["setMemory", {"max_injected": 3, "workflow_scope": True}],
+        ["memoryOf"],
+    )
+    assert results[0] == {"enabled": True, "max_injected": 5, "workflow_scope": False}
+    expected = {"enabled": False, "max_injected": 3, "workflow_scope": True}
+    assert definition["global_config"]["memory"] == results[-1] == expected
+    body = edit_client.post("/api/validate", json=definition).json()
+    assert body["valid"], body["errors"]
 
 
 def _prebuilt_node(workflow: str, node_id: str) -> Dict[str, Any]:

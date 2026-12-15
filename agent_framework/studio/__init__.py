@@ -55,7 +55,10 @@ JSON API (``GET`` unless noted):
   ``/api/validate``: ``application/json``, at most 2 MiB). A real run uses the
   ``llm_client`` and ``default_model`` the app was created with (none: 409); a
   dry run answers every task node with the smallest valid output for its schema
-  (:class:`~agent_framework.dry_run.DryRunClient`) and is tagged ``dry-run``. Nothing starts if
+  (:class:`~agent_framework.dry_run.DryRunClient`) and is tagged ``dry-run``. Real runs
+  get agent memory (:class:`~agent_framework.core.NodeMemory`) in the store's
+  ``agent_memories`` collection, as the workflow's ``global_config.memory``
+  says; dry runs record no lessons. Nothing starts if
   :meth:`~agent_framework.core.WorkflowEngine.preflight` finds a problem (422
   with the ``errors``): runs get no imported hooks, MCP servers only from
   ``mcp_servers``, and an escalation store on the store (human nodes ask in
@@ -126,6 +129,7 @@ from starlette.staticfiles import StaticFiles
 
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.agent_component import ChatCompletionsClient
+from ..core.agent_memory import NodeMemory
 from ..core.assets import (
     AssetCatalog,
     AssetError,
@@ -1137,6 +1141,8 @@ def create_app(
             escalations=EscalationStore(run_store()),
             mcp_servers=live.mcp_servers,
             model_registry_path=str(live.model_registry_path) if live.model_registry_path else None,
+            # Lessons from real runs only: a dry run's placeholder outputs teach nothing
+            memory=None if dry_run else NodeMemory(store=run_store()),
         )
         build_models = None
         if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):

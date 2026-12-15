@@ -1117,6 +1117,50 @@ let nodeTemplates = null; // node_templates.json, fetched on first use
 const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human"];
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
+// The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.
+// A card like the node cards, collapsed unless state.open; its summary shows the settings.
+function memoryForm(definition, commit, state) {
+  const memory = WorkflowEdit.memoryOf(definition);
+  const status = el("span", { class: "muted" });
+  const describe = ({ enabled, max_injected: max, workflow_scope: scope }) => {
+    status.textContent = !enabled ? "off"
+      : `on · ${max} ${max === 1 ? "lesson" : "lessons"} per node${scope ? " · workflow scope" : ""}`;
+  };
+  const set = (changes) => {
+    WorkflowEdit.setMemory(definition, changes);
+    describe(WorkflowEdit.memoryOf(definition));
+    commit();
+  };
+  const enabled = el("input", { type: "checkbox", onchange: () => {
+    max.disabled = scope.disabled = !enabled.checked;
+    set({ enabled: enabled.checked });
+  } });
+  const max = el("input", { type: "number", min: "0", max: "50", step: "1", onchange: () => {
+    const value = Number(max.value);
+    if (max.value === "" || !Number.isInteger(value) || value < 0 || value > 50) {
+      max.value = WorkflowEdit.memoryOf(definition).max_injected;
+      return;
+    }
+    set({ max_injected: value });
+  } });
+  const scope = el("input", { type: "checkbox", onchange: () => set({ workflow_scope: scope.checked }) });
+  enabled.checked = memory.enabled === true;
+  max.value = memory.max_injected;
+  scope.checked = memory.workflow_scope === true;
+  max.disabled = scope.disabled = !enabled.checked;
+  describe(memory);
+  const details = el("details", { class: "node-card memory-card", ...(state.open ? { open: "" } : {}) },
+    el("summary", {}, "Memory ", status),
+    el("p", { class: "muted" },
+      "Task nodes learn from real runs (not dry runs): lessons are kept in the run store per workflow " +
+      "version, and the most relevant are added to the node's system prompt."),
+    el("label", { class: "check field" }, enabled, " Memory on (global_config.memory.enabled)"),
+    el("label", { class: "field" }, el("span", {}, "Lessons per node (max_injected, 0–50)"), max),
+    el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"));
+  details.addEventListener("toggle", () => { state.open = details.open; });
+  return el("div", { class: "node-forms" }, details);
+}
+
 function nodeForms(definition, commit, openCards) {
   const nodes = definition.nodes.filter((node) => node && typeof node === "object");
   const ids = nodes.map((node) => node.node_id);
@@ -1314,6 +1358,7 @@ function renderCreate(data) {
   const canvas = el("div", {}, el("p", { class: "muted" }, "The canvas appears once the JSON is checked."));
   const canvasMessage = el("p", { class: "error", role: "status" });
   const openCards = new Set(); // node IDs whose form is open
+  const memoryCard = { open: false }; // whether the Memory card is open
   const textarea = el("textarea", {
     class: "draft",
     rows: "16",
@@ -1353,7 +1398,7 @@ function renderCreate(data) {
       if (redraw) drawForms();
       check({ forms: false });
     };
-    fill(forms, nodeForms(definition, commit, openCards));
+    fill(forms, memoryForm(definition, commit, memoryCard), nodeForms(definition, commit, openCards));
   }
 
   const load = async (file) => {

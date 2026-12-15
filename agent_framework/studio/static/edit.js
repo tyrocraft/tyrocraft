@@ -205,6 +205,17 @@
     return Array.isArray(dependencies) && dependencies.includes(from) ? { from, to } : null;
   }
 
+  // global_config.memory with the schema's defaults filled in
+  const MEMORY_DEFAULTS = { enabled: true, max_injected: 5, workflow_scope: false };
+  const memoryOf = (definition) => ({ ...MEMORY_DEFAULTS, ...definition.global_config?.memory });
+
+  // Writes changes ({enabled, max_injected, workflow_scope}) into global_config.memory
+  function setMemory(definition, changes) {
+    const config = definition.global_config ?? (definition.global_config = {});
+    config.memory = { ...config.memory, ...changes };
+    return config.memory;
+  }
+
   // Where validation errors point: {nodes: Map node ID -> its errors, pairs: Set of "a b" for the
   // neighbouring nodes of a reported cycle "a -> b -> a" (both orders; dependencies or containment)}
   function problems(errors, ids) {
@@ -228,7 +239,7 @@
   }
 
   const api = {
-    MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, copyNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems,
+    MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, copyNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems, memoryOf, setMemory,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WorkflowEdit = api;
