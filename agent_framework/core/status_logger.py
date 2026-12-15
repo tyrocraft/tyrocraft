@@ -11,7 +11,7 @@ conditionals. Each event is
   logger, with the stored document attached as ``record.status_event``.
 
 Records hold metadata only (status, timings, attempts, errors, model,
-endpoint host, token counts), never workflow input, node inputs or node outputs. MCP tool calls are
+endpoint host, token counts, a task node's confidence and whether it needs human review), never workflow input, node inputs or node outputs. MCP tool calls are
 recorded the same way (server, tool, outcome, duration, argument and result
 sizes), never their arguments or results. With agent memory, a node execution
 also records the lessons its prompt got and those it learned
@@ -367,6 +367,8 @@ class WorkflowStatusLogger:
                     "endpoint_host": metadata.get("endpoint_host"),
                     "total_tokens": metadata.get("total_tokens"),
                     "tool_calls": metadata.get("tool_calls"),
+                    "confidence": metadata.get("confidence"),
+                    "requires_human_review": metadata.get("requires_human_review"),
                 }
             )
         self.store.update(self.nodes_collection, query, update)

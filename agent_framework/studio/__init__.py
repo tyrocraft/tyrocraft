@@ -76,6 +76,10 @@ JSON API (``GET`` unless noted):
   ``run`` whether real runs are ``available``, with which ``model``, and an
   ``input`` to start from (the first example input, else every property of
   the input schema with placeholder values).
+- ``/api/analytics/workflows/{workflow_id}``: the workflow's KPIs over its last
+  finished runs, all versions (:func:`~agent_framework.core.workflow_analytics`),
+  with the analytics settings; ``?last=`` overrides how many runs, ``?run_id=``
+  compares a run with them. ``/api/runs/{run_id}`` has the same as ``analytics``
 - ``POST /api/runs/{run_id}/cancel``: ``{"responder": ...}`` cancels a
   running or suspended run and its open escalations (202; 409 once finished)
 - ``/api/escalations?status=&claimed_by=&unclaimed=1&run_id=&limit=``:
@@ -138,6 +142,7 @@ from starlette.staticfiles import StaticFiles
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.agent_component import ChatCompletionsClient
 from ..core.agent_memory import NodeMemory
+from ..core.analytics import workflow_analytics
 from ..core.assets import (
     AssetCatalog,
     AssetError,
@@ -824,6 +829,38 @@ def create_app(
             workflow_ids = sorted({run["workflow_id"] for run in logger.query()})
         return JSONResponse({"runs": runs, "workflow_ids": workflow_ids})
 
+    def analytics(
+        logger: WorkflowStatusLogger,
+        workflow_id: str,
+        run_id: Optional[str] = None,
+        last: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """The workflow's KPIs over its last runs, with the analytics settings."""
+        settings = live.settings
+        options: Dict[str, Any] = {
+            "last": last or settings.analytics_last_runs,
+            "min_executions": settings.degradation_min_executions,
+        }
+        if settings.degradation_delta is not None:
+            options["delta"] = settings.degradation_delta / 100
+        options = {k: v for k, v in options.items() if v is not None}
+        return workflow_analytics(logger, workflow_id, run_id=run_id, **options)
+
+    def get_analytics(request: Request) -> JSONResponse:
+        """KPIs of a workflow (all versions) over its last runs; ``run_id``: compare a run."""
+        params = request.query_params
+        last = params.get("last")
+        if last is not None and not (last.isdigit() and int(last) >= 1):
+            return JSONResponse({"error": "last must be a whole number from 1"}, status_code=400)
+        with status() as logger:
+            result = analytics(
+                logger,
+                request.path_params["workflow_id"],
+                params.get("run_id"),
+                int(last) if last is not None else None,
+            )
+        return JSONResponse(result)
+
     def get_node_run(request: Request) -> JSONResponse:
         run_id, node_run_id = request.path_params["run_id"], request.path_params["node_run_id"]
         with status() as logger:
@@ -862,6 +899,7 @@ def create_app(
                 ]
             run["escalations"] = EscalationStore(logger.store).query(run_id=run_id)
             run["build"] = logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
+            run["analytics"] = analytics(logger, run["workflow_id"], run_id)
         entry = _by_id_and_version(workflow_files()).get(
             (run["workflow_id"], str(run.get("version")))
         )
@@ -1531,6 +1569,7 @@ def create_app(
             Route("/api/runs/{run_id}", get_run),
             Route("/api/runs/{run_id}/nodes/{node_run_id}", get_node_run),
             Route("/api/runs/{run_id}/cancel", cancel_run, methods=["POST"]),
+            Route("/api/analytics/workflows/{workflow_id}", get_analytics),
             Route("/api/escalations", list_escalations),
             Route("/api/escalations/{escalation_id}", get_escalation),
             Route(

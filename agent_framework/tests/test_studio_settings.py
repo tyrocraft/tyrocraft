@@ -380,6 +380,33 @@ def test_assets_setting_is_files_or_store(tmp_path: Path) -> None:
     assert "assets" in StudioSettings(assets="database").problems(tmp_path)
 
 
+ANALYTICS = {"analytics_last_runs": 20, "degradation_delta": 15, "degradation_min_executions": 5}
+
+
+def test_analytics_settings_are_positive_integers() -> None:
+    settings = StudioSettings.from_dict(ANALYTICS)
+    assert (settings.analytics_last_runs, settings.degradation_delta) == (20, 15)
+    assert settings.degradation_min_executions == 5
+    assert StudioSettings.from_dict({"analytics_last_runs": None}).analytics_last_runs is None
+    for name, value in [
+        ("analytics_last_runs", "20"),
+        ("analytics_last_runs", 0),
+        ("analytics_last_runs", True),
+        ("degradation_min_executions", -1),
+        ("degradation_delta", 101),  # percentage points
+        ("degradation_delta", 1.5),
+    ]:
+        with pytest.raises(SettingsError) as error:
+            StudioSettings.from_dict({name: value})
+        assert name in error.value.errors
+
+
+def test_analytics_use_the_settings(client: TestClient) -> None:
+    assert client.put("/api/settings", json={"workflows": "flows", **ANALYTICS}).status_code == 200
+    assert client.get("/api/settings").json()["settings"]["analytics_last_runs"] == 20
+    assert client.get("/api/analytics/workflows/any").json()["last"] == 20
+
+
 def test_log_level_is_a_logging_level(tmp_path: Path) -> None:
     assert StudioSettings(log_level="INFO").problems(tmp_path) == {}
     assert "log_level" in StudioSettings(log_level="verbose").problems(tmp_path)

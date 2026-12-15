@@ -2452,3 +2452,31 @@ def test_run_detail_shows_its_stored_log_records(store_path: Path) -> None:
     with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
         logs = client.get(f"/api/runs/{run_id}").json()["logs"]
     assert [(r["level"], r["message"]) for r in logs] == [("WARNING", "linked")]
+
+
+def test_workflow_analytics_endpoint(client: TestClient, runs: Dict[str, str]) -> None:
+    kpis = client.get("/api/analytics/workflows/support_ticket_triage").json()
+    assert kpis["workflow_id"] == "support_ticket_triage"
+    assert kpis["last"] == 50  # the default, without a setting
+    assert kpis["runs"] == 1
+    assert kpis["nodes"]["classify_ticket"]["executions"] == 1
+    assert kpis["run"] is None
+
+    # The run compared is left out of its baseline
+    compared = client.get(
+        "/api/analytics/workflows/support_ticket_triage",
+        params={"run_id": runs["triage"], "last": "10"},
+    ).json()
+    assert (compared["runs"], compared["last"]) == (0, 10)
+    assert compared["run"]["run_id"] == runs["triage"]
+
+    assert client.get("/api/analytics/workflows/unknown").json()["runs"] == 0
+    for last in ("0", "x"):
+        response = client.get("/api/analytics/workflows/x", params={"last": last})
+        assert response.status_code == 400
+
+
+def test_run_detail_has_the_workflows_analytics(client: TestClient, runs: Dict[str, str]) -> None:
+    run = client.get(f"/api/runs/{runs['failed']}").json()
+    assert run["analytics"]["workflow_id"] == "customer_feedback_pipeline"
+    assert run["analytics"]["run"]["run_id"] == runs["failed"]

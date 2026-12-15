@@ -26,6 +26,12 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ASSET_MODES = ("files", "store")
 #: The levels ``log_level`` takes: runs started in the studio keep their log from it up
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+#: Integer settings and their largest value (unset: the analytics defaults)
+INT_SETTINGS = {
+    "analytics_last_runs": None,
+    "degradation_delta": 100,  # percentage points
+    "degradation_min_executions": None,
+}
 
 
 class SettingsError(ValueError):
@@ -38,7 +44,7 @@ class SettingsError(ValueError):
 
 @dataclass
 class StudioSettings:
-    """What ``studio.json`` holds; each field but ``log_level`` has a matching command-line flag."""
+    """What ``studio.json`` holds; each field up to ``api_key_env`` has a matching command-line flag."""
 
     store: Optional[str] = None  # --store (read at start: a change applies after a restart)
     assets: Optional[str] = None  # --assets: "files" (the directories below; default) or "store"
@@ -51,6 +57,11 @@ class StudioSettings:
     model: Optional[str] = None  # --model
     api_key_env: str = "OPENAI_API_KEY"  # the variable the API key is read from, never the key
     log_level: Optional[str] = None  # runs started here store log records from it up (no flag)
+    # Analytics on run pages (no flags): the last N finished runs, and how much a rate must
+    # move between the newest 10 runs and the rest, with how many executions, to be a trend
+    analytics_last_runs: Optional[int] = None  # default 50
+    degradation_delta: Optional[int] = None  # percentage points; default 10
+    degradation_min_executions: Optional[int] = None  # default 10
 
     @classmethod
     def from_dict(cls, document: Any) -> "StudioSettings":
@@ -68,13 +79,26 @@ class StudioSettings:
                     isinstance(value, str) and _ENV_NAME.match(value)
                 ):
                     errors[name] = "must be an environment variable name"
+            elif name in INT_SETTINGS:
+                limit = INT_SETTINGS[name]
+                if value is not None and not (
+                    type(value) is int and value >= 1 and (limit is None or value <= limit)
+                ):
+                    upper = f" up to {limit}" if limit is not None else ""
+                    errors[name] = f"must be a whole number from 1{upper}, or null"
             elif name in known and value is not None and not isinstance(value, str):
                 errors[name] = "must be a string or null"
         if errors:
             raise SettingsError(errors)
         # Blank strings mean "not set", as an emptied form field does
         cleaned: Dict[str, Any] = {
-            k: ([p for p in v if p.strip()] if isinstance(v, list) else (v or None))
+            k: (
+                [p for p in v if p.strip()]
+                if isinstance(v, list)
+                else v
+                if k in INT_SETTINGS
+                else (v or None)
+            )
             for k, v in document.items()
         }
         if not cleaned.get("api_key_env"):

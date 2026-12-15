@@ -626,6 +626,7 @@ class TestLastRequest:
         assert node["correction_errors"] == []
         assert node["validation_errors"] == []
         assert node["tools"] == []
+        assert (node["confidence"], node["requires_human_review"]) == (1.0, False)
         prompt = "You are the first step. Answer with a JSON object."
         assert node["system_prompt_hash"] == content_hash(prompt)
         # The resolved prompt can hold upstream data: content only with capture_payloads
@@ -651,6 +652,8 @@ class TestLastRequest:
         assert node["llm_attempts"] == 4
         assert node["correction_errors"] == [REQUIRED_ANSWER]  # those of attempt 3
         assert node["validation_errors"] == []
+        assert node["confidence"] == pytest.approx(0.4)
+        assert node["requires_human_review"] is True
 
     def test_failed_node_keeps_the_errors_of_its_last_response(
         self, status: WorkflowStatusLogger

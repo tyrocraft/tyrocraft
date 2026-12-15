@@ -539,3 +539,12 @@ dialog.picker::backdrop { background: rgb(0 0 0 / 0.35); }
 }
 .picker-list button.picker-item:hover { background: var(--surface-hover); }
 .picker-list button.picker-item.selected { background: var(--accent-soft); }
+
+/* ── Analytics: trends and executions above the baseline's p95 ───────── */
+.trend { font-weight: 700; }
+.trend.worse { color: var(--bad); }
+.trend.better { color: var(--ok); }
+.above, td.above { color: var(--warn); }
+td.above { font-weight: 600; }
+td.baseline { white-space: nowrap; }
+td.baseline .above { font-size: 12px; }

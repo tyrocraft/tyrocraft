@@ -26,6 +26,7 @@ const expandedPrompts = new Set(); // workflow node prompt rows the user opened
 const LONG_STRING = 300; // strings longer than this are clipped until "show more"
 let selectedNode = null; // the workflow node selected in the graph (see selectNode); reset on navigation
 let shownGraph = null; // the graph drawing on screen, kept while only statuses change (see graphElement)
+let graphColour = "run"; // what a run's graph colours: this run's statuses, or a KPI (KPI_COLOURS)
 
 // A DOM element; string and number children become text, never HTML.
 function el(tag, attrs = {}, ...children) {
@@ -547,10 +548,76 @@ function renderList(data, params) {
         params.get("workflow_id") || params.get("status") ? "No runs match these filters." : "No runs recorded yet."));
 }
 
+// Analytics: KPIs of the run's workflow over its last runs (run.analytics, from
+// GET api/analytics/workflows/{id}). Rates are null below the minimum sample: shown as "–".
+const KPI_COLOURS = {
+  failure_rate: { label: "Failure rate", legend: ["≤ 5%", "≤ 20%", "> 20%"], band: (r) => (r <= 0.05 ? 0 : r <= 0.2 ? 1 : 2) },
+  first_pass_rate: { label: "First-pass rate", legend: ["≥ 90%", "≥ 70%", "< 70%"], band: (r) => (r >= 0.9 ? 0 : r >= 0.7 ? 1 : 2) },
+};
+const BAND_STATUSES = ["succeeded", "skipped", "failed"];
+const MARK_LABELS = { duration_ms: "duration", tokens: "tokens", llm_attempts: "LLM attempts" };
+
+function percent(rate) {
+  return rate === null || rate === undefined ? "–" : `${Math.round(rate * 100)}%`;
+}
+
+function spread(values, format) {
+  return values.p50 === null ? "–" : `${format(values.p50)} / ${format(values.p95)}`;
+}
+
+// ↑ or ↓ when the rate moved between the newest runs and the earlier ones (red: worse)
+function trendArrow(trends, metric) {
+  const trend = (trends || []).find((t) => t.metric === metric);
+  if (!trend) return null;
+  return el("span", {
+    class: `trend ${trend.direction}`,
+    title: `${trend.direction === "worse" ? "Worse" : "Better"}: ${percent(trend.recent)} in the newest runs, ${percent(trend.earlier)} before`,
+  }, trend.recent > trend.earlier ? " ↑" : " ↓");
+}
+
+// All KPIs of a node, as tooltip lines
+function kpiLines(kpis, analytics) {
+  const number = (n, digits = 1) => (n === null || n === undefined ? "–" : n.toFixed(digits));
+  return [
+    `${kpis.executions} executions in the last ${analytics.runs} runs`,
+    `failed ${percent(kpis.failure_rate)} · skipped ${percent(kpis.skip_rate)} · escalated ${percent(kpis.escalation_rate)}`,
+    `first pass ${percent(kpis.first_pass_rate)} · LLM attempts ${number(kpis.mean_llm_attempts)} on average · corrected ${percent(kpis.correction_rate)}`,
+    `max_tokens capped ${percent(kpis.cap_rate)} · human review ${percent(kpis.human_review_rate)} · confidence ${number(kpis.mean_confidence, 2)}`,
+    `duration p50 / p95 ${spread(kpis.duration_ms, duration)} · tokens ${spread(kpis.tokens, String)}`,
+    `${kpis.tool_calls} tool calls · tool errors ${percent(kpis.tool_error_rate)}`,
+  ].join("\n");
+}
+
+// The workflow's KPIs, against which this run is set
+function baselineSection(analytics) {
+  if (!analytics) return null;
+  const workflow = analytics.workflow;
+  const marks = analytics.run?.marks || [];
+  const above = (name) => (marks.includes(name)
+    ? el("span", { class: "above", title: "This run is above the baseline's p95" }, " · this run is above p95") : null);
+  return [
+    el("h3", {}, "Baseline"),
+    analytics.runs
+      ? facts([
+        ["Runs", [`${analytics.runs} of the last ${analytics.last} finished runs`,
+          analytics.abandoned ? `, ${analytics.abandoned} abandoned` : ""]],
+        ["Versions", analytics.versions.map((v, i) => [i ? ", " : "",
+          el("span", { title: `since ${time(v.since)}` }, `${v.version} (${v.runs})`)])],
+        ["Success rate", [percent(workflow.success_rate), trendArrow(workflow.trend, "success_rate")]],
+        ["Duration p50 / p95", [spread(workflow.duration_ms, duration), above("duration_ms")]],
+        ["Tokens p50 / p95", [spread(workflow.tokens, String), above("tokens")]],
+      ])
+      : el("p", { class: "muted" }, "No other finished runs of this workflow to compare with yet " +
+        "(dry runs, cancelled and running ones don't count)."),
+  ];
+}
+
 async function renderRun(run) {
   const shownIds = new Set(run.nodes.map((node) => node.node_run_id));
   for (const id of nodeDetails.keys()) if (!shownIds.has(id)) nodeDetails.delete(id);
   const withMemory = run.nodes.filter((node) => node.memory);
+  const analytics = run.analytics;
+  const baselineColumn = Boolean(analytics?.runs); // other runs to compare with
   const sum = (key) => withMemory.reduce((total, node) => total + node.memory[key], 0);
   const summary = facts(
     [
@@ -585,9 +652,27 @@ async function renderRun(run) {
     const error = runs.find((node) => node.error)?.error;
     return error ? `${facts}\n${error.length > 200 ? `${error.slice(0, 200)}…` : error}` : facts;
   };
-  const graph = graphElement(run.graph,
+  // The graph coloured by this run's statuses, or by a KPI of each node over the last runs
+  const kpi = KPI_COLOURS[graphColour] && baselineColumn ? graphColour : null;
+  const shown = kpi && run.graph
+    ? {
+      ...run.graph,
+      nodes: run.graph.nodes.map((n) => {
+        const rate = n.kind === "start" || n.kind === "end" ? undefined : analytics.nodes[n.node_id]?.[kpi];
+        return { ...n, status: rate === undefined ? null : rate === null ? "not_run" : BAND_STATUSES[KPI_COLOURS[kpi].band(rate)] };
+      }),
+      edges: run.graph.edges.map((e) => ({ ...e, status: null })),
+    }
+    : run.graph;
+  const kpiDescribe = (nodeId) => (analytics.nodes[nodeId] ? kpiLines(analytics.nodes[nodeId], analytics) : "not run in the last runs");
+  const graph = graphElement(shown,
     `No definition of ${run.workflow_id} version ${run.version} in the workflows directory, ` +
-    "so the graph can't be drawn.", { diagram: run.diagram, describe });
+    "so the graph can't be drawn.", { diagram: run.diagram, describe: kpi ? kpiDescribe : describe, key: kpi || "run" });
+  const colourChoice = baselineColumn && run.graph
+    ? choice(kpi || "run", [["run", "This run"], ...Object.entries(KPI_COLOURS).map(([k, c]) => [k, `${c.label} (last ${analytics.runs} runs)`])],
+      (value) => { graphColour = value; renderRun(run); })
+    : null;
+  colourChoice?.setAttribute("aria-label", "Colour the graph by");
 
   // Node executions as a tree: each under the container that ran it (in start order)
   const runIds = new Set(run.nodes.map((node) => node.node_id));
@@ -613,7 +698,20 @@ async function renderRun(run) {
   for (const payload of run.payloads || []) payloads[`run:${payload.kind}`] = payload;
   const captured = (run.payloads || []).length > 0 || run.nodes.some((node) => node.payloads?.length);
   const memoryColumn = withMemory.length > 0;
-  const columns = 9 + (captured ? 1 : 0) + (memoryColumn ? 1 : 0);
+  const columns = 9 + (captured ? 1 : 0) + (memoryColumn ? 1 : 0) + (baselineColumn ? 1 : 0);
+  // The node's KPIs over the last runs, and what of this execution is above their p95
+  const baselineCell = (node) => {
+    const kpis = analytics.nodes[node.node_id];
+    if (!kpis) return el("td", { class: "muted", title: "Not run in the last runs" }, "–");
+    const marks = analytics.run?.nodes?.[node.node_run_id] || [];
+    return el("td", { class: "baseline", title: kpiLines(kpis, analytics) },
+      `failed ${percent(kpis.failure_rate)}`, trendArrow(kpis.trend, "failure_rate"),
+      node.node_type === "task"
+        ? [` · first pass ${percent(kpis.first_pass_rate)}`, trendArrow(kpis.trend, "first_pass_rate")] : null,
+      marks.length
+        ? el("div", { class: "above" }, `above p95: ${marks.map((m) => MARK_LABELS[m]).join(", ")}`) : null);
+  };
+  const marked = (node, name) => (analytics?.run?.nodes?.[node.node_run_id] || []).includes(name);
   const tbody = el("tbody", {});
 
   // The open row of a node execution: its input/output and/or its lessons
@@ -666,10 +764,10 @@ async function renderRun(run) {
           ? el("span", { class: "muted" }, ` [iteration ${node.loop_iteration}]`) : null),
       el("td", {}, node.node_type),
       el("td", {}, badge(node.status)),
-      el("td", { class: "num" }, duration(node.duration_ms)),
+      el("td", { class: marked(node, "duration_ms") ? "num above" : "num" }, duration(node.duration_ms)),
       el("td", { class: "num" }, node.attempts ?? ""),
       el("td", {}, node.model ?? ""),
-      el("td", { class: "num" }, node.total_tokens ?? ""),
+      el("td", { class: marked(node, "tokens") ? "num above" : "num" }, node.total_tokens ?? ""),
       el("td", { class: "num" }, node.tool_calls ?? ""),
       el("td", { class: "error" }, node.error ?? ""),
       memoryColumn
@@ -677,6 +775,7 @@ async function renderRun(run) {
           ? opener(expandedMemory, memoryOpen, memoryCounts(node.memory.used, node.memory.learned))
           : el("span", { class: "muted", title: "Agent memory was off for this node" }, "–"))
         : null,
+      baselineColumn ? baselineCell(node) : null,
       captured ? el("td", {}, hasData ? opener(expandedNodes, dataOpen, "Input / output") : null) : null);
     return [row, dataOpen || memoryOpen ? detailRow(node) : null];
   };
@@ -704,9 +803,14 @@ async function renderRun(run) {
     runEscalations(run),
     answerPanel(run),
     buildPanel(run),
-    el("h3", {}, "Graph"),
+    baselineSection(analytics),
+    el("div", { class: "log-heading" }, el("h3", {}, "Graph"), colourChoice),
     graph,
-    run.graph
+    kpi
+      ? el("div", { class: "legend" },
+        BAND_STATUSES.map((s, i) => el("span", { class: `status ${s}` }, KPI_COLOURS[kpi].legend[i])),
+        el("span", { class: "status not_run" }, "too few executions"))
+      : run.graph
       ? el("div", { class: "legend" },
         ["succeeded", "failed", "skipped", "running", "waiting", "not_run"].map((s) =>
           el("span", { class: `status ${s}` }, s.replace("_", " "))),
@@ -728,6 +832,9 @@ async function renderRun(run) {
         el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
         el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
         memoryColumn ? el("th", {}, "Memory") : null,
+        baselineColumn
+          ? el("th", { title: `The node over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
+          : null,
         captured ? el("th", {}, "Data") : null)),
       tbody),
     toolRows.length

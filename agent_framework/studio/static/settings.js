@@ -85,6 +85,9 @@ const PROJECT_FIELDS = [
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", hint: "For task nodes that choose none." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Don't store logs"], ...LOG_LEVELS.map((l) => [l, `${l} and above`])], hint: "Runs started here store their log records from this level up; each run's page shows them. Applies to the next run." },
+  { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
+  { group: "Analytics", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A node's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
+  { group: "Analytics", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },
   { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
 ];
 
@@ -106,6 +109,8 @@ function projectSection(data) {
       ? choice(value === "files" ? "" : value ?? "", field.options, () => {})
       : field.list
       ? el("textarea", { rows: "2", spellcheck: "false", class: "mono" })
+      : field.number
+      ? el("input", { type: "number", min: "1", step: "1", placeholder: field.placeholder, class: "mono" })
       : el("input", { type: "text", spellcheck: "false", class: "mono" });
     if (!field.options) control.value = field.list ? (value || []).join("\n") : value ?? "";
     if (!editable) control.setAttribute(field.options ? "disabled" : "readonly", "");
@@ -225,7 +230,9 @@ function projectSection(data) {
     const body = {};
     for (const field of PROJECT_FIELDS) {
       const raw = inputs[field.name].value;
-      body[field.name] = field.list ? raw.split("\n").map((s) => s.trim()).filter(Boolean) : raw.trim() || null;
+      body[field.name] = field.list ? raw.split("\n").map((s) => s.trim()).filter(Boolean)
+        : field.number ? (raw.trim() ? Number(raw) : null)
+        : raw.trim() || null;
     }
     for (const span of Object.values(errors)) fill(span);
     fill(message, el("p", { class: "muted" }, "Saving…"));

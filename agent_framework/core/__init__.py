@@ -17,6 +17,7 @@ This package provides the foundational components for building LLM-based agents:
 - WorkflowEngine: Workflow orchestration engine for agent workflows
   (e.g. ``WorkflowEngine(llm_client=client, default_model="my-served-model")``)
 - NodeMemory: Agent memory, lessons from earlier node runs injected into the next run
+- workflow_analytics: KPIs per workflow and node over the last runs, trends, marks of a run
 - WORKFLOW_BUILDER_DEFINITION: Meta-workflow for building agent workflows from task_clarifier output
 
 """
@@ -27,6 +28,7 @@ from typing import Optional, cast
 
 from .agent_component import AgentComponent, ChatCompletionsClient
 from .agent_memory import NodeMemory
+from .analytics import workflow_analytics
 from .assets import (
     Asset,
     AssetCatalog,
@@ -172,6 +174,7 @@ __all__ = [
     "StoreLogHandler",
     "log_records",
     "NodeMemory",
+    "workflow_analytics",
     "WorkflowValidator",
     "DependencyGraph",
     "SchemaResolver",
