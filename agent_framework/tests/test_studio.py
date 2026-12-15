@@ -582,7 +582,9 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
     assert posted.status_code == 200
     from_file = client.get("/api/workflows/support_ticket_triage.json").json()
     assert posted.json() == {
-        k: v for k, v in from_file.items() if k not in ("file", "prebuilt", "revision", "run")
+        k: v
+        for k, v in from_file.items()
+        if k not in ("file", "prebuilt", "revision", "run", "input_schema", "output_schema")
     }
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
 
@@ -1762,6 +1764,52 @@ def test_a_dry_run_of_build_a_workflow_builds_end_to_end(run_store_path: Path) -
     assert run["status"] == "succeeded", run["error"]
     assert run["build"]["status"] == "succeeded", run["build"]["error"]
     assert run["build"]["validation"]["is_valid"]
+
+
+#: A clarified task, as POST /api/builds takes it
+TASK = json.loads((PREBUILT_WORKFLOWS_DIR / "workflow_builder.json").read_text())["workflow_input"][
+    "examples"
+][0]["task_clarifier_output"]
+
+
+def test_workflow_detail_has_its_resolved_input_and_output_schemas(client: TestClient) -> None:
+    detail = client.get("/api/workflows/prebuilt:workflow_builder.json").json()
+
+    assert "$ref" not in json.dumps(detail["input_schema"])
+    assert "task_specification" in json.dumps(detail["input_schema"])
+    assert detail["output_schema"]["type"] == "object"
+
+
+def test_a_build_from_a_clarified_task_is_a_run_of_its_own(run_store_path: Path) -> None:
+    with TestClient(create_app(run_store_path)) as client:
+        response = client.post("/api/builds", json={"task": TASK, "dry_run": True})
+        assert response.status_code == 202, response.text
+        run = _built(client, response.json()["run_id"])
+
+    assert run["workflow_id"] == "workflow_builder" and run["status"] == "succeeded"
+    build = run["build"]
+    assert build["status"] == "succeeded", build["error"]
+    assert build["build_run_id"] == run["run_id"]
+    assert WorkflowValidator().validate(build["workflow_definition"])[0]
+
+
+@pytest.mark.parametrize(
+    "body, kwargs, status",
+    [
+        ({"task": "summarize"}, {}, 400),
+        ({"task": {"task_specification": {}}, "dry_run": True}, {}, 422),
+        ({"task": TASK}, {}, 409),  # no LLM
+        ({"task": TASK}, {"llm_client": Mock()}, 409),  # no model, no model registry
+    ],
+)
+def test_a_build_is_refused_before_it_starts(
+    run_store_path: Path, body: Dict[str, Any], kwargs: Dict[str, Any], status: int
+) -> None:
+    with TestClient(create_app(run_store_path, **kwargs)) as client:
+        response = client.post("/api/builds", json=body)
+
+    assert response.status_code == status, response.text
+    assert response.json()["error"]
 
 
 def test_build_before_any_message_fails_without_building(run_store_path: Path) -> None:

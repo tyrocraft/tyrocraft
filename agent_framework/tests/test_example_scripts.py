@@ -36,11 +36,13 @@ EXPECTED_OUTPUT = {
         "Cannot connect to MCP server 'shop'",
     ],
     "agent_framework_mcp_server.py --demo": [
-        "Tools: list_workflows, validate_workflow, get_execution_plan, execute_workflow",
-        'validate_workflow({"workflow": "support_ticket_triage"}):\n  {\n    "valid": true',
+        "Tools: get_workflows, get_workflow_definition, validate_workflow, save_workflow, "
+        "build_workflow, execute_workflow, get_execution_status, cancel_execution",
+        '"file": "single_task_summary.json",\n    "schema": {',
+        '"workflow_file": "single_task_summary.json",\n    "status": "succeeded"',
+        "error: Error executing tool execute_workflow: No model configured",
         "'execution_strategy' is a required property",
-        '"llm": "stand-in (minimal valid outputs)"',
-        "error: Error executing tool execute_workflow: no bundled workflow 'no_such_workflow'",
+        '"workflow_file": "prebuilt:workflow_builder.json",\n    "status": "succeeded"',
     ],
     "run_workflow_offline.py": [
         "Workflow: Support Ticket Triage (dag)",
@@ -137,10 +139,7 @@ def test_framework_mcp_server_keeps_stdout_for_the_protocol() -> None:
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {
-                "name": "execute_workflow",
-                "arguments": {"workflow": "parallel_analysis_workflow"},
-            },
+            "params": {"name": "get_workflows", "arguments": {}},
         },
     ]
     process = subprocess.Popen(
@@ -166,9 +165,9 @@ def test_framework_mcp_server_keeps_stdout_for_the_protocol() -> None:
 
     assert all(m.get("jsonrpc") == "2.0" for m in messages)
     [answer] = [m for m in messages if m.get("id") == 2]
-    run = answer["result"]["structuredContent"]["result"]
-    assert run["success"], run["error"]
-    assert len(run["nodes"]) == 6
+    listing = answer["result"]["structuredContent"]["result"]
+    files = [workflow["file"] for workflow in listing["workflows"]]
+    assert "parallel_analysis_workflow.json" in files
 
 
 def test_offline_trace_groups_interleaved_parallel_runs(capsys: pytest.CaptureFixture[str]) -> None:

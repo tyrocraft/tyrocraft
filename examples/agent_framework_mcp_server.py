@@ -1,29 +1,18 @@
 #!/usr/bin/env python3
-"""An MCP server that exposes the agent framework itself to MCP clients.
+"""The agent framework's MCP server (``agent-framework mcp``) on the bundled example workflows.
 
-Tools:
-
-- ``list_workflows``: the bundled example workflows
-- ``validate_workflow``: validate a workflow definition, without running it
-- ``get_execution_plan``: execution order, parallel groups and critical path
-  of the top-level nodes, plus the nodes each container runs
-- ``execute_workflow``: run a workflow and return its output and per-node results
-
-A ``workflow`` argument is either the name of a bundled example (e.g.
-``support_ticket_triage``) or a complete workflow definition (a JSON object).
-
-Listing, validating and planning need no LLM. Running needs one: with
-``OPENAI_BASE_URL`` set, nodes call that OpenAI-compatible server, on the model
-``OPENAI_MODEL`` unless a node chooses one (optionally with ``OPENAI_API_KEY`` and a
-model registry at ``MODEL_REGISTRY_DB``); without it, a
-stand-in answers each node with a minimal valid output (``fake_llm.schema_llm``),
-which shows the control flow but not real results.
-
-Run it over stdio, e.g. registered with Claude Code:
+The server's tools list, describe, validate, save, build and run workflows and
+follow the runs (see ``agent_framework/mcp_server.py``). This script serves the
+bundled examples with a temporary store over stdio, e.g. registered with Claude Code:
 
     claude mcp add agent-framework -- python /path/to/agent-framework/examples/agent_framework_mcp_server.py
 
-or see it work without a client (calls each tool once, in-process):
+For your own workflows and store, register ``agent-framework mcp --settings
+./studio.json`` (or the studio's other flags) instead. Real runs need a model:
+with ``OPENAI_BASE_URL`` (and ``OPENAI_MODEL``) set, this script passes them on
+as ``--base-url`` and ``--model``; without, only dry runs (``dry_run: true``) start.
+
+See it work without a client (calls the tools in-process, with dry runs):
 
     python examples/agent_framework_mcp_server.py --demo
 """
@@ -32,145 +21,85 @@ import argparse
 import asyncio
 import json
 import os
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any
 
-from fake_llm import schema_llm
 from mcp import Client
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
-from openai import OpenAI
 
-from agent_framework.core import WorkflowEngine
+from agent_framework import cli
+from agent_framework.mcp_server import build_server
+from agent_framework.studio import create_app
 
 WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
 
-Workflow = Union[str, Dict[str, Any]]
+
+async def call(client: Client, tool: str, **arguments: Any) -> Any:
+    """Call a tool and print the call and (the start of) its result."""
+    result = await client.call_tool(tool, arguments)
+    print(f"\n{tool}({json.dumps(arguments)[:100]}):")
+    if result.is_error:
+        print("  error:", result.content[0].text)  # type: ignore[union-attr]
+        return None
+    structured = (result.structured_content or {}).get("result")
+    lines = json.dumps(structured, indent=2).splitlines()
+    print("\n".join("  " + line for line in lines[:15]))
+    if len(lines) > 15:
+        print(f"  ... ({len(lines) - 15} more lines)")
+    return structured
 
 
-def bundled_workflows() -> Dict[str, Path]:
-    return {path.stem: path for path in sorted(WORKFLOWS_DIR.glob("*.json"))}
+async def finished(client: Client, run_id: str) -> None:
+    """Wait for a run (and its build) to finish, then show its status."""
+    while True:
+        result = await client.call_tool("get_execution_status", {"run_id": run_id})
+        status = (result.structured_content or {})["result"]
+        build = status["build"] or {}
+        if status["status"] not in ("running", "suspended") and build.get("status") != "building":
+            break
+        await asyncio.sleep(0.1)
+    await call(client, "get_execution_status", run_id=run_id)
 
 
-def load_workflow(workflow: Workflow) -> Dict[str, Any]:
-    """A workflow definition, from a bundled example name or as given."""
-    if isinstance(workflow, dict):
-        return workflow
-    paths = bundled_workflows()
-    path = paths.get(workflow.removesuffix(".json"))
-    if path is None:
-        raise ToolError(f"no bundled workflow '{workflow}'; available: {', '.join(paths)}")
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)  # type: ignore[no-any-return]
-
-
-def create_engine() -> WorkflowEngine:
-    base_url = os.environ.get("OPENAI_BASE_URL")
-    if not base_url:
-        return WorkflowEngine(llm_client=schema_llm(), default_model="local-model")
-    client = OpenAI(base_url=base_url, api_key=os.environ.get("OPENAI_API_KEY", "not-needed"))
-    return WorkflowEngine(
-        llm_client=client,
-        model_registry_path=os.environ.get("MODEL_REGISTRY_DB"),
-        default_model=os.environ.get("OPENAI_MODEL"),
-    )
-
-
-def build_server() -> MCPServer:
-    # MCPServer configures the root logger; at INFO it would log every engine event
-    server = MCPServer("agent-framework", log_level="WARNING")
-
-    @server.tool()
-    def list_workflows() -> List[Dict[str, Any]]:
-        """List the bundled example workflows, with what they do and whether they have example input."""
-        workflows = []
-        for name, path in bundled_workflows().items():
-            with open(path, encoding="utf-8") as f:
-                definition = json.load(f)
-            workflows.append(
-                {
-                    "name": name,
-                    "workflow_name": definition.get("workflow_name"),
-                    "description": definition.get("description"),
-                    "execution_strategy": definition.get("execution_strategy"),
-                    "nodes": len(definition.get("nodes", [])),
-                    "has_example_input": bool(definition["workflow_input"].get("examples")),
-                }
-            )
-        return workflows
-
-    @server.tool()
-    def validate_workflow(workflow: Workflow) -> Dict[str, Any]:
-        """Validate a workflow (a bundled example name or a definition) without running it."""
-        valid, errors = create_engine().validate(load_workflow(workflow))
-        return {"valid": valid, "errors": errors}
-
-    @server.tool()
-    def get_execution_plan(workflow: Workflow) -> Dict[str, Any]:
-        """The execution order, parallel groups and critical path of a workflow, without running it."""
-        return create_engine().get_execution_plan(load_workflow(workflow))
-
-    @server.tool()
-    def execute_workflow(
-        workflow: Workflow, workflow_input: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
-        """Run a workflow. Without workflow_input, uses the workflow's first example input."""
-        definition = load_workflow(workflow)
-        if workflow_input is None:
-            examples = definition["workflow_input"].get("examples") or []
-            if not examples:
-                raise ToolError("this workflow has no example input; pass workflow_input")
-            workflow_input = examples[0]
-        result = create_engine().execute(definition, workflow_input)
-        return {
-            "success": result.success,
-            "error": result.error,
-            "llm": os.environ.get("OPENAI_BASE_URL") or "stand-in (minimal valid outputs)",
-            "output": result.output,
-            "execution_time_ms": round(result.execution_time_ms),
-            "nodes": {
-                node_id: {"success": node.success, "error": node.error}
-                for node_id, node in result.node_results.items()
-            },
-        }
-
-    return server
-
-
-async def demo() -> None:
-    """Call each tool once through an in-process MCP client."""
-    async with Client(build_server()) as client:
+async def demo(store: str) -> None:
+    """get_workflows > get_workflow_definition > execute_workflow > get_execution_status, and more."""
+    app = create_app(store, WORKFLOWS_DIR, schedule_interval_seconds=None)
+    async with Client(build_server(app)) as client:
         tools = await client.list_tools()
         print("Tools:", ", ".join(tool.name for tool in tools.tools))
-        calls = [
-            ("list_workflows", {}),
-            ("validate_workflow", {"workflow": "support_ticket_triage"}),
-            ("validate_workflow", {"workflow": {"workflow_id": "broken"}}),
-            ("get_execution_plan", {"workflow": "parallel_analysis_workflow"}),
-            ("execute_workflow", {"workflow": "single_task_summary"}),
-            ("execute_workflow", {"workflow": "no_such_workflow"}),
-        ]
-        for name, arguments in calls:
-            result = await client.call_tool(name, arguments)
-            print(f"\n{name}({json.dumps(arguments)}):")
-            if result.is_error:
-                print("  error:", result.content[0].text)  # type: ignore[union-attr]
-            else:
-                structured = result.structured_content or {}
-                text = json.dumps(structured.get("result", structured), indent=2)
-                lines = text.splitlines()
-                print("\n".join("  " + line for line in lines[:25]))
-                if len(lines) > 25:
-                    print(f"  ... ({len(lines) - 25} more lines)")
+        await call(client, "get_workflows")
+        file = "single_task_summary.json"
+        given = await call(client, "get_workflow_definition", file=file, type="input")
+        started = await call(
+            client, "execute_workflow", file=file, workflow_input=given["example"], dry_run=True
+        )
+        await finished(client, started["run_id"])
+        await call(client, "execute_workflow", file=file, workflow_input=given["example"])
+        await call(client, "validate_workflow", workflow={"workflow_id": "broken"})
+        build = await call(
+            client,
+            "build_workflow",
+            task_name="Summarize support tickets",
+            task_description="Summarize a support ticket in three sentences for the team lead.",
+            dry_run=True,
+        )
+        await finished(client, build["run_id"])
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="The agent framework as an MCP server")
-    parser.add_argument("--demo", action="store_true", help="call each tool once and exit")
-    if parser.parse_args().demo:
-        asyncio.run(demo())
-    else:
-        build_server().run()  # stdio
+    parser = argparse.ArgumentParser(description="The agent framework's MCP server, on examples")
+    parser.add_argument("--demo", action="store_true", help="call the tools in-process and exit")
+    demo_only = parser.parse_args().demo
+    with tempfile.TemporaryDirectory() as directory:
+        store = str(Path(directory) / "status.json")
+        if demo_only:
+            asyncio.run(demo(store))
+            return
+        flags = ["mcp", "--store", store, "--workflows", str(WORKFLOWS_DIR)]
+        for flag, variable in (("--base-url", "OPENAI_BASE_URL"), ("--model", "OPENAI_MODEL")):
+            if os.environ.get(variable):
+                flags += [flag, os.environ[variable]]
+        cli.main(flags)  # stdio
 
 
 if __name__ == "__main__":

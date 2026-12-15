@@ -14,7 +14,7 @@ python examples/mcp_offline_agent.py
 | `mcp_offline_agent.py` | A task node calling MCP tools: a tool error goes back to the model, a side-effecting tool goes through the approval handler, and every call is logged | nothing |
 | `mcp_stdio_agent.py` | The same workflow with its server started from `mcp.json` over stdio, with a secret passed as `${SHOP_API_TOKEN}` | nothing |
 | `mcp_http_agent.py` | The same workflow against the server over HTTP, with a bearer token sent from `${SHOP_API_TOKEN}`; a wrong token fails the node | nothing |
-| `agent_framework_mcp_server.py` | The framework as an MCP server (list, validate, plan and run workflows) for MCP clients such as Claude Code; `--demo` calls each tool once | nothing (`OPENAI_BASE_URL` and `OPENAI_MODEL` for real model output) |
+| `agent_framework_mcp_server.py` | The framework's MCP server (`agent-framework mcp`: list, build, save, validate and run workflows) on the bundled example workflows, for MCP clients such as Claude Code; `--demo` calls the tools in-process with dry runs | nothing (`OPENAI_BASE_URL` and `OPENAI_MODEL` for real runs) |
 | `run_workflow_offline.py` | Runs any workflow (bundled name or JSON file) with placeholder answers and prints the plan, a trace of what ran (branches, groups, loop iterations) and what didn't; `--mermaid` adds a Mermaid diagram of the run | nothing |
 | `approval_offline.py` | Human-in-the-loop: the bundled `reply_approval` workflow waits, suspended, at its human node until a "reviewer" thread answers through the shared `EscalationStore` (claim, then edit the reply) | nothing |
 | `triage_branches.py` | Three tickets through `support_ticket_triage`: the switch and the conditional run a different branch for each, and the others never run | nothing |

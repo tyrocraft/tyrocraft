@@ -10,6 +10,8 @@ agent-framework assets import sqlite:///data/project.sqlite --workflows ./workfl
     --schemas ./schemas --prompts ./prompts
 agent-framework assets export sqlite:///data/project.sqlite ./exported
 agent-framework store copy ./data/status.json sqlite:///data/status.sqlite
+agent-framework mcp --settings ./studio.json            # MCP server over stdio
+agent-framework mcp --store ./data/status.json --http --port 8766
 agent-framework analytics --store ./data/status.json            # every workflow (JSON)
 agent-framework analytics feedback_pipeline --store ./data/status.json --last all
 agent-framework analytics feedback_pipeline --node classify --store ./data/status.json
@@ -17,7 +19,7 @@ agent-framework analytics feedback_pipeline --node classify --store ./data/statu
 
 import argparse
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -27,68 +29,20 @@ def main(argv: Optional[List[str]] = None) -> None:
     studio = commands.add_parser(
         "studio", help="Serve the Workflow Studio, a web view of workflows and their runs"
     )
-    studio.add_argument(
-        "--store",
-        help="Status store a WorkflowStatusLogger writes to: a TinyDB .json file, or SQLite "
-        "(a .sqlite file or sqlite:///path), created if missing; default: the settings' store",
-    )
-    studio.add_argument(
-        "--workflows", type=Path, help="Directory with workflow definitions, to draw run graphs"
-    )
-    studio.add_argument(
-        "--schemas",
-        action="append",
-        type=Path,
-        metavar="DIR",
-        help="Your schema directory, searched before the bundled schemas (repeatable)",
-    )
-    studio.add_argument(
-        "--prompts",
-        action="append",
-        type=Path,
-        metavar="DIR",
-        help="Your prompt directory, searched before the bundled prompts (repeatable)",
-    )
-    studio.add_argument(
-        "--assets",
-        choices=("files", "store"),
-        help="Where your workflows, schemas and prompts live: 'files' (the directories above; "
-        "default) or 'store' (in --store, every save a new version)",
-    )
-    studio.add_argument(
-        "--base-url",
-        metavar="URL",
-        help="OpenAI-compatible endpoint for runs started in the studio (API key: the "
-        "variable api_key_env names in the settings, OPENAI_API_KEY by default); without it "
-        "only dry runs can be started",
-    )
-    studio.add_argument(
-        "--model", help="Model for task nodes that choose none (the engine's default_model)"
-    )
-    studio.add_argument(
-        "--mcp",
-        type=Path,
-        metavar="FILE",
-        help="mcp.json with the MCP servers runs started in the studio may use; calls to "
-        "side-effecting tools wait for approval in the Inbox",
-    )
-    studio.add_argument(
-        "--model-registry",
-        metavar="FILE",
-        help="Model registry (see populate_model_registry.py) the prebuilt 'Build a workflow' "
-        "chooses models from; without it, only --model, assumed to call no tools",
-    )
-    studio.add_argument(
-        "--settings",
-        type=Path,
-        metavar="FILE",
-        help="Settings file the Settings page edits (default: studio.json beside --store, "
-        "else in the current directory, else ~/.agent-framework/studio.json, created with "
-        "a SQLite store that keeps the assets too); "
-        "the flags above override it until the next save there",
-    )
+    _add_studio_options(studio)
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
+    mcp = commands.add_parser(
+        "mcp",
+        help="Serve the framework as an MCP server (stdio): list, build, save, validate and run "
+        "workflows, with the studio's settings, store and runs",
+    )
+    _add_studio_options(mcp)
+    mcp.add_argument(
+        "--http", action="store_true", help="Serve streamable HTTP (at /mcp) instead of stdio"
+    )
+    mcp.add_argument("--host", default="127.0.0.1", help="Address to bind with --http")
+    mcp.add_argument("--port", type=int, default=8766, help="Port with --http (default: 8766)")
     assets = commands.add_parser(
         "assets", help="Copy workflows, schemas and prompts between directories and a store"
     )
@@ -143,6 +97,83 @@ def main(argv: Optional[List[str]] = None) -> None:
         _copy_store(parser, args)
         return
 
+    if args.command == "mcp":
+        # A studio serving the same store runs the schedules
+        _serve_mcp(parser, _studio_app(parser, args, schedule_interval_seconds=None), args)
+        return
+    app = _studio_app(parser, args)
+    import uvicorn
+
+    print(f"Workflow Studio on http://{args.host}:{args.port}")
+    uvicorn.run(app, host=args.host, port=args.port)
+
+
+def _add_studio_options(parser: argparse.ArgumentParser) -> None:
+    """The studio's options, which ``studio`` and ``mcp`` share."""
+    parser.add_argument(
+        "--store",
+        help="Status store a WorkflowStatusLogger writes to: a TinyDB .json file, or SQLite "
+        "(a .sqlite file or sqlite:///path), created if missing; default: the settings' store",
+    )
+    parser.add_argument(
+        "--workflows", type=Path, help="Directory with workflow definitions, to draw run graphs"
+    )
+    parser.add_argument(
+        "--schemas",
+        action="append",
+        type=Path,
+        metavar="DIR",
+        help="Your schema directory, searched before the bundled schemas (repeatable)",
+    )
+    parser.add_argument(
+        "--prompts",
+        action="append",
+        type=Path,
+        metavar="DIR",
+        help="Your prompt directory, searched before the bundled prompts (repeatable)",
+    )
+    parser.add_argument(
+        "--assets",
+        choices=("files", "store"),
+        help="Where your workflows, schemas and prompts live: 'files' (the directories above; "
+        "default) or 'store' (in --store, every save a new version)",
+    )
+    parser.add_argument(
+        "--base-url",
+        metavar="URL",
+        help="OpenAI-compatible endpoint for runs started in the studio (API key: the "
+        "variable api_key_env names in the settings, OPENAI_API_KEY by default); without it "
+        "only dry runs can be started",
+    )
+    parser.add_argument(
+        "--model", help="Model for task nodes that choose none (the engine's default_model)"
+    )
+    parser.add_argument(
+        "--mcp",
+        type=Path,
+        metavar="FILE",
+        help="mcp.json with the MCP servers runs started in the studio may use; calls to "
+        "side-effecting tools wait for approval in the Inbox",
+    )
+    parser.add_argument(
+        "--model-registry",
+        metavar="FILE",
+        help="Model registry (see populate_model_registry.py) the prebuilt 'Build a workflow' "
+        "chooses models from; without it, only --model, assumed to call no tools",
+    )
+    parser.add_argument(
+        "--settings",
+        type=Path,
+        metavar="FILE",
+        help="Settings file the Settings page edits (default: studio.json beside --store, "
+        "else in the current directory, else ~/.agent-framework/studio.json, created with "
+        "a SQLite store that keeps the assets too); "
+        "the flags above override it until the next save there",
+    )
+
+
+def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace, **options: Any) -> Any:
+    """The studio app for the studio options (``create_app()`` with ``options``)."""
     from .core.nosql_engine import store_file, store_problem
 
     if args.store is not None and (problem := store_problem(args.store, creatable=True)):
@@ -162,12 +193,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     if args.model_registry is not None and store_problem(args.model_registry):
         parser.error(f"no model registry at {store_file(args.model_registry)}")
     try:
-        import uvicorn
+        import uvicorn  # noqa: F401  (serves the studio, and the MCP server over HTTP)
 
         from .studio import create_app
         from .studio.settings import SETTINGS_FILE, SettingsError, home_settings
     except ImportError as e:
-        parser.exit(1, f'{e}\nThe studio needs: pip install "agent-framework[studio]"\n')
+        extra = "studio" if args.command == "studio" else "mcp"
+        parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[{extra}]"\n')
     if args.settings:
         settings_path = args.settings
     elif args.store:
@@ -189,11 +221,24 @@ def main(argv: Optional[List[str]] = None) -> None:
             base_url=args.base_url,
             assets=args.assets,
             settings_path=settings_path,
+            **options,
         )
     except SettingsError as e:
         parser.error(f"settings: {e}")
-    print(f"Workflow Studio on http://{args.host}:{args.port}")
-    uvicorn.run(app, host=args.host, port=args.port)
+    return app
+
+
+def _serve_mcp(parser: argparse.ArgumentParser, app: Any, args: argparse.Namespace) -> None:
+    """``mcp``: the MCP server for the studio app, over stdio or streamable HTTP."""
+    try:
+        from .mcp_server import build_server
+    except ImportError as e:
+        parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[mcp]"\n')
+    server = build_server(app)
+    if args.http:
+        server.run("streamable-http", host=args.host, port=args.port)
+    else:
+        server.run("stdio")
 
 
 def _analytics(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

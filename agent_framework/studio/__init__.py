@@ -48,6 +48,8 @@ JSON API (``GET`` unless noted):
   ``graph`` (both ``null`` if the definition is too malformed to draw) and ``plan`` (the execution plan, for a valid definition), and ``prompts``:
   each task node's prompt template (``template``, with a placeholder for its
   input) or why it can't be built (``error``)
+  and, for a valid definition, its ``input_schema`` and ``output_schema``
+  with ``$ref`` resolved
 - ``/api/schemas``: every schema the schema loader can load (your schema
   directories first, then the bundled ones; the first with a name wins), each
   with its ``name``, ``source`` (``yours`` or ``bundled``), ``path``,
@@ -76,6 +78,13 @@ JSON API (``GET`` unless noted):
   ``run`` whether real runs are ``available``, with which ``model``, and an
   ``input`` to start from (the first example input, else every property of
   the input schema with placeholder values).
+- ``POST /api/builds``: builds a workflow from a clarified task,
+  ``{"task": <task clarifier output>, "dry_run": false}``, with
+  :meth:`~agent_framework.core.WorkflowEngine.build` in a background thread, as
+  a recorded run of the prebuilt workflow builder: the response (202) has its
+  ``run_id``, and ``/api/runs/{run_id}`` its ``build`` (``build_run_id`` is the
+  run's own ID). 422 for a task that isn't task clarifier output or a build that
+  fails before its run starts, 409 without a model to build with.
 - ``/api/analytics/workflows``: every workflow with counted runs and its KPIs
   (:func:`~agent_framework.core.analytics.analytics_overview`), degrading ones first
 - ``/api/analytics/workflows/{workflow_id}/history``: its KPIs over a rolling
@@ -160,6 +169,7 @@ from typing import (
 )
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from jsonschema import Draft7Validator
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -646,31 +656,24 @@ def _assumed_models(model: Optional[str]) -> List[Dict[str, Any]]:
 _studio_run: ContextVar[Optional[object]] = ContextVar("studio_run", default=None)
 
 
-def _execute(
-    engine: WorkflowEngine,
-    run_logger: "_RunLogger",
-    definition: Dict[str, Any],
-    workflow_input: Any,
-    build_models: Optional[List[Dict[str, Any]]] = None,
-    log_level: Optional[str] = None,
-) -> None:
-    """Run a workflow in a background thread (see ``_execute_run``).
+def _execute(run: Callable[[], None], store: NoSQLEngine, log_level: Optional[str] = None) -> None:
+    """Call ``run`` (``_execute_run`` or ``_execute_build``) in a background thread.
 
     With ``log_level``, the run's log records from that level up, of any logger,
     are stored with it (``StoreLogHandler``), as are those of the build that follows.
     """
     if log_level is None:
-        return _execute_run(engine, run_logger, definition, workflow_input, build_models)
+        return run()
     marker = object()
     _studio_run.set(marker)
-    handler = StoreLogHandler(run_logger.store, level=log_level)
+    handler = StoreLogHandler(store, level=log_level)
     handler.addFilter(lambda record: _studio_run.get() is marker)
     root = logging.getLogger()
     if root.getEffectiveLevel() > handler.level:  # else the root logger drops them first
         root.setLevel(handler.level)
     root.addHandler(handler)
     try:
-        _execute_run(engine, run_logger, definition, workflow_input, build_models)
+        run()
     finally:
         root.removeHandler(handler)
 
@@ -723,19 +726,64 @@ def _execute_run(
         return
     record({"status": "building", "started_at": _now()})
     run_logger.on_start = lambda build_run_id: record({"build_run_id": build_run_id})
+    record({**_build(engine, result.output, build_models), "finished_at": _now()})
+
+
+def _build(
+    engine: WorkflowEngine, task: Dict[str, Any], build_models: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """``engine.build()`` of a clarified task: the outcome for its ``BUILDS_COLLECTION`` record."""
     try:
-        built = engine.build(result.output, available_models=build_models or None)
-        output = built.output or {}
-        outcome = {
-            "status": "succeeded" if built.success else "failed",
-            "workflow_definition": output.get("workflow_definition"),
-            "validation": output.get("validation"),
-            "error": built.error,
-        }
+        built = engine.build(task, available_models=build_models or None)
     except Exception as e:  # no models, unreachable MCP servers, ...
-        logger.exception("Studio build after run %s failed", run_ids[0])
-        outcome = {"status": "failed", "error": str(e)}
-    record({**outcome, "finished_at": _now()})
+        logger.exception("Studio build failed")
+        return {"status": "failed", "error": str(e)}
+    output = built.output or {}
+    return {
+        "status": "succeeded" if built.success else "failed",
+        "workflow_definition": output.get("workflow_definition"),
+        "validation": output.get("validation"),
+        "error": built.error,
+    }
+
+
+def _execute_build(
+    engine: WorkflowEngine,
+    run_logger: "_RunLogger",
+    task: Dict[str, Any],
+    build_models: List[Dict[str, Any]],
+    refused: Callable[[str], None],
+) -> None:
+    """Build a workflow from a clarified task (``POST /api/builds``) as a run of its own.
+
+    The builder's run gets a ``BUILDS_COLLECTION`` record keyed by its own run ID
+    (``building``, then ``succeeded`` or ``failed``), as a ``builds-workflow`` run's
+    chained build does. If the build fails before its run starts, ``refused``
+    gets the error instead of ``run_logger.on_start`` a run ID.
+    """
+    store, report = run_logger.store, run_logger.on_start
+    run_ids: List[str] = []
+
+    def on_start(run_id: str) -> None:
+        if not run_ids:  # before anyone can read the run
+            store.insert(
+                BUILDS_COLLECTION,
+                {
+                    "run_id": run_id,
+                    "status": "building",
+                    "build_run_id": run_id,
+                    "started_at": _now(),
+                },
+            )
+            run_ids.append(run_id)
+            report(run_id)
+
+    run_logger.on_start = on_start
+    outcome = _build(engine, task, build_models)
+    if not run_ids:
+        refused(outcome.get("error") or "The build did not start")
+        return
+    store.update(BUILDS_COLLECTION, {"run_id": run_ids[0]}, {**outcome, "finished_at": _now()})
 
 
 class _RunRefused(Exception):
@@ -1193,12 +1241,19 @@ def create_app(
             "input": example_input(entry["definition"]) if detail["valid"] else None,
         }
         prebuilt = entry.get("prebuilt", False)
+        schemas = (
+            SchemaResolver(schema_loader(catalog())).resolve_workflow_schemas(entry["definition"])
+            if detail["valid"]
+            else {}
+        )
         return JSONResponse(
             {
                 "file": file,
                 "prebuilt": prebuilt,
                 "revision": entry.get("revision"),
                 **detail,
+                "input_schema": schemas.get("input_schema"),
+                "output_schema": schemas.get("output_schema"),
                 "run": run,
             }
         )
@@ -1425,10 +1480,13 @@ def create_app(
         tags = [*tags, *(["dry-run"] if dry_run else [])]
         if tags:
             definition = {**definition, "tags": [*definition.get("tags", []), *tags]}
+
+        def run() -> None:
+            _execute_run(engine, run_logger, definition, workflow_input, build_models)
+
         threading.Thread(
             target=_execute,
-            args=(engine, run_logger, definition, workflow_input, build_models),
-            kwargs={"log_level": live.settings.log_level},
+            args=(run, run_logger.store, live.settings.log_level),
             name=f"studio-run-{file}",
             daemon=True,
         ).start()
@@ -1662,6 +1720,73 @@ def create_app(
             return JSONResponse({"error": str(e)}, status_code=409)
         except EscalationValidationError as e:
             return JSONResponse({"error": str(e), "errors": e.errors}, status_code=422)
+
+    def begin_build(task: Dict[str, Any], dry_run: bool) -> str:
+        """Start a build of a workflow from a clarified task in a background thread; its run ID.
+
+        Raises:
+            _RunRefused: No model, a task that isn't task clarifier output, or the
+                build failed before its run started (no models, MCP servers)
+        """
+        errors = [
+            error.message
+            for error in Draft7Validator(
+                SchemaLoader().get_resolved_schema("task_clarifier_output_schema")
+            ).iter_errors(task)
+        ]
+        if errors:
+            raise _RunRefused(422, {"error": "Not a clarified task", "errors": errors})
+        started: queue.Queue[Union[str, _RunRefused]] = queue.Queue()
+        run_logger = _RunLogger(run_store(), started.put)
+        engine = run_engine(dry_run, run_logger)
+        model = "dry-run" if dry_run else live.default_model
+        build_models = [] if live.model_registry_path else _assumed_models(model)
+        if not (build_models or live.model_registry_path):
+            raise _RunRefused(
+                409, {"error": "No models to build with: set a model or a model registry"}
+            )
+
+        def build() -> None:
+            _execute_build(
+                engine,
+                run_logger,
+                task,
+                build_models,
+                lambda error: started.put(_RunRefused(422, {"error": error})),
+            )
+
+        threading.Thread(
+            target=_execute,
+            args=(build, run_logger.store, live.settings.log_level),
+            name="studio-build",
+            daemon=True,
+        ).start()
+        outcome = started.get(timeout=RUN_START_TIMEOUT_SECONDS)
+        if isinstance(outcome, _RunRefused):
+            raise outcome
+        return outcome
+
+    async def start_build(request: Request) -> JSONResponse:
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        document = json.loads(body)
+        if not (
+            isinstance(document, dict)
+            and isinstance(document.get("task"), dict)
+            and isinstance(document.get("dry_run", False), bool)
+        ):
+            return JSONResponse(
+                {"error": 'Send {"task": {<task clarifier output>}, "dry_run": false}'},
+                status_code=400,
+            )
+        try:
+            run_id = await run_in_threadpool(
+                begin_build, document["task"], document.get("dry_run", False)
+            )
+        except _RunRefused as e:
+            return JSONResponse(e.body, status_code=e.status_code)
+        return JSONResponse({"run_id": run_id}, status_code=202)
 
     async def cancel_run(request: Request) -> JSONResponse:
         body = await _read_json_body(request)
@@ -1922,6 +2047,7 @@ def create_app(
         routes=[
             Route("/api/runs", list_runs),
             Route("/api/runs", start_run, methods=["POST"]),
+            Route("/api/builds", start_build, methods=["POST"]),
             Route("/api/runs/{run_id}", get_run),
             Route("/api/runs/{run_id}/nodes/{node_run_id}", get_node_run),
             Route("/api/runs/{run_id}/cancel", cancel_run, methods=["POST"]),
