@@ -340,6 +340,40 @@ def test_copying_assets_between_the_store_and_folders(tmp_path: Path) -> None:
         assert response.status_code == 409
 
 
+def test_copying_everything_to_a_new_store(tmp_path: Path) -> None:
+    from agent_framework.core import WorkflowStatusLogger, open_store
+
+    with open_store(f"sqlite:///{tmp_path / 's.sqlite'}") as old:
+        logger = WorkflowStatusLogger(store=old)
+        logger.workflow_started("run-1", {"workflow_id": "wf", "version": "1.0", "nodes": []})
+        logger.workflow_finished("run-1", success=True)
+        expected = {c: old.find(c) for c in old.list_collections()}
+    settings = tmp_path / "studio.json"
+    save_settings(settings, StudioSettings(store="sqlite:///s.sqlite"))
+    with TestClient(create_app(settings_path=settings)) as client:
+
+        def copy(target: Any, **body: Any) -> Any:
+            return client.post("/api/store/copy", json={"target": target, **body})
+
+        dry = copy("new.json", dry_run=True)
+        assert dry.status_code == 200 and dry.json()["copied"] == {"workflow_runs": 1}
+        assert dry.json()["target"] == str(tmp_path / "new.json")
+        assert not (tmp_path / "new.json").exists()  # a dry run creates nothing
+
+        assert copy("new.json").json()["copied"] == {"workflow_runs": 1}
+        with open_store(str(tmp_path / "new.json")) as new:
+            assert {c: new.find(c) for c in new.list_collections()} == expected
+
+        refused = copy("new.json", dry_run=True)
+        assert refused.status_code == 422 and "not empty: workflow_runs" in refused.json()["error"]
+        assert copy("new.json").status_code == 422
+        assert "in use" in copy("sqlite:///s.sqlite").json()["error"]
+        assert copy("nowhere/x.json").status_code == 422
+        assert copy(None).status_code == 400
+    with TestClient(create_app(tmp_path / "new.json")) as read_only:
+        assert read_only.post("/api/store/copy", json={"target": "x.json"}).status_code == 409
+
+
 def test_assets_setting_is_files_or_store(tmp_path: Path) -> None:
     assert StudioSettings(assets="store").problems(tmp_path) == {}
     assert StudioSettings(assets="files").problems(tmp_path) == {}

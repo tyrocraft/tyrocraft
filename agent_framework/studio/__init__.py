@@ -143,7 +143,15 @@ from ..core.escalations import (
 )
 from ..core.log_handler import log_records
 from ..core.node_executor import task_prompt_template
-from ..core.nosql_engine import NoSQLEngine, open_store
+from ..core.nosql_engine import (
+    NoSQLEngine,
+    StoreNotEmpty,
+    check_empty,
+    copy_store,
+    open_store,
+    store_file,
+    store_problem,
+)
 from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
@@ -1367,7 +1375,52 @@ def create_app(
             }
         )
 
-    async def copy_assets_(request: Request) -> JSONResponse:
+    def copy_to_store(document: Any) -> JSONResponse:
+        """Copy everything in the status store to ``target``, an empty or new store
+        (``copy_store``), for the Settings page when the store changes. ``target``
+        is as in the settings, relative to the settings file's folder. With
+        ``dry_run`` nothing is copied (nor created): the documents per collection
+        are returned, or 422 if the target can't take them."""
+        target = document.get("target") if isinstance(document, dict) else None
+        if not isinstance(target, str) or not target.strip():
+            return JSONResponse({"error": "target must be a store location"}, status_code=400)
+        location = StudioSettings().resolve_store(root, target.strip())
+        assert location is not None
+        problem = store_problem(location, creatable=True)
+        if (
+            not problem
+            and Path(store_file(location)).resolve() == Path(store_file(store)).resolve()
+        ):
+            problem = "it is the store in use"
+        if problem:
+            return JSONResponse({"error": f"Target store: {problem}"}, status_code=422)
+        source = run_store()
+        source.refresh()  # see what other processes wrote
+        try:
+            if document.get("dry_run"):
+                with source.transaction():
+                    copied = {c: n for c in source.list_collections() if (n := source.count(c))}
+                if Path(store_file(location)).is_file():
+                    with open_store(location, auto_create_dir=False) as existing:
+                        check_empty(existing)
+            else:
+                with open_store(location, auto_create_dir=False) as new:
+                    copied = copy_store(source, new)
+        except StoreNotEmpty as e:
+            return JSONResponse({"error": str(e)}, status_code=422)
+        return JSONResponse(
+            {
+                "dry_run": bool(document.get("dry_run")),
+                "copied": copied,
+                "source": store,
+                "target": location,
+            }
+        )
+
+    async def settings_action(
+        request: Request, action: Callable[[Any], JSONResponse]
+    ) -> JSONResponse:
+        """Run ``action`` on the JSON body, for the Settings page; 409 without a settings file."""
         if settings_path is None:
             return JSONResponse(
                 {"error": "The studio was started without a settings file"}, status_code=409
@@ -1379,7 +1432,13 @@ def create_app(
             document = json.loads(body)
         except ValueError:
             return JSONResponse({"error": "The body is not JSON"}, status_code=400)
-        return await run_in_threadpool(copy_project_assets, document)
+        return await run_in_threadpool(action, document)
+
+    async def copy_assets_(request: Request) -> JSONResponse:
+        return await settings_action(request, copy_project_assets)
+
+    async def copy_store_(request: Request) -> JSONResponse:
+        return await settings_action(request, copy_to_store)
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
@@ -1405,6 +1464,7 @@ def create_app(
             Route("/api/browse", browse),
             Route("/api/settings", save_settings_, methods=["PUT"]),
             Route("/api/assets/copy", copy_assets_, methods=["POST"]),
+            Route("/api/store/copy", copy_store_, methods=["POST"]),
             Route("/api/workflows", list_workflows),
             Route("/api/assets/{kind}/history/{path:path}", asset_history),
             Route("/api/schemas", list_schemas),

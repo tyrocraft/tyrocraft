@@ -1098,7 +1098,7 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 - **Settings** (*Settings* in the header) has three parts:
   - **You**, kept in this browser: your name (the same as the header field), theme, how often lists refresh, runs per page, which Inbox tab opens first, whether workflow pages offer a dry run first, and browser notifications of new Inbox items.
   - **Project**, kept in `studio.json` beside `--store` (without `--store`, in the current directory if there is one there, else in `~/.agent-framework/`, created on first use with `{"store": "sqlite:///workflow_status.sqlite", "assets": "store"}`, so the one database keeps your runs and your [assets](#project-assets); or the file given with `--settings FILE`): `store`, `workflows`, `prompts`, `schemas`, `mcp`, `model_registry`, `base_url`, `model` and `api_key_env` (the name of the environment variable holding the API key, `OPENAI_API_KEY` by default; the key itself is never stored). Relative paths are relative to the file, so you can commit it with your workflows. **Browse…** (**Add…** for the lists) next to each path opens a folder browser of the machine the studio runs on, anywhere on its disk (`GET /api/browse?path=&files=1`, names only, never contents; a browser's own file dialog can't give the page a real path). A path inside the settings file's folder is filled in relative to it. Each field has the command-line flag of the same name; a flag overrides the file until you save on this page. **Save** checks the values (directories and files must exist, a model needs a base URL), writes the file and applies it to the next request, with no restart. The API is `GET /api/settings` and `PUT /api/settings` (the whole object).
-    `store` is the status store, as for `--store`: a TinyDB `.json` file, or SQLite (a `.sqlite` file or `sqlite:///path`), either created if missing (see [Choosing a store](#choosing-a-store)). With it set, `--store` can be left out. Unlike the other fields it is read only when the studio starts: a new store saved here applies after a restart, and *Server* shows which one until then. Data is not copied from the old store.
+    `store` is the status store, as for `--store`: a TinyDB `.json` file, or SQLite (a `.sqlite` file or `sqlite:///path`), either created if missing (see [Choosing a store](#choosing-a-store)). With it set, `--store` can be left out. Unlike the other fields it is read only when the studio starts: a new store saved here applies after a restart, and *Server* shows which one until then. Saving copies no data: **Copy all data to the new store**, shown when you change the field, copies everything into the new store first (it must be empty or new; see [Moving to another store](#moving-to-another-store)).
   - **Server**, read-only: the status store, the settings file and the address, set when the studio starts.
 
   For example, a `studio.json` that replaces the flags of the example above:
@@ -1222,6 +1222,17 @@ Everything that keeps documents (the status logger, escalations, node memory, th
 
 So existing `.json` and `.db` TinyDB files keep working, and a `.db` file made by SQLite opens as SQLite.
 
+#### Moving to another store
+
+`copy_store(source, target)` copies every document of every collection (runs and node executions, payloads, Inbox items and their events, log records, assets with all their revisions, node memory, ...) to another store, for example from TinyDB to SQLite. Documents keep all their fields, `_created_at` and `_updated_at` included; the source is left as it is. The target must hold no documents, so two histories never mix: else `StoreNotEmpty` names the collections that do.
+
+```bash
+agent-framework store copy ./data/status.json sqlite:///data/status.sqlite
+# Copied 238 documents to sqlite:///data/status.sqlite: 48 asset_snapshots, 69 workflow_node_runs, ...
+```
+
+In the studio, change the status store in Settings and click **Copy all data to the new store** (`POST /api/store/copy`, with `dry_run` to count first), then save and restart.
+
 ```python
 from agent_framework.core import WorkflowStatusLogger, open_store
 
@@ -1268,7 +1279,7 @@ Each run records the asset versions it used (see [Workflow Status Logging](#work
 **In the studio**, choose where the project's assets live with the *Project assets* setting (Settings → Storage) or `--assets`:
 
 - `files` (default): the `--workflows`, `--schemas` and `--prompts` directories. A save on the Create page writes a new file and never overwrites one. Switching from `store` to `files` on the Settings page fills those left empty with `workflows`, `schemas` and `prompts` beside `studio.json` (created if missing), the layout `agent-framework assets export STORE DIR` writes, so exporting into the settings file's folder brings the stored assets along; you can choose other folders there.
-- `store`: the status store, through `StoreAssets`, with the bundled assets as a fallback. The Workflows and Schemas pages list the stored assets, runs read them, and a save adds a revision (shown on the Workflows page). Every version stays readable at `GET /api/assets/<kind>/history/<path>`. The setting applies from the next request. The Settings page follows the choice: in `store` mode it greys out the workflow, schema and prompt directories (not used, kept for switching back); switching between the two offers a button that copies the assets across (store to folders: the latest version of each, after a confirmation that lists the files it would overwrite; folders to store: a revision only where the content changed), `POST /api/assets/copy` in the API; and a changed status store notes that runs and stored assets are not copied to it.
+- `store`: the status store, through `StoreAssets`, with the bundled assets as a fallback. The Workflows and Schemas pages list the stored assets, runs read them, and a save adds a revision (shown on the Workflows page). Every version stays readable at `GET /api/assets/<kind>/history/<path>`. The setting applies from the next request. The Settings page follows the choice: in `store` mode it greys out the workflow, schema and prompt directories (not used, kept for switching back); switching between the two offers a button that copies the assets across (store to folders: the latest version of each, after a confirmation that lists the files it would overwrite; folders to store: a revision only where the content changed), `POST /api/assets/copy` in the API; and a changed status store offers to copy all data to it.
 
 Move files into a store, or back out, with the command line. Import adds a revision only where the content changed. Export writes the latest version of each asset and replaces files at the same path.
 

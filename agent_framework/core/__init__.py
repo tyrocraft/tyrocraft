@@ -45,7 +45,14 @@ from .log_handler import StoreLogHandler, log_records
 from .mcp_tools import MCPConfigError, MCPToolManager, ToolConnectionError, load_mcp_config
 from .model_registry import ModelRegistry
 from .node_executor import NodeExecutionResult, NodeExecutor
-from .nosql_engine import NoSQLEngine, SQLiteEngine, TinyDBEngine, open_store
+from .nosql_engine import (
+    NoSQLEngine,
+    SQLiteEngine,
+    StoreNotEmpty,
+    TinyDBEngine,
+    copy_store,
+    open_store,
+)
 from .prebuilt_agent_component import PrebuiltAgentComponent
 from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
@@ -149,6 +156,8 @@ __all__ = [
     "SQLiteEngine",
     "TinyDBEngine",
     "open_store",
+    "copy_store",
+    "StoreNotEmpty",
     "MCPConfigError",
     "MCPToolManager",
     "ModelRegistry",

@@ -63,6 +63,14 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
 
+def _stamped(document: Dict[str, Any], keep_metadata: bool = False) -> Dict[str, Any]:
+    """``document`` with ``_created_at`` and ``_updated_at``: now, or with
+    ``keep_metadata`` the ones it carries (now where it has none)."""
+    now = _utc_now_iso()
+    stamps = {"_created_at": now, "_updated_at": now}
+    return {**stamps, **document} if keep_metadata else {**document, **stamps}
+
+
 class NoSQLEngine(ABC):
     """
     Abstract base class for NoSQL database engines.
@@ -90,13 +98,17 @@ class NoSQLEngine(ABC):
         pass
 
     @abstractmethod
-    def insert_many(self, collection: str, documents: List[Dict[str, Any]]) -> List[str]:
+    def insert_many(
+        self, collection: str, documents: List[Dict[str, Any]], keep_metadata: bool = False
+    ) -> List[str]:
         """
         Insert multiple documents into a collection.
 
         Args:
             collection: The collection/table name
             documents: List of JSON documents to insert
+            keep_metadata: Keep the ``_created_at`` and ``_updated_at`` the
+                documents carry (as when copying a store), instead of now
 
         Returns:
             List of unique identifiers of the inserted documents
@@ -405,19 +417,13 @@ class TinyDBEngine(NoSQLEngine):
             doc_id = table.insert(doc_with_metadata)
             return str(doc_id)
 
-    def insert_many(self, collection: str, documents: List[Dict[str, Any]]) -> List[str]:
+    def insert_many(
+        self, collection: str, documents: List[Dict[str, Any]], keep_metadata: bool = False
+    ) -> List[str]:
         """Insert multiple documents into a collection."""
         with self._lock:
             table = self._get_table(collection)
-            # Add metadata to all documents
-            docs_with_metadata = [
-                {
-                    **doc,
-                    "_created_at": _utc_now_iso(),
-                    "_updated_at": _utc_now_iso(),
-                }
-                for doc in documents
-            ]
+            docs_with_metadata = [_stamped(doc, keep_metadata) for doc in documents]
             doc_ids = table.insert_multiple(docs_with_metadata)
             return [str(doc_id) for doc_id in doc_ids]
 
@@ -691,13 +697,14 @@ class SQLiteEngine(NoSQLEngine):
         """Insert a document into a collection."""
         return self.insert_many(collection, [document])[0]
 
-    def insert_many(self, collection: str, documents: List[Dict[str, Any]]) -> List[str]:
+    def insert_many(
+        self, collection: str, documents: List[Dict[str, Any]], keep_metadata: bool = False
+    ) -> List[str]:
         """Insert multiple documents into a collection."""
         with self.transaction():
             ids = []
             for document in documents:
-                now = _utc_now_iso()
-                doc = json.dumps({**document, "_created_at": now, "_updated_at": now})
+                doc = json.dumps(_stamped(document, keep_metadata))
                 cursor = self._conn.execute(
                     "INSERT INTO documents (collection, doc) VALUES (?, ?)", (collection, doc)
                 )
@@ -874,6 +881,37 @@ def _setter(update: Dict[str, Any]) -> Tuple[str, List[Any]]:
 SQLITE_SCHEME = "sqlite:///"
 SQLITE_SUFFIXES = (".sqlite", ".sqlite3")
 _SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+class StoreNotEmpty(ValueError):
+    """The store a copy would write to already holds documents."""
+
+
+def check_empty(store: NoSQLEngine) -> None:
+    """Raise ``StoreNotEmpty``, naming the collections, if ``store`` holds documents."""
+    if occupied := sorted(c for c in store.list_collections() if store.count(c)):
+        raise StoreNotEmpty(f"the target store is not empty: {', '.join(occupied)}")
+
+
+def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:
+    """Copy every document of every collection from ``source`` to ``target``.
+
+    For moving a project to another store (e.g. TinyDB to SQLite): runs, node
+    executions, Inbox items, log records, assets with all their revisions,
+    ... keep their fields, ``_created_at`` and ``_updated_at`` included.
+    ``target`` must be empty, so two histories never mix; else
+    ``StoreNotEmpty`` names the collections that hold documents. The source
+    is read in one transaction, the target written in one. Returns the
+    number of documents copied per collection.
+    """
+    with source.transaction():
+        documents = {c: source.find(c) for c in source.list_collections()}
+    with target.transaction():
+        check_empty(target)
+        for collection, docs in documents.items():
+            if docs:
+                target.insert_many(collection, [dict(d) for d in docs], keep_metadata=True)
+    return {c: len(docs) for c, docs in documents.items() if docs}
 
 
 def store_file(location: Union[str, Path]) -> str:

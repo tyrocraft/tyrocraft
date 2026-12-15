@@ -9,6 +9,7 @@ agent-framework studio --store sqlite:///data/project.sqlite --assets store
 agent-framework assets import sqlite:///data/project.sqlite --workflows ./workflows \
     --schemas ./schemas --prompts ./prompts
 agent-framework assets export sqlite:///data/project.sqlite ./exported
+agent-framework store copy ./data/status.json sqlite:///data/status.sqlite
 """
 
 import argparse
@@ -102,9 +103,23 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     exporting.add_argument("store", help="The store to export")
     exporting.add_argument("directory", type=Path, help="Where to write the files")
+    store = commands.add_parser("store", help="Move a project's data to another store")
+    store_actions = store.add_subparsers(dest="action", required=True)
+    copying = store_actions.add_parser(
+        "copy",
+        help="Copy everything (runs, Inbox items, logs, assets with every revision, ...) to an "
+        "empty store, e.g. from TinyDB to SQLite; the source is left as it is",
+    )
+    copying.add_argument(
+        "source", help="The store to copy (TinyDB .json, .sqlite or sqlite:///path)"
+    )
+    copying.add_argument("target", help="The new store: empty or missing (created)")
     args = parser.parse_args(argv)
     if args.command == "assets":
         _assets(parser, args)
+        return
+    if args.command == "store":
+        _copy_store(parser, args)
         return
 
     from .core.nosql_engine import store_file, store_problem
@@ -158,6 +173,33 @@ def main(argv: Optional[List[str]] = None) -> None:
         parser.error(f"settings: {e}")
     print(f"Workflow Studio on http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port)
+
+
+def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``store copy``: every collection of one store into another, empty one."""
+    from .core.nosql_engine import (
+        StoreNotEmpty,
+        copy_store,
+        open_store,
+        store_file,
+        store_problem,
+    )
+
+    if problem := store_problem(args.source):
+        parser.error(f"source: {problem}")
+    if problem := store_problem(args.target, creatable=True):
+        parser.error(f"target: {problem}")
+    if Path(store_file(args.source)).resolve() == Path(store_file(args.target)).resolve():
+        parser.error("source and target are the same store")
+    with open_store(args.source, auto_create_dir=False) as source:
+        with open_store(args.target, auto_create_dir=False) as target:
+            try:
+                copied = copy_store(source, target)
+            except StoreNotEmpty as e:
+                parser.error(str(e))
+    total = sum(copied.values())
+    detail = ", ".join(f"{n} {c}" for c, n in sorted(copied.items()))
+    print(f"Copied {total} documents to {args.target}" + (f": {detail}" if detail else ""))
 
 
 def _assets(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

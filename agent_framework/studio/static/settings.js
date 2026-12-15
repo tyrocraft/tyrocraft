@@ -132,6 +132,30 @@ function projectSection(data) {
     (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
   }
   const fromStore = data.settings.assets === "store";
+  const postJSON = async (url, body) => {
+    const response = await fetch(url, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    return [response.ok, await response.json()];
+  };
+  const showError = (target, result) => fill(target, el("span", { class: "error" }, " ",
+    [result.error, ...Object.values(result.errors || {})].join(": ")));
+  // Copies everything in the store in use to the new one in the form (POST api/store/copy)
+  const storeResult = el("span", {});
+  const copyStore = async () => {
+    const target = inputs.store.value.trim();
+    const [planned, plan] = await postJSON("api/store/copy", { target, dry_run: true });
+    if (!planned) return showError(storeResult, plan);
+    const total = Object.values(plan.copied).reduce((a, b) => a + b, 0);
+    if (!total) return fill(storeResult, el("span", { class: "muted" }, " Nothing to copy: the store in use is empty."));
+    const lines = Object.entries(plan.copied).map(([collection, n]) => `${n} ${collection}`).join("\n");
+    if (!confirm(`Copy all ${total} documents from\n${plan.source}\nto\n${plan.target}?\n\n${lines}\n\nThe store in use is left as it is.`)) return;
+    const [done, result] = await postJSON("api/store/copy", { target });
+    if (!done) return showError(storeResult, result);
+    fill(storeResult, el("span", { class: "muted" }, ` Copied ${total} documents. Save, then restart the studio to use the new store.`));
+  };
+  const storeButton = el("button", { type: "button", onclick: copyStore }, "Copy all data to the new store");
+  inputs.store.addEventListener("input", () => fill(storeResult));
   // Copies the assets between the store and the folders in the form (POST api/assets/copy):
   // a dry run first, for the confirmation, then the copy itself
   const copyResult = el("span", {});
@@ -141,14 +165,8 @@ function projectSection(data) {
     for (const name of ASSET_DIRECTORY_FIELDS) {
       body[name] = inputs[name].value.split("\n").map((s) => s.trim()).filter(Boolean);
     }
-    const post = async (extra) => {
-      const response = await fetch("api/assets/copy", {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, ...extra }),
-      });
-      return [response.ok, await response.json()];
-    };
-    const failed = (result) => fill(copyResult, el("span", { class: "error" }, " ",
-      [result.error, ...Object.values(result.errors || {})].join(": ")));
+    const post = (extra) => postJSON("api/assets/copy", { ...body, ...extra });
+    const failed = (result) => showError(copyResult, result);
     const [planned, plan] = await post({ dry_run: true });
     if (!planned) return failed(plan);
     const total = Object.values(plan.copied).reduce((a, b) => a + b, 0);
@@ -168,7 +186,9 @@ function projectSection(data) {
   const explain = () => {
     const store = inputs.store.value.trim();
     fill(notes.store, store && store !== (data.settings.store ?? "")
-      ? [" ", el("strong", {}, "Runs and stored assets are not copied"), " to the new store."]
+      ? [" ", el("strong", {}, "Runs, Inbox items, logs and stored assets are not moved by saving."),
+        editable ? [" Copy them first; the new store must be empty or new:",
+          el("span", { class: "setting-copy" }, storeButton, storeResult)] : null]
       : null);
     const inStore = inputs.assets.value === "store";
     for (const name of ASSET_DIRECTORY_FIELDS) {

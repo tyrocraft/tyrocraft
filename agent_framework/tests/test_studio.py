@@ -2312,6 +2312,26 @@ def test_assets_cli_checks_its_arguments(tmp_path: Path) -> None:
         cli.main(["assets", "export", str(tmp_path / "missing.sqlite"), str(tmp_path)])
 
 
+def test_store_copy_moves_the_project_to_a_new_store(
+    stored_project: str, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    target = str(tmp_path / "moved.json")  # SQLite to TinyDB
+    cli.main(["store", "copy", stored_project, target])
+
+    assert capsys.readouterr().out.strip() == f"Copied 4 documents to {target}: 4 assets"
+    with TestClient(create_app(target, assets="store")) as client:
+        assert "summary.json" in {
+            w["file"] for w in client.get("/api/workflows").json()["workflows"]
+        }
+    with pytest.raises(SystemExit):  # not into a store that holds documents
+        cli.main(["store", "copy", stored_project, target])
+    with pytest.raises(SystemExit):
+        cli.main(["store", "copy", stored_project, stored_project])
+    with pytest.raises(SystemExit):
+        cli.main(["store", "copy", str(tmp_path / "missing.sqlite"), str(tmp_path / "n.json")])
+    assert "not empty: assets" in capsys.readouterr().err
+
+
 def test_run_detail_shows_its_stored_log_records(store_path: Path) -> None:
     from agent_framework.core import StoreLogHandler
 

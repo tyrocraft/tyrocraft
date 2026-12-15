@@ -11,7 +11,9 @@ import pytest
 from agent_framework.core.nosql_engine import (
     NoSQLEngine,
     SQLiteEngine,
+    StoreNotEmpty,
     TinyDBEngine,
+    copy_store,
     is_sqlite_store,
     open_store,
 )
@@ -819,3 +821,61 @@ class TestSQLiteStore:
             "models.db",
             "store.sqlite",
         }
+
+
+class TestCopyStore:
+    """copy_store moves a project's documents to another (empty) store."""
+
+    @pytest.mark.parametrize(
+        ("source", "target"), [("a.json", "b.sqlite"), ("a.sqlite", "b.json"), ("a.json", "b.json")]
+    )
+    def test_copies_every_collection_as_stored(self, tmp_path: Path, source, target):
+        from agent_framework.core import AssetCatalog, StoreAssets, WorkflowStatusLogger
+
+        with open_store(str(tmp_path / source)) as old, open_store(str(tmp_path / target)) as new:
+            logger = WorkflowStatusLogger(store=old)
+            logger.workflow_started("run-1", {"workflow_id": "wf", "version": "1.0", "nodes": []})
+            node_run = logger.node_started("run-1", "wf", {"id": "n", "type": "task"})
+            logger.node_finished(node_run, error=RuntimeError("boom"))
+            logger.workflow_finished("run-1", success=True, nodes_executed=1)
+            catalog = AssetCatalog(StoreAssets(old))
+            catalog.save("schema", "t.json", '{"type": "object"}', author="ana")
+            catalog.save("schema", "t.json", '{"type": "string"}', author="bo")
+            old.insert("empty_after_delete", {"x": 1})
+            old.delete("empty_after_delete", {"x": 1})
+
+            copied = copy_store(old, new)
+
+            assert "empty_after_delete" not in copied
+            for collection in old.list_collections():
+                assert new.find(collection) == old.find(collection)  # _created_at too
+                assert copied.get(collection, 0) == old.count(collection)
+            assert WorkflowStatusLogger(store=new).get_run("run-1")["status"] == "succeeded"
+            history = AssetCatalog(StoreAssets(new)).history("schema", "t.json")
+            old_history = catalog.history("schema", "t.json")
+            assert [(a.revision, a.created_by, a.created_at) for a in history] == [
+                (a.revision, a.created_by, a.created_at) for a in old_history
+            ]
+
+    def test_refuses_a_store_that_holds_documents(self, any_engine):
+        with TinyDBEngine(":memory:") as source:
+            source.insert("runs", {"run_id": "r"})
+            any_engine.insert("log_records", {"message": "mine"})
+            with pytest.raises(StoreNotEmpty, match="log_records"):
+                copy_store(source, any_engine)
+            assert any_engine.count("runs") == 0
+            any_engine.delete("log_records", {})
+            assert copy_store(source, any_engine) == {"runs": 1}
+
+    def test_insert_many_keeps_metadata_only_when_asked(self, any_engine):
+        stamped = {
+            "x": 1,
+            "_created_at": "2020-01-01T00:00:00",
+            "_updated_at": "2020-01-02T00:00:00",
+        }
+        any_engine.insert_many("c", [stamped], keep_metadata=True)
+        any_engine.insert_many("d", [stamped])
+        assert any_engine.find_one("c", {})["_created_at"] == "2020-01-01T00:00:00"
+        assert any_engine.find_one("d", {})["_created_at"] != "2020-01-01T00:00:00"
+        any_engine.insert_many("e", [{"x": 2}], keep_metadata=True)
+        assert any_engine.find_one("e", {})["_created_at"]  # now, where there is none
