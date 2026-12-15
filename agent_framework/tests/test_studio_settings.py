@@ -3,7 +3,7 @@
 import json
 import shutil
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 from unittest.mock import Mock
 
 import pytest
@@ -176,7 +176,8 @@ def test_store_locations_resolve_against_the_file(project: Path) -> None:
     }
     (project / "data").mkdir()
     assert StudioSettings(store="data/new.sqlite").problems(project) == {}  # SQLite: created
-    assert "store" in StudioSettings(store="data/new.json").problems(project)  # TinyDB: must exist
+    assert StudioSettings(store="data/new.json").problems(project) == {}  # TinyDB: created
+    assert "store" in StudioSettings(store="data/new.db").problems(project)  # other: must exist
 
 
 def test_the_settings_store_is_used_and_a_new_one_applies_after_restart(project: Path) -> None:
@@ -233,6 +234,110 @@ def test_cli_takes_the_store_from_the_settings_or_creates_sqlite(
         assert client.get("/api/settings").json()["store"] == f"sqlite:///{project}/new/s.sqlite"
         assert client.get("/api/runs").status_code == 200
     assert (project / "new" / "s.sqlite").is_file()
+
+
+def test_cli_without_store_or_settings_uses_the_home_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)  # no studio.json here
+    cli.main(["studio"])
+    home = tmp_path / "home" / ".agent-framework"
+    with TestClient(serve.call_args.args[0]) as client:
+        body = client.get("/api/settings").json()
+        assert body["file"] == str(home / "studio.json")
+        assert body["store"] == f"sqlite:///{home}/workflow_status.sqlite"
+        assert body["settings"]["assets"] == "store"
+        assert client.get("/api/runs").status_code == 200
+        body_bytes = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
+        headers = {"content-type": "application/json"}
+        saved = client.post("/api/workflows/mine.json", content=body_bytes, headers=headers)
+        assert saved.status_code == 201 and saved.json()["revision"] == 1  # in the store
+        assert "mine.json" in {w["file"] for w in client.get("/api/workflows").json()["workflows"]}
+    assert sorted(p.name for p in home.iterdir()) == ["studio.json", "workflow_status.sqlite"]
+
+    with TestClient(serve.call_args.args[0]) as client:  # switch to files
+        switched = client.put("/api/settings", json={"store": body["settings"]["store"]})
+        assert switched.status_code == 200
+        settings = switched.json()["settings"]
+        assert (settings["workflows"], settings["schemas"], settings["prompts"]) == (
+            "workflows",
+            ["schemas"],
+            ["prompts"],
+        )
+        assert _files(client) == set()  # the stored workflow stays in the store
+        mine = client.post("/api/workflows/mine.json", content=body_bytes, headers=headers)
+        assert mine.status_code == 201
+    assert (home / "workflows" / "mine.json").is_file()
+    assert all((home / d).is_dir() for d in ("schemas", "prompts"))
+    assert load_settings(home / "studio.json").workflows == "workflows"
+
+    with TestClient(serve.call_args.args[0]) as client:  # a chosen folder is kept
+        client.put("/api/settings", json={"store": body["settings"]["store"], "assets": "store"})
+        client.put("/api/settings", json={"store": body["settings"]["store"], "workflows": "."})
+        assert client.get("/api/settings").json()["settings"]["workflows"] == "."
+
+    save_settings(home / "studio.json", StudioSettings(store="sqlite:///other.sqlite"))
+    cli.main(["studio"])  # an existing file is kept
+    with TestClient(serve.call_args.args[0]) as client:
+        assert client.get("/api/settings").json()["store"] == f"sqlite:///{home}/other.sqlite"
+
+
+def test_switching_to_a_new_tinydb_store_creates_it(
+    client: TestClient, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = client.put("/api/settings", json={"store": "runs.json"})
+    assert saved.status_code == 200
+    assert saved.json()["store_after_restart"] == str(project / "runs.json")
+    monkeypatch.setattr("uvicorn.run", serve := Mock())
+    monkeypatch.chdir(project)
+    cli.main(["studio"])  # the restart opens it
+    with TestClient(serve.call_args.args[0]) as restarted:
+        assert restarted.get("/api/runs").status_code == 200
+    assert (project / "runs.json").is_file()
+    assert "store" in client.put("/api/settings", json={"store": "nowhere/r.json"}).json()["errors"]
+
+
+def test_copying_assets_between_the_store_and_folders(tmp_path: Path) -> None:
+    settings = tmp_path / "studio.json"
+    save_settings(settings, StudioSettings(store="sqlite:///s.sqlite", assets="store"))
+    workflow = (EXAMPLES_DIR / "single_task_summary.json").read_bytes()
+    headers = {"content-type": "application/json"}
+    with TestClient(create_app(settings_path=settings)) as client:
+        client.post("/api/workflows/mine.json", content=workflow, headers=headers)
+
+        def copy(direction: str, **body: Any) -> Any:
+            return client.post("/api/assets/copy", json={"direction": direction, **body})
+
+        dry = copy("export", dry_run=True).json()
+        assert dry["copied"] == {"workflow": 1, "schema": 0, "prompt": 0}
+        assert dry["replaced"] == [] and not (tmp_path / "workflows").exists()
+        assert dry["folders"]["workflows"] == [str(tmp_path / "workflows")]
+        (tmp_path / "workflows").mkdir()
+        (tmp_path / "workflows" / "mine.json").write_text("{}")
+        assert copy("export", dry_run=True).json()["replaced"] == [
+            str(tmp_path / "workflows" / "mine.json")
+        ]
+
+        assert copy("export").json()["copied"]["workflow"] == 1
+        assert (tmp_path / "workflows" / "mine.json").read_bytes() == workflow
+        assert all((tmp_path / d).is_dir() for d in ("schemas", "prompts"))
+
+        (tmp_path / "workflows" / "other.json").write_bytes(workflow)
+        imported = copy("import", author="ana").json()
+        assert imported["copied"] == {"workflow": 2, "schema": 0, "prompt": 0}
+        history = client.get("/api/assets/workflow/history/other.json").json()["versions"]
+        assert [(v["revision"], v["created_by"]) for v in history] == [(1, "ana")]
+        mine = client.get("/api/assets/workflow/history/mine.json").json()["versions"]
+        assert len(mine) == 1  # unchanged content adds no revision
+
+        missing = copy("import", schemas=["nowhere"])
+        assert missing.status_code == 422 and "schemas" in missing.json()["errors"]
+        assert copy("sideways").status_code == 400
+    with TestClient(create_app(tmp_path / "s.sqlite")) as read_only:
+        response = read_only.post("/api/assets/copy", json={"direction": "export"})
+        assert response.status_code == 409
 
 
 def test_assets_setting_is_files_or_store(tmp_path: Path) -> None:

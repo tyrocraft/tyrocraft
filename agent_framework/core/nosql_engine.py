@@ -902,12 +902,13 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
     """Why the store at ``location`` can't be opened, or None.
 
     With ``creatable``, a missing SQLite store (``sqlite:///path``, *.sqlite,
-    *.sqlite3) is fine if its directory exists: opening it creates it.
+    *.sqlite3) or TinyDB store (*.json) is fine if its directory exists:
+    opening it creates it.
     """
     path = Path(store_file(location))
     if str(path) == ":memory:" or path.is_file():
         return None
-    if creatable and is_sqlite_store(location):
+    if creatable and (is_sqlite_store(location) or path.suffix == ".json"):
         return None if path.parent.is_dir() else f"no directory at {path.parent}"
     return f"no file at {path}"
 

@@ -281,7 +281,8 @@ def test_cli_serves_on_localhost(
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["--store", "missing.json"], "no status store at missing.json"),
+        (["--store", "missing.txt"], "no status store at missing.txt"),
+        (["--store", "missing_dir/s.json"], "status store: no directory at missing_dir"),
         (["--workflows", "missing_dir"], "no workflows directory at missing_dir"),
     ],
 )

@@ -125,7 +125,14 @@ from starlette.staticfiles import StaticFiles
 
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.agent_component import ChatCompletionsClient
-from ..core.assets import AssetCatalog, AssetError, StoreAssets, bundled_assets
+from ..core.assets import (
+    AssetCatalog,
+    AssetError,
+    DirectoryAssets,
+    StoreAssets,
+    bundled_assets,
+    copy_assets,
+)
 from ..core.dependency_graph import execution_plan
 from ..core.escalations import (
     ACTIVE,
@@ -1275,6 +1282,9 @@ def create_app(
             return body
         try:
             settings = StudioSettings.from_dict(json.loads(body))
+            if live.settings.assets == "store" and settings.assets != "store":
+                # Switching to files: default to the folders ``assets export`` writes
+                settings = await run_in_threadpool(settings.with_asset_folders, root)
             if problems := settings.problems(root):
                 raise SettingsError(problems)
         except SettingsError as e:
@@ -1283,6 +1293,93 @@ def create_app(
         live.apply(settings)
         overridden.clear()  # the file now holds what is in effect
         return JSONResponse(settings_view())
+
+    def copy_project_assets(document: Any) -> JSONResponse:
+        """Copy the latest assets between the store and folders, for the Settings page.
+
+        ``direction`` ``export`` writes every stored asset into the folders
+        (created; a file at the same path is replaced), ``import`` saves the
+        folders' files in the store (a revision only where the content changed).
+        ``workflows``, ``schemas`` and ``prompts`` are as in the settings,
+        relative to the settings file's folder; empty ones mean ``workflows``,
+        ``schemas`` and ``prompts`` there. With ``dry_run`` nothing is copied:
+        the counts and the files an export would replace are returned.
+        """
+        if not isinstance(document, dict) or document.get("direction") not in ("export", "import"):
+            return JSONResponse(
+                {"error": 'direction must be "export" or "import"'}, status_code=400
+            )
+        exporting = document["direction"] == "export"
+        names = {"workflow": "workflows", "schema": "schemas", "prompt": "prompts"}
+        folders: Dict[str, List[Path]] = {}
+        for kind, name in names.items():
+            value = document.get(name)
+            values = [value] if isinstance(value, str) else value or []
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                return JSONResponse(
+                    {"error": f"{name} must be a path or a list of paths"}, status_code=400
+                )
+            folders[kind] = [root / Path(v).expanduser() for v in values if v.strip()] or [
+                root / name
+            ]
+        if not exporting:
+            missing = {
+                names[k]: f"no directory at {d}"
+                for k, ds in folders.items()
+                for d in ds
+                if not d.is_dir()
+            }
+            if missing:
+                return JSONResponse(
+                    {"error": "Missing folders", "errors": missing}, status_code=422
+                )
+        engine = run_store()
+        engine.refresh()  # see what other processes saved
+        stored = StoreAssets(engine)
+        files = DirectoryAssets({k: ds[:1] if exporting else ds for k, ds in folders.items()})
+        source, target = (stored, files) if exporting else (files, stored)
+        replaced: List[str] = []
+        try:
+            if document.get("dry_run"):
+                copied = {kind: len(source.list(kind)) for kind in names}
+                if exporting:
+                    for kind in names:
+                        for asset in stored.list(kind):
+                            existing = files.get(kind, asset.path)
+                            if existing and existing.hash != asset.hash:
+                                replaced.append(str(folders[kind][0] / asset.path))
+            else:
+                if exporting:  # all three, so the settings can name them
+                    for kind_folders in folders.values():
+                        kind_folders[0].mkdir(parents=True, exist_ok=True)
+                author = None if exporting else document.get("author")
+                copied = copy_assets(source, target, author=author)
+        except AssetError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse(
+            {
+                "direction": document["direction"],
+                "dry_run": bool(document.get("dry_run")),
+                "copied": copied,
+                "replaced": replaced,
+                "folders": {names[k]: [str(d) for d in ds] for k, ds in folders.items()},
+                "store": store,
+            }
+        )
+
+    async def copy_assets_(request: Request) -> JSONResponse:
+        if settings_path is None:
+            return JSONResponse(
+                {"error": "The studio was started without a settings file"}, status_code=409
+            )
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            document = json.loads(body)
+        except ValueError:
+            return JSONResponse({"error": "The body is not JSON"}, status_code=400)
+        return await run_in_threadpool(copy_project_assets, document)
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
@@ -1307,6 +1404,7 @@ def create_app(
             Route("/api/settings", get_settings),
             Route("/api/browse", browse),
             Route("/api/settings", save_settings_, methods=["PUT"]),
+            Route("/api/assets/copy", copy_assets_, methods=["POST"]),
             Route("/api/workflows", list_workflows),
             Route("/api/assets/{kind}/history/{path:path}", asset_history),
             Route("/api/schemas", list_schemas),

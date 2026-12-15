@@ -26,7 +26,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     studio.add_argument(
         "--store",
         help="Status store a WorkflowStatusLogger writes to: a TinyDB .json file, or SQLite "
-        "(a .sqlite file or sqlite:///path, created if missing); default: the settings' store",
+        "(a .sqlite file or sqlite:///path), created if missing; default: the settings' store",
     )
     studio.add_argument(
         "--workflows", type=Path, help="Directory with workflow definitions, to draw run graphs"
@@ -79,7 +79,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         type=Path,
         metavar="FILE",
         help="Settings file the Settings page edits (default: studio.json beside --store, "
-        "else in the current directory); "
+        "else in the current directory, else ~/.agent-framework/studio.json, created with "
+        "a SQLite store that keeps the assets too); "
         "the flags above override it until the next save there",
     )
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
@@ -128,9 +129,17 @@ def main(argv: Optional[List[str]] = None) -> None:
         import uvicorn
 
         from .studio import create_app
-        from .studio.settings import SETTINGS_FILE, SettingsError
+        from .studio.settings import SETTINGS_FILE, SettingsError, home_settings
     except ImportError as e:
         parser.exit(1, f'{e}\nThe studio needs: pip install "agent-framework[studio]"\n')
+    if args.settings:
+        settings_path = args.settings
+    elif args.store:
+        settings_path = Path(store_file(args.store)).parent / SETTINGS_FILE
+    elif Path(SETTINGS_FILE).is_file():
+        settings_path = Path(SETTINGS_FILE)
+    else:
+        settings_path = home_settings()
     try:
         app = create_app(
             args.store,
@@ -143,8 +152,7 @@ def main(argv: Optional[List[str]] = None) -> None:
             args.model_registry,
             base_url=args.base_url,
             assets=args.assets,
-            settings_path=args.settings
-            or (Path(store_file(args.store)).parent if args.store else Path()) / SETTINGS_FILE,
+            settings_path=settings_path,
         )
     except SettingsError as e:
         parser.error(f"settings: {e}")

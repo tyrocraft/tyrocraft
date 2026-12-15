@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Mapping, Optional
 from ..core.nosql_engine import SQLITE_SCHEME, store_file, store_problem
 
 SETTINGS_FILE = "studio.json"
+#: The folder in the home directory the studio uses when given no store or settings
+HOME_FOLDER = ".agent-framework"
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -95,6 +97,20 @@ class StudioSettings:
         scheme = SQLITE_SCHEME if value.startswith(SQLITE_SCHEME) else ""
         return scheme + str(root / Path(store_file(value)).expanduser())
 
+    def with_asset_folders(self, root: Path) -> "StudioSettings":
+        """These settings with ``workflows``, ``schemas`` and ``prompts`` folders beside the
+        settings file (``root``) where unset, created if missing: the layout ``assets export``
+        writes, for a switch from the store to files."""
+        defaults: Dict[str, Any] = {
+            "workflows": "workflows",
+            "schemas": ["schemas"],
+            "prompts": ["prompts"],
+        }
+        unset = {k: v for k, v in defaults.items() if not getattr(self, k)}
+        for folder in unset.values():
+            (root / (folder if isinstance(folder, str) else folder[0])).mkdir(exist_ok=True)
+        return replace(self, **unset)
+
     def problems(self, root: Path) -> Dict[str, str]:
         """Each field that can't be used as it is, and why (missing paths, ...)."""
         errors: Dict[str, str] = {}
@@ -142,3 +158,15 @@ def save_settings(path: Path, settings: StudioSettings) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(json.dumps(settings.to_dict(), indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)
+
+
+def home_settings() -> Path:
+    """``~/.agent-framework/studio.json``, created on first use with a SQLite store
+    (``workflow_status.sqlite``) that keeps the assets too (``assets: store``); an
+    existing file is kept as it is."""
+    path = Path.home() / HOME_FOLDER / SETTINGS_FILE
+    if not path.is_file():
+        save_settings(
+            path, StudioSettings(store="sqlite:///workflow_status.sqlite", assets="store")
+        )
+    return path

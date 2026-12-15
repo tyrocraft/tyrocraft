@@ -74,8 +74,8 @@ function preferencesSection() {
 }
 
 const PROJECT_FIELDS = [
-  { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path, created if missing). Read at start: a new store applies after a restart." },
-  { group: "Storage", name: "assets", label: "Project assets", options: [["", "Files in the directories below"], ["store", "In the status store, versioned"]], hint: "Where your workflows, schemas and prompts live. In the store every save is a new revision; import or export files with agent-framework assets import / export." },
+  { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing. Read at start: a new store applies after a restart." },
+  { group: "Storage", name: "assets", label: "Project assets", options: [["", "Files in the directories below"], ["store", "In the status store, versioned"]], hint: "Where your workflows, schemas and prompts live. Copy them between files and a store with agent-framework assets import / export." },
   { group: "Directories", name: "workflows", browse: "dir", label: "Workflows", hint: "Workflow definitions; new workflows are saved here." },
   { group: "Directories", name: "prompts", browse: "dir", label: "Prompt directories", list: true, hint: "One per line, searched in order before the bundled prompts." },
   { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
@@ -86,9 +86,15 @@ const PROJECT_FIELDS = [
   { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
 ];
 
+// The fields Project assets "In the status store" leaves unused (kept for switching back)
+const ASSET_DIRECTORY_FIELDS = ["workflows", "prompts", "schemas"];
+
 function projectSection(data) {
   const editable = data.editable;
   const inputs = {};
+  const browseButtons = {};
+  const rows = {};
+  const notes = {};  // explanations that follow the choices made on the page
   const errors = {};
   const message = el("div", {});
   const groups = {};
@@ -110,6 +116,7 @@ function projectSection(data) {
       ? el("button", { type: "button", title: field.list ? "Add a folder" : "Choose", onclick: () => openPicker(field, start(), pick) },
         field.list ? "Add…" : "Browse…")
       : null;
+    browseButtons[field.name] = browseButton;
     const row = browseButton ? el("div", { class: "path-input" }, control, browseButton) : control;
     errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
     let hint = field.hint;
@@ -117,8 +124,81 @@ function projectSection(data) {
     if (field.name === "api_key_env") {
       hint = [hint, " ", data.api_key_set ? badge("succeeded", "set") : badge("unset", "not set"), " ", el("span", {}, "Fine for servers that need no key, such as most local ones.")];
     }
-    (groups[field.group] ||= []).push(settingRow(field.label, row, hint), errors[field.name]);
+    if (field.name === "store" || field.name === "assets" || ASSET_DIRECTORY_FIELDS.includes(field.name)) {
+      notes[field.name] = el("span", { class: "setting-note" });
+      hint = [hint, notes[field.name]];
+    }
+    rows[field.name] = settingRow(field.label, row, hint);
+    (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
   }
+  const fromStore = data.settings.assets === "store";
+  // Copies the assets between the store and the folders in the form (POST api/assets/copy):
+  // a dry run first, for the confirmation, then the copy itself
+  const copyResult = el("span", {});
+  const copyAssets = async () => {
+    const direction = inputs.assets.value === "store" ? "import" : "export";
+    const body = { direction, author: responder() || null };
+    for (const name of ASSET_DIRECTORY_FIELDS) {
+      body[name] = inputs[name].value.split("\n").map((s) => s.trim()).filter(Boolean);
+    }
+    const post = async (extra) => {
+      const response = await fetch("api/assets/copy", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, ...extra }),
+      });
+      return [response.ok, await response.json()];
+    };
+    const failed = (result) => fill(copyResult, el("span", { class: "error" }, " ",
+      [result.error, ...Object.values(result.errors || {})].join(": ")));
+    const [planned, plan] = await post({ dry_run: true });
+    if (!planned) return failed(plan);
+    const total = Object.values(plan.copied).reduce((a, b) => a + b, 0);
+    if (!total) return fill(copyResult, el("span", { class: "muted" }, " Nothing to copy."));
+    const counts = Object.entries(plan.copied).filter(([, n]) => n)
+      .map(([kind, n]) => `${n} ${kind}${n === 1 ? "" : "s"}`).join(", ");
+    let question = direction === "export"
+      ? `Copy ${counts} from the store into:\n${Object.values(plan.folders).map((f) => f[0]).join("\n")}`
+      : `Copy ${counts} from:\n${Object.values(plan.folders).flat().join("\n")}\ninto the store? Changed files add a revision, nothing is lost.`;
+    if (plan.replaced.length) question += `\n\nThese files will be overwritten:\n${plan.replaced.join("\n")}`;
+    if (!confirm(question)) return;
+    const [done, result] = await post({});
+    if (!done) return failed(result);
+    fill(copyResult, el("span", { class: "muted" }, ` Copied ${counts}.`));
+  };
+  const copyButton = el("button", { type: "button", onclick: copyAssets });
+  const explain = () => {
+    const store = inputs.store.value.trim();
+    fill(notes.store, store && store !== (data.settings.store ?? "")
+      ? [" ", el("strong", {}, "Runs and stored assets are not copied"), " to the new store."]
+      : null);
+    const inStore = inputs.assets.value === "store";
+    for (const name of ASSET_DIRECTORY_FIELDS) {
+      rows[name].classList.toggle("unused", inStore);
+      if (editable) {
+        inputs[name].disabled = inStore;
+        if (browseButtons[name]) browseButtons[name].disabled = inStore;
+      }
+      const empty = !inputs[name].value.trim();
+      fill(notes[name], inStore
+        ? [" ", el("strong", {}, "Not used while assets are in the store;"), " kept for switching back."]
+        : fromStore && empty
+        ? [" Empty: ", el("code", {}, name), " beside the settings file, created when you save."]
+        : null);
+    }
+    const switching = editable && inStore !== fromStore;
+    copyButton.textContent = inStore ? "Copy the folders' files into the store" : "Copy stored assets into these folders";
+    if (!switching) fill(copyResult);
+    const copy = switching ? [" ", el("span", { class: "setting-copy" }, copyButton, copyResult)] : null;
+    fill(notes.assets, inStore
+      ? [" ", el("strong", {}, "Kept in the status store"), ` (${data.store}): every save is a new revision, and earlier ones stay readable. The directories below are not used.`,
+        switching ? " Your files are not in the store yet:" : null, copy]
+      : fromStore
+      ? [" ", el("strong", {}, "Assets saved in the store stay there."), " Copy them into the folders below to keep working with them as files:", copy]
+      : null);
+  };
+  for (const name of ["store", "assets", ...ASSET_DIRECTORY_FIELDS]) {
+    inputs[name].addEventListener(inputs[name].tagName === "SELECT" ? "change" : "input", explain);
+  }
+  explain();
   const save = async () => {
     const body = {};
     for (const field of PROJECT_FIELDS) {

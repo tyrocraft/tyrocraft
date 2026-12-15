@@ -503,6 +503,8 @@ ul.history { padding-left: 18px; color: var(--muted); font-size: 13px; }
 .setting-label { font-weight: 500; }
 .setting > input:not([type="checkbox"]), .setting > select, .setting > textarea { width: 100%; }
 .setting-hint { grid-column: 2; font-size: 12.5px; }
+.setting.unused .setting-label { color: var(--muted); }
+.setting-copy { display: block; margin-top: 6px; }
 .setting-error:not(:empty) { display: block; margin: -6px 0 8px 196px; font-size: 12.5px; }
 .setting.check { display: flex; gap: 8px; }
 .settings-facts { display: grid; grid-template-columns: 180px 1fr; gap: 6px 16px; margin: 8px 0; }
