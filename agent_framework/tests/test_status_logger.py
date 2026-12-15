@@ -11,6 +11,7 @@ import pytest
 from openai import OpenAI
 
 from agent_framework.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core.assets import content_hash
 from agent_framework.core.node_executor import NodeExecutionResult
 from agent_framework.core.workflow_exceptions import NodeExecutionError
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR, schema_driven_llm
@@ -569,3 +570,132 @@ class TestPayloadCapture:
         self._run(status, {"ticket": "T-1"})
 
         assert status.record_payload.called
+
+
+BUDGET_CONSTRAINTS = {"domain": None, "tone": None, "audience": None, "other_constraints": []}
+REQUIRED_ANSWER = "At 'root': 'answer' is a required property (schema path: required)"
+
+
+def _invalid_first(invalid: int) -> Mock:
+    """Fake LLM: the "first" step's first ``invalid`` attempts miss "answer"."""
+    calls = {"first": 0}
+
+    def create(**kwargs: Any) -> Mock:
+        answer: Dict[str, Any] = {"answer": "ok"}
+        if "the first step" in str(kwargs["messages"]):
+            calls["first"] += 1
+            if calls["first"] <= invalid:
+                answer = {}
+        response = Mock()
+        response.choices = [Mock()]
+        response.choices[0].message.content = json.dumps(answer)
+        response.usage = Mock(total_tokens=7)
+        return response
+
+    client = Mock(spec=OpenAI)
+    client.chat.completions.create.side_effect = create
+    return client
+
+
+def _first_node(status: WorkflowStatusLogger, run_id: str) -> Dict[str, Any]:
+    return next(n for n in status.get_node_runs(run_id) if n["node_id"] == "first")
+
+
+class TestLastRequest:
+    """A task node execution records what its last LLM request was built from."""
+
+    def _run(
+        self,
+        status: WorkflowStatusLogger,
+        client: Mock,
+        workflow: Optional[Dict[str, Any]] = None,
+    ) -> Any:
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, status_logger=status)
+        return engine.execute(workflow or _two_step_workflow(), {})
+
+    def test_first_attempt(self, status: WorkflowStatusLogger) -> None:
+        workflow = _two_step_workflow()
+        workflow["nodes"][0]["agent_component"]["execution_config"] = {"temperature": 0.2}
+        result = self._run(status, _client(), workflow)
+        assert result.success, result.error
+
+        node = _first_node(status, result.metadata["run_id"])
+        assert node["llm_parameters"] == {"temperature": 0.2, "model": "test-model"}
+        assert "max_tokens_configured" not in node
+        assert node["llm_attempts"] == 1
+        assert node["correction_errors"] == []
+        assert node["validation_errors"] == []
+        assert node["tools"] == []
+        prompt = "You are the first step. Answer with a JSON object."
+        assert node["system_prompt_hash"] == content_hash(prompt)
+        # The resolved prompt can hold upstream data: content only with capture_payloads
+        assert status.snapshot(node["system_prompt_hash"]) is None
+
+    def test_system_prompt_content_with_capture_payloads(self) -> None:
+        status = WorkflowStatusLogger(capture_payloads=True)
+        result = self._run(status, _client())
+        node = _first_node(status, result.metadata["run_id"])
+        assert status.snapshot(node["system_prompt_hash"]) == (
+            "You are the first step. Answer with a JSON object."
+        )
+
+    def test_correction_request_keeps_the_errors_it_was_given(
+        self, status: WorkflowStatusLogger
+    ) -> None:
+        workflow = _two_step_workflow()
+        workflow["nodes"][0]["agent_component"]["max_retries"] = 4
+        result = self._run(status, _invalid_first(3), workflow)
+        assert result.success, result.error
+
+        node = _first_node(status, result.metadata["run_id"])
+        assert node["llm_attempts"] == 4
+        assert node["correction_errors"] == [REQUIRED_ANSWER]  # those of attempt 3
+        assert node["validation_errors"] == []
+
+    def test_failed_node_keeps_the_errors_of_its_last_response(
+        self, status: WorkflowStatusLogger
+    ) -> None:
+        workflow = _two_step_workflow()
+        workflow["nodes"][0]["agent_component"]["max_retries"] = 2
+        result = self._run(status, _invalid_first(100), workflow)
+        assert not result.success
+
+        node = _first_node(status, result.metadata["run_id"])
+        assert node["status"] == "failed"
+        assert node["llm_attempts"] == 2
+        assert node["correction_errors"] == []  # attempts 1-3 get no errors
+        assert node["validation_errors"] == [REQUIRED_ANSWER]
+        assert node["llm_parameters"] == {"model": "test-model"}
+
+    def test_failed_request_is_recorded(self, status: WorkflowStatusLogger) -> None:
+        result = self._run(status, _client(fail_on="first"))
+        assert not result.success
+        node = _first_node(status, result.metadata["run_id"])
+        assert node["status"] == "failed"
+        assert node["llm_attempts"] == 1
+        assert node["llm_parameters"] == {"model": "test-model"}
+
+    @pytest.mark.parametrize("configured", [5000, None], ids=["capped", "set_by_budget"])
+    def test_max_tokens_capped_by_the_token_budget(
+        self, status: WorkflowStatusLogger, configured: Optional[int]
+    ) -> None:
+        workflow = _two_step_workflow()
+        workflow["inherited_constraints"] = {**BUDGET_CONSTRAINTS, "token_budget": 1000}
+        if configured is not None:
+            workflow["nodes"][0]["agent_component"]["execution_config"] = {"max_tokens": configured}
+        result = self._run(status, _client(), workflow)
+        assert result.success, result.error
+
+        node = _first_node(status, result.metadata["run_id"])
+        assert node["llm_parameters"]["max_tokens"] == 1000
+        assert node["max_tokens_configured"] == configured
+
+    def test_max_tokens_below_the_budget_is_not_capped(self, status: WorkflowStatusLogger) -> None:
+        workflow = _two_step_workflow()
+        workflow["inherited_constraints"] = {**BUDGET_CONSTRAINTS, "token_budget": 1000}
+        workflow["nodes"][0]["agent_component"]["execution_config"] = {"max_tokens": 200}
+        result = self._run(status, _client(), workflow)
+
+        node = _first_node(status, result.metadata["run_id"])
+        assert node["llm_parameters"]["max_tokens"] == 200
+        assert "max_tokens_configured" not in node

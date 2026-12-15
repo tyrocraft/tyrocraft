@@ -81,6 +81,10 @@ class ExecutionMetadata:
     total_tokens: int = 0
     execution_time_ms: float = 0
     tool_calls: int = 0
+    # The last request: validation errors its correction prompt quoted (attempt
+    # 4+), and those of its response (empty when it was valid)
+    correction_errors: list = field(default_factory=list)
+    response_errors: list = field(default_factory=list)
 
 
 def schema_guidance(schema: Dict[str, Any], level: str) -> str:
@@ -696,6 +700,8 @@ Please provide a corrected response in valid JSON format that addresses all vali
 
         for attempt in range(1, self.max_retries + 1):
             self._last_execution_metadata.attempts = attempt
+            self._last_execution_metadata.correction_errors = []
+            self._last_execution_metadata.response_errors = []
 
             # Build prompt based on attempt
             if attempt == 1:
@@ -712,6 +718,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
                 response_text = self._call_llm(instruction, use_strict_schema=True)
             else:
                 # 4th+ attempt: Correction with custom prompt
+                self._last_execution_metadata.correction_errors = list(errors)
                 instruction = self._build_correction_prompt(response_text or "", errors, attempt)
                 response_text = self._call_llm(instruction, use_strict_schema=True)
 
@@ -720,12 +727,14 @@ Please provide a corrected response in valid JSON format that addresses all vali
                 output_data = self._parse_llm_response(response_text)
             except (json.JSONDecodeError, ValueError) as e:
                 errors = [f"Failed to parse LLM response as JSON: {e}"]
+                self._last_execution_metadata.response_errors = errors
                 all_validation_errors.append(errors)
                 self._last_execution_metadata.validation_errors.extend(errors)
                 continue
 
             # Validate output with multi-step validation
             is_valid, errors = self._validate_output_data(output_data)
+            self._last_execution_metadata.response_errors = list(errors)
 
             if is_valid:
                 # Success!
@@ -768,6 +777,9 @@ Please provide a corrected response in valid JSON format that addresses all vali
                 - total_tokens: Total tokens used (if available)
                 - execution_time_ms: Execution time in milliseconds
                 - tool_calls: Number of tool calls made
+                - correction_errors: Validation errors the last request's
+                  correction prompt quoted (4th+ attempt; else empty)
+                - response_errors: Validation errors of the last response
 
         Example:
             >>> result = component.execute(data)

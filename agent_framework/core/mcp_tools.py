@@ -645,9 +645,14 @@ class NodeToolbox:
         self._tools = {spec.function_name: spec for spec in specs}
 
     @property
+    def specs(self) -> List[ToolSpec]:
+        """The node's tools, in the order the model gets them."""
+        return list(self._tools.values())
+
+    @property
     def openai_tools(self) -> List[Dict[str, Any]]:
         """The node's tools in the OpenAI ``tools`` format."""
-        return [spec.openai_tool() for spec in self._tools.values()]
+        return [spec.openai_tool() for spec in self.specs]
 
     @property
     def remaining(self) -> int:

@@ -17,7 +17,11 @@ sizes), never their arguments or results. With agent memory, a node execution
 also records the lessons its prompt got and those it learned
 (:meth:`WorkflowStatusLogger.node_memory`): lessons are about the execution
 process, but they are text from validation errors, which can quote parts of an
-output.
+output. A task node execution's record also holds what its last LLM request
+was built from (:meth:`WorkflowStatusLogger.node_request`): the LLM parameters
+as sent, the validation errors its correction prompt quoted and those of its
+response (which can likewise quote output), and hashes of its system prompt
+and of the MCP tool definitions it was offered.
 
 With ``capture_payloads=True`` (off by default) the logger also records the
 workflow input and output and each node execution's input (a task node's,
@@ -41,7 +45,7 @@ import logging
 import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 from .nosql_engine import NoSQLEngine, open_store
 from .workflow_exceptions import root_cause
@@ -215,16 +219,7 @@ class WorkflowStatusLogger:
         used = list(assets)
         with self.store.transaction():
             for asset in used:
-                if self.store.find_one(self.snapshots_collection, {"hash": asset.hash}) is None:
-                    self.store.insert(
-                        self.snapshots_collection,
-                        {
-                            "hash": asset.hash,
-                            "kind": asset.kind,
-                            "content": asset.content,
-                            "recorded_at": _now(),
-                        },
-                    )
+                self._snapshot(asset.hash, asset.kind, asset.content)
             self.store.update(
                 self.runs_collection,
                 {"run_id": run_id},
@@ -240,6 +235,14 @@ class WorkflowStatusLogger:
                         for asset in used
                     ]
                 },
+            )
+
+    def _snapshot(self, content_hash: str, kind: str, content: str) -> None:
+        """Store content once per hash in :attr:`snapshots_collection`."""
+        if self.store.find_one(self.snapshots_collection, {"hash": content_hash}) is None:
+            self.store.insert(
+                self.snapshots_collection,
+                {"hash": content_hash, "kind": kind, "content": content, "recorded_at": _now()},
             )
 
     def snapshot(self, content_hash: str) -> Optional[str]:
@@ -428,6 +431,24 @@ class WorkflowStatusLogger:
         key = {"run_id": run_id, "node_run_id": node_run_id, "kind": kind}
         if not self.store.update(self.payloads_collection, key, document):
             self.store.insert(self.payloads_collection, document)
+
+    def node_request(
+        self,
+        node_run_id: str,
+        request: Dict[str, Any],
+        snapshots: Iterable[Tuple[str, str, str]] = (),
+    ) -> None:
+        """Record on a task node execution what its last LLM request was built from.
+
+        ``request`` holds the fields for the node's record (see
+        :meth:`NodeExecutor._log_request`); ``snapshots`` are ``(hash, kind,
+        content)`` stored once per hash, like asset content. A retried node
+        keeps the request of its last attempt.
+        """
+        with self.store.transaction():
+            for content_hash, kind, content in snapshots:
+                self._snapshot(content_hash, kind, content)
+            self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, request)
 
     def node_memory(
         self,

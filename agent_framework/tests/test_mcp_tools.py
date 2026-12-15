@@ -700,6 +700,30 @@ class TestEngine:
         assert engine._mcp_tools is None
         assert not any(t.name == "mcp-tools" for t in threading.enumerate())
 
+    def test_tool_list_given_to_the_model_is_recorded(self, notes: List[str]) -> None:
+        status = WorkflowStatusLogger()
+        llm = ScriptedLLM(_message(calls=[("calc__add", {"a": 1, "b": 2})]), _answer(answer="3"))
+        engine = WorkflowEngine(
+            default_model="gpt-4",
+            llm_client=llm.client,
+            mcp_servers={"calc": {"command": "unused"}},  # replaced below
+            status_logger=status,
+        )
+        engine._mcp_servers = {
+            "calc": type(engine._mcp_servers["calc"])(name="calc", server=build_server(notes))
+        }
+        result = engine.execute(_workflow(_task("research", [ADD, LOOKUP])), {})
+        assert result.success, result.error
+
+        [node_run] = status.get_node_runs(result.metadata["run_id"])
+        offered = {t["function"]["name"]: t for t in llm.requests[0]["tools"]}
+        recorded = {(t["server"], t["tool"]): t["hash"] for t in node_run["tools"]}
+        assert set(recorded) == {("calc", "add"), ("calc", "lookup")}
+        # The definition the model got, stored once per hash
+        snapshot = status.snapshot(recorded[("calc", "add")])
+        assert snapshot is not None
+        assert json.loads(snapshot) == offered["calc__add"]
+
     def test_stdio_server_from_config(self) -> None:
         llm = ScriptedLLM(
             _message(calls=[("local__add", {"a": 20, "b": 22})]), _answer(answer="42")

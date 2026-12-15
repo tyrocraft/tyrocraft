@@ -5,6 +5,7 @@ This module provides node execution functionality for workflow nodes.
 
 import copy
 import importlib
+import json
 import logging
 import re
 import threading
@@ -23,6 +24,7 @@ from openai import OpenAI
 from ..dry_run import DryRunClient, full_instance
 from .agent_component import AgentComponent, ChatCompletionsClient, instruction_prompt
 from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons, format_prompt
+from .assets import content_hash
 from .data_router import DataRouter
 from .escalations import ACTIVE, EscalationStore
 from .mcp_tools import (
@@ -1076,6 +1078,54 @@ class NodeExecutor:
                 self._status_logger.node_memory, self._run_id, node_run_id, node_id, **memory
             )
 
+    def _log_request(
+        self,
+        component: AgentComponent,
+        llm_parameters: Dict[str, Any],
+        max_tokens_configured: Optional[int],
+        system_prompt: str,
+        toolbox: Optional[NodeToolbox],
+    ) -> None:
+        """Record on the node execution what its last LLM request was built from.
+
+        With the asset snapshots, the lessons used and the reviewer note, this
+        rebuilds the last request but for the data (input, earlier response):
+        ``llm_parameters`` as sent, ``max_tokens_configured`` when the token
+        budget capped them, ``llm_attempts`` (the prompt's guidance level),
+        the errors the correction prompt quoted and those of the last response,
+        and hashes of the node's resolved system prompt and of each tool
+        definition. The prompt's content is kept with ``capture_payloads``
+        only (it can hold upstream data), tool definitions with ``record_assets``.
+        """
+        node_run_id = current_node_run_id.get()
+        status = self._status_logger
+        if status is None or not node_run_id:
+            return
+        metadata = component.get_execution_metadata()
+        prompt_hash = content_hash(system_prompt)
+        snapshots: List[Tuple[str, str, str]] = []
+        if status.capture_payloads:
+            snapshots.append((prompt_hash, "system_prompt", system_prompt))
+        tools = []
+        for spec in toolbox.specs if toolbox is not None else []:
+            definition = json.dumps(spec.openai_tool(), sort_keys=True, ensure_ascii=False)
+            tools.append(
+                {"server": spec.server, "tool": spec.name, "hash": content_hash(definition)}
+            )
+            if status.record_assets:
+                snapshots.append((tools[-1]["hash"], "tool", definition))
+        request: Dict[str, Any] = {
+            "llm_parameters": dict(llm_parameters),
+            "llm_attempts": metadata.attempts,
+            "correction_errors": metadata.correction_errors,
+            "validation_errors": metadata.response_errors,
+            "system_prompt_hash": prompt_hash,
+            "tools": tools,
+        }
+        if llm_parameters.get("max_tokens") != max_tokens_configured:
+            request["max_tokens_configured"] = max_tokens_configured
+        report_status(status.node_request, node_run_id, request, snapshots)
+
     def _remember(self, node_id: str, component: AgentComponent) -> None:
         """Record the lessons of the node's run; a memory failure never fails the node."""
         if self._memory is None:
@@ -1530,8 +1580,8 @@ class NodeExecutor:
         llm_parameters = self._build_llm_parameters(agent_config, resolved_config)
         # No tokens left: don't start the node. Otherwise cap max_tokens at them.
         remaining = self.check_token_budget(node_id)
+        max_tokens = llm_parameters.get("max_tokens")
         if remaining is not None:
-            max_tokens = llm_parameters.get("max_tokens")
             llm_parameters["max_tokens"] = (
                 remaining if max_tokens is None else min(max_tokens, remaining)
             )
@@ -1565,6 +1615,9 @@ class NodeExecutor:
                 self._record_tokens(component.get_execution_metadata().total_tokens)
             if memory is not None:
                 self._remember(node_id, component)
+            self._log_request(
+                component, llm_parameters, max_tokens, resolved_config["system_prompt"], toolbox
+            )
         exec_metadata = component.get_execution_metadata()
         # Convert ExecutionMetadata dataclass to dict for storage
         metadata_dict = {
