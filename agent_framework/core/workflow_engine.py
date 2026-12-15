@@ -45,6 +45,7 @@ from .node_executor import (
     timeout_to_seconds,
 )
 from .prompt_loader import PromptLoader
+from .recommendations import refresh_recommendations
 from .result_aggregator import ResultAggregator
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
@@ -145,6 +146,7 @@ class WorkflowEngine:
         prompt_dirs: Optional[Sequence[Union[str, Path]]] = None,
         escalations: Optional[EscalationStore] = None,
         assets: Optional[AssetCatalog] = None,
+        recommendations: Union[bool, Mapping[str, Any]] = True,
     ):
         """Initialize the WorkflowEngine.
 
@@ -196,6 +198,11 @@ class WorkflowEngine:
             memory: Optional NodeMemory: task nodes record lessons about their
                 runs and get the most relevant ones in their system prompt,
                 per workflow_id, version and node (see ``global_config.memory``)
+            recommendations: With a status logger and ``escalations``, refresh
+                the workflow's recommendations Inbox item after each run but
+                dry runs (see ``agent_framework.core.recommendations``); a
+                mapping gives the options (``last``, ``delta``,
+                ``min_executions``, ``error_share``); False: never
 
         Raises:
             TypeError: If llm_client or a model_endpoints client lacks a callable
@@ -268,6 +275,7 @@ class WorkflowEngine:
             # Suspended runs, heartbeats and cancel requests live on the run records
             status_logger = WorkflowStatusLogger(store=escalations.store)
         self._escalations = escalations
+        self._recommendations = recommendations
 
         self._llm_client = llm_client
         self._status_logger = status_logger
@@ -703,6 +711,22 @@ class WorkflowEngine:
                 nodes_failed=result.nodes_failed,
                 cancelled=bool(result.metadata.get("cancelled")),
             )
+            if (
+                self._recommendations is not False
+                and self._escalations is not None
+                and not isinstance(self._llm_client, DryRunClient)
+            ):
+                options = (
+                    dict(self._recommendations)
+                    if isinstance(self._recommendations, Mapping)
+                    else {}
+                )
+                report_status(
+                    refresh_recommendations,
+                    status,
+                    workflow_definition.get("workflow_id", "unknown"),
+                    **options,
+                )
         return result
 
     def _record_assets(

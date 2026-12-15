@@ -84,6 +84,14 @@ JSON API (``GET`` unless noted):
   executions compared by segment, and its top errors
   (:func:`~agent_framework.core.analytics.node_analysis`). Both take ``?last=``:
   how many runs (default 200), or ``all``
+- ``/api/analytics/workflows/{workflow_id}/recommendations?last=``: the
+  workflow's recommendations (:mod:`agent_framework.core.recommendations`) over
+  200 runs, a number or ``all``, without the dismissed ones (``dismissed``:
+  how many), and its Inbox ``item``
+- ``/api/recommendations?status=``: the workflows' recommendations Inbox items
+  and ``open_count``; ``POST /api/recommendations/{workflow_id}/acknowledge``
+  ``{"responder"}`` closes an item until a new recommendation comes, ``POST
+  .../dismiss`` ``{"responder", "id"}`` hides one until its evidence moves
 - ``/api/analytics/workflows/{workflow_id}``: the workflow's KPIs over its last
   finished runs, all versions (:func:`~agent_framework.core.workflow_analytics`),
   with the analytics settings; ``?last=`` overrides how many runs, ``?run_id=``
@@ -184,6 +192,15 @@ from ..core.nosql_engine import (
     store_problem,
 )
 from ..core.prompt_loader import PromptLoader
+from ..core.recommendations import (
+    OPEN,
+    acknowledge_recommendations,
+    dismiss_recommendation,
+    recommendation_item,
+    recommendation_items,
+    recommendations,
+    without_dismissed,
+)
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
 from ..core.status_logger import WorkflowStatusLogger
@@ -853,6 +870,12 @@ def create_app(
             options["delta"] = settings.degradation_delta / 100
         return {k: v for k, v in options.items() if v is not None}
 
+    def recommendation_options() -> Dict[str, Any]:
+        """The trend thresholds as options of recommendations (unset: their defaults)."""
+        options = analytics_options()
+        options.pop("last", None)  # recommendations look at 200 runs, not the baseline's
+        return options
+
     def analytics(
         logger: WorkflowStatusLogger,
         workflow_id: str,
@@ -874,9 +897,86 @@ def create_app(
         )
 
     def get_analytics_overview(request: Request) -> JSONResponse:
-        """Every workflow with counted runs and its KPIs, degrading ones first."""
+        """Every workflow with counted runs and its KPIs, degrading ones first, and how many
+        recommendations its Inbox item holds."""
         with status() as logger:
-            return JSONResponse({"workflows": analytics_overview(logger, **analytics_options())})
+            rows = analytics_overview(logger, **analytics_options())
+            items = {i["workflow_id"]: i for i in recommendation_items(logger)}
+        for row in rows:
+            row["recommendations"] = len(
+                items.get(row["workflow_id"], {}).get("recommendations") or []
+            )
+        return JSONResponse({"workflows": rows})
+
+    def get_workflow_recommendations(request: Request) -> JSONResponse:
+        """The workflow's recommendations over ``?last=`` runs, without the dismissed ones."""
+        last = history_range(request)
+        if isinstance(last, JSONResponse):
+            return last
+        workflow_id = request.path_params["workflow_id"]
+        options = recommendation_options()
+        with status() as logger:
+            found = recommendations(logger, workflow_id, last=last, **options)
+            item = recommendation_item(logger, workflow_id)
+        shown = without_dismissed(
+            found,
+            (item or {}).get("dismissed") or {},
+            **({"delta": options["delta"]} if "delta" in options else {}),
+        )
+        return JSONResponse(
+            {
+                "workflow_id": workflow_id,
+                "last": last,
+                "recommendations": shown,
+                "dismissed": len(found) - len(shown),
+                "item": item,
+            }
+        )
+
+    def list_recommendations(request: Request) -> JSONResponse:
+        """The workflows' recommendations Inbox items (``?status=open,acknowledged,closed``)."""
+        with status() as logger:
+            items = recommendation_items(logger, request.query_params.get("status"))
+            open_count = len(recommendation_items(logger, OPEN))
+        return JSONResponse({"items": items, "open_count": open_count})
+
+    async def recommendation_action(request: Request) -> JSONResponse:
+        """POST acknowledge ``{"responder"}`` or dismiss ``{"responder", "id"}``."""
+        body = await _read_json_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        document = json.loads(body)
+        responder = document.get("responder") if isinstance(document, dict) else None
+        if not isinstance(responder, str) or not responder.strip():
+            return JSONResponse({"error": "A responder name is required"}, status_code=422)
+        workflow_id, verb = request.path_params["workflow_id"], request.path_params["verb"]
+        if verb not in ("acknowledge", "dismiss"):
+            return JSONResponse({"error": f"Unknown action '{verb}'"}, status_code=404)
+
+        def act() -> JSONResponse:
+            with escalations() as store:
+                logger = WorkflowStatusLogger(store=store.store)
+                try:
+                    if verb == "acknowledge":
+                        return JSONResponse(
+                            acknowledge_recommendations(logger, workflow_id, responder)
+                        )
+                    value = document.get("value")
+                    return JSONResponse(
+                        dismiss_recommendation(
+                            logger,
+                            workflow_id,
+                            str(document.get("id")),
+                            responder,
+                            value if isinstance(value, (int, float)) else None,
+                        )
+                    )
+                except KeyError:
+                    return JSONResponse(
+                        {"error": f"No such recommendation of '{workflow_id}'"}, status_code=404
+                    )
+
+        return await run_in_threadpool(act)
 
     def get_analytics_history(request: Request) -> JSONResponse:
         """A workflow's KPIs over a rolling window of runs (``?last=``: 200, a number or all)."""
@@ -1268,6 +1368,7 @@ def create_app(
             model_registry_path=str(live.model_registry_path) if live.model_registry_path else None,
             # Lessons from real runs only: a dry run's placeholder outputs teach nothing
             memory=None if dry_run else NodeMemory(store=run_store()),
+            recommendations=recommendation_options(),
         )
         build_models = None
         if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):
@@ -1624,6 +1725,16 @@ def create_app(
             Route("/api/analytics/workflows", get_analytics_overview),
             Route("/api/analytics/workflows/{workflow_id}", get_analytics),
             Route("/api/analytics/workflows/{workflow_id}/history", get_analytics_history),
+            Route(
+                "/api/analytics/workflows/{workflow_id}/recommendations",
+                get_workflow_recommendations,
+            ),
+            Route("/api/recommendations", list_recommendations),
+            Route(
+                "/api/recommendations/{workflow_id}/{verb:str}",
+                recommendation_action,
+                methods=["POST"],
+            ),
             Route("/api/analytics/workflows/{workflow_id}/nodes/{node_id}", get_node_analysis),
             Route("/api/escalations", list_escalations),
             Route("/api/escalations/{escalation_id}", get_escalation),

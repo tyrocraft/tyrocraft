@@ -10,6 +10,9 @@ agent-framework assets import sqlite:///data/project.sqlite --workflows ./workfl
     --schemas ./schemas --prompts ./prompts
 agent-framework assets export sqlite:///data/project.sqlite ./exported
 agent-framework store copy ./data/status.json sqlite:///data/status.sqlite
+agent-framework analytics --store ./data/status.json            # every workflow (JSON)
+agent-framework analytics feedback_pipeline --store ./data/status.json --last all
+agent-framework analytics feedback_pipeline --node classify --store ./data/status.json
 """
 
 import argparse
@@ -114,7 +117,25 @@ def main(argv: Optional[List[str]] = None) -> None:
         "source", help="The store to copy (TinyDB .json, .sqlite or sqlite:///path)"
     )
     copying.add_argument("target", help="The new store: empty or missing (created)")
+    analytics = commands.add_parser(
+        "analytics",
+        help="Workflow analytics as JSON: every workflow, one workflow (KPIs, history, "
+        "recommendations) or one node (segments, top errors); exit code 1 when a workflow "
+        "degrades or has recommendations",
+    )
+    analytics.add_argument("workflow_id", nargs="?", help="One workflow (default: every one)")
+    analytics.add_argument("--node", help="One node of the workflow: its segments and errors")
+    analytics.add_argument("--store", required=True, help="The status store with the runs")
+    analytics.add_argument(
+        "--last",
+        default="200",
+        help="Runs for the history, node analysis and recommendations: a number or all "
+        "(default 200; KPIs and trends use the last 50)",
+    )
     args = parser.parse_args(argv)
+    if args.command == "analytics":
+        _analytics(parser, args)
+        return
     if args.command == "assets":
         _assets(parser, args)
         return
@@ -173,6 +194,77 @@ def main(argv: Optional[List[str]] = None) -> None:
         parser.error(f"settings: {e}")
     print(f"Workflow Studio on http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port)
+
+
+def _analytics(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``analytics``: JSON on stdout; exit code 1 when something degrades or is recommended."""
+    import json
+    import sys
+
+    from .core.analytics import (
+        analytics_overview,
+        node_analysis,
+        workflow_analytics,
+        workflow_history,
+    )
+    from .core.nosql_engine import open_store, store_problem
+    from .core.recommendations import recommendation_item, recommendations, without_dismissed
+    from .core.status_logger import WorkflowStatusLogger
+
+    if args.last != "all" and not (args.last.isdigit() and int(args.last) >= 1):
+        parser.error("--last must be a whole number from 1, or all")
+    if args.node and not args.workflow_id:
+        parser.error("--node needs a workflow_id")
+    if problem := store_problem(args.store):
+        parser.error(f"status store: {problem}")
+    last = None if args.last == "all" else int(args.last)
+
+    def degrading(kpis: dict) -> bool:
+        trends = kpis["workflow"]["trend"] + [t for n in kpis["nodes"].values() for t in n["trend"]]
+        return any(t["direction"] == "worse" for t in trends)
+
+    with open_store(args.store, auto_create_dir=False) as store:
+        status = WorkflowStatusLogger(store=store)
+
+        def shown(workflow_id: str) -> list:
+            item = recommendation_item(status, workflow_id) or {}
+            return without_dismissed(
+                recommendations(status, workflow_id, last=last), item.get("dismissed") or {}
+            )
+
+        if not args.workflow_id:
+            rows = analytics_overview(status)
+            for row in rows:
+                row["recommendations"] = len(shown(row["workflow_id"]))
+            result: dict = {"workflows": rows}
+            alarm = any(
+                r["degrading_nodes"]
+                or r["recommendations"]
+                or any(t["direction"] == "worse" for t in r["trend"])
+                for r in rows
+            )
+        else:
+            kpis = workflow_analytics(status, args.workflow_id)
+            found = shown(args.workflow_id)
+            if args.node:
+                result = node_analysis(status, args.workflow_id, args.node, last=last)
+                node = kpis["nodes"].get(args.node, {"trend": []})
+                result["recommendations"] = [r for r in found if r["node_id"] == args.node]
+                result["trend"] = node["trend"]
+                alarm = bool(result["recommendations"]) or any(
+                    t["direction"] == "worse" for t in node["trend"]
+                )
+            else:
+                result = {
+                    "workflow_id": args.workflow_id,
+                    "kpis": kpis,
+                    "history": workflow_history(status, args.workflow_id, last=last),
+                    "recommendations": found,
+                }
+                alarm = bool(found) or degrading(kpis)
+    json.dump(result, sys.stdout, indent=2, default=str)
+    sys.stdout.write("\n")
+    sys.exit(1 if alarm else 0)
 
 
 def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

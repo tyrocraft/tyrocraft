@@ -1,7 +1,7 @@
 // Workflow Studio: analytics. #/analytics lists every workflow with its KPIs (GET
 // api/analytics/workflows); #/analytics/<workflow_id>?last= charts its KPIs over a rolling
 // window of runs (…/history) and, per node, compares segments and lists top errors (…/nodes/<id>).
-// Uses el, fill, show, icon, choice, percent, spread, trendArrow, duration and time from app.js
+// Uses el, fill, show, icon, badge, choice, needName, responder, postJson, updateInboxCount, editCopy, percent, spread, trendArrow, duration and time from app.js
 // (loaded after this file, called later).
 
 const ANALYTICS_RANGES = [["50", "50 runs"], ["200", "200 runs"], ["1000", "1000 runs"], ["all", "All runs"]];
@@ -100,7 +100,8 @@ function renderAnalyticsOverview(data) {
     el("td", {}, time(w.last_run_at)),
     el("td", {}, w.degrading_nodes.length
       ? el("span", { class: "trend worse" }, `↓ ${w.degrading_nodes.join(", ")}`)
-      : el("span", { class: "muted" }, "–")));
+      : el("span", { class: "muted" }, "–")),
+    el("td", { class: "num" }, w.recommendations ? el("strong", {}, `${w.recommendations}`) : el("span", { class: "muted" }, "–")));
   });
   show(
     el("h2", {}, "Analytics"),
@@ -112,7 +113,7 @@ function renderAnalyticsOverview(data) {
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", { class: "num" }, "Runs"), el("th", { class: "num" }, "Success rate"),
           el("th", { class: "num" }, "Duration p50 / p95"), el("th", { class: "num" }, "Tokens p50 / p95"),
-          el("th", {}, "Last run"), el("th", {}, "Degrading nodes"))),
+          el("th", {}, "Last run"), el("th", {}, "Degrading nodes"), el("th", { class: "num" }, "Recommendations"))),
         el("tbody", {}, rows))
       : el("p", { class: "empty" }, "No finished runs yet."));
 }
@@ -209,7 +210,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
   const nodes = el("div", {});
   const drawNodes = () => fill(nodes, history.nodes.map((node) => {
     const open = openAnalyticsNodes.has(node.node_id);
-    return el("section", { class: "node-card analytics-node" },
+    return el("section", { class: "node-card analytics-node", id: `node-${node.node_id}` },
       el("div", { class: "log-heading" }, el("h4", {}, node.node_id),
         el("button", {
           class: "link",
@@ -231,6 +232,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
     el("p", {}, el("a", { href: "#/analytics" }, "← Analytics")),
     el("h2", {}, history.workflow_name || workflowId),
     workflowTabs(workflowId, file, "analytics"),
+    recommendationsSection(workflowId, file, last, () => renderWorkflowAnalytics(history, workflowId, last)),
     el("div", { class: "log-heading" }, el("h3", {}, "Workflow"), range),
     facts([
       ["Runs", `${history.runs} finished runs${history.last ? ` (the last ${history.last} at most)` : ""}`],
@@ -244,4 +246,104 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
       lineChart(history.workflow, "tokens", { title: "Tokens per run (mean)", format: asNumber(0), versions })),
     el("h3", {}, "Nodes"),
     history.nodes.length ? nodes : el("p", { class: "empty" }, "No node executions yet."));
+}
+
+// ------------------------------------------------------------ recommendations
+
+const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change" };
+
+// A copy of the definition with a recommendation's changes made (path from the definition,
+// or from the node named); "scale" multiplies a number, rounded up to the next hundred
+function applyChanges(definition, changes) {
+  const copy = structuredClone(definition);
+  const problems = [];
+  for (const change of changes) {
+    let target = copy;
+    if (change.node_id) {
+      target = (copy.nodes || []).find((n) => n.node_id === change.node_id);
+      if (!target) { problems.push(`no node ${change.node_id} in this version`); continue; }
+    }
+    const keys = change.path.split(".");
+    const last = keys.pop();
+    for (const key of keys) target = (target[key] ??= {});
+    if ("scale" in change) {
+      if (typeof target[last] !== "number") { problems.push(`${change.path} is not a number to raise`); continue; }
+      target[last] = Math.ceil((target[last] * change.scale) / 100) * 100;
+    } else {
+      target[last] = change.value;
+    }
+  }
+  return { definition: copy, problems };
+}
+
+// Opens an Edit copy of the workflow (next version) with the recommendation's changes made
+async function prepareEdit(file, recommendation, message) {
+  try {
+    const detail = await fetchJson(`api/workflows/${workflowPath(file)}`);
+    const { definition, problems } = applyChanges(detail.definition, recommendation.action.changes);
+    if (problems.length) {
+      fill(message, el("span", { class: "error" }, `Can't prepare it: ${problems.join("; ")}. Change it on the Create page yourself.`));
+      return;
+    }
+    editCopy({ ...detail, definition });
+  } catch (error) {
+    fill(message, el("span", { class: "error" }, `Can't open the workflow: ${error.message}`));
+  }
+}
+
+function recommendationCard(workflowId, file, recommendation, refresh) {
+  const message = el("span", {});
+  const dismiss = async () => {
+    if (needName(message)) return;
+    const { response, body } = await postJson(`api/recommendations/${encodeURIComponent(workflowId)}/dismiss`,
+      { responder: responder(), id: recommendation.id, value: recommendation.value });
+    if (!response.ok) return fill(message, el("span", { class: "error" }, body.error || "Not dismissed"));
+    refresh();
+  };
+  const action = recommendation.action;
+  return el("div", { class: `recommendation ${recommendation.kind}` },
+    el("div", { class: "recommendation-head" },
+      el("span", { class: "status skipped" }, RECOMMENDATION_KINDS[recommendation.kind] || recommendation.kind),
+      el("strong", {}, recommendation.title),
+      el("a", { href: `#node-${encodeURIComponent(recommendation.node_id)}`, class: "muted", onclick: (event) => {
+        event.preventDefault();
+        openAnalyticsNodes.add(recommendation.node_id);
+        document.getElementById(`node-${recommendation.node_id}`)?.scrollIntoView({ behavior: "smooth" });
+      } }, recommendation.node_id)),
+    el("p", {}, recommendation.detail),
+    recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
+    el("div", { class: "recommendation-actions" },
+      action && file
+        ? el("button", { class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
+          onclick: () => prepareEdit(file, recommendation, message) }, icon("edit"), action.label)
+        : null,
+      el("button", { title: "Hide it until its evidence changes by the trend threshold", onclick: dismiss }, icon("close"), "Dismiss"),
+      message));
+}
+
+// The workflow's recommendations (over the page's range), its Inbox item's state and Acknowledge
+function recommendationsSection(workflowId, file, last, refresh) {
+  const section = el("div", { class: "recommendations" }, el("p", { class: "muted" }, "Loading recommendations…"));
+  fetchJson(`api/analytics/workflows/${encodeURIComponent(workflowId)}/recommendations?last=${last}`).then((data) => {
+    const item = data.item;
+    const message = el("span", {});
+    const acknowledge = async () => {
+      if (needName(message)) return;
+      const { response, body } = await postJson(`api/recommendations/${encodeURIComponent(workflowId)}/acknowledge`, { responder: responder() });
+      if (!response.ok) return fill(message, el("span", { class: "error" }, body.error || "Not acknowledged"));
+      updateInboxCount();
+      refresh();
+    };
+    fill(section,
+      el("div", { class: "log-heading" }, el("h3", {}, "Recommendations"),
+        item ? badge(item.status === "open" ? "open" : item.status === "acknowledged" ? "resolved" : "unset", item.status) : null,
+        item?.status === "open" ? el("button", { onclick: acknowledge }, icon("check"), "Acknowledge") : null,
+        item?.acknowledged_by ? el("span", { class: "muted" }, `acknowledged by ${item.acknowledged_by}, ${time(item.acknowledged_at)}`) : null,
+        message),
+      data.recommendations.length
+        ? data.recommendations.map((r) => recommendationCard(workflowId, file, r, refresh))
+        : el("p", { class: "muted" }, "Nothing to recommend: no rule found clear enough evidence in these runs."),
+      data.dismissed ? el("p", { class: "muted" }, `${data.dismissed} dismissed, hidden until their evidence changes.`) : null);
+  }, (error) => fill(section, el("p", { class: "error" }, `Can't load the recommendations: ${error.message}`)));
+  return section;
 }

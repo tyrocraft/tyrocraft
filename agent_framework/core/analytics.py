@@ -590,6 +590,7 @@ def _segments(
                 "held": {name: _short(name, settings[name]) for name in held},
                 "executions": len(records),
                 "segments": segments,
+                "latest": value(records[-1]),  # the value of the newest execution
             }
         )
     comparisons.sort(key=lambda c: c["executions"], reverse=True)
@@ -628,10 +629,22 @@ def node_analysis(
     """
     _, _, counted = _runs(status, workflow_id, last)
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
-    executions = sorted(
-        (n for n in _node_executions(status, counted) if n["node_id"] == node_id),
-        key=lambda n: n.get("started_at") or "",
-    )
+    executions = [n for n in _node_executions(status, counted) if n["node_id"] == node_id]
+    return {
+        "workflow_id": workflow_id,
+        "node_id": node_id,
+        "last": last,
+        "runs": len(counted),
+        **_analyze_node(executions, versions, min_sample, top),
+    }
+
+
+def _analyze_node(
+    executions: List[Record], versions: Dict[str, str], min_sample: int, top: int
+) -> Dict[str, Any]:
+    """``executions``, ``segments`` and ``errors`` of a node's executions (see node_analysis);
+    ``versions``: the workflow version of each run (run_id -> version)."""
+    executions = sorted(executions, key=lambda n: n.get("started_at") or "")
     tasks = [n for n in executions if isinstance(n.get("llm_parameters"), dict)]
 
     first_seen: Dict[str, Record] = {}
@@ -699,12 +712,4 @@ def node_analysis(
     for entry in ranked:
         entry["executions"] = len(entry.pop("runs"))
         entry["share"] = entry["executions"] / len(executions)
-    return {
-        "workflow_id": workflow_id,
-        "node_id": node_id,
-        "last": last,
-        "runs": len(counted),
-        "executions": len(executions),
-        "segments": segments,
-        "errors": ranked,
-    }
+    return {"executions": len(executions), "segments": segments, "errors": ranked}

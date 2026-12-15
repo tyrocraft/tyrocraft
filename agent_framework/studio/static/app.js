@@ -1920,6 +1920,8 @@ async function updateInboxCount() {
   if (!count) return;
   try {
     const data = await fetchJson("api/escalations?status=open,claimed&limit=1");
+    // Open recommendations items count as Inbox items too
+    data.open_count += (await fetchJson("api/recommendations?status=open")).open_count;
     count.textContent = data.open_count ? String(data.open_count) : "";
     if (prefs().notify && shownOpenCount !== null && data.open_count > shownOpenCount
       && "Notification" in window && Notification.permission === "granted") {
@@ -1930,7 +1932,50 @@ async function updateInboxCount() {
   } catch { /* shown again on the next refresh */ }
 }
 
-function renderInbox(data, filter) {
+// The workflows' recommendations Inbox items: open ones under Open, the others under Resolved
+async function recommendationItems(filter) {
+  const statuses = { open: "open", resolved: "acknowledged,closed" }[filter];
+  if (!statuses) return null;
+  let items;
+  try {
+    items = (await fetchJson(`api/recommendations?status=${statuses}`)).items;
+  } catch (error) {
+    return el("p", { class: "error" }, `Can't load the recommendations: ${error.message}`);
+  }
+  if (!items.length) return null;
+  const message = el("span", {});
+  const rows = items.map((item) => {
+    const open = () => { location.hash = `#/analytics/${encodeURIComponent(item.workflow_id)}`; };
+    const acknowledge = async (event) => {
+      event.stopPropagation();
+      if (needName(message)) return;
+      const { response, body } = await postJson(`api/recommendations/${encodeURIComponent(item.workflow_id)}/acknowledge`, { responder: responder() });
+      if (!response.ok) return fill(message, el("span", { class: "error" }, body.error || "Not acknowledged"));
+      route();
+    };
+    const count = item.recommendations.length;
+    return el("tr", { class: "clickable", tabindex: "0", onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
+      el("td", {}, item.workflow_id,
+        el("div", { class: "muted" }, item.recommendations.slice(0, 3).map((r) => r.title).join(" · ") || "nothing left")),
+      el("td", { class: "num" }, `${count}`),
+      el("td", {}, badge(item.status === "open" ? "open" : item.status === "acknowledged" ? "resolved" : "unset", item.status)),
+      el("td", {}, time(item.updated_at)),
+      el("td", {}, item.status === "open"
+        ? el("button", { onclick: acknowledge }, icon("check"), "Acknowledge")
+        : el("span", { class: "muted" }, item.acknowledged_by ?? "")));
+  });
+  return [
+    el("div", { class: "log-heading" }, el("h3", {}, "Workflow recommendations"), message),
+    el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Workflow"), el("th", { class: "num" }, "Recommendations"), el("th", {}, "Status"),
+        el("th", {}, "Updated"), el("th", {}, filter === "open" ? "" : "By"))),
+      el("tbody", {}, rows)),
+  ];
+}
+
+async function renderInbox(data, filter) {
+  const recommended = await recommendationItems(filter);
   const tabs = el("div", { class: "filters tabs" },
     Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
       el("a", { href: `#/inbox?filter=${name}`, class: name === filter ? "active" : "" }, label)));
@@ -1952,9 +1997,12 @@ function renderInbox(data, filter) {
   show(
     el("h2", {}, "Inbox"),
     el("p", { class: "muted" },
-      "Runs waiting for a person: a human node's question, a failed node to decide on, or a tool call to approve. ",
+      "Runs waiting for a person: a human node's question, a failed node to decide on, or a tool call to approve; " +
+      "and workflows with new recommendations from their analytics. ",
       name ? `You are ${name}.` : "Enter your name in the header to claim and answer them."),
     tabs,
+    recommended,
+    recommended ? el("h3", {}, "Escalations") : null,
     rows.length
       ? el("table", {},
         el("thead", {}, el("tr", {},

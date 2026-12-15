@@ -20,8 +20,8 @@ START = datetime(2026, 1, 1, tzinfo=UTC)
 class Recorder:
     """Writes run and node execution records as the status logger would."""
 
-    def __init__(self) -> None:
-        self.status = WorkflowStatusLogger()
+    def __init__(self, store: Any = None) -> None:
+        self.status = WorkflowStatusLogger(store=store)
         self.runs = 0
 
     def run(
@@ -494,3 +494,66 @@ class TestNodeAnalysis:
         analysis = node_analysis(rec.status, "flow", "a")
         assert analysis["executions"] == 1
         assert all(not s["comparisons"] for s in analysis["segments"].values())
+
+
+class TestCli:
+    """``agent-framework analytics``: JSON on stdout, exit code 1 on degradation or recommendations."""
+
+    def _store(self, tmp_path: Any, degrade: bool) -> str:
+        from agent_framework.core import TinyDBEngine
+
+        path = str(tmp_path / "status.json")
+        with TinyDBEngine(path) as store:
+            rec = Recorder(store)
+            for _ in range(20):
+                rec.run([_task()])
+            for _ in range(10):
+                rec.run([_task(llm_attempts=2 if degrade else 1)])
+        return path
+
+    def _run(self, capsys: Any, *args: str) -> Any:
+        import json
+
+        from agent_framework import cli
+
+        with pytest.raises(SystemExit) as exit_:
+            cli.main(["analytics", *args])
+        return exit_.value.code, json.loads(capsys.readouterr().out)
+
+    def test_overview_workflow_and_node(self, tmp_path: Any, capsys: Any) -> None:
+        store = self._store(tmp_path, degrade=False)
+        code, overview = self._run(capsys, "--store", store)
+        assert code == 0
+        assert [w["workflow_id"] for w in overview["workflows"]] == ["flow"]
+        assert overview["workflows"][0]["recommendations"] == 0
+
+        code, workflow = self._run(capsys, "flow", "--store", store, "--last", "all")
+        assert code == 0
+        assert set(workflow) == {"workflow_id", "kpis", "history", "recommendations"}
+        assert workflow["history"]["last"] is None
+        assert workflow["kpis"]["runs"] == 30
+
+        code, node = self._run(capsys, "flow", "--node", "a", "--store", store, "--last", "20")
+        assert code == 0
+        assert (node["node_id"], node["runs"]) == ("a", 20)
+
+    def test_exit_code_1_when_degrading(self, tmp_path: Any, capsys: Any) -> None:
+        store = self._store(tmp_path, degrade=True)
+        assert self._run(capsys, "--store", store)[0] == 1
+        code, workflow = self._run(capsys, "flow", "--store", store)
+        assert code == 1
+        assert workflow["kpis"]["nodes"]["a"]["trend"][0]["direction"] == "worse"
+        assert self._run(capsys, "flow", "--node", "a", "--store", store)[0] == 1
+
+    def test_bad_arguments(self, tmp_path: Any, capsys: Any) -> None:
+        from agent_framework import cli
+
+        for args in (
+            ["analytics"],
+            ["analytics", "--store", str(tmp_path / "nope.json")],
+            ["analytics", "--store", self._store(tmp_path, False), "--last", "0"],
+            ["analytics", "--node", "a", "--store", self._store(tmp_path, False)],
+        ):
+            with pytest.raises(SystemExit) as exit_:
+                cli.main(args)
+            assert exit_.value.code == 2

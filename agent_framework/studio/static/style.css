@@ -577,3 +577,11 @@ svg.line-chart .version line { stroke: var(--subtle); stroke-dasharray: 3 3; }
 .node-analysis h5 { margin: 12px 0 4px; font-size: 13px; }
 .node-analysis td.example { max-width: 420px; overflow-wrap: anywhere; }
 tr.degrading > td:first-child { box-shadow: inset 3px 0 0 var(--bad-line); }
+
+/* ── Recommendations ─────────────────────────────────────────────────── */
+.recommendation { background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--warn-line); border-radius: var(--radius); padding: 10px 14px; margin: 8px 0; }
+.recommendation.change, .recommendation.error { border-left-color: var(--bad-line); }
+.recommendation-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.recommendation p { margin: 6px 0; }
+.recommendation p.example { font-size: 12px; overflow-wrap: anywhere; }
+.recommendation-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }

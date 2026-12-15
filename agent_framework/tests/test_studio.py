@@ -2514,3 +2514,82 @@ def test_analytics_overview_history_and_node_endpoints(
         "/api/analytics/workflows/x/nodes/y",
     ):
         assert client.get(url, params={"last": "0"}).status_code == 400
+
+
+def _recommendation_item(store_path: Path) -> None:
+    """Store a recommendations Inbox item for the triage workflow."""
+    from agent_framework.core.recommendations import RECOMMENDATIONS_COLLECTION
+
+    with TinyDBEngine(str(store_path)) as store:
+        store.insert(
+            RECOMMENDATIONS_COLLECTION,
+            {
+                "workflow_id": "support_ticket_triage",
+                "status": "open",
+                "recommendations": [
+                    {
+                        "id": "model:x:a->b",
+                        "kind": "model",
+                        "node_id": "x",
+                        "title": "Switch",
+                        "detail": "",
+                        "value": 0.3,
+                        "evidence": {},
+                        "action": None,
+                    }
+                ],
+                "dismissed": {},
+                "acknowledged_ids": [],
+                "updated_at": "2026-12-15T10:00:00+00:00",
+            },
+        )
+
+
+def test_recommendation_items_acknowledge_and_dismiss(
+    store_path: Path, runs: Dict[str, str]
+) -> None:
+    _recommendation_item(store_path)
+    with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
+        listed = client.get("/api/recommendations", params={"status": "open"}).json()
+        assert listed["open_count"] == 1
+        assert [i["workflow_id"] for i in listed["items"]] == ["support_ticket_triage"]
+        rows = client.get("/api/analytics/workflows").json()["workflows"]
+        triage = next(r for r in rows if r["workflow_id"] == "support_ticket_triage")
+        assert triage["recommendations"] == 1
+
+        url = "/api/recommendations/support_ticket_triage"
+        assert client.post(f"{url}/delete", json={"responder": "ada"}).status_code == 404
+        assert client.post(f"{url}/acknowledge", json={}).status_code == 422
+        assert (
+            client.post(
+                "/api/recommendations/nope/acknowledge", json={"responder": "ada"}
+            ).status_code
+            == 404
+        )
+        acknowledged = client.post(f"{url}/acknowledge", json={"responder": "ada"}).json()
+        assert (acknowledged["status"], acknowledged["acknowledged_by"]) == ("acknowledged", "ada")
+        assert (
+            client.get("/api/recommendations", params={"status": "open"}).json()["open_count"] == 0
+        )
+
+        missing = client.post(f"{url}/dismiss", json={"responder": "ada", "id": "nope"})
+        assert missing.status_code == 404
+        dismissed = client.post(
+            f"{url}/dismiss", json={"responder": "ada", "id": "model:x:a->b"}
+        ).json()
+        assert (dismissed["status"], dismissed["recommendations"]) == ("closed", [])
+
+
+def test_workflow_recommendations_are_computed_for_the_page(
+    client: TestClient, runs: Dict[str, str]
+) -> None:
+    page = client.get(
+        "/api/analytics/workflows/support_ticket_triage/recommendations", params={"last": "all"}
+    ).json()
+    assert page == {
+        "workflow_id": "support_ticket_triage",
+        "last": None,
+        "recommendations": [],
+        "dismissed": 0,
+        "item": None,
+    }

@@ -1023,6 +1023,35 @@ node["errors"][0]                              # {"source": "response", "field":
 
 The [Workflow Studio](#workflow-studio) shows them on each run's page (`GET /api/analytics/workflows/{workflow_id}?last=&run_id=`), with the project settings `analytics_last_runs`, `degradation_delta` (percentage points) and `degradation_min_executions`, and in its **Analytics** section.
 
+#### Recommendations
+
+`recommendations` turns the analytics into what to change, each with its `evidence`, the `value` it rests on and, where the change is clear, an `action` (changes to a copy of the workflow definition):
+
+```python
+from agent_framework.core.recommendations import recommendations
+
+for found in recommendations(status, "feedback_pipeline"):   # over the last 200 runs
+    print(found["kind"], found["title"])   # e.g. model  Switch classify from gpt-4 to gpt-4o
+```
+
+| Kind | When | Recommends | Action |
+|---|---|---|---|
+| `error` | The same validation error (field and rule) in ≥ 20% (`error_share`) and ≥ 10 of a node's executions | Tighten the system prompt or schema for that field | – |
+| `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use | Switch | `selected_model` set |
+| `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others | Raise the budget | `token_budget` × 1.5 |
+| `lessons` | Executions with more lessons in their prompt do worse than with fewer | Fewer lessons, or none for the node | `max_injected` lowered, or the node's `memory` off |
+| `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
+
+A comparison needs `min_executions` (default 10) on both sides and a difference of `delta` (default 10 percentage points) in first-pass or failure rate: the [trend thresholds](#workflow-analytics).
+
+- **Inbox item.** With a status logger and an escalation store (`escalations`), the engine refreshes the workflow's recommendations after each run (`WorkflowEngine(recommendations=...)`: `False` to switch it off, or a mapping of options; dry runs never). They are one item per workflow in the store's `workflow_recommendations` collection (`refresh_recommendations`, `recommendation_items`): `open` while it holds a recommendation not yet acknowledged, `acknowledged` after `acknowledge_recommendations(status, workflow_id, responder)`, `closed` when none are left; no item while there is nothing to recommend. `dismiss_recommendation(status, workflow_id, id, responder)` hides one until its value moves by `delta` from the dismissed one.
+- **Command line.** `agent-framework analytics --store STORE` prints every workflow's KPIs and recommendation count as JSON; with a `WORKFLOW_ID`, its KPIs, history and recommendations; with `--node NODE` too, the node's segments, top errors, trend and recommendations. `--last N` or `all` sets the runs of history, node analysis and recommendations (default 200). The exit code is 1 when a workflow (or the node) degrades or has recommendations, for a cron job or CI step:
+
+```bash
+agent-framework analytics feedback_pipeline --store sqlite:///data/status.sqlite > analytics.json \
+  || echo "feedback_pipeline needs attention"
+```
+
 ### Workflow Visualization
 
 `to_mermaid` renders a workflow definition as a [Mermaid](https://mermaid.js.org) flowchart, which GitHub, many editors and the browser render without extra dependencies. Pass the statuses of a recorded run to colour its nodes:
@@ -1087,7 +1116,7 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
 ```
 
 - **Run list**: workflow, version, status, start, duration and node counts, most recent first, filtered by workflow and status.
-- **Analytics** (*Analytics* in the header): every workflow with its runs, success rate and trend, duration and tokens per run (p50 / p95), last run and degrading nodes, over its last `analytics_last_runs` runs, degrading workflows first (`GET /api/analytics/workflows`). A workflow's analytics page (`#/analytics/<workflow_id>`, also the *Analytics* tab of its workflow page and linked from a run's Baseline) charts, over the last 50, 200 (default), 1000 or all runs, a rolling window of 10 runs: the workflow's success rate, first-pass rate, duration p95 and tokens per run, and each node's failure rate, first-pass rate, LLM attempts and lessons used, with a dashed line where a version starts (`GET /api/analytics/workflows/{workflow_id}/history?last=`). *Segments and errors ▸* opens a node's comparisons by model, system prompt, capped `max_tokens` and lessons used, the other settings held equal, and its top errors (`GET /api/analytics/workflows/{workflow_id}/nodes/{node_id}?last=`); see [Workflow Analytics](#workflow-analytics).
+- **Analytics** (*Analytics* in the header): every workflow with its runs, success rate and trend, duration and tokens per run (p50 / p95), last run and degrading nodes, over its last `analytics_last_runs` runs, degrading workflows first (`GET /api/analytics/workflows`). A workflow's analytics page (`#/analytics/<workflow_id>`, also the *Analytics* tab of its workflow page and linked from a run's Baseline) charts, over the last 50, 200 (default), 1000 or all runs, a rolling window of 10 runs: the workflow's success rate, first-pass rate, duration p95 and tokens per run, and each node's failure rate, first-pass rate, LLM attempts and lessons used, with a dashed line where a version starts (`GET /api/analytics/workflows/{workflow_id}/history?last=`). *Segments and errors ▸* opens a node's comparisons by model, system prompt, capped `max_tokens` and lessons used, the other settings held equal, and its top errors (`GET /api/analytics/workflows/{workflow_id}/nodes/{node_id}?last=`); see [Workflow Analytics](#workflow-analytics). **Recommendations** at the top of the page list the [recommendations](#recommendations) over the page's runs, each with its evidence, **Dismiss** and, where the change is clear, a button (e.g. *Try gpt-4o*) that opens an Edit copy of the workflow (next version) with the change made on the Create page, to review and save; **Acknowledge** closes the workflow's Inbox item (`GET /api/analytics/workflows/{workflow_id}/recommendations?last=`, `POST /api/recommendations/{workflow_id}/acknowledge` and `.../dismiss`). The overview counts each workflow's recommendations, and the **Inbox** lists workflows with new ones (`GET /api/recommendations?status=`); its count includes them. Runs started in the Studio refresh them with the trend settings.
 - **Run detail**: the run summary and error; the workflow graph coloured by node status (see **Graphs** below); the node executions as a tree under the container that ran them, with loop iterations, duration, attempts, model, tokens and errors; the run's MCP tool calls; and, for runs recorded with `capture_payloads=True`, the workflow input and output and each node execution's input and output (*Input / output ▸* loads them from the node execution's endpoint, `GET /api/runs/{run_id}/nodes/{node_run_id}`, when its row opens). With agent memory, a *Memory* column shows each node execution's lessons, *used* (in its prompt) and *learned* (recorded by it), and the run summary totals them; see **Memory** below. A **Baseline** sets the run against the workflow's [analytics](#workflow-analytics) over its last finished runs: their success rate, duration and tokens per run (p50 / p95), and the versions they ran; a *Baseline* column gives each node's failure and first-pass rate (hover it for all its KPIs). ↑ / ↓ marks a rate that moved in the newest 10 runs (red: worse), and a duration, token count or number of LLM attempts of this run above the baseline's p95 is highlighted. The graph can be coloured by a node's failure or first-pass rate instead of this run's statuses.
   - **Answer here.** While the run waits for a person, its question is shown at the top of the run page and answered there in one step (as the name in the header, without claiming it first). The next question appears by itself. The Inbox lists the same escalations.
   - **Chat.** A human node with `"presentation": "chat"` is shown as a conversation: its questions (the last open question in the context's `history`, or else the node's `message`), your answers, *Thinking…* while the next step runs, a message box for its action whose response is one string, and its other actions as buttons once the conversation has started. A context `progress` (0–100) shows as a meter; `ready` with a `proposal` (`task_name`, `task_description`) shows the proposal.
