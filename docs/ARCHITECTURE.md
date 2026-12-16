@@ -2,6 +2,8 @@
 
 This page shows how the core classes in `agent_framework/core` fit together and what happens when a workflow runs. For the workflow JSON format see the [Workflow Definition Schema](../agent_framework/docs/workflow_definition_schema.md); for model recommender wiring see the [Model Recommender Integration Guide](./model_recommender_integration_guide.md).
 
+How the entry points (CLI, Studio API, MCP server) are layered over the core is decided in [ADR 0001](./adr/0001-layered-architecture.md).
+
 ## Components
 
 ```mermaid
