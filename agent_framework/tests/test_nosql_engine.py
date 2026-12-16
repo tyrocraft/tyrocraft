@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from agent_framework.core.nosql_engine import (
+    NOT_COPIED,
     NoSQLEngine,
     SQLiteEngine,
     StoreNotEmpty,
@@ -847,7 +848,8 @@ class TestCopyStore:
             copied = copy_store(old, new)
 
             assert "empty_after_delete" not in copied
-            for collection in old.list_collections():
+            assert {"events", "events_seq"} <= set(old.list_collections())  # left out
+            for collection in set(old.list_collections()) - NOT_COPIED:
                 assert new.find(collection) == old.find(collection)  # _created_at too
                 assert copied.get(collection, 0) == old.count(collection)
             assert WorkflowStatusLogger(store=new).get_run("run-1")["status"] == "succeeded"

@@ -1,0 +1,581 @@
+"""Workflow catalog use cases: workflows, schemas and stored asset versions.
+
+Shared by the Studio API (and later the CLI and MCP server). Every use case takes
+the :class:`~agent_framework.application.context.AppContext` first and returns
+plain data; failures raise :mod:`~agent_framework.application.errors`.
+
+Workflow files come from the workflows directory, or the store when assets are
+kept there, then the package's prebuilt workflows (``prebuilt:<file>``, read-only).
+Saves never overwrite a file; in the store they add a revision.
+"""
+
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
+
+from ..core import PREBUILT_WORKFLOWS_DIR
+from ..core.assets import AssetCatalog, AssetError
+from ..core.dependency_graph import execution_plan
+from ..core.node_executor import task_prompt_template
+from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
+from ..core.schema_resolver import SchemaResolver
+from ..core.workflow_validator import WorkflowValidator
+from ..dry_run import full_instance
+from ..visualization import to_graph, to_mermaid
+from .errors import BadRequest, Conflict, Invalid, NotFound
+
+if TYPE_CHECKING:
+    from .context import AppContext
+
+PREBUILT_PREFIX = "prebuilt:"
+
+Record = Dict[str, Any]
+
+
+def scan_workflows(workflows_dir: Optional[Path]) -> Dict[str, Dict[str, Any]]:
+    """The ``*.json`` files in a directory (recursively), by relative path.
+
+    Each entry has ``file`` (the relative path, with ``/``), ``definition``
+    (the JSON object, or ``None``) and ``error`` (why the file is not a
+    workflow definition: unreadable, not JSON, not an object or no
+    ``workflow_id``; else ``None``).
+    """
+    entries: Dict[str, Dict[str, Any]] = {}
+    if workflows_dir is None:
+        return entries
+    root = Path(workflows_dir)
+    for path in sorted(root.rglob("*.json")):
+        file = path.relative_to(root).as_posix()
+        try:
+            entries[file] = {
+                "file": file,
+                **classify(json.loads(path.read_text(encoding="utf-8"))),
+            }
+        except (OSError, ValueError) as e:
+            entries[file] = {
+                "file": file,
+                "definition": None,
+                "error": f"Not readable as JSON: {e}",
+            }
+    return entries
+
+
+def classify(document: Any) -> Dict[str, Any]:
+    """``definition`` and ``error`` (why it is not a workflow definition) of a JSON document."""
+    if not isinstance(document, dict):
+        return {"definition": None, "error": "Not a JSON object"}
+    if not isinstance(document.get("workflow_id"), str):
+        return {"definition": document, "error": "No workflow_id"}
+    return {"definition": document, "error": None}
+
+
+def load_workflows(workflows_dir: Optional[Path]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """Workflow definitions in a directory (recursively), by (workflow_id, version).
+
+    Files that are not JSON objects with a ``workflow_id`` are skipped; of
+    several files with the same ID and version, the first by path wins.
+    """
+    return {
+        key: entry["definition"]
+        for key, entry in by_id_and_version(scan_workflows(workflows_dir)).items()
+    }
+
+
+def workflow_files(
+    workflows_dir: Optional[Path], stored: Optional[AssetCatalog] = None
+) -> Dict[str, Dict[str, Any]]:
+    """The workflows directory's files (or ``stored`` ones), then the package's prebuilt workflows.
+
+    Prebuilt ones are keyed ``prebuilt:<file>`` and marked ``prebuilt``; they are
+    read-only (saves only go into the workflows directory, or the store). Coming
+    second, a file of yours with the same workflow ID and version wins for run
+    graphs. A stored workflow's entry also has its ``revision``.
+    """
+    entries = scan_workflows(workflows_dir) if stored is None else _stored_workflows(stored)
+    for file, entry in scan_workflows(PREBUILT_WORKFLOWS_DIR).items():
+        key = PREBUILT_PREFIX + file
+        entries.setdefault(key, {**entry, "file": key, "prebuilt": True})
+    return entries
+
+
+def _stored_workflows(catalog: AssetCatalog) -> Dict[str, Dict[str, Any]]:
+    """The latest version of each workflow in the catalog's store, as scan_workflows lists files."""
+    entries: Dict[str, Dict[str, Any]] = {}
+    for asset in catalog.backend.list("workflow"):
+        try:
+            entry = classify(asset.json())
+        except ValueError as e:
+            entry = {"definition": None, "error": f"Not readable as JSON: {e}"}
+        entries[asset.path] = {"file": asset.path, "revision": asset.revision, **entry}
+    return entries
+
+
+def by_id_and_version(entries: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """Scanned workflow definitions by (workflow_id, version); the first by path wins."""
+    found: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for entry in entries.values():
+        if entry["error"] is None:
+            definition = entry["definition"]
+            found.setdefault((definition["workflow_id"], str(definition.get("version"))), entry)
+    return found
+
+
+def unchecked_references(definition: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Hook and escalation handler names a definition references.
+
+    The engine that runs the workflow checks them against the functions its
+    application registers, which a validator of the definition alone can't see.
+    """
+    references: List[Dict[str, str]] = []
+    hooks = definition.get("hooks")
+    for hook, name in (hooks if isinstance(hooks, dict) else {}).items():
+        references.append({"where": f"hooks.{hook}", "name": str(name)})
+    global_config = definition.get("global_config")
+    owners = [
+        (
+            "global_config.default_error_handling",
+            global_config.get("default_error_handling")
+            if isinstance(global_config, dict)
+            else None,
+        )
+    ]
+    nodes = definition.get("nodes")
+    for node in nodes if isinstance(nodes, list) else []:
+        if isinstance(node, dict):
+            owners.append((f"{node.get('node_id')}.error_handling", node.get("error_handling")))
+    for where, handling in owners:
+        name = handling.get("escalation_handler") if isinstance(handling, dict) else None
+        if name is not None:
+            references.append({"where": f"{where}.escalation_handler", "name": str(name)})
+    return references
+
+
+def schema_references(definition: Any) -> List[Dict[str, str]]:
+    """The schema files a definition references: ``{"where", "name"}`` each.
+
+    ``name`` is the schema's name for the schema loader (its path in a schema
+    directory, without ``.json``); ``where`` starts with the node ID for
+    references in a node. File references to prompts are left out.
+    """
+    references: List[Dict[str, str]] = []
+
+    def visit(value: Any, where: str) -> None:
+        if isinstance(value, list):
+            for i, item in enumerate(value):
+                node_id = (
+                    item.get("node_id") if where == "nodes" and isinstance(item, dict) else None
+                )
+                visit(item, node_id if isinstance(node_id, str) else f"{where}[{i}]")
+            return
+        if not isinstance(value, dict):
+            return
+        kind = value.get("source_type")
+        target = value.get("file_path") if kind == "file" else value.get("reference")
+        if kind in ("file", "reference") and isinstance(target, str):
+            name = target.split("#", 1)[0] if kind == "reference" else target
+            if kind == "reference" or name.endswith(".json"):  # else a prompt file
+                name = name.removeprefix("./").removesuffix(".json")
+                if name:
+                    references.append({"where": where, "name": name})
+            return
+        for key, item in value.items():
+            visit(item, f"{where}.{key}" if where else key)
+
+    visit(definition, "")
+    return references
+
+
+def _schema_files(loader: SchemaLoader) -> Dict[str, Dict[str, Any]]:
+    """Every schema the loader can load, by name, in its search order.
+
+    The first directory with a name wins, as in the loader; ``shadows`` says
+    that a later (e.g. bundled) directory has a schema of the same name.
+    Files (or symlinks) that lead out of their directory are left out.
+    """
+    schemas: Dict[str, Dict[str, Any]] = {}
+    if not loader.schema_directories:  # from a catalog: the store, then the bundled schemas
+        for backend in loader.assets.sources:
+            for asset in backend.list("schema"):
+                name = asset.path.removesuffix(".json")
+                if name in schemas:
+                    schemas[name]["shadows"] = True
+                    continue
+                schemas[name] = _schema_entry(
+                    name, "yours" if asset.source == "store" else "bundled", asset.source
+                )
+                _describe_schema(schemas[name], asset.content)
+        return schemas
+    for directory in loader.schema_directories:
+        source = "bundled" if directory == DEFAULT_SCHEMA_DIRECTORY.resolve() else "yours"
+        for path in sorted(directory.rglob("*.json")):
+            if not path.resolve().is_relative_to(directory):
+                continue
+            name = path.relative_to(directory).with_suffix("").as_posix()
+            if name in schemas:
+                schemas[name]["shadows"] = True
+                continue
+            entry = _schema_entry(name, source, str(path))
+            try:
+                _describe_schema(entry, path.read_text(encoding="utf-8"))
+            except OSError as e:
+                entry["error"] = f"Can't be read: {e}"
+            schemas[name] = entry
+    return schemas
+
+
+def _schema_entry(name: str, source: str, path: str) -> Dict[str, Any]:
+    return {
+        "name": name,
+        "source": source,
+        "path": path,
+        "shadows": False,
+        "title": None,
+        "description": None,
+        "error": None,
+    }
+
+
+def _describe_schema(entry: Dict[str, Any], content: str) -> None:
+    """Fill a schema entry's title and description from its content, or its error."""
+    try:
+        document = json.loads(content)
+        if not isinstance(document, dict):
+            raise ValueError(f"not a JSON object but {type(document).__name__}")
+        for key in ("title", "description"):
+            if isinstance(document.get(key), str):
+                entry[key] = document[key]
+    except ValueError as e:
+        entry["error"] = f"Can't be read: {e}"
+
+
+def _save_path(root: Path, file: str) -> Optional[Path]:
+    """Where to save ``file`` inside ``root``, or None if the name may not be used.
+
+    The name must be a relative ``/``-separated path ending in ``.json``,
+    without empty, ``.``, ``..`` or hidden (``.``-prefixed) parts or
+    backslashes, must not start like a prebuilt workflow's (``prebuilt:``),
+    and must resolve inside ``root`` (no symlink out of it).
+    """
+    parts = file.split("/")
+    if (
+        "\\" in file
+        or file.startswith(PREBUILT_PREFIX)
+        or not file.endswith(".json")
+        or any(part in ("", ".", "..") or part.startswith(".") for part in parts)
+    ):
+        return None
+    root = root.resolve()
+    target = (root / Path(*parts)).resolve()
+    return target if target.is_relative_to(root) and target != root else None
+
+
+def _create_file(target: Path, body: bytes) -> None:
+    """Write a new file; raises FileExistsError rather than overwrite one."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "xb") as f:  # exclusive: never replaces an existing file
+        f.write(body)
+
+
+def diagram(
+    definition: Dict[str, Any],
+    status: Optional[Dict[str, str]] = None,
+    rejected: Iterable[str] = (),
+) -> Optional[str]:
+    """The Mermaid diagram of a definition, or None if it is too malformed to draw."""
+    try:
+        return to_mermaid(definition, status, rejected)
+    except Exception:  # a viewer must show any file, however malformed
+        return None
+
+
+def graph(
+    definition: Dict[str, Any],
+    status: Optional[Dict[str, str]] = None,
+    rejected: Iterable[str] = (),
+) -> Optional[Dict[str, Any]]:
+    """The graph of a definition as data, or None if it is too malformed to draw."""
+    try:
+        return to_graph(definition, status, rejected)
+    except Exception:  # as diagram
+        return None
+
+
+def validator(ctx: "AppContext") -> WorkflowValidator:
+    """The validator for the current assets (the store's schemas when assets are stored)."""
+    assets = ctx.catalog()
+    return WorkflowValidator(ctx.schema_loader(assets)) if assets else ctx.validator
+
+
+def _validate(
+    ctx: "AppContext", entry: Record, checker: Optional[WorkflowValidator] = None
+) -> Tuple[bool, List[str]]:
+    if entry["error"] is not None:
+        return False, [entry["error"]]
+    return (checker or validator(ctx)).validate(entry["definition"])
+
+
+def describe(ctx: "AppContext", entry: Record) -> Record:
+    """A scanned entry's definition with its validation, references, graph, plan and prompts."""
+    definition = entry["definition"]
+    valid, errors = _validate(ctx, entry)
+    return {
+        "definition": definition,
+        "valid": valid,
+        "errors": errors,
+        "unchecked_references": unchecked_references(definition) if definition else [],
+        "schemas": schema_references(definition) if definition else [],
+        "diagram": diagram(definition) if definition else None,
+        "graph": graph(definition) if definition else None,
+        "plan": execution_plan(definition) if valid else None,
+        "prompts": prompt_templates(ctx, definition) if definition else {},
+    }
+
+
+def prompt_templates(ctx: "AppContext", definition: Record) -> Dict[str, Dict[str, str]]:
+    """Each task node's prompt template, or why it can't be built.
+
+    Fresh loaders per call, so edits to prompt and schema files show up.
+    """
+    assets = ctx.catalog()
+    resolver = SchemaResolver(ctx.schema_loader(assets), ctx.prompt_loader(assets))
+    templates: Dict[str, Dict[str, str]] = {}
+    nodes = definition.get("nodes")
+    for node in nodes if isinstance(nodes, list) else []:
+        if not (
+            isinstance(node, dict)
+            and node.get("node_type", "task") == "task"
+            and isinstance(node.get("node_id"), str)
+            and isinstance(node.get("agent_component"), dict)
+        ):
+            continue
+        try:
+            templates[node["node_id"]] = {
+                "template": task_prompt_template(node, definition, resolver)
+            }
+        except Exception as e:  # shown on the page instead of the template
+            templates[node["node_id"]] = {"error": str(e)}
+    return templates
+
+
+def example_input(ctx: "AppContext", definition: Record) -> Any:
+    """The first example input, else one with every property of the input schema."""
+    examples = definition["workflow_input"].get("examples")
+    if examples:
+        return examples[0]
+    resolver = SchemaResolver(ctx.schema_loader())
+    return full_instance(resolver.resolve_workflow_schemas(definition).get("input_schema"))
+
+
+def list_workflows(ctx: "AppContext") -> Record:
+    """Every listed workflow file (yours, then prebuilt) with its validity."""
+    workflows = []
+    checker = validator(ctx)
+    for entry in ctx.workflow_files().values():
+        definition = entry["definition"] or {}
+        nodes = definition.get("nodes")
+        valid, errors = _validate(ctx, entry, checker)
+        workflows.append(
+            {
+                "file": entry["file"],
+                "prebuilt": entry.get("prebuilt", False),
+                "revision": entry.get("revision"),
+                "workflow_id": definition.get("workflow_id"),
+                "workflow_name": definition.get("workflow_name"),
+                "version": definition.get("version"),
+                "node_count": len(nodes) if isinstance(nodes, list) else None,
+                "valid": valid,
+                "error_count": len(errors),
+            }
+        )
+    directory = str(ctx.workflows_dir) if ctx.workflows_dir is not None else None
+    stored = ctx.settings.assets == "store"
+    return {"directory": None if stored else directory, "store": stored, "workflows": workflows}
+
+
+def get_workflow(ctx: "AppContext", file: str) -> Record:
+    """A listed workflow file described, with its schemas and how to run it.
+
+    Raises:
+        NotFound: No such listed file
+    """
+    entry = ctx.workflow_files().get(file)  # only listed files
+    if entry is None:
+        raise NotFound(f"No workflow file '{file}'")
+    detail = describe(ctx, entry)
+    run = {
+        "available": ctx.llm_client is not None,
+        "model": ctx.default_model,
+        "input": example_input(ctx, entry["definition"]) if detail["valid"] else None,
+    }
+    schemas = (
+        SchemaResolver(ctx.schema_loader(ctx.catalog())).resolve_workflow_schemas(
+            entry["definition"]
+        )
+        if detail["valid"]
+        else {}
+    )
+    return {
+        "file": file,
+        "prebuilt": entry.get("prebuilt", False),
+        "revision": entry.get("revision"),
+        **detail,
+        "input_schema": schemas.get("input_schema"),
+        "output_schema": schemas.get("output_schema"),
+        "run": run,
+    }
+
+
+def validate_workflow(ctx: "AppContext", document: Any) -> Record:
+    """A (parsed JSON) document described as :func:`describe` does; never raises for it."""
+    return describe(ctx, classify(document))
+
+
+def check_save_target(ctx: "AppContext", file: str) -> Optional[Path]:
+    """Where :func:`save_workflow` would save ``file``: a path, or None for the store.
+
+    Raises:
+        BadRequest: A prebuilt or unusable file name
+        NotFound: No workflows directory to save to
+    """
+    if ctx.settings.assets == "store":
+        if file.startswith(PREBUILT_PREFIX):
+            raise BadRequest("Prebuilt workflows are read-only")
+        return None
+    if ctx.workflows_dir is None:
+        raise NotFound("No workflows directory to save to")
+    target = _save_path(Path(ctx.workflows_dir), file)
+    if target is None:
+        raise BadRequest(
+            f"'{file}' is not a file name inside the workflows directory: "
+            "use a relative path ending in .json, without '..' or hidden parts"
+        )
+    return target
+
+
+def save_workflow(ctx: "AppContext", file: str, body: bytes) -> Record:
+    """Save a valid workflow (JSON ``body``) as a new file, or a new store revision.
+
+    Returns the description with ``file`` (and ``revision`` in the store).
+
+    Raises:
+        BadRequest: As :func:`check_save_target`, or the store refuses the path
+        NotFound: As :func:`check_save_target`
+        Invalid: The workflow isn't valid (``errors``)
+        Conflict: The file exists: files are never overwritten
+    """
+    target = check_save_target(ctx, file)
+    detail = validate_workflow(ctx, json.loads(body))
+    if not detail["valid"]:
+        raise Invalid("Only a valid workflow can be saved", errors=detail["errors"])
+    if target is None:
+        assets = ctx.catalog()
+        assert assets is not None
+        try:
+            saved = assets.save("workflow", file, body.decode("utf-8"))
+        except AssetError as e:
+            raise BadRequest(str(e)) from e
+        return {"file": file, "revision": saved.revision, **detail}
+    try:
+        _create_file(target, body)
+    except FileExistsError:
+        raise Conflict(f"'{file}' already exists; the studio never overwrites files") from None
+    return {"file": file, **detail}
+
+
+def _schema_uses(ctx: "AppContext") -> Dict[str, List[Record]]:
+    """Schema name -> where the listed workflow files (yours, then prebuilt) use it."""
+    uses: Dict[str, List[Record]] = {}
+    for entry in ctx.workflow_files().values():
+        definition = entry["definition"]
+        if not isinstance(definition, dict):
+            continue
+        for reference in schema_references(definition):
+            uses.setdefault(reference["name"], []).append(
+                {
+                    "file": entry["file"],
+                    "prebuilt": entry.get("prebuilt", False),
+                    "workflow_id": definition.get("workflow_id"),
+                    "workflow_name": definition.get("workflow_name"),
+                    "where": reference["where"],
+                }
+            )
+    return uses
+
+
+def list_schemas(ctx: "AppContext") -> Record:
+    """Every loadable schema with how many workflows use it, and the directories searched."""
+    loader = ctx.schema_loader()  # fresh per call: files may change
+    uses = _schema_uses(ctx)
+    schemas = [
+        {**entry, "used_by": len(uses.get(name, []))}
+        for name, entry in _schema_files(loader).items()
+    ]
+    directories = [
+        {
+            "path": str(directory),
+            "source": "bundled" if directory == DEFAULT_SCHEMA_DIRECTORY.resolve() else "yours",
+        }
+        for directory in loader.schema_directories
+    ] or [{"path": "store", "source": "yours"}, {"path": "bundled", "source": "bundled"}]
+    return {"directories": directories, "schemas": schemas}
+
+
+def get_schema(ctx: "AppContext", name: str) -> Record:
+    """A listed schema (``.json`` optional), raw and resolved, with where it's used.
+
+    Raises:
+        NotFound: No such listed schema
+    """
+    name = name.removesuffix(".json")
+    loader = ctx.schema_loader()
+    entry = _schema_files(loader).get(name)  # only listed files
+    if entry is None:
+        raise NotFound(f"No schema '{name}'")
+    raw: Any = None
+    resolved: Any = None
+    error = entry["error"]
+    if error is None:
+        try:
+            raw = loader.load_schema(name)
+            resolved = loader.get_resolved_schema(name)
+        except Exception as e:  # shown on the page: a schema the engine can't use
+            error = str(e)
+    return {
+        **entry,
+        "error": error,
+        "raw": raw,
+        "resolved": resolved,
+        "used_by": _schema_uses(ctx).get(name, []),
+    }
+
+
+def asset_history(ctx: "AppContext", kind: str, path: str) -> Record:
+    """Every stored version of a workflow, schema or prompt, oldest first.
+
+    Raises:
+        NotFound: Assets are kept as files, or nothing is stored at the path
+        BadRequest: An unknown kind or unusable path
+    """
+    assets = ctx.catalog()
+    if assets is None:
+        raise NotFound("Assets are kept as files: no versions")
+    try:
+        versions = assets.history(kind, path)
+    except AssetError as e:
+        raise BadRequest(str(e)) from e
+    if not versions:
+        raise NotFound(f"No stored {kind} {path}")
+    return {
+        "kind": kind,
+        "path": path,
+        "versions": [
+            {
+                "revision": v.revision,
+                "hash": v.hash,
+                "created_at": v.created_at,
+                "created_by": v.created_by,
+                "content": v.content,
+            }
+            for v in versions
+        ],
+    }

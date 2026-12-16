@@ -47,6 +47,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
+from .events import record_event
 from .nosql_engine import NoSQLEngine, open_store
 from .workflow_exceptions import root_cause
 
@@ -66,6 +67,8 @@ SKIPPED = "skipped"
 SUSPENDED = "suspended"
 WAITING = "waiting"
 CANCELLED = "cancelled"
+#: A run recorded before it starts, waiting for a worker (``workflow_queued``)
+QUEUED = "queued"
 ABANDONED = "abandoned"
 
 # Execution context of the node being started: the container node running it
@@ -192,9 +195,27 @@ class WorkflowStatusLogger:
 
     # ------------------------------------------------------------------ events
 
+    def workflow_queued(self, run_id: str, workflow_definition: Dict[str, Any]) -> None:
+        """Record a run that waits for a worker to start it (``workflow_started``)."""
+        with self.store.transaction():
+            self.store.insert(
+                self.runs_collection,
+                {**self._run_record(run_id, workflow_definition), "status": QUEUED},
+            )
+            record_event(self.store, "run", run_id, QUEUED)
+
     def workflow_started(self, run_id: str, workflow_definition: Dict[str, Any]) -> None:
-        """Record the start of a workflow run."""
-        record = {
+        """Record the start of a workflow run (a queued run's record is updated)."""
+        record = self._run_record(run_id, workflow_definition)
+        with self.store.transaction():
+            if not self.store.update(self.runs_collection, {"run_id": run_id}, record):
+                self.store.insert(self.runs_collection, record)
+            record_event(self.store, "run", run_id, RUNNING)
+        self._emit(logging.INFO, "Workflow %s run %s started", record)
+
+    @staticmethod
+    def _run_record(run_id: str, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
+        return {
             "run_id": run_id,
             "workflow_id": workflow_definition.get("workflow_id", "unknown"),
             "workflow_name": workflow_definition.get("workflow_name"),
@@ -204,8 +225,6 @@ class WorkflowStatusLogger:
             "status": RUNNING,
             "started_at": _now(),
         }
-        self.store.insert(self.runs_collection, record)
-        self._emit(logging.INFO, "Workflow %s run %s started", record)
 
     def assets_used(self, run_id: str, assets: Iterable["Asset"]) -> None:
         """Record the asset versions a run used and snapshot their content.
@@ -260,18 +279,20 @@ class WorkflowStatusLogger:
         cancelled: bool = False,
     ) -> None:
         """Record the end of a workflow run (``cancelled``: it was cancelled)."""
-        run = self.store.find_one(self.runs_collection, {"run_id": run_id}) or {}
-        finished_at = _now()
         status = CANCELLED if cancelled else SUCCEEDED if success else FAILED
-        update: Dict[str, Any] = {
-            "status": status,
-            "finished_at": finished_at,
-            "duration_ms": _duration_ms(run.get("started_at", finished_at), finished_at),
-            "nodes_executed": nodes_executed,
-            "nodes_failed": nodes_failed,
-            "error": error,
-        }
-        self.store.update(self.runs_collection, {"run_id": run_id}, update)
+        with self.store.transaction():
+            run = self.store.find_one(self.runs_collection, {"run_id": run_id}) or {}
+            finished_at = _now()
+            update: Dict[str, Any] = {
+                "status": status,
+                "finished_at": finished_at,
+                "duration_ms": _duration_ms(run.get("started_at", finished_at), finished_at),
+                "nodes_executed": nodes_executed,
+                "nodes_failed": nodes_failed,
+                "error": error,
+            }
+            self.store.update(self.runs_collection, {"run_id": run_id}, update)
+            record_event(self.store, "run", run_id, status)
         record = {**run, **update}
         self._emit(
             logging.INFO if success else logging.ERROR,
@@ -282,25 +303,42 @@ class WorkflowStatusLogger:
     def run_suspended(self, run_id: str) -> None:
         """Record that the run waits for a person (an escalation is open)."""
         update = {"status": SUSPENDED, "heartbeat_at": _now()}
-        self.store.update(self.runs_collection, {"run_id": run_id}, update)
+        with self.store.transaction():
+            self.store.update(self.runs_collection, {"run_id": run_id}, update)
+            record_event(self.store, "run", run_id, SUSPENDED)
         self._emit(logging.INFO, "Workflow %s run %s suspended", self._run(run_id))
 
     def run_resumed(self, run_id: str) -> None:
         """Record that the run no longer waits for anyone."""
-        self.store.update(self.runs_collection, {"run_id": run_id}, {"status": RUNNING})
+        with self.store.transaction():
+            self.store.update(self.runs_collection, {"run_id": run_id}, {"status": RUNNING})
+            record_event(self.store, "run", run_id, RUNNING)
         self._emit(logging.INFO, "Workflow %s run %s resumed", self._run(run_id))
 
     def node_waiting(self, node_run_id: str, escalation_id: str) -> None:
         """Record that a node execution waits for a person (until node_finished)."""
-        self.store.update(
-            self.nodes_collection,
-            {"node_run_id": node_run_id},
-            {"status": WAITING, "escalation_id": escalation_id},
-        )
+        self._node_status(node_run_id, {"status": WAITING, "escalation_id": escalation_id})
 
     def node_resumed(self, node_run_id: str) -> None:
         """Record that a waiting node execution runs on."""
-        self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, {"status": RUNNING})
+        self._node_status(node_run_id, {"status": RUNNING})
+
+    def _node_status(self, node_run_id: str, update: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply ``update`` (with a ``status``) to a node record and log the event; the
+        node record before the update."""
+        query = {"node_run_id": node_run_id}
+        with self.store.transaction():
+            node = self.store.find_one(self.nodes_collection, query) or {}
+            self.store.update(self.nodes_collection, query, update)
+            record_event(
+                self.store,
+                "node",
+                node.get("run_id"),
+                update["status"],
+                node_run_id=node_run_id,
+                node_id=node.get("node_id"),
+            )
+        return node
 
     def _run(self, run_id: str) -> Dict[str, Any]:
         return self.store.find_one(self.runs_collection, {"run_id": run_id}) or {"run_id": run_id}
@@ -322,7 +360,16 @@ class WorkflowStatusLogger:
             "status": RUNNING,
             "started_at": _now(),
         }
-        self.store.insert(self.nodes_collection, record)
+        with self.store.transaction():
+            self.store.insert(self.nodes_collection, record)
+            record_event(
+                self.store,
+                "node",
+                run_id,
+                RUNNING,
+                node_run_id=record["node_run_id"],
+                node_id=record["node_id"],
+            )
         self._emit(logging.DEBUG, "Node %s (run %s) started", record, key="node_id")
         return str(record["node_run_id"])
 
@@ -333,8 +380,7 @@ class WorkflowStatusLogger:
         error: Optional[BaseException] = None,
     ) -> None:
         """Record the end of a node execution, from its result or the error it raised."""
-        query = {"node_run_id": node_run_id}
-        node = self.store.find_one(self.nodes_collection, query) or {}
+        node = self.store.find_one(self.nodes_collection, {"node_run_id": node_run_id}) or {}
         finished_at = _now()
         update: Dict[str, Any] = {
             "finished_at": finished_at,
@@ -371,7 +417,7 @@ class WorkflowStatusLogger:
                     "requires_human_review": metadata.get("requires_human_review"),
                 }
             )
-        self.store.update(self.nodes_collection, query, update)
+        self._node_status(node_run_id, update)
         level = {SUCCEEDED: logging.INFO, SKIPPED: logging.WARNING}.get(
             update["status"], logging.ERROR
         )

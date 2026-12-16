@@ -1,12 +1,16 @@
 """Tests for scheduled workflow runs (agent_framework.core.schedules)."""
 
+import threading
+import time
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Dict, List, Set
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from agent_framework.core.nosql_engine import TinyDBEngine
+from agent_framework.core.leases import Lease
+from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from agent_framework.core.schedules import (
     Cron,
     CronError,
@@ -203,3 +207,68 @@ def test_scheduler_thread_starts_and_stops(schedules: ScheduleStore) -> None:
     scheduler.start()
     scheduler.stop()
     assert scheduler._thread is None
+
+
+def test_only_the_lease_holder_fires_and_the_lease_moves_on_stop(
+    schedules: ScheduleStore,
+) -> None:
+    runs = Runs()
+    first = Scheduler(schedules, runs.launch, runs.active.__contains__, name="first")
+    second = Scheduler(schedules, runs.launch, runs.active.__contains__, name="second")
+    schedules.create("a.json", "*/5 * * * *", timezone="UTC", overlap="allow", now=at(1))
+
+    assert first.tick(at(4)) == [] and first.lease.holder_now() == "first"
+    assert second.tick(at(5)) == []  # due, but not the leader
+    assert [f["last_run_id"] for f in first.tick(at(5))] == ["r1"]
+
+    first.stop()
+    assert first.lease.holder_now() is None
+    assert [f["last_run_id"] for f in second.tick(at(10))] == ["r2"]
+    assert second.lease.holder_now() == "second" and first.tick(at(15)) == []
+    assert len(runs.started) == 2
+
+
+def test_an_expired_lease_passes_to_another_scheduler(schedules: ScheduleStore) -> None:
+    runs = Runs()
+    kw: Dict[str, Any] = {"lease_seconds": 0.05}
+    first = Scheduler(schedules, runs.launch, lambda run_id: False, name="first", **kw)
+    second = Scheduler(schedules, runs.launch, lambda run_id: False, name="second", **kw)
+    schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1))
+    assert first.tick(at(4)) == [] and second.tick(at(5)) == []
+    time.sleep(0.1)  # the first scheduler died: its lease runs out
+    assert len(second.tick(at(5))) == 1 and first.tick(at(10)) == []
+    assert runs.started and len(runs.started) == 1
+
+
+def test_schedulers_in_two_processes_start_each_due_run_once(tmp_path: Path) -> None:
+    path = str(tmp_path / "status.db")  # one engine per "process", one file
+    stores = [ScheduleStore(SQLiteEngine(path)) for _ in range(2)]
+    stores[0].create("a.json", "* * * * *", timezone="UTC", overlap="allow", now=at(0))
+    runs, lock = Runs(), threading.Lock()
+
+    def launch(schedule: Dict[str, Any]) -> str:
+        with lock:
+            return runs.launch(schedule)
+
+    schedulers = [Scheduler(store, launch, lambda run_id: False) for store in stores]
+    minutes = range(1, 21)
+
+    def tick_all(scheduler: Scheduler) -> None:
+        for minute in minutes:
+            scheduler.tick(at(minute))
+
+    threads = [threading.Thread(target=tick_all, args=(s,)) for s in schedulers]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(runs.started) == len(minutes)  # one leader: each due run once
+    stored = stores[1].list()[0]
+    assert stored["last_run_id"] == f"r{len(runs.started)}"
+
+    leader = next(s for s in schedulers if s.lease.holder_now() == s.lease.holder)
+    other = next(s for s in schedulers if s is not leader)
+    leader.stop()
+    before = len(runs.started)
+    assert len(other.tick(at(30))) == 1 and len(runs.started) == before + 1
+    assert Lease(stores[0].store, "scheduler", "x", 1).holder_now() == other.lease.holder

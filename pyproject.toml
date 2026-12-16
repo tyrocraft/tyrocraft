@@ -30,6 +30,8 @@ dependencies = [
     "openai>=1.0.0,<2.0.0",
     "tinydb>=4.8.0,<5.0.0",
     "jsonpath-ng>=1.5.3,<2.0.0",
+    # HttpClient (interfaces/client/http.py); openai depends on it too
+    "httpx>=0.27.0,<1.0.0",
 ]
 
 [project.optional-dependencies]
@@ -39,11 +41,13 @@ mcp = [
 ]
 # Workflow Studio: local web view of recorded runs (agent-framework studio)
 studio = [
+    "fastapi>=0.115.0",
     "starlette>=0.37.0,<2.0.0",
     "uvicorn>=0.29.0",
 ]
 dev = [
     "mcp>=2.3.0,<3.0.0",
+    "fastapi>=0.115.0",
     "starlette>=0.37.0,<2.0.0",
     "uvicorn>=0.29.0",
     "httpx>=0.27.0",
@@ -80,8 +84,8 @@ line-length = 100
 extend-exclude = ["*.md"]  # docs code samples are illustrative; keep them hand-formatted
 
 [tool.ruff.lint]
-# pycodestyle errors, pyflakes, import sorting, bugbear, pyupgrade
-select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+# pycodestyle errors, pyflakes, import sorting, bugbear, pyupgrade, blocking calls in async code
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "ASYNC"]
 # Keep typing.Dict/List/Optional/Union annotations for now (pure churn to rewrite)
 ignore = ["UP006", "UP007", "UP035", "UP045"]
 

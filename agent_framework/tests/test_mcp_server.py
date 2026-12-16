@@ -1,4 +1,7 @@
-"""Tests for the agent framework's MCP server (agent_framework.mcp_server, #211)."""
+"""Tests for the agent framework's MCP server (agent_framework.mcp_server, #211, #232).
+
+Every tool test runs against both clients: ``LocalClient`` and ``HttpClient``.
+"""
 
 import asyncio
 import json
@@ -12,11 +15,15 @@ import pytest
 pytest.importorskip("mcp")
 
 from mcp import Client  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
 
 from agent_framework import cli  # noqa: E402
+from agent_framework.application.context import AppContext  # noqa: E402
+from agent_framework.application.errors import Invalid  # noqa: E402
 from agent_framework.core import WorkflowValidator  # noqa: E402
 from agent_framework.dry_run import DryRunClient  # noqa: E402
-from agent_framework.mcp_server import build_server  # noqa: E402
+from agent_framework.interfaces.client import HttpClient, LocalClient  # noqa: E402
+from agent_framework.mcp_server import build_server, tool_error  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
 
@@ -45,22 +52,31 @@ def workflows(tmp_path: Path) -> Path:
     return directory
 
 
-def _session(
-    tmp_path: Path,
-    workflows: Path,
-    scenario: Callable[[Client], Awaitable[None]],
-    **app_options: Any,
-) -> None:
-    """Run ``scenario`` against the server over an in-process MCP client."""
-    app = create_app(
-        tmp_path / "runs.json", workflows, schedule_interval_seconds=None, **app_options
-    )
+Session = Callable[..., None]
 
-    async def main() -> None:
-        async with Client(build_server(app)) as client:
-            await scenario(client)
 
-    asyncio.run(main())
+@pytest.fixture(params=["local", "http"])
+def session(request: pytest.FixtureRequest, tmp_path: Path, workflows: Path) -> Session:
+    """Runs a scenario against the server over an in-process MCP client, on either client."""
+
+    def run(scenario: Callable[[Client], Awaitable[None]], **options: Any) -> None:
+        store = tmp_path / "runs.json"
+        if request.param == "local":
+            client: Any = LocalClient(AppContext.from_settings(store, workflows, **options))
+        else:
+            app = create_app(store, workflows, schedule_interval_seconds=None, **options)
+            client = HttpClient(http=TestClient(app))
+
+        async def main() -> None:
+            async with Client(build_server(client)) as mcp:
+                await scenario(mcp)
+
+        try:
+            asyncio.run(main())
+        finally:
+            client.close()
+
+    return run
 
 
 async def _call(client: Client, tool: str, **arguments: Any) -> Any:
@@ -77,14 +93,15 @@ async def _error(client: Client, tool: str, **arguments: Any) -> str:
 
 
 async def _status(
-    client: Client, run_id: str, until: Callable[[Dict[str, Any]], bool], timeout: float = 30
+    client: Client, run_id: str, until: Callable[[Dict[str, Any]], bool]
 ) -> Dict[str, Any]:
-    """The run's status once ``until`` holds."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not until(status := await _call(client, "get_execution_status", run_id=run_id)):
-        assert asyncio.get_running_loop().time() < deadline, f"timed out: {status}"
-        await asyncio.sleep(0.05)
-    return status  # type: ignore[no-any-return]
+    """The run's status once ``until`` holds (within 30 s)."""
+    async with asyncio.timeout(30):
+        while True:  # polls through the MCP tool, so no event to wait for
+            status = await _call(client, "get_execution_status", run_id=run_id)
+            if until(status):
+                return status  # type: ignore[no-any-return]
+            await asyncio.sleep(0.05)
 
 
 def _done(status: Dict[str, Any]) -> bool:
@@ -94,7 +111,7 @@ def _done(status: Dict[str, Any]) -> bool:
     )
 
 
-def test_offers_the_workflow_tools(tmp_path: Path, workflows: Path) -> None:
+def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
     async def scenario(client: Client) -> None:
         tools = {tool.name for tool in (await client.list_tools()).tools}
         assert tools == {
@@ -108,10 +125,10 @@ def test_offers_the_workflow_tools(tmp_path: Path, workflows: Path) -> None:
             "cancel_execution",
         }
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
 
 
-def test_lists_stored_and_prebuilt_workflows(tmp_path: Path, workflows: Path) -> None:
+def test_lists_stored_and_prebuilt_workflows(session: Session, workflows: Path) -> None:
     async def scenario(client: Client) -> None:
         listing = await _call(client, "get_workflows")
         by_file = {w["file"]: w for w in listing["workflows"]}
@@ -119,10 +136,10 @@ def test_lists_stored_and_prebuilt_workflows(tmp_path: Path, workflows: Path) ->
         assert by_file[SUMMARY]["valid"] and not by_file[SUMMARY]["prebuilt"]
         assert by_file["prebuilt:workflow_builder.json"]["prebuilt"]
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
 
 
-def test_gets_a_definition_or_its_input_or_output_schema(tmp_path: Path, workflows: Path) -> None:
+def test_gets_a_definition_or_its_input_or_output_schema(session: Session) -> None:
     async def scenario(client: Client) -> None:
         full = await _call(client, "get_workflow_definition", file=SUMMARY)
         assert full["definition"]["workflow_id"] == "single_task_summary"
@@ -137,10 +154,10 @@ def test_gets_a_definition_or_its_input_or_output_schema(tmp_path: Path, workflo
 
         assert "No workflow file" in await _error(client, "get_workflow_definition", file="no")
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
 
 
-def test_validates_a_definition_with_its_plan(tmp_path: Path, workflows: Path) -> None:
+def test_validates_a_definition_with_its_plan(session: Session, workflows: Path) -> None:
     definition = json.loads((workflows / SUMMARY).read_text())
 
     async def scenario(client: Client) -> None:
@@ -150,10 +167,10 @@ def test_validates_a_definition_with_its_plan(tmp_path: Path, workflows: Path) -
         invalid = await _call(client, "validate_workflow", workflow={"workflow_id": "x"})
         assert not invalid["valid"] and invalid["errors"] and invalid["plan"] is None
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
 
 
-def test_saves_only_valid_new_workflows(tmp_path: Path, workflows: Path) -> None:
+def test_saves_only_valid_new_workflows(session: Session, workflows: Path) -> None:
     definition = json.loads((workflows / SUMMARY).read_text())
     definition["workflow_id"] = "my_summary"
 
@@ -170,13 +187,11 @@ def test_saves_only_valid_new_workflows(tmp_path: Path, workflows: Path) -> None
             client, "save_workflow", file="broken.json", workflow={"workflow_id": "x"}
         )
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
     assert json.loads((workflows / "mine" / "summary.json").read_text()) == definition
 
 
-def test_executes_in_the_background_and_reports_the_outcome(
-    tmp_path: Path, workflows: Path
-) -> None:
+def test_executes_in_the_background_and_reports_the_outcome(session: Session) -> None:
     async def scenario(client: Client) -> None:
         started = await _call(
             client, "execute_workflow", file=SUMMARY, workflow_input=_example(SUMMARY), dry_run=True
@@ -190,10 +205,10 @@ def test_executes_in_the_background_and_reports_the_outcome(
         assert status["nodes"] and all(n["status"] == "succeeded" for n in status["nodes"])
         assert status["escalations"] == [] and status["build"] is None
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
 
 
-def test_refuses_runs_that_cannot_start(tmp_path: Path, workflows: Path) -> None:
+def test_refuses_runs_that_cannot_start(session: Session) -> None:
     async def scenario(client: Client) -> None:
         no_model = await _error(
             client, "execute_workflow", file=SUMMARY, workflow_input=_example(SUMMARY)
@@ -207,10 +222,10 @@ def test_refuses_runs_that_cannot_start(tmp_path: Path, workflows: Path) -> None
 
         assert "No run" in await _error(client, "get_execution_status", run_id="nope")
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
 
 
-def test_a_run_waiting_for_a_person_can_be_cancelled(tmp_path: Path, workflows: Path) -> None:
+def test_a_run_waiting_for_a_person_can_be_cancelled(session: Session) -> None:
     async def scenario(client: Client) -> None:
         started = await _call(
             client, "execute_workflow", file=APPROVAL, workflow_input=_example(APPROVAL)
@@ -224,10 +239,10 @@ def test_a_run_waiting_for_a_person_can_be_cancelled(tmp_path: Path, workflows: 
         assert (await _status(client, run_id, _done))["status"] == "cancelled"
         assert "nothing to cancel" in await _error(client, "cancel_execution", run_id=run_id)
 
-    _session(tmp_path, workflows, scenario, llm_client=_RealClient(), default_model="m")
+    session(scenario, llm_client=_RealClient(), default_model="m")
 
 
-def test_builds_a_workflow_from_a_task_description(tmp_path: Path, workflows: Path) -> None:
+def test_builds_a_workflow_from_a_task_description(session: Session) -> None:
     async def scenario(client: Client) -> None:
         started = await _call(
             client,
@@ -245,10 +260,10 @@ def test_builds_a_workflow_from_a_task_description(tmp_path: Path, workflows: Pa
         assert build["validation"]["is_valid"]
         assert WorkflowValidator().validate(build["workflow_definition"])[0]
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
 
 
-def test_a_build_without_a_model_is_refused(tmp_path: Path, workflows: Path) -> None:
+def test_a_build_without_a_model_is_refused(session: Session) -> None:
     async def scenario(client: Client) -> None:
         error = await _error(
             client,
@@ -258,7 +273,7 @@ def test_a_build_without_a_model_is_refused(tmp_path: Path, workflows: Path) -> 
         )
         assert "No model configured" in error
 
-    _session(tmp_path, workflows, scenario)
+    session(scenario)
 
 
 @pytest.mark.parametrize(
@@ -276,15 +291,40 @@ def test_cli_serves_the_studio_settings_over_a_transport(
     transport: str,
     options: Dict[str, Any],
 ) -> None:
-    create_app_spy = Mock(wraps=create_app)
+    from_settings = Mock(wraps=AppContext.from_settings)
     run = Mock()
-    monkeypatch.setattr("agent_framework.studio.create_app", create_app_spy)
+    monkeypatch.setattr(AppContext, "from_settings", from_settings)
     monkeypatch.setattr("mcp.server.mcpserver.MCPServer.run", run)
     store = tmp_path / "runs.json"
 
     cli.main(["mcp", "--store", str(store), "--workflows", str(workflows), *flags])
 
-    assert create_app_spy.call_args.args[:2] == (str(store), workflows)
-    # The studio, if running, schedules: the MCP server never does
-    assert create_app_spy.call_args.kwargs["schedule_interval_seconds"] is None
+    # In-process: a LocalClient on the studio options, no app (and so no scheduler)
+    assert from_settings.call_args.args[:2] == (str(store), workflows)
     run.assert_called_once_with(transport, **options)
+
+
+def test_cli_calls_a_running_studio_with_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    served = []
+    monkeypatch.setattr(
+        "mcp.server.mcpserver.MCPServer.run", lambda server, *a, **kw: served.append(server)
+    )
+    from_settings = Mock()
+    monkeypatch.setattr(AppContext, "from_settings", from_settings)
+    clients = []
+    monkeypatch.setattr(
+        "agent_framework.mcp_server.build_server",
+        lambda client: clients.append(client) or build_server(client),
+    )
+
+    cli.main(["mcp", "--server", "http://127.0.0.1:8765"])
+
+    assert served and not from_settings.called
+    assert isinstance(clients[0], HttpClient)
+    assert str(clients[0].http.base_url) == "http://127.0.0.1:8765"
+
+
+def test_tool_error_joins_the_individual_errors() -> None:
+    assert str(tool_error(Invalid("Bad", ["a", "b"]))) == "Bad: a; b"
+    assert str(tool_error(Invalid("Bad", {"port": "too big"}))) == "Bad: port: too big"
+    assert str(tool_error(Invalid("Bad"))) == "Bad"

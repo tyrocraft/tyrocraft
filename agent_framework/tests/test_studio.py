@@ -333,6 +333,13 @@ def test_shows_a_run_in_progress_and_its_final_state(store_path: Path) -> None:
         runner.start()
         try:
             assert started.wait(timeout=30)
+            # Parallel nodes may still be recording their start: the app's own
+            # TinyDB instance must not read the file while this one writes it
+            seen, steady = -1, 0
+            while steady < 5:
+                count = store.count("events")
+                seen, steady = count, steady + 1 if count == seen else 0
+                time.sleep(0.02)
             with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
                 [listed] = client.get("/api/runs").json()["runs"]
                 assert listed["status"] == "running"
@@ -2715,12 +2722,12 @@ def test_invalid_schedules_are_refused(
 def test_a_schedule_running_more_often_than_its_p95_needs_overlap_allowed(
     run_store_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_framework import studio
+    from agent_framework.application import schedules
 
     def slow(*args: Any, **kwargs: Any) -> Dict[str, Any]:
         return {"workflow": {"duration_ms": {"p50": 1000, "p95": 600_000}}}  # 10 minutes
 
-    monkeypatch.setattr(studio, "workflow_analytics", slow)
+    monkeypatch.setattr(schedules, "workflow_analytics", slow)
     body = {
         "workflow_file": "support_ticket_triage.json",
         "cron": "*/5 * * * *",

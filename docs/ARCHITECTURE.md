@@ -4,6 +4,39 @@ This page shows how the core classes in `agent_framework/core` fit together and 
 
 How the entry points (CLI, Studio API, MCP server) are layered over the core is decided in [ADR 0001](./adr/0001-layered-architecture.md).
 
+## Layers
+
+```mermaid
+flowchart TB
+    ui([Studio UI]) -->|"REST + SSE"| api
+    cli([CLI]) --> client
+    mcpc([MCP clients]) --> mcpserver[MCP server]
+    mcpserver --> client
+    client{{"Client protocol<br/>LocalClient / HttpClient"}} -->|"LocalClient"| app
+    client -->|"HttpClient"| api
+    api["interfaces/api<br/>FastAPI routers"] --> app["application/<br/>use cases, AppContext"]
+    app -->|"launch: run + job"| store[("NoSQLEngine<br/>runs, jobs, events, leases")]
+    worker["runtime/worker<br/>Worker"] -->|"claim job"| store
+    worker --> engine["core<br/>WorkflowEngine (async)"]
+    engine --> store
+    scheduler["core/schedules<br/>Scheduler (leader lease)"] --> app
+```
+
+- **`application/`**: every Studio operation as a plain function `op(ctx, ...)`
+  over an `AppContext`; failures are typed (`application/errors.py`).
+- **`interfaces/`**: thin adapters. `interfaces/api` (FastAPI routers, async,
+  use cases in the threadpool; Pydantic request models; SSE streams of the
+  event log), `interfaces/client` (the `Client` protocol with `LocalClient` and
+  `HttpClient`, one contract test suite), the MCP server and the CLI on
+  `Client`, so all three expose the same operations.
+- **`runtime/worker.py`**: runs are durable jobs in the store; workers (in the
+  Studio process or `agent-framework worker`) claim them under a lease.
+- **`core/`**: the async engine (`execute_async`), the status log, escalations,
+  the scheduler (one leader per store via `core/leases.py`) and the event log
+  (`core/events.py`: each run, node and escalation change is added in the
+  transaction that makes it, streamed at `GET /api/events` and
+  `GET /api/runs/{run_id}/events`).
+
 ## Components
 
 ```mermaid

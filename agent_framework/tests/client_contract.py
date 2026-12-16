@@ -1,0 +1,290 @@
+"""The contract every :class:`~agent_framework.interfaces.client.Client` passes.
+
+Subclass :class:`ClientContract` in a ``test_*.py`` module and provide the
+``client`` fixture: a client on the project that the ``project`` fixture sets
+up (``Project.options`` are the keyword arguments of
+``AppContext.from_settings`` and ``studio.create_app``). For example::
+
+    class TestLocalClient(ClientContract):
+        @pytest.fixture
+        def client(self, project: Project) -> Iterator[Client]:
+            with LocalClient(AppContext.from_settings(**project.options)) as client:
+                yield client
+
+A client that can't tell two error types apart (an HTTP client sees 409 for
+both ``Conflict`` and ``Unavailable``) maps them in ``equivalent_errors``,
+e.g. ``{Unavailable: Conflict}``.
+"""
+
+import json
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterator, Type
+
+import pytest
+
+from agent_framework.application import AppContext
+from agent_framework.application.errors import (
+    ApplicationError,
+    BadRequest,
+    Conflict,
+    Forbidden,
+    Invalid,
+    NotFound,
+    Unavailable,
+)
+from agent_framework.application.project_settings import StudioSettings, save_settings
+from agent_framework.core.nosql_engine import open_store
+from agent_framework.core.recommendations import refresh_recommendations
+from agent_framework.interfaces.client import Client
+from agent_framework.tests.test_analytics import Recorder, _task
+from agent_framework.tests.test_escalations import ACTIONS
+
+EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "workflows"
+FILE = "single_task_summary.json"
+RECOMMENDATION = "model:a:m1->m2"  # the one recommendation of the recorded ``flow`` runs
+
+
+@dataclass
+class Project:
+    """A project on disk: a settings file, a SQLite store and a workflows folder.
+
+    The store holds 20 recorded runs of workflow ``flow`` (node ``a``) with one
+    open recommendation, and one open escalation (``escalation_id``).
+    """
+
+    root: Path
+    settings_path: Path
+    escalation_id: str = ""
+    options: Dict[str, Any] = field(default_factory=dict)
+
+
+def _seed(project: Project) -> None:
+    with open_store(str(project.root / "status.db")) as store:
+        recorder = Recorder(store)
+        for _ in range(10):
+            recorder.run([_task(llm_parameters={"model": "m2", "temperature": 0.2})])
+        for _ in range(10):
+            recorder.run([_task(llm_attempts=2)])
+        refresh_recommendations(recorder.status, "flow")
+    ctx = AppContext.from_settings(settings_path=project.settings_path)
+    try:
+        with ctx.escalations() as escalations:
+            created = escalations.create("human_task", "Approve the reply", ACTIONS, run_id="r1")
+        project.escalation_id = str(created["escalation_id"])
+    finally:
+        ctx.close()
+
+
+class ClientContract:
+    """Success and every error type, per area, of a ``Client``."""
+
+    equivalent_errors: Dict[Type[ApplicationError], Type[ApplicationError]] = {}
+
+    @pytest.fixture
+    def project(self, tmp_path: Path) -> Project:
+        for folder in ("workflows", "schemas", "prompts"):
+            (tmp_path / folder).mkdir()
+        shutil.copy(EXAMPLES / FILE, tmp_path / "workflows" / FILE)
+        settings_path = tmp_path / "studio.json"
+        save_settings(settings_path, StudioSettings(store="status.db", workflows="workflows"))
+        project = Project(tmp_path, settings_path, options={"settings_path": settings_path})
+        _seed(project)
+        return project
+
+    @pytest.fixture
+    def client(self, project: Project) -> Iterator[Client]:
+        raise NotImplementedError("Provide a client on project.options")
+
+    def raises(self, error: Type[ApplicationError], match: str = "") -> Any:
+        """``pytest.raises`` for ``error`` (or its equivalent for this client)."""
+        return pytest.raises(self.equivalent_errors.get(error, error), match=match or None)
+
+    @staticmethod
+    def _finished(client: Client, run_id: str, timeout: float = 10) -> Dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        while (run := client.get_run(run_id))["status"] in ("running", "suspended"):
+            assert time.monotonic() < deadline, "the run did not finish"
+            time.sleep(0.01)
+        return run
+
+    @staticmethod
+    def _input(client: Client) -> Dict[str, Any]:
+        example: Dict[str, Any] = client.get_workflow(FILE)["run"]["input"]
+        return example
+
+    def test_is_a_client(self, client: Client) -> None:
+        assert isinstance(client, Client)
+
+    # Workflows and schemas
+
+    def test_workflows(self, client: Client) -> None:
+        assert FILE in [w["file"] for w in client.list_workflows()["workflows"]]
+        definition = client.get_workflow(FILE)["definition"]
+        assert client.validate_workflow(definition)["valid"] is True
+        text = json.dumps(definition, indent=1)
+        assert client.save_workflow("copy.json", text)["file"] == "copy.json"
+        with self.raises(NotFound):
+            client.get_workflow("missing.json")
+        with self.raises(Conflict):
+            client.save_workflow("copy.json", definition)
+        with self.raises(Invalid) as invalid:
+            client.save_workflow("bad.json", {"nodes": []})
+        assert invalid.value.errors
+        with self.raises(BadRequest):
+            client.save_workflow("../outside.json", definition)
+
+    def test_schemas_and_asset_history(self, client: Client) -> None:
+        name = client.list_schemas()["schemas"][0]["name"]
+        assert client.get_schema(name)["name"] == name
+        with self.raises(NotFound):
+            client.get_schema("no_such_schema.json")
+        with self.raises(NotFound):  # assets are kept as files
+            client.asset_history("workflow", FILE)
+
+    # Runs and builds
+
+    def test_dry_run(self, client: Client) -> None:
+        run_id = client.start_run(FILE, self._input(client), dry_run=True)["run_id"]
+        run = self._finished(client, run_id)
+        assert run["status"] == "succeeded" and "dry-run" in run["tags"]
+        node_run_id = run["nodes"][0]["node_run_id"]
+        assert client.get_node_run(run_id, node_run_id)["node_run_id"] == node_run_id
+        listed = client.list_runs(workflow_id=run["workflow_id"], limit=5)
+        assert [r["run_id"] for r in listed["runs"]] == [run_id]
+        with self.raises(Conflict):
+            client.cancel_run(run_id, "alex")
+
+    def test_run_errors(self, client: Client) -> None:
+        with self.raises(NotFound):
+            client.get_run("nope")
+        with self.raises(NotFound):
+            client.get_node_run("run0", "nope")
+        with self.raises(NotFound):
+            client.start_run("missing.json", {}, dry_run=True)
+        with self.raises(Invalid) as invalid:
+            client.start_run(FILE, {}, dry_run=True)
+        assert invalid.value.errors
+        with self.raises(Unavailable):
+            client.start_run(FILE, self._input(client))
+        with self.raises(Invalid):
+            client.start_build({}, dry_run=True)
+        with self.raises(Invalid):
+            client.cancel_run("run0", " ")
+        with self.raises(NotFound):
+            client.cancel_run("nope", "alex")
+
+    # Analytics and recommendations
+
+    def test_analytics(self, client: Client) -> None:
+        [row] = client.analytics_overview()["workflows"]
+        assert (row["workflow_id"], row["recommendations"]) == ("flow", 1)
+        assert client.workflow_analytics("flow", last=5)["runs"] == 5
+        assert client.workflow_history("flow", None)["last"] is None
+        assert client.node_analysis("flow", "a", 5)["runs"] == 5
+        found = client.workflow_recommendations("flow")
+        assert [r["id"] for r in found["recommendations"]] == [RECOMMENDATION]
+        assert len(client.list_recommendations("open")["items"]) == 1
+
+    def test_recommendation_actions(self, client: Client) -> None:
+        assert client.acknowledge("flow", "ann")["status"] == "acknowledged"
+        assert RECOMMENDATION in client.dismiss("flow", RECOMMENDATION, "ann")["dismissed"]
+        with self.raises(Invalid):
+            client.acknowledge("flow", " ")
+        with self.raises(NotFound):
+            client.acknowledge("other", "ann")
+        with self.raises(NotFound):
+            client.dismiss("other", RECOMMENDATION, "ann")
+
+    # Escalations
+
+    def test_escalations(self, client: Client, project: Project) -> None:
+        escalation_id = project.escalation_id
+        listed = client.list_escalations(status=["open"], unclaimed=True, limit=10)
+        assert listed["open_count"] == 1
+        assert [e["escalation_id"] for e in listed["escalations"]] == [escalation_id]
+        assert client.get_escalation(escalation_id)["escalation_id"] == escalation_id
+        assert client.act_on_escalation(escalation_id, "claim", "alex")["claimed_by"] == "alex"
+        with self.raises(Conflict):
+            client.act_on_escalation(escalation_id, "release", "kim")
+        with self.raises(Invalid) as invalid:
+            client.act_on_escalation(escalation_id, "resolve", "alex", "edit", {"reply": ""})
+        assert invalid.value.errors
+        resolved = client.act_on_escalation(
+            escalation_id, "resolve", "alex", "edit", {"reply": "ok"}, "key-1"
+        )
+        assert resolved["status"] == "resolved"
+        with self.raises(NotFound):
+            client.get_escalation("nope")
+        with self.raises(NotFound):
+            client.act_on_escalation("nope", "claim", "alex")
+
+    # Schedules
+
+    def test_schedules(self, client: Client) -> None:
+        body = {"workflow_file": FILE, "cron": "0 9 * * *", "input": self._input(client)}
+        created = client.create_schedule(body)
+        schedule_id = created["schedule_id"]
+        assert client.get_schedule(schedule_id)["cron"] == "0 9 * * *"
+        assert [s["schedule_id"] for s in client.list_schedules()["schedules"]] == [schedule_id]
+        assert client.update_schedule(schedule_id, {"enabled": False})["enabled"] is False
+        assert client.check_schedule(FILE, "*/5 * * * *")["interval_seconds"] == 300
+        client.delete_schedule(schedule_id)
+        with self.raises(NotFound):
+            client.get_schedule(schedule_id)
+        with self.raises(NotFound):
+            client.update_schedule(schedule_id, {"enabled": True})
+        with self.raises(NotFound):
+            client.delete_schedule(schedule_id)
+        with self.raises(BadRequest):
+            client.create_schedule([])
+        with self.raises(Invalid):
+            client.create_schedule({**body, "cron": "every day"})
+
+    # Settings and browse
+
+    def test_settings(self, client: Client, project: Project) -> None:
+        view = client.get_settings()
+        assert view["editable"] is True and view["settings"]["store"] == "status.db"
+        (project.root / "flows").mkdir()
+        saved = client.save_settings({**view["settings"], "workflows": "flows"})
+        assert saved["settings"]["workflows"] == "flows"
+        with self.raises(Invalid) as invalid:
+            client.save_settings({"store": "status.db", "workflows": "missing"})
+        assert isinstance(invalid.value.errors, dict) and "workflows" in invalid.value.errors
+
+    def test_browse(self, client: Client, project: Project, monkeypatch: Any) -> None:
+        listed = client.browse(str(project.root), files=True)
+        assert "workflows" in listed["folders"] and "studio.json" in listed["files"]
+        with self.raises(NotFound):
+            client.browse(str(project.root / "missing"))
+
+        def refuse(self: Path) -> Any:
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(Path, "iterdir", refuse)  # works for in-process clients
+        with self.raises(Forbidden):
+            client.browse(str(project.root))
+
+    # Copy assets and stores
+
+    def test_copy_assets(self, client: Client, project: Project) -> None:
+        imported = client.copy_assets("import", author="ann")
+        assert imported["direction"] == "import"
+        dry = client.copy_assets("export", workflows="out", dry_run=True)
+        assert dry["dry_run"] and not (project.root / "out").exists()
+        with self.raises(BadRequest):
+            client.copy_assets("sideways")
+        with self.raises(Invalid):
+            client.copy_assets("import", schemas=["nope"])
+
+    def test_copy_store(self, client: Client, project: Project) -> None:
+        dry = client.copy_store("new.json", dry_run=True)
+        assert dry["dry_run"] and not (project.root / "new.json").exists()
+        assert client.copy_store("new.json")["target"] == str(project.root / "new.json")
+        with self.raises(Invalid):
+            client.copy_store("new.json")
+        with self.raises(BadRequest):
+            client.copy_store(" ")

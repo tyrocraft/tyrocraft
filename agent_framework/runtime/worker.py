@@ -1,0 +1,257 @@
+"""Durable jobs and the worker that executes them.
+
+A job is a document in the store's ``jobs`` collection, written in the same
+transaction as the queued run it executes (see
+:func:`agent_framework.application.runs.start_run`). A :class:`Worker` claims
+queued jobs with a lease, renews the lease while it works, and marks the job
+done at the end. A job whose lease expired (its worker died) is claimed again
+by any worker. On SQLite (WAL) several processes can share the queue: a claim
+is one ``BEGIN IMMEDIATE`` transaction. TinyDB is safe within one process only.
+"""
+
+import asyncio
+import logging
+import os
+import socket
+import threading
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any, Awaitable, Callable, Dict, Optional, Set
+
+from ..core.nosql_engine import NoSQLEngine
+
+#: Where jobs live, in the store runs write to
+JOBS_COLLECTION = "jobs"
+#: Job statuses: waiting for a worker, claimed by one, finished
+QUEUED, CLAIMED, DONE = "queued", "claimed", "done"
+#: Defaults: how long a claim lasts unless renewed, how often idle workers look
+LEASE_SECONDS = 30.0
+POLL_SECONDS = 1.0
+
+logger = logging.getLogger(__name__)
+
+Job = Dict[str, Any]
+
+
+def _now(offset: float = 0.0) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=offset)).isoformat(timespec="microseconds")
+
+
+class JobQueue:
+    """The jobs in ``store``: enqueue, claim with a lease, renew, finish, release."""
+
+    def __init__(self, store: NoSQLEngine, collection: str = JOBS_COLLECTION):
+        self.store, self.collection = store, collection
+
+    def enqueue(self, run_id: str, kind: str, spec: Dict[str, Any]) -> str:
+        """Add a job for ``run_id``; its id. Call it in the run's transaction."""
+        job_id = uuid.uuid4().hex
+        self.store.insert(
+            self.collection,
+            {
+                "job_id": job_id,
+                "run_id": run_id,
+                "kind": kind,
+                "spec": spec,
+                "status": QUEUED,
+                "attempts": 0,
+                "worker": None,
+                "lease_expires_at": None,
+                "created_at": _now(),
+            },
+        )
+        return job_id
+
+    def claim(self, worker: str, lease_seconds: float = LEASE_SECONDS) -> Optional[Job]:
+        """The oldest queued job, or one whose lease expired, now claimed by ``worker``."""
+        with self.store.transaction():
+            self.store.refresh()  # see what other processes wrote
+            job = self.store.find_one(self.collection, {"status": QUEUED}) or self.store.find_one(
+                self.collection, {"status": CLAIMED, "lease_expires_at": {"$lt": _now()}}
+            )
+            if job is None:
+                return None
+            claim = {
+                "status": CLAIMED,
+                "worker": worker,
+                "lease_expires_at": _now(lease_seconds),
+                "attempts": int(job.get("attempts") or 0) + 1,
+                "claimed_at": _now(),
+            }
+            self.store.update(self.collection, {"job_id": job["job_id"]}, claim)
+            return {**job, **claim}
+
+    def renew(self, job_id: str, worker: str, lease_seconds: float = LEASE_SECONDS) -> bool:
+        """Extend ``worker``'s lease; False if it lost the job (expired and claimed again)."""
+        with self.store.transaction():
+            self.store.refresh()
+            return bool(
+                self.store.update(
+                    self.collection,
+                    {"job_id": job_id, "worker": worker, "status": CLAIMED},
+                    {"lease_expires_at": _now(lease_seconds)},
+                )
+            )
+
+    def finish(self, job_id: str, worker: str, error: Optional[str] = None) -> None:
+        """Mark ``worker``'s job done (``error``: it raised)."""
+        with self.store.transaction():
+            self.store.update(
+                self.collection,
+                {"job_id": job_id, "worker": worker},
+                {"status": DONE, "finished_at": _now(), "error": error},
+            )
+
+    def release(self, job_id: str, worker: str) -> None:
+        """Give ``worker``'s job back to the queue (the worker stops)."""
+        with self.store.transaction():
+            self.store.update(
+                self.collection,
+                {"job_id": job_id, "worker": worker, "status": CLAIMED},
+                {"status": QUEUED, "worker": None, "lease_expires_at": None},
+            )
+
+    def get(self, job_id: str) -> Optional[Job]:
+        """A job by its id."""
+        self.store.refresh()
+        return self.store.find_one(self.collection, {"job_id": job_id})
+
+
+class Worker:
+    """Claims jobs from a :class:`JobQueue` and awaits ``execute(job)`` for each.
+
+    Jobs run as ``asyncio`` tasks on the worker's event loop, any number at a
+    time (``max_jobs``: at most that many). While a job runs its lease is
+    renewed every third of ``lease_seconds``; if the worker loses the job,
+    the task is cancelled. :meth:`start` runs the loop in a daemon thread (the
+    in-process worker of the Studio and the CLI), :meth:`run` in the caller's
+    thread (``agent-framework worker``).
+
+    Args:
+        store: The store with the jobs (and the runs)
+        execute: Executes a job; its exceptions are logged and end the job
+        name: Identifies the worker in the jobs it claims (default: host, pid, random)
+        lease_seconds: How long a claim lasts without renewal
+        poll_seconds: How often an idle worker looks for jobs (:meth:`wake`: at once)
+        max_jobs: Most jobs at a time (None: no limit)
+    """
+
+    def __init__(
+        self,
+        store: NoSQLEngine,
+        execute: Callable[[Job], Awaitable[None]],
+        name: Optional[str] = None,
+        lease_seconds: float = LEASE_SECONDS,
+        poll_seconds: float = POLL_SECONDS,
+        max_jobs: Optional[int] = None,
+    ):
+        self.queue = JobQueue(store)
+        self.execute = execute
+        self.name = name or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        self.lease_seconds, self.poll_seconds, self.max_jobs = lease_seconds, poll_seconds, max_jobs
+        self.jobs: Dict[str, asyncio.Task[None]] = {}  # job id -> its task, while it runs
+        self._stopping = False
+        self._released: Set[str] = set()  # jobs given back by stop(release=True)
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._wakeup: Optional[asyncio.Event] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        """Run the worker in a daemon thread."""
+        self._thread = threading.Thread(target=self.run, name=f"worker-{self.name}", daemon=True)
+        self._thread.start()
+
+    def run(self) -> None:
+        """Run the worker in this thread until :meth:`stop`."""
+        asyncio.run(self._main())
+
+    def wake(self) -> None:
+        """Look for jobs now (a job was just queued)."""
+        loop, wakeup = self._loop, self._wakeup
+        if loop is not None and wakeup is not None:
+            try:
+                loop.call_soon_threadsafe(wakeup.set)
+            except RuntimeError:  # the loop has closed
+                pass
+
+    def stop(self, release: bool = False) -> None:
+        """Stop claiming jobs; the worker ends once its jobs are done.
+
+        ``release``: give the running jobs back to the queue now, for another
+        worker (the process is about to exit, so their tasks end with it).
+        """
+        self._stopping = True
+        if release:
+            for job_id in list(self.jobs):
+                self._released.add(job_id)
+                self.queue.release(job_id, self.name)
+        self.wake()
+
+    def is_alive(self) -> bool:
+        """Whether the thread :meth:`start` started is running."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def join(self, timeout: Optional[float] = None) -> None:
+        """Wait for the thread :meth:`start` started."""
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    async def _main(self) -> None:
+        self._loop, self._wakeup = asyncio.get_running_loop(), asyncio.Event()
+        tasks: Set[asyncio.Task[None]] = set()
+        while not self._stopping:
+            self._wakeup.clear()
+            try:
+                while not self._stopping and (self.max_jobs is None or len(tasks) < self.max_jobs):
+                    job = await asyncio.to_thread(self.queue.claim, self.name, self.lease_seconds)
+                    if job is None:
+                        break
+                    task = asyncio.create_task(self._work(job), name=f"job-{job['job_id']}")
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
+                    task.add_done_callback(self._job_done)
+            except Exception:  # e.g. the store is unavailable for a moment
+                logger.exception("Worker %s could not claim a job", self.name)
+            try:
+                async with asyncio.timeout(self.poll_seconds):
+                    await self._wakeup.wait()
+            except TimeoutError:
+                pass
+        if tasks and not self._released:
+            await asyncio.wait(tasks)
+
+    def _job_done(self, task: "asyncio.Task[None]") -> None:
+        if self._wakeup is not None:  # room for another job
+            self._wakeup.set()
+
+    async def _work(self, job: Job) -> None:
+        job_id = job["job_id"]
+        execution = asyncio.create_task(self._execute(job))
+        self.jobs[job_id] = execution
+        lost = False
+        try:
+            while not execution.done():
+                await asyncio.wait({execution}, timeout=self.lease_seconds / 3)
+                if execution.done() or job_id in self._released:
+                    continue
+                if not await asyncio.to_thread(
+                    self.queue.renew, job_id, self.name, self.lease_seconds
+                ):
+                    lost = True
+                    logger.warning("Worker %s lost job %s: cancelling it", self.name, job_id)
+                    execution.cancel()
+                    await asyncio.wait({execution})
+            error = None if execution.cancelled() else execution.exception()
+            if not lost and job_id not in self._released:
+                await asyncio.to_thread(
+                    self.queue.finish, job_id, self.name, None if error is None else str(error)
+                )
+        finally:
+            self.jobs.pop(job_id, None)
+
+    async def _execute(self, job: Job) -> None:
+        try:
+            await self.execute(job)
+        except Exception:
+            logger.exception("Job %s (run %s) failed", job["job_id"], job.get("run_id"))
+            raise

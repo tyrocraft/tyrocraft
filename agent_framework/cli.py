@@ -12,14 +12,21 @@ agent-framework assets export sqlite:///data/project.sqlite ./exported
 agent-framework store copy ./data/status.json sqlite:///data/status.sqlite
 agent-framework mcp --settings ./studio.json            # MCP server over stdio
 agent-framework mcp --store ./data/status.json --http --port 8766
+agent-framework mcp --server http://127.0.0.1:8765       # MCP server calling a running studio
 agent-framework analytics --store ./data/status.json            # every workflow (JSON)
 agent-framework analytics feedback_pipeline --store ./data/status.json --last all
 agent-framework analytics feedback_pipeline --node classify --store ./data/status.json
+agent-framework workflows list --settings ./studio.json          # every Client operation:
+agent-framework runs start flow.json --input input.json --dry-run  # workflows, schemas, runs,
+agent-framework escalations claim ESC_ID --responder ann --json   # build, escalations, ...
+agent-framework schedules list --server http://127.0.0.1:8765    # against a running studio
+agent-framework worker --store status.db                          # execute queued runs
 """
 
 import argparse
+from functools import partial
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -32,6 +39,23 @@ def main(argv: Optional[List[str]] = None) -> None:
     _add_studio_options(studio)
     studio.add_argument("--host", default="127.0.0.1", help="Address to bind (default: 127.0.0.1)")
     studio.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
+    studio.add_argument(
+        "--no-worker",
+        action="store_true",
+        help="Don't execute runs in this process: they wait for agent-framework worker",
+    )
+    worker = commands.add_parser(
+        "worker",
+        help="Execute queued runs of the studio's store (SQLite to share it between processes)",
+    )
+    _add_studio_options(worker)
+    worker.add_argument(
+        "--lease-seconds",
+        type=float,
+        default=30.0,
+        help="How long a claimed run stays this worker's without renewal; if the worker "
+        "dies, another starts the run over after that (default: 30)",
+    )
     mcp = commands.add_parser(
         "mcp",
         help="Serve the framework as an MCP server (stdio): list, build, save, validate and run "
@@ -43,6 +67,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     mcp.add_argument("--host", default="127.0.0.1", help="Address to bind with --http")
     mcp.add_argument("--port", type=int, default=8766, help="Port with --http (default: 8766)")
+    _add_server_option(mcp)
     assets = commands.add_parser(
         "assets", help="Copy workflows, schemas and prompts between directories and a store"
     )
@@ -53,6 +78,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     importing.add_argument("store", help="The store (TinyDB .json, .sqlite or sqlite:///path)")
     for kind in ("workflows", "schemas", "prompts"):
         importing.add_argument(f"--{kind}", type=Path, metavar="DIR", help=f"Your {kind}")
+    importing.add_argument("--author", help="Record this author on the new versions")
+    importing.add_argument("--dry-run", action="store_true", help="Count, but save nothing")
     exporting = actions.add_parser(
         "export",
         help="Write the latest version of every stored asset to DIR/workflows, DIR/schemas and "
@@ -60,6 +87,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     exporting.add_argument("store", help="The store to export")
     exporting.add_argument("directory", type=Path, help="Where to write the files")
+    exporting.add_argument(
+        "--dry-run", action="store_true", help="Count and list the files it would replace"
+    )
     store = commands.add_parser("store", help="Move a project's data to another store")
     store_actions = store.add_subparsers(dest="action", required=True)
     copying = store_actions.add_parser(
@@ -71,6 +101,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         "source", help="The store to copy (TinyDB .json, .sqlite or sqlite:///path)"
     )
     copying.add_argument("target", help="The new store: empty or missing (created)")
+    copying.add_argument("--dry-run", action="store_true", help="Count, but copy nothing")
     analytics = commands.add_parser(
         "analytics",
         help="Workflow analytics as JSON: every workflow, one workflow (KPIs, history, "
@@ -79,14 +110,33 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     analytics.add_argument("workflow_id", nargs="?", help="One workflow (default: every one)")
     analytics.add_argument("--node", help="One node of the workflow: its segments and errors")
-    analytics.add_argument("--store", required=True, help="The status store with the runs")
+    analytics.add_argument(
+        "--store", help="The status store with the runs (required without --server)"
+    )
+    _add_server_option(analytics)
     analytics.add_argument(
         "--last",
         default="200",
         help="Runs for the history, node analysis and recommendations: a number or all "
         "(default 200; KPIs and trends use the last 50)",
     )
+    analytics.add_argument(
+        "--settings",
+        type=Path,
+        help="Studio settings whose analytics options apply (default: the studio.json "
+        "next to the store, if any)",
+    )
+    from .interfaces.commands import add_commands
+
+    common = argparse.ArgumentParser(add_help=False)
+    _add_studio_options(common)
+    _add_server_option(common)
+    common.add_argument("--json", action="store_true", help="Print the API's JSON body")
+    add_commands(commands, common)
     args = parser.parse_args(argv)
+    if getattr(args, "client_command", None):
+        _client_command(parser, args)
+        return
     if args.command == "analytics":
         _analytics(parser, args)
         return
@@ -98,8 +148,10 @@ def main(argv: Optional[List[str]] = None) -> None:
         return
 
     if args.command == "mcp":
-        # A studio serving the same store runs the schedules
-        _serve_mcp(parser, _studio_app(parser, args, schedule_interval_seconds=None), args)
+        _serve_mcp(parser, args)
+        return
+    if args.command == "worker":
+        _serve_worker(parser, args)
         return
     app = _studio_app(parser, args)
     import uvicorn
@@ -172,8 +224,69 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace, **options: Any) -> Any:
-    """The studio app for the studio options (``create_app()`` with ``options``)."""
+def _add_server_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--server",
+        metavar="URL",
+        help="Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working "
+        "in-process; the studio options are then ignored",
+    )
+
+
+def _client(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
+    """An ``HttpClient`` for ``--server``, else a ``LocalClient`` on the studio options."""
+    from .interfaces.client import HttpClient, LocalClient
+
+    if args.server:
+        return HttpClient(args.server)
+    from .application.context import AppContext
+
+    return LocalClient(_from_studio_options(parser, args, AppContext.from_settings))
+
+
+def _client_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """A command of :mod:`agent_framework.interfaces.commands` on the chosen client."""
+    from .interfaces.commands import run
+
+    client = _client(parser, args)
+    try:
+        run(client, args, local=not args.server)
+    finally:
+        client.close()
+
+
+def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Any:
+    """The studio app for the studio options (``create_app()``)."""
+    try:
+        import uvicorn  # noqa: F401  (serves the studio)
+
+        from .studio import create_app
+    except ImportError as e:
+        parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[studio]"\n')
+    return _from_studio_options(parser, args, partial(create_app, run_worker=not args.no_worker))
+
+
+def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Run a worker on the studio options' store until interrupted.
+
+    On Ctrl-C its running jobs go back to the queue: another worker starts them over.
+    """
+    from .application.context import AppContext
+
+    ctx = _from_studio_options(parser, args, AppContext.from_settings)
+    worker = ctx.worker(lease_seconds=args.lease_seconds)
+    print(f"Worker {worker.name} on {ctx.store}", flush=True)
+    try:
+        while worker.is_alive():
+            worker.join(1.0)
+    except KeyboardInterrupt:
+        worker.stop(release=True)
+
+
+def _from_studio_options(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, factory: Callable[..., Any]
+) -> Any:
+    """``factory`` (``create_app`` or ``AppContext.from_settings``) for the studio options."""
     from .core.nosql_engine import store_file, store_problem
 
     if args.store is not None and (problem := store_problem(args.store, creatable=True)):
@@ -192,14 +305,8 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace, **opt
         parser.error(f"no MCP configuration at {args.mcp}")
     if args.model_registry is not None and store_problem(args.model_registry):
         parser.error(f"no model registry at {store_file(args.model_registry)}")
-    try:
-        import uvicorn  # noqa: F401  (serves the studio, and the MCP server over HTTP)
+    from .application.project_settings import SETTINGS_FILE, SettingsError, home_settings
 
-        from .studio import create_app
-        from .studio.settings import SETTINGS_FILE, SettingsError, home_settings
-    except ImportError as e:
-        extra = "studio" if args.command == "studio" else "mcp"
-        parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[{extra}]"\n')
     if args.settings:
         settings_path = args.settings
     elif args.store:
@@ -209,7 +316,7 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace, **opt
     else:
         settings_path = home_settings()
     try:
-        app = create_app(
+        return factory(
             args.store,
             args.workflows,
             args.schemas,
@@ -221,78 +328,91 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace, **opt
             base_url=args.base_url,
             assets=args.assets,
             settings_path=settings_path,
-            **options,
         )
     except SettingsError as e:
         parser.error(f"settings: {e}")
-    return app
 
 
-def _serve_mcp(parser: argparse.ArgumentParser, app: Any, args: argparse.Namespace) -> None:
-    """``mcp``: the MCP server for the studio app, over stdio or streamable HTTP."""
+def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``mcp``: the MCP server over stdio or streamable HTTP.
+
+    Its client is a ``LocalClient`` on the studio options (it runs no schedules: a
+    studio serving the same store does), or with ``--server`` an ``HttpClient``.
+    """
     try:
         from .mcp_server import build_server
     except ImportError as e:
         parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[mcp]"\n')
-    server = build_server(app)
-    if args.http:
-        server.run("streamable-http", host=args.host, port=args.port)
-    else:
-        server.run("stdio")
+    client = _client(parser, args)
+    try:
+        server = build_server(client)
+        if args.http:
+            server.run("streamable-http", host=args.host, port=args.port)
+        else:
+            server.run("stdio")
+    finally:
+        client.close()
 
 
 def _analytics(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """``analytics``: JSON on stdout; exit code 1 when something degrades or is recommended."""
+    """``analytics``: JSON on stdout; exit code 1 when something degrades or is recommended.
+
+    The results come from the client (``LocalClient`` on ``--store``, or
+    ``HttpClient`` for ``--server``), with the settings' analytics options.
+    """
     import json
     import sys
 
-    from .core.analytics import (
-        analytics_overview,
-        node_analysis,
-        workflow_analytics,
-        workflow_history,
-    )
-    from .core.nosql_engine import open_store, store_problem
-    from .core.recommendations import recommendation_item, recommendations, without_dismissed
-    from .core.status_logger import WorkflowStatusLogger
+    from .core.nosql_engine import store_file, store_problem
 
     if args.last != "all" and not (args.last.isdigit() and int(args.last) >= 1):
         parser.error("--last must be a whole number from 1, or all")
     if args.node and not args.workflow_id:
         parser.error("--node needs a workflow_id")
-    if problem := store_problem(args.store):
-        parser.error(f"status store: {problem}")
     last = None if args.last == "all" else int(args.last)
+    from .interfaces.client import Client, HttpClient, LocalClient
+
+    client: Client
+    if args.server:
+        client = HttpClient(args.server)
+    else:
+        if args.store is None:
+            parser.error("--store is required without --server")
+        if problem := store_problem(args.store):
+            parser.error(f"status store: {problem}")
+        if args.settings is not None and not args.settings.is_file():
+            parser.error(f"no settings file at {args.settings}")
+        from .application.context import AppContext
+        from .application.project_settings import SETTINGS_FILE, SettingsError
+
+        settings_path = args.settings or Path(store_file(args.store)).parent / SETTINGS_FILE
+        try:
+            client = LocalClient(
+                AppContext.from_settings(
+                    args.store, settings_path=settings_path if settings_path.is_file() else None
+                )
+            )
+        except SettingsError as e:
+            parser.error(f"settings: {e}")
 
     def degrading(kpis: dict) -> bool:
         trends = kpis["workflow"]["trend"] + [t for n in kpis["nodes"].values() for t in n["trend"]]
         return any(t["direction"] == "worse" for t in trends)
 
-    with open_store(args.store, auto_create_dir=False) as store:
-        status = WorkflowStatusLogger(store=store)
-
-        def shown(workflow_id: str) -> list:
-            item = recommendation_item(status, workflow_id) or {}
-            return without_dismissed(
-                recommendations(status, workflow_id, last=last), item.get("dismissed") or {}
-            )
-
+    try:
         if not args.workflow_id:
-            rows = analytics_overview(status)
-            for row in rows:
-                row["recommendations"] = len(shown(row["workflow_id"]))
-            result: dict = {"workflows": rows}
+            result = client.analytics_overview()
             alarm = any(
                 r["degrading_nodes"]
                 or r["recommendations"]
                 or any(t["direction"] == "worse" for t in r["trend"])
-                for r in rows
+                for r in result["workflows"]
             )
         else:
-            kpis = workflow_analytics(status, args.workflow_id)
-            found = shown(args.workflow_id)
+            kpis = client.workflow_analytics(args.workflow_id)
+            found = client.workflow_recommendations(args.workflow_id, last)["recommendations"]
             if args.node:
-                result = node_analysis(status, args.workflow_id, args.node, last=last)
+                result = client.node_analysis(args.workflow_id, args.node, last)
                 node = kpis["nodes"].get(args.node, {"trend": []})
                 result["recommendations"] = [r for r in found if r["node_id"] == args.node]
                 result["trend"] = node["trend"]
@@ -303,24 +423,41 @@ def _analytics(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
                 result = {
                     "workflow_id": args.workflow_id,
                     "kpis": kpis,
-                    "history": workflow_history(status, args.workflow_id, last=last),
+                    "history": client.workflow_history(args.workflow_id, last),
                     "recommendations": found,
                 }
                 alarm = bool(found) or degrading(kpis)
+    finally:
+        client.close()
     json.dump(result, sys.stdout, indent=2, default=str)
     sys.stdout.write("\n")
     sys.exit(1 if alarm else 0)
 
 
+class _Store:
+    """One store, without settings: the context of the store-only commands."""
+
+    def __init__(self, location: str, auto_create_dir: bool = False):
+        self.root, self.store, self._auto_create_dir = Path.cwd(), location, auto_create_dir
+        self._engine: Any = None
+
+    def run_store(self) -> Any:
+        from .core.nosql_engine import open_store
+
+        if self._engine is None:
+            self._engine = open_store(self.store, auto_create_dir=self._auto_create_dir)
+        return self._engine
+
+    def close(self) -> None:
+        if self._engine is not None:
+            self._engine.close()
+
+
 def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """``store copy``: every collection of one store into another, empty one."""
-    from .core.nosql_engine import (
-        StoreNotEmpty,
-        copy_store,
-        open_store,
-        store_file,
-        store_problem,
-    )
+    from .application import assets as uc
+    from .application.errors import ApplicationError
+    from .core.nosql_engine import store_file, store_problem
 
     if problem := store_problem(args.source):
         parser.error(f"source: {problem}")
@@ -328,42 +465,58 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
         parser.error(f"target: {problem}")
     if Path(store_file(args.source)).resolve() == Path(store_file(args.target)).resolve():
         parser.error("source and target are the same store")
-    with open_store(args.source, auto_create_dir=False) as source:
-        with open_store(args.target, auto_create_dir=False) as target:
-            try:
-                copied = copy_store(source, target)
-            except StoreNotEmpty as e:
-                parser.error(str(e))
+    ctx = _Store(args.source)
+    try:
+        copied = uc.copy_store(ctx, args.target, dry_run=args.dry_run)["copied"]
+    except ApplicationError as e:
+        parser.error(e.message)
+    finally:
+        ctx.close()
     total = sum(copied.values())
     detail = ", ".join(f"{n} {c}" for c, n in sorted(copied.items()))
-    print(f"Copied {total} documents to {args.target}" + (f": {detail}" if detail else ""))
+    verb = "Would copy" if args.dry_run else "Copied"
+    print(f"{verb} {total} documents to {args.target}" + (f": {detail}" if detail else ""))
 
 
 def _assets(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """``assets import`` and ``assets export``."""
-    from .core.assets import DirectoryAssets, StoreAssets, copy_assets
-    from .core.nosql_engine import open_store, store_problem
+    from .application import assets as uc
+    from .application.errors import ApplicationError
+    from .core.nosql_engine import store_problem
 
-    if problem := store_problem(args.store, creatable=args.action == "import"):
+    importing = args.action == "import"
+    if problem := store_problem(args.store, creatable=importing):
         parser.error(f"store: {problem}")
-    kinds = {"workflow": "workflows", "schema": "schemas", "prompt": "prompts"}
-    if args.action == "import":
-        directories = {k: getattr(args, d) for k, d in kinds.items() if getattr(args, d)}
+    if importing:
+        directories = {k: getattr(args, d) for k, d in uc.KINDS.items() if getattr(args, d)}
         if not directories:
             parser.error("give at least one of --workflows, --schemas, --prompts")
         for directory in directories.values():
             if not directory.is_dir():
                 parser.error(f"no directory at {directory}")
-        with open_store(args.store) as store:
-            copied = copy_assets(
-                DirectoryAssets(directories, read_only=True), StoreAssets(store), list(directories)
-            )
+        author = args.author
     else:
-        directories = {k: args.directory / d for k, d in kinds.items()}
-        with open_store(args.store, auto_create_dir=False) as store:
-            copied = copy_assets(StoreAssets(store), DirectoryAssets(directories))
-    verb = "Imported" if args.action == "import" else "Exported"
-    print(f"{verb} " + ", ".join(f"{n} {kinds[k]}" for k, n in copied.items()))
+        directories = {k: args.directory / d for k, d in uc.KINDS.items()}
+        author = None
+    folders = {d: str(directories[k]) for k, d in uc.KINDS.items() if k in directories}
+    ctx = _Store(args.store, auto_create_dir=importing)
+    try:
+        result = uc.copy_assets(
+            ctx,
+            args.action,
+            **folders,
+            dry_run=args.dry_run,
+            author=author,
+            kinds=list(directories),
+        )
+    except ApplicationError as e:
+        parser.error(e.message)
+    finally:
+        ctx.close()
+    verb = f"Would {args.action}" if args.dry_run else ("Imported" if importing else "Exported")
+    print(f"{verb} " + ", ".join(f"{n} {uc.KINDS[k]}" for k, n in result["copied"].items()))
+    for path in result["replaced"]:
+        print(f"Would replace {path}")
 
 
 if __name__ == "__main__":

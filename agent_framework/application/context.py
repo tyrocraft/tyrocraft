@@ -1,0 +1,269 @@
+"""The state the use cases share: the live settings and the stores, assets and loaders."""
+
+import os
+import threading
+from contextlib import contextmanager, nullcontext
+from functools import partial
+from pathlib import Path
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ContextManager,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Union,
+    cast,
+)
+
+from ..core.agent_component import ChatCompletionsClient
+from ..core.assets import AssetCatalog, StoreAssets, bundled_assets
+from ..core.escalations import EscalationStore
+from ..core.llm_client import openai_client
+from ..core.nosql_engine import NoSQLEngine, open_store
+from ..core.prompt_loader import PromptLoader
+from ..core.schema_loader import SchemaLoader
+from ..core.status_logger import WorkflowStatusLogger
+from ..core.workflow_validator import WorkflowValidator
+from . import workflows
+from .project_settings import SettingsError, StudioSettings, load_settings
+
+if TYPE_CHECKING:
+    from ..runtime.worker import Worker
+
+
+def _openai_client(settings: StudioSettings) -> ChatCompletionsClient:
+    api_key = os.environ.get(settings.api_key_env) or "not-needed"
+    return cast(ChatCompletionsClient, openai_client(settings.base_url, api_key))
+
+
+class AppContext:
+    """The settings in effect and what they give access to.
+
+    A save on the Settings page (:meth:`apply`) applies to the next request. Build
+    one with :meth:`from_settings` (Studio, MCP server) or :meth:`from_store`
+    (store-only CLI commands).
+
+    Args:
+        root: The directory relative paths in the settings are relative to
+        settings: The settings in effect
+        store: The store location runs write to (read once: a new store applies
+            after a restart)
+        llm_client: The client for runs; without one it is built from
+            ``settings.base_url``, if set
+        inline_mcp: MCP servers given as a dict rather than a file
+        settings_path: The ``studio.json`` saves go to; None: read-only
+        overridden: The settings fields given as arguments (they override the file)
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        settings: StudioSettings,
+        store: str,
+        llm_client: Optional[ChatCompletionsClient] = None,
+        inline_mcp: Optional[Dict[str, Any]] = None,
+        settings_path: Optional[Path] = None,
+        overridden: Optional[List[str]] = None,
+    ):
+
+        self.root, self.store, self.settings_path = root, store, settings_path
+        self.overridden: List[str] = overridden if overridden is not None else []
+        self.llm_client, self._inline_mcp = llm_client, inline_mcp
+        self.settings = StudioSettings()
+        # The store runs write to: one instance, opened on first use, whose
+        # lock serializes all writes of this process
+        self._run_stores: List[NoSQLEngine] = []
+        self._run_stores_guard = threading.Lock()
+        #: Whether queued runs start this process's own worker (:meth:`worker`);
+        #: off, runs wait for another process's (``agent-framework worker``)
+        self.run_worker = True
+        self._worker: Optional[Worker] = None
+        self.apply(settings, keep_client=llm_client is not None)
+
+    @classmethod
+    def from_settings(
+        cls,
+        store_path: Optional[Union[str, Path]] = None,
+        workflows_dir: Optional[Path] = None,
+        schema_dirs: Optional[Sequence[Path]] = None,
+        prompt_dirs: Optional[Sequence[Path]] = None,
+        llm_client: Optional[ChatCompletionsClient] = None,
+        default_model: Optional[str] = None,
+        mcp_servers: Optional[Union[str, Path, Dict[str, Any]]] = None,
+        model_registry_path: Optional[Union[str, Path]] = None,
+        base_url: Optional[str] = None,
+        settings_path: Optional[Path] = None,
+        assets: Optional[str] = None,
+    ) -> "AppContext":
+        """The settings file (if any) with the arguments given overriding it.
+
+        The arguments are those of :func:`agent_framework.studio.create_app`.
+
+        Raises:
+            SettingsError: The settings file can't be read, or with the
+                arguments names paths that don't exist, or no store is given
+        """
+
+        def absolute(value: Optional[Union[str, Path]]) -> Optional[str]:
+            return str(Path(value).resolve()) if value is not None else None
+
+        def absolute_store(value: Optional[Union[str, Path]]) -> Optional[str]:
+            return None if value is None else StudioSettings().resolve_store(Path.cwd(), str(value))
+
+        overrides: Dict[str, Any] = {  # the arguments given, e.g. command-line flags
+            "workflows": absolute(workflows_dir),
+            "schemas": [absolute(d) for d in schema_dirs or []],
+            "prompts": [absolute(d) for d in prompt_dirs or []],
+            "mcp": absolute(mcp_servers) if isinstance(mcp_servers, (str, Path)) else None,
+            "store": absolute_store(store_path),
+            "model_registry": absolute_store(model_registry_path),
+            "base_url": base_url,
+            "model": default_model,
+            "assets": assets,
+        }
+        # The fields a saved value replaces at once; not the store, which a
+        # flag sets again at the restart a new store needs
+        overridden = sorted(k for k, v in overrides.items() if v not in (None, []) and k != "store")
+        root = settings_path.resolve().parent if settings_path else Path.cwd()
+        initial = (load_settings(settings_path) if settings_path else StudioSettings()).merged(
+            overrides
+        )
+        if settings_path and (problems := initial.problems(root)):
+            raise SettingsError(problems)
+        store = initial.resolve_store(root, initial.store)
+        if store is None:
+            raise SettingsError({"store": "not set: pass a store or set one in the settings"})
+        inline_mcp = mcp_servers if isinstance(mcp_servers, dict) else None
+        return cls(root, initial, store, llm_client, inline_mcp, settings_path, overridden)
+
+    @classmethod
+    def from_store(cls, location: Union[str, Path]) -> "AppContext":
+        """Default settings on the store at ``location`` (relative to the working directory)."""
+
+        root = Path.cwd()
+        store = cast(str, StudioSettings().resolve_store(root, str(location)))
+        return cls(root, StudioSettings(store=store), store)
+
+    def apply(self, settings: StudioSettings, keep_client: bool = False) -> None:
+        """Make ``settings`` the settings in effect; the LLM client is rebuilt if its
+        endpoint changed, unless ``keep_client``."""
+
+        def path(value: Optional[str]) -> Optional[Path]:
+            return settings.resolve(self.root, value)
+
+        endpoint = (settings.base_url, settings.api_key_env)
+        if not keep_client and endpoint != (self.settings.base_url, self.settings.api_key_env):
+            self.llm_client = _openai_client(settings) if settings.base_url else None
+        self.workflows_dir = path(settings.workflows)
+        self.schema_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.schemas) if p]
+        self.prompt_dirs: Optional[List[Path]] = [Path(p) for p in map(path, settings.prompts) if p]
+        self.schema_dirs, self.prompt_dirs = self.schema_dirs or None, self.prompt_dirs or None
+        self.mcp_servers: Optional[Union[Path, Dict[str, Any]]] = (
+            path(settings.mcp) or self._inline_mcp
+        )
+        self.model_registry_path = settings.resolve_store(self.root, settings.model_registry)
+        self.default_model = settings.model
+        self.validator = WorkflowValidator(SchemaLoader(self.schema_dirs))
+        self.settings = settings
+
+    def run_store(self) -> NoSQLEngine:
+        """The store runs write to, opened on first use."""
+        with self._run_stores_guard:
+            if not self._run_stores:
+                self._run_stores.append(open_store(self.store, auto_create_dir=False))
+            return self._run_stores[0]
+
+    def worker(self, **options: Any) -> "Worker":
+        """This process's worker on the run store, started on first use (with
+        ``options``: :class:`~agent_framework.runtime.worker.Worker` arguments).
+
+        The context is the composition root of the in-process worker until
+        ``runtime/bootstrap.py`` exists (ADR 0001).
+        """
+        from ..runtime.worker import Worker
+        from .runs import execute_job
+
+        store = self.run_store()
+        with self._run_stores_guard:
+            if self._worker is None:
+                self._worker = Worker(store, partial(execute_job, self), **options)
+                self._worker.start()
+            return self._worker
+
+    def close(self) -> None:
+        """Stop the worker claiming jobs and close the run store; both start again on
+        next use. Runs in progress go on in the worker's thread."""
+        with self._run_stores_guard:
+            worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.stop()
+        for store in self._run_stores:
+            store.close()
+        self._run_stores.clear()
+
+    @contextmanager
+    def status(self) -> Iterator[WorkflowStatusLogger]:
+        """A status logger on a fresh store, for reads.
+
+        TinyDB caches query results per instance and would not see runs another
+        process records meanwhile. Reads wait for this process's run writes, so
+        they never see a half-written file.
+        """
+        runs = self._run_stores
+        writing: ContextManager[Any] = runs[0].transaction() if runs else nullcontext()
+        with writing, open_store(self.store, auto_create_dir=False) as reading:
+            yield WorkflowStatusLogger(store=reading)
+
+    @contextmanager
+    def escalations(self) -> Iterator[EscalationStore]:
+        """The escalation store for changes, on the store runs write to.
+
+        In a transaction, refreshed first, so it sees what other processes
+        wrote; waiting runs of this process wake at once.
+        """
+        store = self.run_store()
+        with store.transaction():
+            store.refresh()
+            yield EscalationStore(store)
+
+    def catalog(self) -> Optional[AssetCatalog]:
+        """The project's assets when they live in the store, else None (directories)."""
+        if self.settings.assets != "store":
+            return None
+        engine = self.run_store()
+        engine.refresh()  # see what other processes saved
+        return AssetCatalog(StoreAssets(engine), [bundled_assets()])
+
+    def schema_loader(self, assets: Optional[AssetCatalog] = None) -> SchemaLoader:
+        """A fresh schema loader (files and stored assets may change)."""
+        assets = assets or self.catalog()
+        return SchemaLoader(assets=assets) if assets else SchemaLoader(self.schema_dirs)
+
+    def prompt_loader(self, assets: Optional[AssetCatalog] = None) -> PromptLoader:
+        """A fresh prompt loader (files and stored assets may change)."""
+        assets = assets or self.catalog()
+        return PromptLoader(assets=assets) if assets else PromptLoader(self.prompt_dirs)
+
+    def workflow_files(self) -> Dict[str, Dict[str, Any]]:
+        """The project's workflow files by path, from the directory or the store."""
+        return workflows.workflow_files(self.workflows_dir, self.catalog())
+
+    def analytics_options(self, last: Optional[int] = None) -> Dict[str, Any]:
+        """The analytics settings as options of workflow_analytics (unset: its defaults)."""
+        settings = self.settings
+        options: Dict[str, Any] = {
+            "last": last or settings.analytics_last_runs,
+            "min_executions": settings.degradation_min_executions,
+        }
+        if settings.degradation_delta is not None:
+            options["delta"] = settings.degradation_delta / 100
+        return {k: v for k, v in options.items() if v is not None}
+
+    def recommendation_options(self) -> Dict[str, Any]:
+        """The trend thresholds as options of recommendations (unset: their defaults)."""
+        options = self.analytics_options()
+        options.pop("last", None)  # recommendations look at 200 runs, not the baseline's
+        return options

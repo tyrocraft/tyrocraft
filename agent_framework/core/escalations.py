@@ -39,6 +39,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 
+from .events import record_event
 from .nosql_engine import NoSQLEngine
 from .schema_validator import SchemaValidator
 from .status_logger import ABANDONED, DEFAULT_REDACT_KEYS, SUSPENDED, _public, _redact
@@ -209,7 +210,7 @@ class EscalationStore:
         }
         with self.store.transaction():
             self.store.insert(self.escalations_collection, escalation)
-            self._event(escalation["escalation_id"], "created", None)
+            self._event(escalation["escalation_id"], "created", None, run_id=run_id)
         return escalation
 
     # ------------------------------------------------------------------ read
@@ -277,7 +278,9 @@ class EscalationStore:
             if escalation["status"] != OPEN:
                 raise EscalationConflict(_state(escalation))
             update = {"status": CLAIMED, "claimed_by": responder, "claimed_at": _now().isoformat()}
-            self._update(escalation_id, update, "claimed", responder)
+            self._update(
+                escalation_id, update, "claimed", responder, None, escalation.get("run_id")
+            )
         return {**escalation, **update}
 
     def release(self, escalation_id: str, responder: str) -> Dict[str, Any]:
@@ -294,7 +297,9 @@ class EscalationStore:
             if escalation["status"] != CLAIMED or escalation["claimed_by"] != responder:
                 raise EscalationConflict(_state(escalation))
             update = {"status": OPEN, "claimed_by": None, "claimed_at": None}
-            self._update(escalation_id, update, "released", responder)
+            self._update(
+                escalation_id, update, "released", responder, None, escalation.get("run_id")
+            )
         return {**escalation, **update}
 
     def resolve(
@@ -377,6 +382,7 @@ class EscalationStore:
                 "expired" if status == EXPIRED else "resolved",
                 responder,
                 {"action": action},
+                escalation.get("run_id"),
             )
         return {**escalation, **update}
 
@@ -396,6 +402,11 @@ class EscalationStore:
                 {"cancel_requested": True, "cancelled_by": by},
             )
             return self._cancel_escalations(run_id, by)
+
+    def cancel_escalations(self, run_id: str, by: str) -> int:
+        """Cancel a run's active escalations, not the run; how many."""
+        with self.store.transaction():
+            return self._cancel_escalations(run_id, _responder(by))
 
     def cancel_requested(self, run_id: str) -> Optional[str]:
         """Who asked to cancel the run, or None if nobody did."""
@@ -428,6 +439,7 @@ class EscalationStore:
                         "error": "The process running it stopped while it waited",
                     },
                 )
+                record_event(self.store, "run", run["run_id"], ABANDONED)
                 self._cancel_escalations(run["run_id"], "abandoned")
                 abandoned.append(run["run_id"])
         return abandoned
@@ -511,9 +523,10 @@ class EscalationStore:
         event: str,
         by: Optional[str],
         data: Optional[Dict[str, Any]] = None,
+        run_id: Optional[str] = None,
     ) -> None:
         self.store.update(self.escalations_collection, {"escalation_id": escalation_id}, update)
-        self._event(escalation_id, event, by, data)
+        self._event(escalation_id, event, by, data, run_id, update.get("status"))
         with _wakeups_lock:
             waiting = _wakeups.get(escalation_id)
         if waiting is not None:
@@ -525,7 +538,14 @@ class EscalationStore:
         event: str,
         by: Optional[str],
         data: Optional[Dict[str, Any]] = None,
+        run_id: Optional[str] = None,
+        status: Optional[str] = OPEN,
     ) -> None:
+        """Add to the escalation's history and to the store's event log (in the caller's
+        transaction)."""
+        record_event(
+            self.store, "escalation", run_id, status, escalation_id=escalation_id, event=event
+        )
         self.store.insert(
             self.events_collection,
             {
@@ -540,7 +560,14 @@ class EscalationStore:
     def _cancel_escalations(self, run_id: str, by: str) -> int:
         active = self.query(status=ACTIVE, run_id=run_id)
         for escalation in active:
-            self._update(escalation["escalation_id"], {"status": CANCELLED}, "cancelled", by)
+            self._update(
+                escalation["escalation_id"],
+                {"status": CANCELLED},
+                "cancelled",
+                by,
+                None,
+                escalation.get("run_id"),
+            )
         return len(active)
 
 

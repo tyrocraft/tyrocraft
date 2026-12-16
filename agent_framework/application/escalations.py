@@ -1,0 +1,118 @@
+"""Escalation use cases: list, read and act on the questions human nodes ask.
+
+Shared by the Studio API (and later the CLI and MCP server). Every use case takes
+the :class:`~agent_framework.application.context.AppContext` first and returns
+plain data; failures raise :mod:`~agent_framework.application.errors`.
+
+Reads first mark the escalations of suspended runs whose process stopped as
+abandoned, so nobody answers a question no run waits for.
+"""
+
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+from ..core.escalations import (
+    ACTIVE,
+    EscalationConflict,
+    EscalationNotFound,
+    EscalationStore,
+    EscalationValidationError,
+)
+from ..visualization import input_rejected, node_status
+from .errors import Conflict, Invalid, NotFound
+from .workflows import by_id_and_version, diagram, graph
+
+if TYPE_CHECKING:
+    from .context import AppContext
+
+#: What :func:`act_on_escalation` can do
+VERBS = ("claim", "release", "resolve")
+
+
+def _mark_abandoned(ctx: "AppContext") -> None:
+    with ctx.escalations() as store:
+        store.mark_abandoned()  # runs whose process stopped while they waited
+
+
+def list_escalations(
+    ctx: "AppContext",
+    status: Optional[List[str]] = None,
+    run_id: Optional[str] = None,
+    claimed_by: Optional[str] = None,
+    unclaimed: bool = False,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """``{"escalations", "open_count"}``: the matching escalations, and how many are active."""
+    _mark_abandoned(ctx)
+    with ctx.status() as logger:
+        store = EscalationStore(logger.store)
+        found = store.query(
+            status=status, run_id=run_id, claimed_by=claimed_by, unclaimed=unclaimed, limit=limit
+        )
+        open_count = len(store.query(status=ACTIVE))
+    return {"escalations": found, "open_count": open_count}
+
+
+def get_escalation(ctx: "AppContext", escalation_id: str) -> Dict[str, Any]:
+    """One escalation with its ``events``, ``run`` (without nodes), ``workflow_file``,
+    ``graph`` and ``diagram`` (None when the workflow is not in the catalog).
+
+    Raises:
+        NotFound: No such escalation
+    """
+    _mark_abandoned(ctx)
+    with ctx.status() as logger:
+        store = EscalationStore(logger.store)
+        escalation = store.get(escalation_id)
+        if escalation is None:
+            raise NotFound(f"No escalation '{escalation_id}'")
+        escalation["events"] = store.events(escalation_id)
+        run = logger.get_run(escalation["run_id"])
+    escalation["run"] = run and {k: v for k, v in run.items() if k != "nodes"}
+    entry = (
+        by_id_and_version(ctx.workflow_files()).get((run["workflow_id"], str(run.get("version"))))
+        if run
+        else None
+    )
+    escalation["workflow_file"] = entry["file"] if entry else None
+    statuses = node_status(run["nodes"]) if run else {}
+    rejected = input_rejected(run["nodes"]) if run else set()
+    escalation["graph"] = graph(entry["definition"], statuses, rejected) if entry else None
+    escalation["diagram"] = diagram(entry["definition"], statuses, rejected) if entry else None
+    return escalation
+
+
+def act_on_escalation(
+    ctx: "AppContext",
+    escalation_id: str,
+    verb: str,
+    responder: str = "",
+    action: str = "",
+    response: Any = None,
+    idempotency_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Claim, release or resolve an escalation; returns it as it is now.
+
+    ``action``, ``response`` and ``idempotency_key`` apply to ``resolve`` only;
+    repeating a resolution with the same key returns the stored one.
+
+    Raises:
+        NotFound: Unknown verb or escalation
+        Conflict: Its state doesn't allow this (resolved, claimed by someone else, ...)
+        Invalid: Unknown action, no responder, or a response failing the
+            action's schema (``errors`` lists why)
+    """
+    if verb not in VERBS:
+        raise NotFound(f"Unknown action '{verb}'")
+    try:
+        with ctx.escalations() as store:
+            if verb == "claim":
+                return store.claim(escalation_id, responder)
+            if verb == "release":
+                return store.release(escalation_id, responder)
+            return store.resolve(escalation_id, action, response, responder, idempotency_key)
+    except EscalationNotFound as e:
+        raise NotFound(str(e)) from e
+    except EscalationConflict as e:
+        raise Conflict(str(e)) from e
+    except EscalationValidationError as e:
+        raise Invalid(str(e), e.errors) from e

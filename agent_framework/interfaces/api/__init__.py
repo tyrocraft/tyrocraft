@@ -1,0 +1,49 @@
+"""The REST API: one FastAPI router per area over the application's use cases.
+
+Routes are ``async def`` and run the (blocking) use cases in the threadpool.
+Bodies are read by :func:`~.base.raw_body` (JSON only, at most
+``MAX_BODY_BYTES``); every :class:`~agent_framework.application.errors.ApplicationError`
+becomes ``{"error", "errors"?, ...details}`` with its status
+(:func:`~.base.error_response`). The OpenAPI description is at ``/openapi.json``.
+"""
+
+from typing import Any, Callable, Optional
+
+from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+
+from ...application.context import AppContext
+from ...application.errors import ApplicationError
+from . import analytics, escalations, events, runs, schedules, settings, workflows
+from .base import application_error, error_response, validation_error
+
+__all__ = ["ROUTERS", "create_api", "error_response"]
+
+#: Every router, in mounting order
+ROUTERS = (
+    runs.router,
+    analytics.router,
+    escalations.router,
+    schedules.router,
+    settings.router,
+    workflows.router,
+    events.router,
+)
+
+
+def create_api(ctx: AppContext, lifespan: Optional[Callable[[Any], Any]] = None) -> FastAPI:
+    """The API over ``ctx`` (``app.state.ctx``), with every router and the error handlers."""
+    app = FastAPI(
+        title="Agent Framework Studio API",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        exception_handlers={
+            ApplicationError: application_error,
+            RequestValidationError: validation_error,
+        },
+    )
+    app.state.ctx = ctx
+    for router in ROUTERS:
+        app.include_router(router)
+    return app

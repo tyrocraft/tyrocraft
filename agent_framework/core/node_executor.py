@@ -27,6 +27,7 @@ from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons, for
 from .assets import content_hash
 from .data_router import DataRouter
 from .escalations import ACTIVE, EscalationStore
+from .llm_client import SyncLLMClient
 from .mcp_tools import (
     DEFAULT_MAX_TOOL_CALLS,
     ApprovalHandler,
@@ -397,6 +398,8 @@ class NodeExecutor:
         self._memory = memory
         self._workflow_version = workflow_version
         self._escalations = escalations
+        #: Set by cancel() (the async run's task was cancelled)
+        self.cancelled_by: Optional[str] = None
         # Deadlines are on the run's clock, which stops while people are asked
         self.clock = RunClock()
         # Clients derived from llm_client per registry endpoint_url, for this run
@@ -561,8 +564,14 @@ class NodeExecutor:
                 )
         return result
 
+    def cancel(self, cancelled_by: str) -> None:
+        """Stop the run: every node that starts from now on raises WorkflowCancelledError."""
+        self.cancelled_by = cancelled_by
+
     def _check_cancelled(self) -> None:
         """Raise WorkflowCancelledError if someone asked to cancel the run."""
+        if self.cancelled_by is not None:
+            raise WorkflowCancelledError(self._workflow_id, self.cancelled_by)
         if self._escalations is None:
             return
         cancelled_by = self._escalations.cancel_requested(self._run_id)
@@ -1336,7 +1345,7 @@ class NodeExecutor:
         with self._endpoint_lock:
             client = self._endpoint_clients.get(url)
             if client is None:
-                if not isinstance(self._llm_client, OpenAI):
+                if not isinstance(self._llm_client, (OpenAI, SyncLLMClient)):
                     logger.info(
                         f"Node {node_id}: cannot derive a client for the endpoint of model "
                         f"{model_id} from a {type(self._llm_client).__name__}; using the "

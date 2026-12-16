@@ -434,11 +434,21 @@ class MCPToolManager:
 
     Servers are connected lazily on first use; :meth:`close` ends all of them.
     Thread-safe: nodes running in parallel can use it concurrently.
+
+    The connections live on an event loop: by default one in a thread of the
+    manager's own; with ``loop`` (the async engine passes its run's loop) that
+    loop, and no thread is started. The synchronous API must then be called
+    from other threads (the node threads), and the manager closed with
+    :meth:`aclose` on that loop.
     """
 
-    def __init__(self, servers: Mapping[str, MCPServerConfig]) -> None:
+    def __init__(
+        self,
+        servers: Mapping[str, MCPServerConfig],
+        loop: Optional[asyncio.AbstractEventLoop] = None,
+    ) -> None:
         self.servers = dict(servers)
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = loop
         self._thread: Optional[threading.Thread] = None
         self._start_lock = threading.Lock()
         self._connections: Dict[str, _Connection] = {}
@@ -564,6 +574,20 @@ class MCPToolManager:
                 f"MCP server '{spec.server}' failed during '{spec.name}': {_describe_error(e)}"
             ) from e
 
+    async def _close_all(self) -> None:
+        await asyncio.gather(*(c.close() for c in self._connections.values()))
+
+    async def aclose(self) -> None:
+        """Close every connection; await it on the loop the connections live on."""
+        with self._start_lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            await asyncio.wait_for(self._close_all(), 30)
+        except Exception as e:  # noqa: BLE001 - closing is best effort
+            logger.warning("Closing MCP connections failed: %s", e)
+
     def close(self) -> None:
         """Close every connection and stop the event loop thread."""
         with self._start_lock:
@@ -571,14 +595,16 @@ class MCPToolManager:
                 return
             self._closed = True
             loop, thread = self._loop, self._thread
-        if loop is None or thread is None:
+        if loop is None:
+            return
+        if thread is None:
+            # A borrowed loop: close the connections on it, and leave it running
+            if not loop.is_closed():
+                asyncio.run_coroutine_threadsafe(self._close_all(), loop).result(30)
             return
 
-        async def close_all() -> None:
-            await asyncio.gather(*(c.close() for c in self._connections.values()))
-
         try:
-            asyncio.run_coroutine_threadsafe(close_all(), loop).result(30)
+            asyncio.run_coroutine_threadsafe(self._close_all(), loop).result(30)
         except Exception as e:  # noqa: BLE001 - closing is best effort
             logger.warning("Closing MCP connections failed: %s", e)
         loop.call_soon_threadsafe(loop.stop)

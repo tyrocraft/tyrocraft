@@ -569,10 +569,13 @@ class TinyDBEngine(NoSQLEngine):
         return cast("ContextManager[Any]", self._lock)
 
     def refresh(self) -> None:
-        """Clear the query cache of every table (TinyDB keeps one per table)."""
+        """Clear the query cache and next document ID of every table (TinyDB keeps them
+        per table)."""
         with self._lock:
             for name in self._db.tables():
-                self._db.table(name).clear_cache()
+                table = self._db.table(name)
+                table.clear_cache()
+                table._next_id = None  # another process may have inserted since
 
     def close(self) -> None:
         """Close the database connection."""
@@ -893,6 +896,10 @@ def check_empty(store: NoSQLEngine) -> None:
         raise StoreNotEmpty(f"the target store is not empty: {', '.join(occupied)}")
 
 
+#: Collections of process state (the scheduler's lease, the event log), not copied with a store
+NOT_COPIED = frozenset({"leases", "events", "events_seq"})
+
+
 def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:
     """Copy every document of every collection from ``source`` to ``target``.
 
@@ -902,10 +909,11 @@ def copy_store(source: NoSQLEngine, target: NoSQLEngine) -> Dict[str, int]:
     ``target`` must be empty, so two histories never mix; else
     ``StoreNotEmpty`` names the collections that hold documents. The source
     is read in one transaction, the target written in one. Returns the
-    number of documents copied per collection.
+    number of documents copied per collection. ``NOT_COPIED`` collections
+    are left out.
     """
     with source.transaction():
-        documents = {c: source.find(c) for c in source.list_collections()}
+        documents = {c: source.find(c) for c in source.list_collections() if c not in NOT_COPIED}
     with target.transaction():
         check_empty(target)
         for collection, docs in documents.items():
@@ -918,6 +926,15 @@ def store_file(location: Union[str, Path]) -> str:
     """The file (or ":memory:") a store location names, without its scheme."""
     location = str(location)
     return location[len(SQLITE_SCHEME) :] if location.startswith(SQLITE_SCHEME) else location
+
+
+def resolve_store(root: Path, location: Optional[str]) -> Optional[str]:
+    """``location`` with its path resolved against ``root``; ``sqlite:///`` is kept,
+    as ``Path`` would fold its slashes. None and ":memory:" are returned as they are."""
+    if location is None or store_file(location) == ":memory:":
+        return location
+    scheme = SQLITE_SCHEME if location.startswith(SQLITE_SCHEME) else ""
+    return scheme + str(root / Path(store_file(location)).expanduser())
 
 
 def is_sqlite_store(location: Union[str, Path]) -> bool:

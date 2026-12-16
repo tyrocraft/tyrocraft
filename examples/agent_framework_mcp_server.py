@@ -28,8 +28,9 @@ from typing import Any
 from mcp import Client
 
 from agent_framework import cli
+from agent_framework.application.context import AppContext
+from agent_framework.interfaces.client import LocalClient
 from agent_framework.mcp_server import build_server
-from agent_framework.studio import create_app
 
 WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
 
@@ -63,27 +64,27 @@ async def finished(client: Client, run_id: str) -> None:
 
 async def demo(store: str) -> None:
     """get_workflows > get_workflow_definition > execute_workflow > get_execution_status, and more."""
-    app = create_app(store, WORKFLOWS_DIR, schedule_interval_seconds=None)
-    async with Client(build_server(app)) as client:
-        tools = await client.list_tools()
-        print("Tools:", ", ".join(tool.name for tool in tools.tools))
-        await call(client, "get_workflows")
-        file = "single_task_summary.json"
-        given = await call(client, "get_workflow_definition", file=file, type="input")
-        started = await call(
-            client, "execute_workflow", file=file, workflow_input=given["example"], dry_run=True
-        )
-        await finished(client, started["run_id"])
-        await call(client, "execute_workflow", file=file, workflow_input=given["example"])
-        await call(client, "validate_workflow", workflow={"workflow_id": "broken"})
-        build = await call(
-            client,
-            "build_workflow",
-            task_name="Summarize support tickets",
-            task_description="Summarize a support ticket in three sentences for the team lead.",
-            dry_run=True,
-        )
-        await finished(client, build["run_id"])
+    with LocalClient(AppContext.from_settings(store, WORKFLOWS_DIR)) as local:
+        async with Client(build_server(local)) as client:
+            tools = await client.list_tools()
+            print("Tools:", ", ".join(tool.name for tool in tools.tools))
+            await call(client, "get_workflows")
+            file = "single_task_summary.json"
+            given = await call(client, "get_workflow_definition", file=file, type="input")
+            started = await call(
+                client, "execute_workflow", file=file, workflow_input=given["example"], dry_run=True
+            )
+            await finished(client, started["run_id"])
+            await call(client, "execute_workflow", file=file, workflow_input=given["example"])
+            await call(client, "validate_workflow", workflow={"workflow_id": "broken"})
+            build = await call(
+                client,
+                "build_workflow",
+                task_name="Summarize support tickets",
+                task_description="Summarize a support ticket in three sentences for the team lead.",
+                dry_run=True,
+            )
+            await finished(client, build["run_id"])
 
 
 def main() -> None:

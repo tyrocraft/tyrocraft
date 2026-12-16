@@ -342,12 +342,13 @@ def test_copying_assets_between_the_store_and_folders(tmp_path: Path) -> None:
 
 def test_copying_everything_to_a_new_store(tmp_path: Path) -> None:
     from agent_framework.core import WorkflowStatusLogger, open_store
+    from agent_framework.core.nosql_engine import NOT_COPIED
 
     with open_store(f"sqlite:///{tmp_path / 's.sqlite'}") as old:
         logger = WorkflowStatusLogger(store=old)
         logger.workflow_started("run-1", {"workflow_id": "wf", "version": "1.0", "nodes": []})
         logger.workflow_finished("run-1", success=True)
-        expected = {c: old.find(c) for c in old.list_collections()}
+        expected = {c: old.find(c) for c in old.list_collections() if c not in NOT_COPIED}
     settings = tmp_path / "studio.json"
     save_settings(settings, StudioSettings(store="sqlite:///s.sqlite"))
     with TestClient(create_app(settings_path=settings)) as client:

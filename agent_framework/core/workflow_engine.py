@@ -3,8 +3,10 @@
 This module provides the main workflow orchestration engine.
 """
 
+import asyncio
 import contextvars
 import copy
+import functools
 import logging
 import time
 import uuid
@@ -27,6 +29,7 @@ from .dependency_graph import (
     upstream_node_ids,
 )
 from .escalations import EscalationStore
+from .llm_client import as_sync_client
 from .mcp_tools import (
     ApprovalHandler,
     MCPConfigError,
@@ -209,6 +212,7 @@ class WorkflowEngine:
                 chat.completions.create
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
         """
+        llm_client = as_sync_client(llm_client)
         validate_llm_client(llm_client)
         if schema_loader is not None and not isinstance(schema_loader, SchemaLoader):
             raise AssertionError(
@@ -259,7 +263,7 @@ class WorkflowEngine:
                 raise AssertionError(
                     f"Invalid model_endpoints key: {model_id!r}. Must be non-empty str-type."
                 )
-            validate_llm_client(client)
+            validate_llm_client(as_sync_client(client))
 
         if memory is not None and not isinstance(memory, NodeMemory):
             raise AssertionError(f"Invalid memory: {type(memory)}. Must be NodeMemory-instance.")
@@ -292,10 +296,13 @@ class WorkflowEngine:
         self._schema_loader = schema_loader or SchemaLoader(schema_dirs, assets=assets)
         self._prompt_loader = prompt_loader or PromptLoader(prompt_dirs, assets=assets)
         self._max_parallel = max_parallel
+        self._node_threads: Optional[ThreadPoolExecutor] = None
         self._default_timeout_seconds = default_timeout_seconds
         self._model_registry_path = model_registry_path
         self._default_model = default_model
-        self._model_endpoints = dict(model_endpoints or {})
+        self._model_endpoints = {
+            model_id: as_sync_client(client) for model_id, client in (model_endpoints or {}).items()
+        }
         self._mcp_servers: Dict[str, MCPServerConfig] = (
             load_mcp_config(mcp_servers) if mcp_servers is not None else {}
         )
@@ -433,6 +440,7 @@ class WorkflowEngine:
         task_clarifier_output: Dict[str, Any],
         timeout_seconds: Optional[float] = None,
         available_models: Optional[List[Dict[str, Any]]] = None,
+        run_id: Optional[str] = None,
     ) -> WorkflowExecutionResult:
         """Build a new workflow from task clarifier output.
 
@@ -464,6 +472,7 @@ class WorkflowEngine:
                 ModelRecommender ``available_models`` format (see
                 ``ModelRegistry.list_models_for_recommender()``). Defaults to
                 the models in the engine's model registry.
+            run_id: The meta-workflow run's id (see :meth:`execute_async`)
 
         Returns:
             WorkflowExecutionResult whose output holds ``workflow_definition`` and
@@ -504,6 +513,7 @@ class WorkflowEngine:
                 "available_tools": available_tools,
             },
             timeout_seconds=timeout_seconds,
+            run_id=run_id,
         )
         if not result.success:
             return result
@@ -639,8 +649,41 @@ class WorkflowEngine:
         workflow_definition: Dict[str, Any],
         workflow_input: Dict[str, Any],
         timeout_seconds: Optional[float] = None,
+        run_id: Optional[str] = None,
+    ) -> WorkflowExecutionResult:
+        """Execute a complete workflow and block until it is done.
+
+        Runs :meth:`execute_async` with ``asyncio.run``; called while an event
+        loop is running in this thread, it does so in a new thread. Arguments,
+        result and errors are those of :meth:`execute_async`.
+        """
+        run = functools.partial(
+            asyncio.run,
+            self.execute_async(workflow_definition, workflow_input, timeout_seconds, run_id),
+        )
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return run()
+        with ThreadPoolExecutor(max_workers=1) as thread:
+            return thread.submit(contextvars.copy_context().run, run).result()
+
+    async def execute_async(
+        self,
+        workflow_definition: Dict[str, Any],
+        workflow_input: Dict[str, Any],
+        timeout_seconds: Optional[float] = None,
+        run_id: Optional[str] = None,
     ) -> WorkflowExecutionResult:
         """Execute a complete workflow.
+
+        Nodes that may run together (parallel and DAG strategies) run as
+        ``asyncio`` tasks, at most ``max_parallel`` at a time; each node's
+        (synchronous) logic runs in a worker thread, so the event loop stays
+        free. Validation, hooks and status records run on the loop. Cancelling
+        the awaiting task cancels the run: nodes not yet started don't start
+        (a node already running finishes in its thread), and the run is
+        recorded as cancelled.
 
         This is the main entry point for workflow execution. It:
         1. Validates the workflow definition
@@ -649,13 +692,15 @@ class WorkflowEngine:
         4. Executes nodes according to strategy
         5. Collects and returns results
 
-        Every run gets an id, returned in ``result.metadata["run_id"]``; with a
-        status logger, the run and each node execution are recorded under it.
+        Every run gets an id (``run_id``, else a new one), returned in
+        ``result.metadata["run_id"]``; with a status logger, the run and each
+        node execution are recorded under it.
 
         Args:
             workflow_definition: The workflow definition
             workflow_input: Input data for the workflow
             timeout_seconds: Optional timeout override
+            run_id: The run's id, e.g. of a run recorded as queued before
         Returns:
             WorkflowExecutionResult with output and metadata
         Raises:
@@ -663,15 +708,25 @@ class WorkflowEngine:
             WorkflowTimeoutError: If execution times out
             NodeExecutionError: If a node fails
         """
-        run_id = uuid.uuid4().hex
+        run_id = run_id or uuid.uuid4().hex
         self._run_id = run_id
         run_token = current_run_id.set(run_id)
+        self._node_threads = None
+        cancelled = False
         try:
-            return self._execute_run(run_id, workflow_definition, workflow_input, timeout_seconds)
+            return await self._execute_run(
+                run_id, workflow_definition, workflow_input, timeout_seconds
+            )
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
             current_run_id.reset(run_token)
+            if self._node_threads is not None:
+                # A cancelled run doesn't wait for a node still running in its thread
+                self._node_threads.shutdown(wait=not cancelled, cancel_futures=True)
 
-    def _execute_run(
+    async def _execute_run(
         self,
         run_id: str,
         workflow_definition: Dict[str, Any],
@@ -688,14 +743,18 @@ class WorkflowEngine:
             if capture:
                 report_status(status.record_payload, run_id, "input", workflow_input)
         try:
-            result = self._execute(workflow_definition, workflow_input, timeout_seconds)
+            result = await self._execute(workflow_definition, workflow_input, timeout_seconds)
         except BaseException as e:
             if status:
+                cancelled = isinstance(e, asyncio.CancelledError)
                 report_status(
                     status.workflow_finished,
                     run_id,
                     success=False,
-                    error=f"{type(e).__name__}: {e}",
+                    error="Cancelled: the run's task was cancelled"
+                    if cancelled
+                    else f"{type(e).__name__}: {e}",
+                    cancelled=cancelled,
                 )
             raise
         result.metadata["run_id"] = run_id
@@ -738,7 +797,7 @@ class WorkflowEngine:
         )
         status.assets_used(run_id, used)
 
-    def _execute(
+    async def _execute(
         self,
         workflow_definition: Dict[str, Any],
         workflow_input: Dict[str, Any],
@@ -783,7 +842,7 @@ class WorkflowEngine:
 
             # Step 4: Execute nodes based on strategy
             strategy = workflow_definition.get("execution_strategy", "sequential")
-            node_results = self._execute_with_strategy(strategy, timeout, start_time)
+            node_results = await self._execute_with_strategy(strategy, timeout, start_time)
             # Step 5: Build workflow output
             output = self._build_workflow_output(workflow_definition)
             elapsed_ms = (time.time() - start_time) * 1000
@@ -918,6 +977,8 @@ class WorkflowEngine:
             )
         finally:
             # Clean up execution state
+            if self._mcp_tools is not None:
+                await self._mcp_tools.aclose()
             self._cleanup_execution()
 
     def _validate_workflow(self, workflow_definition: Dict[str, Any]) -> None:
@@ -1061,7 +1122,12 @@ class WorkflowEngine:
         # Initialize data router
         self._data_router = DataRouter(workflow_input, workflow_id)
         # MCP connections of this run: opened on first use, closed at the end
-        self._mcp_tools = MCPToolManager(self._mcp_servers) if self._mcp_servers else None
+        # (on the run's event loop: node threads call the tools on it)
+        self._mcp_tools = (
+            MCPToolManager(self._mcp_servers, loop=asyncio.get_running_loop())
+            if self._mcp_servers
+            else None
+        )
         # Initialize node executor
         self._node_executor = NodeExecutor(
             schema_resolver=self._schema_resolver,
@@ -1171,14 +1237,14 @@ class WorkflowEngine:
             return True
         return False
 
-    def _execute_with_strategy(
-        self, strategy: str, timeout: float, start_time: float
+    async def _execute_with_strategy(
+        self, strategy: str, time_limit: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
         """Execute nodes according to the specified strategy.
 
         Args:
             strategy: Execution strategy name
-            timeout: Timeout in seconds
+            time_limit: Timeout in seconds
             start_time: Execution start time
         Returns:
             Dictionary of node results
@@ -1186,24 +1252,24 @@ class WorkflowEngine:
             WorkflowTimeoutError: If execution times out
         """
         if strategy == "sequential":
-            return self._execute_sequential(timeout, start_time)
+            return await self._execute_sequential(time_limit, start_time)
         elif strategy == "parallel":
-            return self._execute_parallel(timeout, start_time)
+            return await self._execute_parallel(time_limit, start_time)
         elif strategy == "dag":
-            return self._execute_dag(timeout, start_time)
+            return await self._execute_dag(time_limit, start_time)
         elif strategy == "single_task":
-            return self._execute_single_task(timeout, start_time)
+            return await self._execute_single_task(time_limit, start_time)
         else:
             # Default to DAG execution
-            return self._execute_dag(timeout, start_time)
+            return await self._execute_dag(time_limit, start_time)
 
-    def _execute_sequential(
-        self, timeout: float, start_time: float
+    async def _execute_sequential(
+        self, time_limit: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
         """Execute nodes sequentially in dependency order.
 
         Args:
-            timeout: Timeout in seconds
+            time_limit: Timeout in seconds
             start_time: Execution start time
         Returns:
             Dictionary of node results
@@ -1213,13 +1279,13 @@ class WorkflowEngine:
             # Child nodes are executed by their container node
             if node_id in self._child_node_ids:
                 continue
-            self._check_timeout(timeout, start_time, current_node=node_id)
+            self._check_timeout(time_limit, start_time, current_node=node_id)
             if self._token_budget_exhausted(node_id):
                 break
             # Execute node
-            result = self._execute_top_level_node(node_id)
+            result = await self._run_top_level_node(node_id)
             results[node_id] = result
-            self._check_timeout(timeout, start_time, current_node=node_id)
+            self._check_timeout(time_limit, start_time, current_node=node_id)
             # Store output for downstream nodes
             if result.success:
                 self._router.store_output(node_id, result.output)
@@ -1229,15 +1295,15 @@ class WorkflowEngine:
             # Otherwise continue with next node
         return results
 
-    def _execute_parallel(
-        self, timeout: float, start_time: float
+    async def _execute_parallel(
+        self, time_limit: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
         """Execute all ready nodes in parallel.
 
         Prioritizes nodes marked as parallel_candidate in orchestration hints.
 
         Args:
-            timeout: Timeout in seconds
+            time_limit: Timeout in seconds
             start_time: Execution start time
         Returns:
             Dictionary of node results
@@ -1246,66 +1312,76 @@ class WorkflowEngine:
         completed: Set[str] = set()
         all_node_ids = self._graph.get_all_node_ids()
         critical_failure = False
-        with ThreadPoolExecutor(max_workers=self._max_parallel) as executor:
-            while completed != all_node_ids and not critical_failure:
-                self._check_timeout(timeout, start_time)
-                # Get nodes ready for execution (children run via their container)
-                ready_nodes = [
-                    node_id
-                    for node_id in self._graph.get_ready_nodes(completed)
-                    if node_id not in self._child_node_ids
-                ]
-                if not ready_nodes or self._token_budget_exhausted(ready_nodes[0]):
-                    break  # No more nodes to execute
+        limit = asyncio.Semaphore(self._max_parallel)
 
-                # Optimize execution order based on parallel_candidate hint
-                ready_nodes = self._optimize_parallel_execution(ready_nodes)
+        async def run(node_id: str) -> NodeExecutionResult:
+            async with limit:
+                return await self._run_top_level_node(node_id)
 
-                # Submit ready nodes for parallel execution
-                futures = {
-                    executor.submit(
-                        contextvars.copy_context().run, self._execute_top_level_node, node_id
-                    ): node_id
-                    for node_id in ready_nodes
-                }
-                # Collect results
-                for future in as_completed(futures):
-                    node_id = futures[future]
-                    result = future.result()
-                    results[node_id] = result
+        while completed != all_node_ids and not critical_failure:
+            self._check_timeout(time_limit, start_time)
+            # Get nodes ready for execution (children run via their container)
+            ready_nodes = [
+                node_id
+                for node_id in self._graph.get_ready_nodes(completed)
+                if node_id not in self._child_node_ids
+            ]
+            if not ready_nodes or self._token_budget_exhausted(ready_nodes[0]):
+                break  # No more nodes to execute
+
+            # Optimize execution order based on parallel_candidate hint
+            ready_nodes = self._optimize_parallel_execution(ready_nodes)
+
+            # One task per ready node; results are collected as they complete
+            tasks = {asyncio.ensure_future(run(node_id)): node_id for node_id in ready_nodes}
+            try:
+                for next_done in asyncio.as_completed(list(tasks)):
+                    done = await next_done
+                    node_id = done.node_id
+                    results[node_id] = done
                     # A container node is done together with everything it ran
                     completed.add(node_id)
                     completed.update(self._get_descendant_node_ids(node_id))
-                    if result.success:
-                        self._router.store_output(node_id, result.output)
-                    elif not result.metadata["can_fail_gracefully"]:
+                    if done.success:
+                        self._router.store_output(node_id, done.output)
+                    elif not done.metadata["can_fail_gracefully"]:
                         # Let in-flight nodes finish, but schedule nothing new
                         critical_failure = True
-                self._check_timeout(timeout, start_time)
+            except asyncio.CancelledError:
+                for task in tasks:
+                    task.cancel()
+                raise
+            except BaseException:
+                # As before: in-flight nodes finish before the error propagates
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            self._check_timeout(time_limit, start_time)
         return results
 
-    def _execute_dag(self, timeout: float, start_time: float) -> Dict[str, NodeExecutionResult]:
+    async def _execute_dag(
+        self, time_limit: float, start_time: float
+    ) -> Dict[str, NodeExecutionResult]:
         """Execute nodes respecting the dependency DAG.
 
         Similar to parallel execution but respects dependencies.
 
         Args:
-            timeout: Timeout in seconds
+            time_limit: Timeout in seconds
             start_time: Execution start time
         Returns:
             Dictionary of node results
         """
-        return self._execute_parallel(timeout, start_time)
+        return await self._execute_parallel(time_limit, start_time)
 
-    def _execute_single_task(
-        self, timeout: float, start_time: float
+    async def _execute_single_task(
+        self, time_limit: float, start_time: float
     ) -> Dict[str, NodeExecutionResult]:
         """Execute a single task node.
 
         Used for workflows with only one top-level node (the validator rejects more).
 
         Args:
-            timeout: Timeout in seconds
+            time_limit: Timeout in seconds
             start_time: Execution start time
         Returns:
             Dictionary with single node result
@@ -1318,11 +1394,33 @@ class WorkflowEngine:
         if not nodes:
             return {}
         node_id = nodes[0]
-        result = self._execute_top_level_node(node_id)
-        self._check_timeout(timeout, start_time, current_node=node_id)
+        result = await self._run_top_level_node(node_id)
+        self._check_timeout(time_limit, start_time, current_node=node_id)
         if result.success:
             self._router.store_output(node_id, result.output)
         return {node_id: result}
+
+    async def _run_top_level_node(self, node_id: str) -> NodeExecutionResult:
+        """Run _execute_top_level_node in a worker thread (with this context).
+
+        If the awaiting task is cancelled, the run is cancelled: nodes that
+        start from then on raise WorkflowCancelledError.
+        """
+        if self._node_threads is None:
+            # As many worker threads as nodes may run together (known once the
+            # workflow's global_config is applied)
+            self._node_threads = ThreadPoolExecutor(
+                max_workers=self._max_parallel, thread_name_prefix="workflow-node"
+            )
+        loop = asyncio.get_running_loop()
+        call = functools.partial(self._execute_top_level_node, node_id)
+        try:
+            return await loop.run_in_executor(
+                self._node_threads, contextvars.copy_context().run, call
+            )
+        except asyncio.CancelledError:
+            self._executor.cancel("task cancelled")
+            raise
 
     def _execute_top_level_node(self, node_id: str) -> NodeExecutionResult:
         """Execute a top-level node and turn node failures into failed results.
@@ -1582,6 +1680,7 @@ class WorkflowEngine:
         Raises:
             TypeError: If llm_client lacks a callable chat.completions.create
         """
+        llm_client = as_sync_client(llm_client)
         validate_llm_client(llm_client)
         self._llm_client = llm_client
 

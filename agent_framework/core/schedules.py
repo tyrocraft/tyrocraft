@@ -16,6 +16,15 @@ to its next due time. ``overlap`` says what happens when a schedule comes due
 while its previous run is still active: ``skip`` (the default) records a
 skipped run, ``allow`` starts another.
 
+Several schedulers (Studio processes, API workers) may share one store: before
+it starts runs, a scheduler takes the store's ``scheduler``
+:class:`~agent_framework.core.leases.Lease`, and only its holder (the leader)
+fires schedules. The leader renews the lease on every tick and releases it on
+:meth:`Scheduler.stop`; if it dies, the lease expires after ``lease_seconds``.
+Either way another scheduler takes over on its next tick and fires the
+schedules that came due meanwhile once (missed runs are skipped only by a
+scheduler that leads when it starts).
+
 Cron fields are ``minute hour day-of-month month day-of-week`` with ``*``,
 ``a-b``, ``a,b``, ``*/n`` and ``a-b/n``; months and weekdays also by their
 first three letters (``jan``, ``mon``), Sunday as 0 or 7. As in cron, a time
@@ -32,6 +41,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
+from .leases import Lease, default_holder
 from .nosql_engine import NoSQLEngine
 
 __all__ = [
@@ -49,6 +59,8 @@ __all__ = [
 #: What a schedule does when it comes due while its previous run is still active
 OVERLAP_POLICIES = ("skip", "allow")
 SCHEDULES_COLLECTION = "schedules"
+#: The lease a scheduler holds while it fires schedules (see the module docs)
+LEASE_NAME = "scheduler"
 
 logger = logging.getLogger(__name__)
 #: How far ahead next_after looks before deciding an expression never fires
@@ -334,6 +346,9 @@ class Scheduler:
         launch: Starts a run of a schedule, returns its run ID (raises: not started)
         is_active: Whether a run (by ID) is still running or waiting
         interval_seconds: How often the thread ticks
+        name: This scheduler's lease holder name (default: unique per instance)
+        lease_seconds: How long leadership lasts without a tick (default:
+            three intervals, at least 30 seconds)
     """
 
     def __init__(
@@ -342,11 +357,19 @@ class Scheduler:
         launch: Launch,
         is_active: Callable[[str], bool],
         interval_seconds: float = 15,
+        name: Optional[str] = None,
+        lease_seconds: Optional[float] = None,
     ):
         self.schedules = schedules
         self.launch = launch
         self.is_active = is_active
         self.interval_seconds = interval_seconds
+        self.lease = Lease(
+            schedules.store,
+            LEASE_NAME,
+            name or default_holder("scheduler"),
+            lease_seconds or max(3 * interval_seconds, 30.0),
+        )
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -359,9 +382,14 @@ class Scheduler:
                     self.schedules.record(schedule["schedule_id"], self._next(schedule, moment))
 
     def tick(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
-        """Fire the enabled schedules due at ``now``; returns what each one did."""
+        """Fire the enabled schedules due at ``now``; returns what each one did.
+
+        Does nothing (returns ``[]``) unless this scheduler holds the lease.
+        """
         moment = now or _now()
         fired: List[Dict[str, Any]] = []
+        if not self.lease.acquire():
+            return fired
         self.schedules.store.refresh()  # see schedules other processes changed
         for schedule in self.schedules.list():
             due = schedule.get("next_run_at")
@@ -369,6 +397,8 @@ class Scheduler:
                 continue
             outcome: Dict[str, Any] = {"last_run_at": moment.isoformat(), "last_error": None}
             previous = schedule.get("last_run_id")
+            if not self.lease.acquire():  # renew; lost it (e.g. slow launches): stop
+                break
             if schedule["overlap"] == "skip" and previous and self.is_active(previous):
                 outcome["last_outcome"] = "skipped"
                 outcome["last_error"] = f"The previous run {previous} was still active"
@@ -388,8 +418,9 @@ class Scheduler:
         return {"next_run_at": _iso(next_run)}
 
     def start(self) -> None:
-        """Skip missed runs, then tick in a daemon thread until :meth:`stop`."""
-        self.skip_missed()
+        """Skip missed runs (if leading), then tick in a daemon thread until :meth:`stop`."""
+        if self.lease.acquire():
+            self.skip_missed()
         self._stop.clear()
 
         def loop() -> None:
@@ -403,7 +434,9 @@ class Scheduler:
         self._thread.start()
 
     def stop(self) -> None:
+        """End the thread and release the lease, so another scheduler takes over."""
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
+        self.lease.release()

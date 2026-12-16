@@ -6,14 +6,16 @@
 
 const view = document.getElementById("view");
 const liveIndicator = document.getElementById("live");
-const RUN_STATUSES = ["running", "suspended", "succeeded", "failed", "cancelled", "abandoned"];
+const RUN_STATUSES = ["queued", "running", "suspended", "succeeded", "failed", "cancelled", "abandoned"];
 // A run in one of these may still change: its page keeps refreshing
-const ACTIVE_RUN_STATUSES = ["running", "suspended"];
+const ACTIVE_RUN_STATUSES = ["queued", "running", "suspended"];
 const listRefreshMs = () => prefs().refreshSeconds * 1000; // lists, always (Settings)
 const RUN_REFRESH_MS = 2000; // a run's detail, while it is running
 let generation = 0; // bumped on navigation: stops the previous page's refreshes
 let timer = null;
 let resume = null; // refreshes the current page (when the tab becomes visible again)
+let stream = null; // the current page's event stream (Server-Sent Events), if it has one
+let streaming = false; // the stream is connected: changes come from it, not from polling
 // What the user unfolded in captured inputs/outputs; kept across live refreshes
 const expandedNodes = new Set(); // node_run_ids whose input/output row is open
 const expandedMemory = new Set(); // node_run_ids whose lessons row is open
@@ -2361,6 +2363,7 @@ function buildPanel(run) {
 async function route() {
   const current = ++generation;
   clearTimeout(timer);
+  closeStream();
   selectedNode = null;
   shownGraph = null;
   const hash = location.hash.replace(/^#/, "") || "/";
@@ -2414,6 +2417,7 @@ async function route() {
       : INBOX_FILTERS[prefs().inboxFilter] ? prefs().inboxFilter : "open";
     page = {
       url: `api/escalations?${new URLSearchParams(INBOX_FILTERS[filter].query())}`,
+      events: "api/events",
       render: (data) => renderInbox(data, filter),
       interval: () => listRefreshMs(),
     };
@@ -2429,6 +2433,7 @@ async function route() {
   } else if (match) {
     page = {
       url: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
+      events: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}/events`,
       render: renderRun,
       interval: (run) => (ACTIVE_RUN_STATUSES.includes(run.status) || BUILD_PENDING.includes(run.build?.status)
         ? RUN_REFRESH_MS : null),
@@ -2440,6 +2445,7 @@ async function route() {
     if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
     page = {
       url: `api/runs?${query}`,
+      events: "api/events",
       render: (data) => renderList(data, params),
       interval: () => listRefreshMs(),
     };
@@ -2471,10 +2477,31 @@ async function route() {
       interval = listRefreshMs(); // keep what is shown, retry (e.g. the server restarts)
       setLive("offline");
     }
-    if (interval !== null) timer = setTimeout(refresh, interval);
+    if (interval === null) closeStream();
+    else if (page.events && !stream && shown !== null) openStream(page.events, refresh);
+    if (interval !== null && !streaming) timer = setTimeout(refresh, interval);
   };
   resume = refresh;
   await refresh();
+}
+
+// Refreshes the page when its event stream reports a change; polling takes over
+// while the stream is down (EventSource reconnects by itself, resuming after the
+// last event ID). Without EventSource the page only polls.
+function openStream(url, refresh) {
+  if (!window.EventSource) return;
+  let pending = null;
+  const changed = () => { clearTimeout(pending); pending = setTimeout(refresh, 100); };
+  stream = new EventSource(url);
+  stream.onopen = () => { streaming = true; clearTimeout(timer); changed(); };
+  stream.onerror = () => { streaming = false; clearTimeout(timer); timer = setTimeout(refresh, RUN_REFRESH_MS); };
+  for (const kind of ["run", "node", "escalation"]) stream.addEventListener(kind, changed);
+}
+
+function closeStream() {
+  if (stream) stream.close();
+  stream = null;
+  streaming = false;
 }
 
 const responderInput = document.getElementById("responder");

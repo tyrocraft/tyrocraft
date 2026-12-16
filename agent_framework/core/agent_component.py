@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol, Union, cast
 
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
+from .llm_client import as_sync_client
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
 from .schema_validator import SchemaValidator
@@ -220,6 +221,7 @@ class AgentComponent:
             AssertionError: If parameters are not valid and class is not instanciable
             ValueError: If schemas are invalid or required parameters are missing
         """
+        llm_client = as_sync_client(llm_client)
         validate_llm_client(llm_client)
         if not isinstance(input_schema, dict):
             raise AssertionError(f"Invalid input_schema: {type(input_schema)}. Must be dict-type.")

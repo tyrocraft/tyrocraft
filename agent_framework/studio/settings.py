@@ -1,201 +1,27 @@
-"""The studio's project settings, kept in a JSON file (``studio.json``).
+"""Re-export of :mod:`agent_framework.application.project_settings` (moved there in #229)."""
 
-Shared settings live in the file: the directories and files the studio reads
-and the model endpoint for runs started in it. Relative paths are relative to
-the file's directory, so the file can be checked in next to the workflows.
-Personal preferences (your name, theme, refresh rate) stay in the browser.
-"""
+from ..application.project_settings import (
+    ASSET_MODES,
+    HOME_FOLDER,
+    INT_SETTINGS,
+    LOG_LEVELS,
+    SETTINGS_FILE,
+    SettingsError,
+    StudioSettings,
+    home_settings,
+    load_settings,
+    save_settings,
+)
 
-import json
-import os
-import re
-from dataclasses import asdict, dataclass, field, fields, replace
-from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
-
-from ..core.nosql_engine import SQLITE_SCHEME, store_file, store_problem
-
-SETTINGS_FILE = "studio.json"
-#: The folder in the home directory the studio uses when given no store or settings
-HOME_FOLDER = ".agent-framework"
-_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
-#: Where a project's workflows, schemas and prompts live: "files" (directories)
-#: or "store" (the status store, versioned)
-ASSET_MODES = ("files", "store")
-#: The levels ``log_level`` takes: runs started in the studio keep their log from it up
-LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-#: Integer settings and their largest value (unset: the analytics defaults)
-INT_SETTINGS = {
-    "analytics_last_runs": None,
-    "degradation_delta": 100,  # percentage points
-    "degradation_min_executions": None,
-}
-
-
-class SettingsError(ValueError):
-    """Settings that can't be used; ``errors`` maps each field to why."""
-
-    def __init__(self, errors: Dict[str, str]):
-        super().__init__("; ".join(f"{name}: {why}" for name, why in errors.items()))
-        self.errors = errors
-
-
-@dataclass
-class StudioSettings:
-    """What ``studio.json`` holds; each field up to ``api_key_env`` has a matching command-line flag."""
-
-    store: Optional[str] = None  # --store (read at start: a change applies after a restart)
-    assets: Optional[str] = None  # --assets: "files" (the directories below; default) or "store"
-    workflows: Optional[str] = None  # --workflows
-    schemas: List[str] = field(default_factory=list)  # --schemas (searched in order)
-    prompts: List[str] = field(default_factory=list)  # --prompts (searched in order)
-    mcp: Optional[str] = None  # --mcp
-    model_registry: Optional[str] = None  # --model-registry
-    base_url: Optional[str] = None  # --base-url
-    model: Optional[str] = None  # --model
-    api_key_env: str = "OPENAI_API_KEY"  # the variable the API key is read from, never the key
-    log_level: Optional[str] = None  # runs started here store log records from it up (no flag)
-    # Analytics on run pages (no flags): the last N finished runs, and how much a rate must
-    # move between the newest 10 runs and the rest, with how many executions, to be a trend
-    analytics_last_runs: Optional[int] = None  # default 50
-    degradation_delta: Optional[int] = None  # percentage points; default 10
-    degradation_min_executions: Optional[int] = None  # default 10
-
-    @classmethod
-    def from_dict(cls, document: Any) -> "StudioSettings":
-        """Settings from JSON; raises ``SettingsError`` on unknown fields or wrong types."""
-        if not isinstance(document, dict):
-            raise SettingsError({"settings": "must be a JSON object"})
-        known = {f.name for f in fields(cls)}
-        errors = {name: "unknown setting" for name in document if name not in known}
-        for name, value in document.items():
-            if name in ("schemas", "prompts"):
-                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                    errors[name] = "must be a list of paths"
-            elif name == "api_key_env":
-                if value not in (None, "") and not (
-                    isinstance(value, str) and _ENV_NAME.match(value)
-                ):
-                    errors[name] = "must be an environment variable name"
-            elif name in INT_SETTINGS:
-                limit = INT_SETTINGS[name]
-                if value is not None and not (
-                    type(value) is int and value >= 1 and (limit is None or value <= limit)
-                ):
-                    upper = f" up to {limit}" if limit is not None else ""
-                    errors[name] = f"must be a whole number from 1{upper}, or null"
-            elif name in known and value is not None and not isinstance(value, str):
-                errors[name] = "must be a string or null"
-        if errors:
-            raise SettingsError(errors)
-        # Blank strings mean "not set", as an emptied form field does
-        cleaned: Dict[str, Any] = {
-            k: (
-                [p for p in v if p.strip()]
-                if isinstance(v, list)
-                else v
-                if k in INT_SETTINGS
-                else (v or None)
-            )
-            for k, v in document.items()
-        }
-        if not cleaned.get("api_key_env"):
-            cleaned.pop("api_key_env", None)
-        return cls(**cleaned)
-
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
-
-    def merged(self, overrides: Mapping[str, Any]) -> "StudioSettings":
-        """These settings with every override that is set (not ``None`` or empty)."""
-        return replace(self, **{k: v for k, v in overrides.items() if v not in (None, [])})
-
-    def resolve(self, root: Path, value: Optional[str]) -> Optional[Path]:
-        """A path setting as a path, relative ones relative to ``root``."""
-        return None if value is None else root / Path(value).expanduser()
-
-    def resolve_store(self, root: Path, value: Optional[str]) -> Optional[str]:
-        """A store location (``store``, ``model_registry``) with its path resolved against
-        ``root``; ``sqlite:///`` is kept, as ``Path`` would fold its slashes."""
-        if value is None or store_file(value) == ":memory:":
-            return value
-        scheme = SQLITE_SCHEME if value.startswith(SQLITE_SCHEME) else ""
-        return scheme + str(root / Path(store_file(value)).expanduser())
-
-    def with_asset_folders(self, root: Path) -> "StudioSettings":
-        """These settings with ``workflows``, ``schemas`` and ``prompts`` folders beside the
-        settings file (``root``) where unset, created if missing: the layout ``assets export``
-        writes, for a switch from the store to files."""
-        defaults: Dict[str, Any] = {
-            "workflows": "workflows",
-            "schemas": ["schemas"],
-            "prompts": ["prompts"],
-        }
-        unset = {k: v for k, v in defaults.items() if not getattr(self, k)}
-        for folder in unset.values():
-            (root / (folder if isinstance(folder, str) else folder[0])).mkdir(exist_ok=True)
-        return replace(self, **unset)
-
-    def problems(self, root: Path) -> Dict[str, str]:
-        """Each field that can't be used as it is, and why (missing paths, ...)."""
-        errors: Dict[str, str] = {}
-        for name in ("store", "model_registry"):
-            location = self.resolve_store(root, getattr(self, name))
-            if location is not None and (problem := store_problem(location, name == "store")):
-                errors[name] = problem
-        checks = [("workflows", self.workflows, Path.is_dir, "directory")]
-        checks += [("mcp", self.mcp, Path.is_file, "file")]
-        for name, value, exists, kind in checks:
-            path = self.resolve(root, value)
-            if path is not None and not exists(path):
-                errors[name] = f"no {kind} at {path}"
-        for name in ("schemas", "prompts"):
-            missing = [
-                str(p)
-                for v in getattr(self, name)
-                if not (p := root / Path(v).expanduser()).is_dir()
-            ]
-            if missing:
-                errors[name] = f"no directory at {', '.join(missing)}"
-        if self.assets not in (None, *ASSET_MODES):
-            errors["assets"] = f"must be one of {', '.join(ASSET_MODES)}"
-        if self.log_level not in (None, *LOG_LEVELS):
-            errors["log_level"] = f"must be one of {', '.join(LOG_LEVELS)}"
-        if self.model and not self.base_url:
-            errors["model"] = "needs a base URL"
-        if self.base_url and not re.match(r"^https?://", self.base_url):
-            errors["base_url"] = "must start with http:// or https://"
-        return errors
-
-
-def load_settings(path: Path) -> StudioSettings:
-    """The settings in ``path``; defaults when there is no such file."""
-    if not path.is_file():
-        return StudioSettings()
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise SettingsError({"settings": f"can't read {path}: {e}"}) from e
-    return StudioSettings.from_dict(document)
-
-
-def save_settings(path: Path, settings: StudioSettings) -> None:
-    """Write ``settings`` to ``path`` atomically (a reader never sees half a file)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(settings.to_dict(), indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
-
-
-def home_settings() -> Path:
-    """``~/.agent-framework/studio.json``, created on first use with a SQLite store
-    (``workflow_status.sqlite``) that keeps the assets too (``assets: store``); an
-    existing file is kept as it is."""
-    path = Path.home() / HOME_FOLDER / SETTINGS_FILE
-    if not path.is_file():
-        save_settings(
-            path, StudioSettings(store="sqlite:///workflow_status.sqlite", assets="store")
-        )
-    return path
+__all__ = [
+    "ASSET_MODES",
+    "HOME_FOLDER",
+    "INT_SETTINGS",
+    "LOG_LEVELS",
+    "SETTINGS_FILE",
+    "SettingsError",
+    "StudioSettings",
+    "home_settings",
+    "load_settings",
+    "save_settings",
+]
