@@ -50,6 +50,8 @@ const ICONS = {
   minus: "M5 12h14",
   fit: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
   copy: "M8 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2zM4 16V4a2 2 0 0 1 2-2h10",
+  paste: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M9 2h6v4H9z",
+  download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
   check: "M20 6 9 17l-5-5",
   edit: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z",
   play: "M6 4l14 8-14 8z",
@@ -145,7 +147,47 @@ function copyButton(label, text, title) {
   return button;
 }
 
-const NODE = "g.node[data-node-id]"; // a workflow node's element in a graph drawing
+// A JSON text's actions: Copy and Download (as filename, or what it returns) of text(); with
+// set(text), also Paste and Open file, which replace it, and a .json file dropped on box (its textarea)
+function jsonActions(label, { text, filename, set, box }) {
+  const name = () => (typeof filename === "function" ? filename() : filename);
+  const download = () => {
+    const link = el("a", { href: URL.createObjectURL(new Blob([text()], { type: "application/json" })), download: name() });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 0);
+  };
+  const open = (file) => { if (file) file.text().then(set); };
+  const pasteLabel = el("span", {}, "Paste");
+  const paste = async () => {
+    try {
+      set(await navigator.clipboard.readText());
+    } catch {
+      pasteLabel.textContent = "Paste failed: use Ctrl+V";
+      setTimeout(() => { pasteLabel.textContent = "Paste"; }, 2500);
+    }
+  };
+  const pick = () => {
+    const input = el("input", { type: "file", accept: ".json,application/json" });
+    input.addEventListener("change", () => open(input.files[0]));
+    input.click();
+  };
+  if (set && box) {
+    box.addEventListener("dragover", (event) => { event.preventDefault(); box.classList.add("dragging"); });
+    box.addEventListener("dragleave", () => box.classList.remove("dragging"));
+    box.addEventListener("drop", (event) => {
+      event.preventDefault();
+      box.classList.remove("dragging");
+      open(event.dataTransfer.files[0]);
+    });
+  }
+  return group(label,
+    set ? el("button", { type: "button", title: "Replace with the clipboard's text", onclick: paste }, icon("paste"), pasteLabel) : null,
+    set ? el("button", { type: "button", title: "Replace with a .json file (or drop one on the box)", onclick: pick }, icon("folder"), "Open file…") : null,
+    copyButton("Copy", text, "Copy the JSON to the clipboard"),
+    el("button", { type: "button", title: "Download as a .json file", onclick: download }, icon("download"), "Download"));
+}
+
+const NODE ="g.node[data-node-id]"; // a workflow node's element in a graph drawing
 
 // Selects a workflow node (null: none): marked in the graph and in the node tables below it
 // (rows with data-node; node forms open), which scroll to it if scroll is set. Kept across live refreshes.
@@ -415,11 +457,14 @@ function jsonScalar(value, key) {
       el("button", { class: "link", onclick: toggle(true) }, `show all ${value.length} characters`));
 }
 
-// One captured input or output: its size and its JSON tree (or a truncated preview)
-function payloadPanel(payload, title, key) {
+// One captured input or output: its size, Copy and Download (saved as <name>.json; not when
+// truncated) and its JSON tree (or a truncated preview)
+function payloadPanel(payload, title, key, name) {
   if (!payload) return el("div", { class: "payload" }, el("h4", {}, title), el("p", { class: "muted" }, "Not recorded."));
   return el("div", { class: "payload" },
     el("h4", {}, title, el("span", { class: "muted" }, ` ${bytes(payload.size_bytes)}`)),
+    payload.truncated ? null
+      : jsonActions(title, { text: () => JSON.stringify(payload.data, null, 2), filename: `${name}.json` }),
     payload.truncated
       ? [
         el("p", { class: "muted" },
@@ -457,11 +502,11 @@ function lessonsPanel(node, lessons) {
       : el("p", { class: "muted" }, "Nothing: no output was rejected or flagged for review."));
 }
 
-// Input on the left, output on the right
-function payloadPair(input, output, key, titles = ["Input", "Output"]) {
+// Input on the left, output on the right; name: the downloads' file name stem
+function payloadPair(input, output, key, name, titles = ["Input", "Output"]) {
   return el("div", { class: "payload-pair" },
-    payloadPanel(input, titles[0], `${key}:input`),
-    payloadPanel(output, titles[1], `${key}:output`));
+    payloadPanel(input, titles[0], `${key}:input`, `${name}_input`),
+    payloadPanel(output, titles[1], `${key}:output`, `${name}_output`));
 }
 
 function bytes(n) {
@@ -725,7 +770,7 @@ async function renderRun(run) {
       const input = detail.payloads.find((p) => p.kind === "input");
       const output = detail.payloads.find((p) => p.kind === "output");
       fill(cell,
-        expandedNodes.has(node.node_run_id) ? payloadPair(input, output, node.node_run_id) : null,
+        expandedNodes.has(node.node_run_id) ? payloadPair(input, output, node.node_run_id, `${run.run_id}_${node.node_id}`) : null,
         expandedMemory.has(node.node_run_id) ? lessonsPanel(node, detail.lessons) : null);
     };
     const key = JSON.stringify([node.status, node.memory, node.payloads]);
@@ -824,7 +869,7 @@ async function renderRun(run) {
       : null,
     el("h3", {}, "Input and output"),
     (run.payloads || []).length
-      ? payloadPair(payloads["run:input"], payloads["run:output"], "run", ["Workflow input", "Workflow output"])
+      ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id, ["Workflow input", "Workflow output"])
       : el("p", { class: "muted" },
         "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
         "with WorkflowStatusLogger(capture_payloads=True)."),
@@ -949,6 +994,12 @@ function runForm(detail) {
   });
   input.value = runInputs.get(detail.file) ?? JSON.stringify(run.input ?? {}, null, 2);
   input.addEventListener("input", () => runInputs.set(detail.file, input.value));
+  const inputActions = jsonActions("Workflow input", {
+    text: () => input.value,
+    filename: `${detail.definition?.workflow_id || "workflow"}_input.json`,
+    set: (text) => { input.value = text; runInputs.set(detail.file, text); },
+    box: input,
+  });
   const message = el("div", {});
   const buttons = [];
   const start = async (dryRun) => {
@@ -991,6 +1042,7 @@ function runForm(detail) {
         ? "Runs with the studio's model, in the background; the run page shows it live."
         : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
       " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
+    inputActions,
     input,
     el("div", { class: "create-actions" }, group("Start a run", prefs().dryRunFirst ? [...buttons].reverse() : buttons)),
     message);
@@ -1573,23 +1625,15 @@ function renderCreate(data) {
     fill(forms, memoryForm(definition, commit, memoryCard), nodeForms(definition, commit, openCards));
   }
 
-  const load = async (file) => {
-    textarea.value = draft.text = await file.text();
-    storeDraft();
-    await check();
-  };
-  const fileInput = el("input", {
-    type: "file",
-    accept: ".json,application/json",
-    hidden: "",
-    onchange: (event) => { if (event.target.files[0]) load(event.target.files[0]); },
-  });
-  textarea.addEventListener("dragover", (event) => { event.preventDefault(); textarea.classList.add("dragging"); });
-  textarea.addEventListener("dragleave", () => textarea.classList.remove("dragging"));
-  textarea.addEventListener("drop", (event) => {
-    event.preventDefault();
-    textarea.classList.remove("dragging");
-    if (event.dataTransfer.files[0]) load(event.dataTransfer.files[0]);
+  const draftActions = jsonActions("Draft JSON", {
+    text: () => textarea.value,
+    filename: () => `${definitionNow()?.workflow_id || "workflow"}.json`,
+    set: (text) => {
+      textarea.value = draft.text = text;
+      storeDraft();
+      check();
+    },
+    box: textarea,
   });
 
   async function post(url) {
@@ -1843,12 +1887,10 @@ function renderCreate(data) {
       "To change a saved workflow, use Edit (next version) or Duplicate on its page. " +
       "The draft is kept in this browser."),
     el("div", { class: "create-actions" },
-      group("Draft",
-        el("button", { onclick: startNew }, icon("file"), "New"),
-        el("button", { onclick: () => fileInput.click() }, icon("folder"), "Open file…")),
+      el("button", { onclick: startNew }, icon("file"), "New"),
+      draftActions,
       el("button", { onclick: () => check() }, icon("validate"), "Check"),
-      group("History", undoButton, redoButton),
-      fileInput),
+      group("History", undoButton, redoButton)),
     textarea,
     el("div", { class: "editor" },
       el("section", { class: "canvas-pane", "aria-label": "Canvas" },

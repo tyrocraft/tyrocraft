@@ -2827,3 +2827,132 @@ def test_a_scheduled_run_without_a_model_is_recorded_as_failed(run_store_path: P
 
     assert fired["last_outcome"] == "failed" and "No model configured" in fired["last_error"]
     assert stored["last_outcome"] == "failed"
+
+
+_JSON_ACTIONS_SCRIPT = r"""
+const fs = require("fs");
+const { chromium } = require("playwright");
+const [url, runId, file, definition] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  const page = await context.newPage();
+  const out = {};
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  const download = async (button) => {
+    const [d] = await Promise.all([page.waitForEvent("download"), button.click()]);
+    return { name: d.suggestedFilename(), text: fs.readFileSync(await d.path(), "utf8") };
+  };
+  const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
+  // A run's captured workflow output: Copy and Download
+  await page.goto(`${url}/#/runs/${runId}`);
+  const output = page.locator(".payload", { has: page.locator("h4", { hasText: "Workflow output" }) });
+  await button(output, "Copy").click();
+  await button(output, "Copied").waitFor();
+  out.copied = await clipboard();
+  out.output = await download(button(output, "Download"));
+  out.outputPaste = await button(output, "Paste").count();
+
+  // A workflow's run input: Paste, Open file, drop, Download
+  await page.goto(`${url}/#/workflows/${file}`);
+  const form = page.locator(".run-form");
+  const input = page.getByLabel("Workflow input (JSON)");
+  const valueIs = (text) => page.waitForFunction((t) => document.querySelector(".run-input").value === t, text);
+  await page.evaluate(() => navigator.clipboard.writeText('{"text": "pasted"}'));
+  await button(form, "Paste").click();
+  await valueIs('{"text": "pasted"}');
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button(form, "Open file…").click()]);
+  await chooser.setFiles({ name: "in.json", mimeType: "application/json", buffer: Buffer.from('{"text": "opened"}') });
+  await valueIs('{"text": "opened"}');
+  const dropped = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(['{"text": "dropped"}'], "d.json", { type: "application/json" }));
+    return data;
+  });
+  await input.dispatchEvent("drop", { dataTransfer: dropped });
+  await valueIs('{"text": "dropped"}');
+  out.input = await download(button(form, "Download"));
+
+  // The Create page's draft: Paste, then Download named after its workflow_id
+  await page.goto(`${url}/#/create`);
+  const draft = page.getByLabel("Workflow definition (JSON)");
+  await page.evaluate((text) => navigator.clipboard.writeText(text), definition);
+  await button(page.locator(".create-actions").first(), "Paste").click();
+  out.draft = await download(button(page.locator(".create-actions").first(), "Download"));
+  out.draftValue = await draft.inputValue();
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+def _has_playwright() -> bool:
+    import subprocess
+
+    if shutil.which("node") is None:
+        return False
+    found = subprocess.run(
+        ["node", "-e", "require('playwright')"], capture_output=True, check=False
+    )
+    return found.returncode == 0
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_json_actions_copy_paste_open_and_download(store_path: Path) -> None:
+    """Run outputs copy and download; the run input and the Create draft also paste and open files."""
+    import socket
+    import subprocess
+
+    import uvicorn
+
+    run_id = _record(store_path, "single_task_summary", capture=True)
+    definition = _load("single_task_summary")
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(store_path, EXAMPLES_DIR), log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        while not server.started:
+            time.sleep(0.05)
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        done = subprocess.run(
+            [
+                "node",
+                "-e",
+                _JSON_ACTIONS_SCRIPT,
+                url,
+                run_id,
+                "single_task_summary.json",
+                json.dumps(definition),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    finally:
+        server.should_exit = True
+        thread.join(10)
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+
+    with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
+        [captured] = [
+            p for p in client.get(f"/api/runs/{run_id}").json()["payloads"] if p["kind"] == "output"
+        ]
+    assert json.loads(out["copied"]) == captured["data"]
+    assert out["output"] == {"name": f"{run_id}_output.json", "text": out["copied"]}
+    assert out["outputPaste"] == 0  # a recorded payload is read-only
+    assert out["input"] == {
+        "name": f"{definition['workflow_id']}_input.json",
+        "text": '{"text": "dropped"}',
+    }
+    assert out["draftValue"] == json.dumps(definition)
+    assert out["draft"] == {
+        "name": f"{definition['workflow_id']}.json",
+        "text": json.dumps(definition),
+    }
