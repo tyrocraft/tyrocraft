@@ -2,7 +2,7 @@
 
 Shared by the Studio API (and later the CLI and MCP server). Every use case takes
 the :class:`~agent_framework.application.context.AppContext` first and returns
-plain data; failures raise :mod:`~agent_framework.application.errors`.
+a model of :mod:`.models` (``start_run``/``start_build``: the run ID); failures raise :mod:`~agent_framework.application.errors`.
 
 Starting a run or build records it as ``queued`` with a durable job
 (:func:`launch`, the one place that starts execution); a worker
@@ -42,6 +42,7 @@ from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
 from .errors import Conflict, Invalid, NotFound, Unavailable
+from .models import NodeRun, Run, RunCancelled, RunList, RunSummary
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -192,29 +193,35 @@ def _fail_if_queued(store: NoSQLEngine, run_id: str, error: str) -> None:
 
 
 def _forget_lost_attempt(store: NoSQLEngine, run_id: str) -> None:
-    """Close the node records and escalations a lost worker left open; the run
-    resumes from its checkpoints (those nodes restart)."""
-    EscalationStore(store).cancel_escalations(run_id, "worker")
+    """Close the node records a lost worker left open; the run resumes from its
+    checkpoints (those nodes restart). Their escalations are kept for the
+    restarted nodes (``EscalationStore.keep_for_resume``), the run's other
+    active ones cancelled."""
     with store.transaction():
-        for left_open in (RUNNING, WAITING):
-            for node in store.find(NODES_COLLECTION, {"run_id": run_id, "status": left_open}):
-                store.update(
-                    NODES_COLLECTION,
-                    {"node_run_id": node["node_run_id"]},
-                    {
-                        "status": FAILED,
-                        "error": "The worker running the run stopped",
-                        "finished_at": _now(),
-                    },
-                )
-                record_event(
-                    store,
-                    "node",
-                    run_id,
-                    FAILED,
-                    node_run_id=node["node_run_id"],
-                    node_id=node.get("node_id"),
-                )
+        left_open = store.find(
+            NODES_COLLECTION, {"run_id": run_id, "status": {"$in": [RUNNING, WAITING]}}
+        )
+        EscalationStore(store).keep_for_resume(
+            run_id, [node["node_run_id"] for node in left_open], "worker"
+        )
+        for node in left_open:
+            store.update(
+                NODES_COLLECTION,
+                {"node_run_id": node["node_run_id"]},
+                {
+                    "status": FAILED,
+                    "error": "The worker running the run stopped",
+                    "finished_at": _now(),
+                },
+            )
+            record_event(
+                store,
+                "node",
+                run_id,
+                FAILED,
+                node_run_id=node["node_run_id"],
+                node_id=node.get("node_id"),
+            )
 
 
 async def execute_job(ctx: "AppContext", job: Record) -> None:
@@ -223,8 +230,8 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     A run already finished is left alone; one cancelled while queued is
     recorded as cancelled. A job claimed again after its worker stopped resumes
     its run under the same run ID: nodes that had finished are restored from
-    their checkpoints, nodes that were running (a suspended human node too, with
-    a new escalation) restart. A ``builds-workflow`` run that had finished while
+    their checkpoints, nodes that were running restart (a suspended human node
+    on its existing escalation, an answer given meanwhile included). A ``builds-workflow`` run that had finished while
     its chained build was in progress only builds again (:func:`_resume_build`).
     """
     run_id, spec = job["run_id"], job["spec"]
@@ -387,15 +394,15 @@ def list_runs(
     workflow_id: Optional[str] = None,
     status: Optional[str] = None,
     limit: Optional[int] = None,
-) -> Record:
+) -> RunList:
     """Runs, most recent first (``runs``), and every workflow ID with runs (``workflow_ids``)."""
     with ctx.status() as status_logger:
         runs = status_logger.query(workflow_id=workflow_id, status=status, limit=limit)
         workflow_ids = sorted({run["workflow_id"] for run in status_logger.query()})
-    return {"runs": runs, "workflow_ids": workflow_ids}
+    return RunList(runs=[RunSummary.model_validate(r) for r in runs], workflow_ids=workflow_ids)
 
 
-def get_run(ctx: "AppContext", run_id: str) -> Record:
+def get_run(ctx: "AppContext", run_id: str) -> Run:
     """One run with its nodes, tool calls, logs, payloads, escalations, build, analytics
     and workflow diagram.
 
@@ -435,10 +442,10 @@ def get_run(ctx: "AppContext", run_id: str) -> Record:
     built = (run["build"] or {}).get("workflow_definition")
     if built:
         run["build"]["graph"] = graph(built)
-    return run
+    return Run.model_validate(run)
 
 
-def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> Record:
+def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
     """One node execution of a run, with its payloads, tool calls and lessons.
 
     Raises:
@@ -456,7 +463,7 @@ def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> Record:
         if memory
         else None
     )
-    return node
+    return NodeRun.model_validate(node)
 
 
 def engine(
@@ -596,7 +603,7 @@ def start_build(ctx: "AppContext", task: Record, dry_run: bool = False) -> str:
     return run_id
 
 
-def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> Record:
+def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> RunCancelled:
     """Cancel a queued, running or suspended run and its open escalations.
 
     The cancel request is a flag on the run: the worker running it stops
@@ -616,4 +623,4 @@ def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> Record:
         if run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
             raise Conflict(f"Run '{run_id}' is {run.get('status')}: nothing to cancel")
         cancelled = store.cancel_run(run_id, responder)
-    return {"run_id": run_id, "escalations_cancelled": cancelled}
+    return RunCancelled(run_id=run_id, escalations_cancelled=cancelled)

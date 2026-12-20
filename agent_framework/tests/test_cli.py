@@ -9,6 +9,7 @@ import pytest
 
 from agent_framework import cli
 from agent_framework.application.errors import ApplicationError, Conflict, Invalid, NotFound
+from agent_framework.application.models import RunEventPage
 from agent_framework.interfaces import commands
 from agent_framework.tests.client_contract import FILE, RECOMMENDATION, ClientContract, Project
 
@@ -117,7 +118,7 @@ def test_follow_prints_events_until_the_run_has_finished(capsys: Any) -> None:
     class Client:
         def run_events(self, run_id: str, after: int = 0) -> Any:
             calls.append((run_id, after))
-            return pages[len(calls) - 1]
+            return RunEventPage.model_validate({"run_id": run_id, **pages[len(calls) - 1]})
 
     commands._follow(Client(), "r", 0, as_json=False, poll=0)  # type: ignore[arg-type]
     assert calls == [("r", 0), ("r", 1), ("r", 1)]
@@ -186,10 +187,11 @@ def test_exit_codes() -> None:
 
 
 def test_every_command_names_a_client_method() -> None:
-    methods: List[str] = sorted({c.method for c in commands.COMMANDS})
+    methods: List[str] = sorted({c.method for c in commands.COMMANDS if c.call is None})
     from agent_framework.interfaces.client import Client
 
     assert all(callable(getattr(Client, m)) for m in methods)
+    assert [c.group for c in commands.COMMANDS if c.call] == ["analytics"]
 
 
 def test_remote_smoke(run: Cli, project: Project, monkeypatch: Any) -> None:
@@ -264,10 +266,10 @@ def test_assets_and_store_copy_on_a_store_or_a_server(
 def test_store_commands_take_a_store_or_server(project: Project, capsys: Any) -> None:
     store = str(project.root / "status.db")
     for args in (
-        ["assets", "import", "--workflows", str(project.root)],
         ["assets", "export", store, "out", "--server", "http://studio"],
-        ["store", "copy", "new.json"],
+        ["assets", "import", store, "--workflows", "w", "--settings", "studio.json"],
         ["store", "copy", store, "new.json", "--server", "http://studio"],
+        ["store", "copy", store, "new.json", "--store", store],
     ):
         with pytest.raises(SystemExit) as exit_:
             cli.main(args)
@@ -290,3 +292,38 @@ def test_analytics_reports_an_error_with_its_exit_code(
     assert exit_.value.code == commands.EXIT_CODES[Unavailable]
     out, err = capsys.readouterr()
     assert out == "" and err == "error: the store is busy\n"
+
+
+def test_assets_and_store_copy_on_the_selected_project(
+    run: Cli, project: Project, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Without a store, ``assets``/``store copy`` work on the project of ``--settings``
+    (``run`` adds it); paths are relative to the working directory."""
+    cwd = tmp_path / "cwd"
+    (cwd / "mine").mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    (cwd / "mine" / "other.json").write_text(
+        (project.root / "workflows" / FILE).read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    code, out, err = run("assets", "import", "--workflows", "mine", "--author", "bo")
+    assert (code, out.strip()) == (0, "Imported 1 workflows"), err
+
+    code, out, err = run("assets", "export", "out")
+    assert code == 0 and out.startswith("Exported "), err
+    assert (cwd / "out" / "workflows" / "other.json").is_file()  # imported into the project
+
+    code, out, err = run("store", "copy", "copy.json")
+    assert code == 0 and out.startswith("Copied "), err
+    assert (cwd / "copy.json").is_file() and not (project.root / "copy.json").exists()
+    code, _, err = run("store", "copy", str(project.root / "status.db"))
+    assert code == 2 and "same store" in err
+
+
+def test_analytics_on_the_selected_project(run: Cli) -> None:
+    code, out, err = run("analytics")
+    assert code == 1, err  # the project's flow has recommendations
+    assert json.loads(out)["workflows"][0]["workflow_id"] == "flow"
+    code, out, _ = run("analytics", "flow", "--node", "a", "--last", "all", "--json")
+    assert code in (0, 1) and json.loads(out)["node_id"] == "a"
+    code, _, err = run("analytics", "--node", "a")
+    assert code == 2 and err == "error: --node needs a workflow_id\n"

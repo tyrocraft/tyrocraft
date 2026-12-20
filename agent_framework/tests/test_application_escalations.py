@@ -29,18 +29,16 @@ def test_list_filters_and_counts_open(ctx: AppContext) -> None:
     uc.act_on_escalation(ctx, first, "claim", "alex")
 
     listed = uc.list_escalations(ctx)
-    assert listed["open_count"] == 2
-    assert {e["escalation_id"] for e in listed["escalations"]} == {first, second}
-    assert [
-        e["escalation_id"] for e in uc.list_escalations(ctx, unclaimed=True)["escalations"]
-    ] == [second]
+    assert listed.open_count == 2
+    assert {e.escalation_id for e in listed.escalations} == {first, second}
+    assert [e.escalation_id for e in uc.list_escalations(ctx, unclaimed=True).escalations] == [
+        second
+    ]
     assert (
-        uc.list_escalations(ctx, run_id="run1", claimed_by="alex")["escalations"][0][
-            "escalation_id"
-        ]
+        uc.list_escalations(ctx, run_id="run1", claimed_by="alex").escalations[0].escalation_id
         == first
     )
-    assert len(uc.list_escalations(ctx, limit=1)["escalations"]) == 1
+    assert len(uc.list_escalations(ctx, limit=1).escalations) == 1
 
 
 def test_get_has_events_and_no_run_or_graph_without_a_run(ctx: AppContext) -> None:
@@ -48,9 +46,9 @@ def test_get_has_events_and_no_run_or_graph_without_a_run(ctx: AppContext) -> No
     uc.act_on_escalation(ctx, escalation_id, "claim", "alex")
 
     escalation = uc.get_escalation(ctx, escalation_id)
-    assert [e["event"] for e in escalation["events"]][-1] == "claimed"
-    assert escalation["run"] is None
-    assert escalation["workflow_file"] is escalation["graph"] is escalation["diagram"] is None
+    assert [e.event for e in escalation.events][-1] == "claimed"
+    assert escalation.run is None
+    assert escalation.workflow_file is escalation.graph is escalation.diagram is None
 
 
 def test_unknown_escalation_or_verb_is_not_found(ctx: AppContext) -> None:
@@ -69,7 +67,7 @@ def test_claimed_by_someone_else_is_a_conflict(ctx: AppContext) -> None:
         uc.act_on_escalation(ctx, escalation_id, "claim", "kim")
     with pytest.raises(Conflict):
         uc.act_on_escalation(ctx, escalation_id, "release", "kim")
-    assert uc.act_on_escalation(ctx, escalation_id, "release", "alex")["status"] == "open"
+    assert uc.act_on_escalation(ctx, escalation_id, "release", "alex").status == "open"
 
 
 def test_invalid_response_lists_the_errors(ctx: AppContext) -> None:
@@ -86,7 +84,7 @@ def test_resolving_again_with_the_same_key_is_idempotent(ctx: AppContext) -> Non
     resolved = uc.act_on_escalation(
         ctx, escalation_id, "resolve", "alex", "edit", {"reply": "ok"}, "key-1"
     )
-    assert resolved["status"] == "resolved"
+    assert resolved.status == "resolved"
     again = uc.act_on_escalation(
         ctx, escalation_id, "resolve", "alex", "edit", {"reply": "ok"}, "key-1"
     )

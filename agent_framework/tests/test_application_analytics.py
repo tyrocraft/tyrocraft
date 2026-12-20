@@ -52,44 +52,44 @@ class TestReads:
         path = tmp_path / "status.json"
         _record(path, refresh=False)
         context = AppContext.from_store(path)
-        [row] = uc.analytics_overview(context)["workflows"]
-        assert row["recommendations"] == 0  # found, but no Inbox item yet
+        [row] = uc.analytics_overview(context).workflows
+        assert row.recommendations == 0  # found, but no Inbox item yet
         with TinyDBEngine(str(path)) as store:
             refresh_recommendations(Recorder(store).status, "flow")
-        [row] = uc.analytics_overview(context)["workflows"]
-        assert (row["workflow_id"], row["recommendations"]) == ("flow", 1)
+        [row] = uc.analytics_overview(context).workflows
+        assert (row.workflow_id, row.recommendations) == ("flow", 1)
 
     def test_workflow_history_and_node(self, ctx: AppContext) -> None:
-        assert uc.workflow_analytics(ctx, "flow")["runs"] == 20
-        assert uc.workflow_history(ctx, "flow", None)["last"] is None
-        assert uc.node_analysis(ctx, "flow", "a", 5)["runs"] == 5
+        assert uc.workflow_analytics(ctx, "flow").runs == 20
+        assert uc.workflow_history(ctx, "flow", None).last is None
+        assert uc.node_analysis(ctx, "flow", "a", 5).runs == 5
 
     def test_workflow_recommendations_and_inbox(self, ctx: AppContext) -> None:
         found = uc.workflow_recommendations(ctx, "flow", 200)
-        assert [r["id"] for r in found["recommendations"]] == [MODEL]
-        assert (found["dismissed"], found["item"]["status"]) == (0, "open")
+        assert [r.id for r in found.recommendations] == [MODEL]
+        assert (found.dismissed, found.item.status) == (0, "open")
         listed = uc.list_recommendations(ctx)
-        assert (len(listed["items"]), listed["open_count"]) == (1, 1)
-        assert uc.list_recommendations(ctx, "closed")["items"] == []
+        assert (len(listed.items), listed.open_count) == (1, 1)
+        assert uc.list_recommendations(ctx, "closed").items == []
 
     def test_settings_apply(self, store: Path) -> None:
         context = AppContext.from_settings(
             store,
             settings_path=_settings(store, degradation_min_executions=11, analytics_last_runs=5),
         )
-        assert uc.workflow_recommendations(context, "flow", 200)["recommendations"] == []
-        assert uc.workflow_analytics(context, "flow")["runs"] == 5
+        assert uc.workflow_recommendations(context, "flow", 200).recommendations == []
+        assert uc.workflow_analytics(context, "flow").runs == 5
 
 
 class TestActions:
     def test_acknowledge(self, ctx: AppContext) -> None:
-        assert uc.acknowledge(ctx, "flow", "ann")["status"] == "acknowledged"
-        assert uc.list_recommendations(ctx)["open_count"] == 0
+        assert uc.acknowledge(ctx, "flow", "ann").status == "acknowledged"
+        assert uc.list_recommendations(ctx).open_count == 0
 
     def test_dismiss(self, ctx: AppContext) -> None:
         uc.dismiss(ctx, "flow", MODEL, "ann")
         found = uc.workflow_recommendations(ctx, "flow", 200)
-        assert (found["recommendations"], found["dismissed"]) == ([], 1)
+        assert (found.recommendations, found.dismissed) == ([], 1)
 
     def test_errors(self, ctx: AppContext) -> None:
         with pytest.raises(Invalid, match="responder"):

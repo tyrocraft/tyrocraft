@@ -8,6 +8,10 @@ arguments (``responder`` is always the ``--responder`` option), the others ``--o
 help text is the method's docstring. Document parameters (:data:`JSON_PARAMS`)
 take a file path, ``-`` for stdin, or JSON text.
 
+A command with ``call`` (``analytics``) runs that function on the client instead:
+its arguments come from the function's signature, its result always prints as JSON
+and its exit code is the one the function returns.
+
 Results print as text, or with ``--json`` as the API's JSON body. Failures
 print the error on stderr and exit with :data:`EXIT_CODES` of the error type.
 """
@@ -20,7 +24,18 @@ import time
 import typing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple, Type
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    NoReturn,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+)
 
 from agent_framework.application.errors import (
     ApplicationError,
@@ -31,6 +46,7 @@ from agent_framework.application.errors import (
     NotFound,
     Unavailable,
 )
+from agent_framework.application.models import Run, dump
 from agent_framework.interfaces.client import Client
 
 #: Exit code per error type (the first match in the error's MRO); 1 otherwise.
@@ -53,7 +69,7 @@ ACTIVE = ("queued", "running")
 
 @dataclass(frozen=True)
 class Command:
-    """``agent-framework <group> [<action>]``: one client method."""
+    """``agent-framework <group> [<action>]``: one client method, or ``call``."""
 
     group: str
     action: Optional[str]
@@ -62,12 +78,63 @@ class Command:
     exclude: Tuple[str, ...] = ()
     text: Tuple[str, ...] = ()  # document parameters passed as text, verbatim
     positional: Tuple[str, ...] = ()  # optional parameters taken as positional arguments
+    # instead of the method: call(client, **arguments) -> (result printed as JSON, exit code)
+    call: Optional[Callable[..., Tuple[Any, int]]] = None
+
+    @property
+    def function(self) -> Callable[..., Any]:
+        """``call``, else the client method: its signature, hints and docstring."""
+        return self.call or getattr(Client, self.method)
 
     @property
     def params(self) -> List[inspect.Parameter]:
-        signature = inspect.signature(getattr(Client, self.method))
-        skip = {"self", *self.fixed, *self.exclude}
+        signature = inspect.signature(self.function)
+        skip = {"self", "client", *self.fixed, *self.exclude}
         return [p for p in signature.parameters.values() if p.name not in skip]
+
+
+def analytics(
+    client: Client, workflow_id: Optional[str] = None, node: Optional[str] = None, last: str = "200"
+) -> Tuple[Dict[str, Any], int]:
+    """Workflow analytics as JSON: every workflow, one workflow (KPIs, history,
+    recommendations) or one node (segments, top errors); exit code 1 when a workflow
+    degrades or has recommendations.
+
+    ``last``: runs for the history, node analysis and recommendations, a number or
+    ``all`` (KPIs and trends use the last 50).
+    """
+    if last != "all" and not (last.isdigit() and int(last) >= 1):
+        raise BadRequest("--last must be a whole number from 1, or all")
+    if node and not workflow_id:
+        raise BadRequest("--node needs a workflow_id")
+    runs = None if last == "all" else int(last)
+
+    def worse(trends: List[Dict[str, Any]]) -> bool:
+        return any(t["direction"] == "worse" for t in trends)
+
+    if not workflow_id:
+        result = dump(client.analytics_overview())
+        alarm = any(
+            r["degrading_nodes"] or r["recommendations"] or worse(r["trend"])
+            for r in result["workflows"]
+        )
+        return result, int(alarm)
+    kpis = dump(client.workflow_analytics(workflow_id))
+    found = dump(client.workflow_recommendations(workflow_id, runs))["recommendations"]
+    if node:
+        result = dump(client.node_analysis(workflow_id, node, runs))
+        trend = kpis["nodes"].get(node, {"trend": []})["trend"]
+        result["recommendations"] = [r for r in found if r["node_id"] == node]
+        result["trend"] = trend
+        return result, int(bool(result["recommendations"]) or worse(trend))
+    result = {
+        "workflow_id": workflow_id,
+        "kpis": kpis,
+        "history": dump(client.workflow_history(workflow_id, runs)),
+        "recommendations": found,
+    }
+    trends = kpis["workflow"]["trend"] + [t for n in kpis["nodes"].values() for t in n["trend"]]
+    return result, int(bool(found) or worse(trends))
 
 
 _VERB_ONLY = ("action", "response", "idempotency_key")
@@ -104,6 +171,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("recommendations", "acknowledge", "acknowledge"),
     Command("recommendations", "dismiss", "dismiss"),
     Command("browse", None, "browse", positional=("path",)),
+    Command("analytics", None, "analytics", positional=("workflow_id",), call=analytics),
 )
 #: Commands that start a run: ``--wait`` prints the finished run.
 STARTS = ("start_run", "start_build")
@@ -117,7 +185,7 @@ def add_commands(
     parser (the client options: ``--server``, ``--store``, ``--settings``, ...)."""
     groups: Dict[str, Any] = {}
     for command in COMMANDS:
-        doc = inspect.getdoc(getattr(Client, command.method)) or ""
+        doc = inspect.getdoc(command.function) or ""
         summary = " ".join(doc.split("\n\n")[0].split()).replace("``", "")
         if command.action is None:
             parser = commands.add_parser(command.group, help=summary, parents=[common])
@@ -146,7 +214,7 @@ def add_commands(
 
 
 def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
-    hints = typing.get_type_hints(getattr(Client, command.method))
+    hints = typing.get_type_hints(command.function)
     for param in command.params:
         name = RENAMED.get(param.name, param.name)
         hint = hints.get(param.name, Any)
@@ -219,16 +287,21 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
             )
             for p in command.params
         }
+        if command.call is not None:
+            result, code = command.call(client, **kwargs)
+            print(json.dumps(result, indent=2, default=str))
+            sys.exit(code)
         if getattr(args, "follow", False):
             _follow(client, kwargs["run_id"], kwargs["after"], args.json)
             return
         result = getattr(client, command.method)(**command.fixed, **kwargs)
         if command.method in STARTS and (local or args.wait):
-            result = _wait(client, result["run_id"])
+            result = _wait(client, result.run_id)
     except ApplicationError as e:
         fail(e)
-    print(json.dumps(result, indent=2, default=str) if args.json else render(result))
-    if command.method in STARTS and result.get("status") == "failed":
+    data = dump(result)
+    print(json.dumps(data, indent=2, default=str) if args.json else render(data))
+    if command.method in STARTS and data.get("status") == "failed":
         sys.exit(1)
 
 
@@ -250,8 +323,8 @@ def _message(error: ApplicationError) -> str:
     return error.message + ("".join(f"\n  {p}" for p in problems) if problems else "")
 
 
-def _wait(client: Client, run_id: str, poll: float = 0.2) -> Dict[str, Any]:
-    while (run := client.get_run(run_id))["status"] in ACTIVE:
+def _wait(client: Client, run_id: str, poll: float = 0.2) -> Run:
+    while (run := client.get_run(run_id)).status in ACTIVE:
         time.sleep(poll)
     return run
 
@@ -260,10 +333,10 @@ def _follow(client: Client, run_id: str, after: int, as_json: bool, poll: float 
     """Print the run's events after ``after`` as they come, until it has finished."""
     while True:
         page = client.run_events(run_id, after)
-        for event in page["events"]:
+        for event in map(dump, page.events):
             print(json.dumps(event, default=str) if as_json else _event_line(event), flush=True)
-        after = page["next_after"]
-        if page["finished"]:
+        after = page.next_after
+        if page.finished:
             return
         time.sleep(poll)
 

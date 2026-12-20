@@ -1,8 +1,9 @@
-"""The response models: every JSON response is described in OpenAPI, and the
-bodies the API really sends (the client contract over HTTP) match them."""
+"""The response models: every JSON route validates its response against a model,
+which OpenAPI describes, and the client contract over HTTP reaches every JSON
+route with bodies that match their models."""
 
 import json
-from typing import Any, Callable, Dict, Iterator, Optional, Type
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Type
 
 import pytest
 
@@ -21,10 +22,30 @@ from agent_framework.tests.client_contract import ClientContract, Project  # noq
 STREAMS = {"/api/events", "/api/runs/{run_id}/events"}
 
 
-def response_model(route: APIRoute, status: int) -> Optional[Type[BaseModel]]:
-    """The model documenting the route's ``status`` response, if any."""
-    model = route.responses.get(status, {}).get("model") or route.response_model
+#: The JSON routes the client contract reached over HTTP
+REACHED: Set[str] = set()
+
+
+def json_routes() -> List[APIRoute]:
+    """Every route with a JSON response (not the event streams)."""
+    return [
+        route
+        for router in ROUTERS
+        for route in router.routes
+        if isinstance(route, APIRoute) and route.path not in STREAMS
+    ]
+
+
+def response_model(route: APIRoute) -> Optional[Type[BaseModel]]:
+    """The model the route validates its response against, if any."""
+    model = route.response_model
     return model if isinstance(model, type) and issubclass(model, BaseModel) else None
+
+
+def test_every_json_route_validates_its_response() -> None:
+    for route in json_routes():
+        assert response_model(route) is not None, route.path
+        assert route.response_model_exclude_unset, route.path  # bodies keep their keys
 
 
 def test_openapi_describes_every_json_response(tmp_path):
@@ -63,9 +84,10 @@ def checking(app: Callable[..., Any]) -> Callable[..., Any]:
         if scope["type"] != "http" or not isinstance(route, APIRoute) or route.path in STREAMS:
             return
         if 200 <= status < 300 and route.path.startswith("/api"):
-            model = response_model(route, status)
+            model = response_model(route)
             assert model is not None, f"no response model for {route.path} {status}"
             model.model_validate(json.loads(body))
+            REACHED.add(f"{scope['method']} {route.path}")
 
     return wrapper
 
@@ -80,3 +102,11 @@ class TestResponsesMatchTheirModels(ClientContract):
         app = create_app(**project.options, schedule_interval_seconds=None)
         with TestClient(checking(app)) as http, HttpClient(http=http) as client:
             yield client
+
+
+def test_the_contract_reached_every_json_route() -> None:
+    """Runs after :class:`TestResponsesMatchTheirModels` (skipped without it)."""
+    if not REACHED:
+        pytest.skip("the client contract over HTTP did not run")
+    routes = {f"{method} {route.path}" for route in json_routes() for method in route.methods}
+    assert routes - REACHED == set()

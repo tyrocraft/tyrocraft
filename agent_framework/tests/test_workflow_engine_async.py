@@ -115,13 +115,14 @@ def make_engine(tmp_path):
         json.dumps({"type": "object", "required": ["workflow_id", "nodes"]})
     )
 
-    def make(client: Any, max_parallel: int = 10) -> WorkflowEngine:
+    def make(client: Any, max_parallel: int = 10, **options: Any) -> WorkflowEngine:
         return WorkflowEngine(
             llm_client=client,
             default_model="m",
             max_parallel=max_parallel,
             schema_loader=SchemaLoader(str(schemas)),
             prompt_loader=PromptLoader(str(tmp_path)),
+            **options,
         )
 
     return make
@@ -255,6 +256,107 @@ def test_a_cancel_request_aborts_the_in_flight_request(make_engine, tmp_path, mo
     assert time.monotonic() - start < 5
 
 
+class FailingAsyncClient:
+    """An async LLM double whose requests fail at once."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **params: Any) -> Any:
+        self.calls += 1
+        raise RuntimeError("unavailable")
+
+
+def test_a_cancel_request_ends_a_retry_backoff(make_engine, tmp_path, monkeypatch):
+    from agent_framework.core import node_executor, workflow_engine
+    from agent_framework.core.escalations import EscalationStore
+    from agent_framework.core.nosql_engine import TinyDBEngine
+
+    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(node_executor, "RETRY_BACKOFF_SECONDS", 60)
+    escalations = EscalationStore(TinyDBEngine(str(tmp_path / "status.json")))
+    escalations.store.insert(escalations.runs_collection, {"run_id": "r1"})
+    client = FailingAsyncClient()
+    engine = make_engine(client)
+    engine._escalations = escalations
+    node = {**_task("a"), "error_handling": {"strategy": "retry", "max_retries": 2}}
+
+    def cancel_once_failed():
+        while client.calls == 0:
+            time.sleep(0.01)
+        escalations.cancel_run("r1", "alex")
+
+    canceller = threading.Thread(target=cancel_once_failed)
+    canceller.start()
+    start = time.monotonic()
+    result = asyncio.run(engine.execute_async(_workflow("sequential", [node]), {}, run_id="r1"))
+    canceller.join()
+
+    assert result.error == "Cancelled by alex"
+    assert time.monotonic() - start < 5  # not after the 60 s backoff
+    assert client.calls == 1  # no retry after the cancel
+
+
+class BlockingSyncClient:
+    """A synchronous LLM double (not abortable): each request waits for ``release``."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.done = threading.Event()
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    def create(self, **params: Any) -> Any:
+        self.started.set()
+        self.release.wait(10)
+        self.done.set()
+        return _response(json.dumps({"result": "ok"}))
+
+
+def _node_records(status: Any) -> list:
+    return status.store.find(status.nodes_collection, {})
+
+
+@pytest.mark.parametrize("closed_meanwhile", [False, True])
+def test_a_cancelled_node_is_recorded_at_once_and_its_late_result_is_dropped(
+    make_engine, closed_meanwhile
+):
+    from agent_framework.core.status_logger import WorkflowStatusLogger
+
+    status = WorkflowStatusLogger()
+    client = BlockingSyncClient()  # its request runs on in a thread after the cancel
+    engine = make_engine(client, status_logger=status)
+
+    async def main():
+        task = asyncio.create_task(engine.execute_async(_workflow("sequential", [_task("a")]), {}))
+        assert await asyncio.to_thread(client.started.wait, 5)
+        if closed_meanwhile:  # e.g. failed by the attempt that resumes the run
+            [record] = _node_records(status)
+            status.store.update(
+                status.nodes_collection,
+                {"node_run_id": record["node_run_id"]},
+                {"status": "failed", "error": "lost"},
+            )
+        start = time.monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert time.monotonic() - start < 5  # the cancel doesn't wait for the request
+        client.release.set()  # (asyncio.run waits for the request's thread)
+
+    asyncio.run(main())
+    [record] = _node_records(status)
+    assert record["status"] == "failed"
+    if closed_meanwhile:
+        assert record["error"] == "lost"
+    else:
+        assert record["error_type"] == "WorkflowCancelledError"
+    assert client.done.wait(5)
+    time.sleep(0.2)
+    assert _node_records(status) == [record]  # the late answer changes nothing
+
+
 def test_nested_parallel_groups_run_as_tasks_without_a_thread_pool(make_engine, monkeypatch):
     from agent_framework.core import workflow_engine
 
@@ -341,3 +443,123 @@ def test_app_context_uses_the_async_openai_adapter(tmp_path):
 
     client: Optional[Any] = _openai_client(StudioSettings(base_url="http://localhost:1/v1"))
     assert isinstance(client, SyncLLMClient)
+
+
+def test_node_logic_runs_on_the_loop_with_async_hooks(make_engine):
+    client = SlowAsyncClient(delay=0.05)
+    engine = make_engine(client)
+    seen = []
+
+    async def on_node_start(context):
+        seen.append((context["node_id"], threading.get_ident()))
+
+    engine.register_hook("started", on_node_start)
+    group = {
+        "node_id": "g",
+        "node_type": "group",
+        "dependencies": [],
+        "group_nodes": ["g1", "g2"],
+        "group_execution": "parallel",
+    }
+    workflow = {
+        **_workflow("sequential", [group, _task("g1"), _task("g2")]),
+        "hooks": {"on_node_start": "started"},
+    }
+
+    async def main():
+        result = await engine.execute_async(workflow, {})
+        return result, threading.get_ident()
+
+    result, loop_thread = asyncio.run(main())
+
+    assert result.success, result.error
+    assert sorted(node_id for node_id, _ in seen) == ["g", "g1", "g2"]
+    assert {thread for _, thread in seen} == {loop_thread}  # no thread per node
+
+
+def test_a_cancel_request_does_not_wait_for_a_blocking_hook(make_engine, tmp_path, monkeypatch):
+    from agent_framework.core import workflow_engine
+    from agent_framework.core.escalations import EscalationStore
+    from agent_framework.core.nosql_engine import TinyDBEngine
+
+    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    escalations = EscalationStore(TinyDBEngine(str(tmp_path / "status.json")))
+    escalations.store.insert(escalations.runs_collection, {"run_id": "r1"})
+    client = SlowAsyncClient(delay=0.05)
+    engine = make_engine(client)
+    engine._escalations = escalations
+    started, release = threading.Event(), threading.Event()
+
+    def blocking_hook(context):  # synchronous: runs in a thread, not abortable
+        started.set()
+        release.wait(10)
+
+    engine.register_hook("blocking", blocking_hook)
+    workflow = {
+        **_workflow("sequential", [_task("a"), _task("b", ["a"])]),
+        "hooks": {"on_node_start": "blocking"},
+    }
+
+    def cancel_once_started():
+        assert started.wait(5)
+        escalations.cancel_run("r1", "alex")
+
+    async def main():
+        start = time.monotonic()
+        result = await engine.execute_async(workflow, {}, run_id="r1")
+        elapsed = time.monotonic() - start
+        release.set()  # (asyncio.run waits for the hook's thread)
+        return result, elapsed
+
+    canceller = threading.Thread(target=cancel_once_started)
+    canceller.start()
+    result, elapsed = asyncio.run(main())
+    canceller.join()
+
+    assert result.error == "Cancelled by alex"
+    assert elapsed < 5
+    assert client.calls == 0  # node "a" never sent its request
+
+
+def _first_open(escalations):
+    for _ in range(250):
+        open_now = escalations.query(status="open")
+        if open_now:
+            return open_now[0]
+        time.sleep(0.02)
+    raise AssertionError("no escalation opened")
+
+
+def test_a_cancel_request_ends_a_wait_for_a_person(make_engine, tmp_path, monkeypatch):
+    from agent_framework.core import workflow_engine
+    from agent_framework.core.escalations import EscalationStore
+    from agent_framework.core.nosql_engine import TinyDBEngine
+    from agent_framework.core.status_logger import WorkflowStatusLogger
+
+    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    status = WorkflowStatusLogger(store=store)
+    escalations = EscalationStore(store, poll_seconds=30)  # only the cancel can end the wait
+    engine = make_engine(SlowAsyncClient(), status_logger=status, escalations=escalations)
+    human = {
+        "node_id": "ask",
+        "node_type": "human",
+        "dependencies": [],
+        "input_mapping": {},
+        "output_mapping": {},
+        "human_config": {"title": "Approve", "actions": [{"id": "ok", "outcome": "continue"}]},
+    }
+
+    async def main():
+        task = asyncio.create_task(engine.execute_async(_workflow("sequential", [human]), {}))
+        asking = await asyncio.to_thread(_first_open, escalations)
+        start = time.monotonic()
+        run_id = asking["run_id"]
+        await asyncio.to_thread(escalations.cancel_run, run_id, "alex")
+        result = await task
+        return result, time.monotonic() - start
+
+    result, elapsed = asyncio.run(main())
+
+    assert result.error == "Cancelled by alex"
+    assert elapsed < 5

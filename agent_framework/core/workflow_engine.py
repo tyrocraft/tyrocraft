@@ -4,12 +4,10 @@ This module provides the main workflow orchestration engine.
 """
 
 import asyncio
-import contextlib
 import contextvars
 import copy
 import functools
 import logging
-import threading
 import time
 import uuid
 from collections.abc import Mapping
@@ -22,7 +20,7 @@ from ..dry_run import DryRunClient
 from .agent_component import ChatCompletionsClient, validate_llm_client
 from .agent_memory import NodeMemory
 from .assets import AssetCatalog, used_assets
-from .checkpoints import CheckpointStore, Restored
+from .checkpoints import CheckpointStore, Restored, current_path, path_key
 from .data_router import DataRouter
 from .dependency_graph import (
     DependencyGraph,
@@ -31,8 +29,9 @@ from .dependency_graph import (
     get_child_node_ids,
     upstream_node_ids,
 )
+from .effects import call as call_maybe_async
 from .escalations import EscalationStore
-from .llm_client import as_sync_client, request_scope, wait_for
+from .llm_client import as_sync_client, request_scope
 from .mcp_tools import (
     ApprovalHandler,
     MCPConfigError,
@@ -72,35 +71,6 @@ T = TypeVar("T")
 
 #: How often a run checks for cancel requests (``EscalationStore.cancel_run``)
 CANCEL_POLL_SECONDS = 1.0
-
-
-async def _in_thread(func: Callable[..., T], *args: Any) -> T:
-    """Run ``func(*args)`` in a new daemon thread (with this context); await its result.
-
-    A cancelled await doesn't wait for the thread: it finishes on its own.
-    """
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future[T] = loop.create_future()
-    context = contextvars.copy_context()
-
-    def settle(result: Any, error: Optional[BaseException]) -> None:
-        if future.done():
-            return
-        if error is None:
-            future.set_result(result)
-        else:
-            future.set_exception(error)
-
-    def target() -> None:
-        try:
-            outcome: tuple[Any, Optional[BaseException]] = (context.run(func, *args), None)
-        except BaseException as e:
-            outcome = (None, e)
-        with contextlib.suppress(RuntimeError):  # the loop has closed meanwhile
-            loop.call_soon_threadsafe(settle, *outcome)
-
-    threading.Thread(target=target, name="workflow-node", daemon=True).start()
-    return await future
 
 
 @dataclass
@@ -244,9 +214,9 @@ class WorkflowEngine:
                 dry runs (see ``agent_framework.core.recommendations``); a
                 mapping gives the options (``last``, ``delta``,
                 ``min_executions``, ``error_share``); False: never
-            checkpoints: Save a checkpoint after each finished top-level node;
-                a run executed again under its run ID (re-claimed by a worker)
-                restores them and skips those nodes (see
+            checkpoints: Save a checkpoint after each finished top-level node and
+                group or loop body member; a run executed again under its run ID
+                (re-claimed by a worker) restores them and skips those nodes (see
                 ``agent_framework.core.checkpoints``)
 
         Raises:
@@ -725,15 +695,14 @@ class WorkflowEngine:
 
         Nodes that may run together (parallel and DAG strategies, and the
         members of nested parallel groups) run as ``asyncio`` tasks, at most
-        ``max_parallel`` at a time; each node's (synchronous) logic runs in a
-        thread of its own (no thread pool), so the event loop stays free. LLM
-        requests and tool calls run on event loops, and the node waits for them
-        in the run's ``RequestScope``. Validation, hooks and status records run
-        on the loop.
+        ``max_parallel`` at a time. Node logic runs in these tasks (no thread
+        per node): LLM requests, tool calls, hooks, waits for people and retry
+        backoffs are awaited; store writes and other blocking work (schema
+        loading, synchronous hooks and LLM clients) run in threads.
 
-        Cancelling the awaiting task cancels the run: in-flight LLM requests and
-        tool calls are aborted, nodes not yet started don't start, and the run
-        is recorded as cancelled. A cancel request (``EscalationStore.cancel_run``,
+        Cancelling the awaiting task cancels the run: in-flight LLM requests,
+        tool calls and waits are cancelled with it, nodes not yet started don't
+        start, and the run and its open nodes are recorded as cancelled. A cancel request (``EscalationStore.cancel_run``,
         checked every ``CANCEL_POLL_SECONDS``) does the same, and the run
         finishes as cancelled ("Cancelled by X").
 
@@ -878,18 +847,20 @@ class WorkflowEngine:
             self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
             self._initialize_execution(workflow_definition, workflow_input)
-            self._restore_checkpoints()
+            resumes = self._restore_checkpoints()
             self._executor.set_workflow_deadline(timeout, start_time)
 
-            # Call on_start hook
-            self._call_hook(
-                "on_start",
-                {
-                    "workflow_id": workflow_id,
-                    "workflow_input": workflow_input,
-                    "timestamp": time.time(),
-                },
-            )
+            # Call on_start hook (once per run: not again when it resumes)
+            if not resumes:
+                await self._call_hook(
+                    "on_start",
+                    {
+                        "workflow_id": workflow_id,
+                        "workflow_input": workflow_input,
+                        "timestamp": time.time(),
+                    },
+                )
+                self._mark_started()
 
             # Step 4: Execute nodes based on strategy
             strategy = workflow_definition.get("execution_strategy", "sequential")
@@ -944,7 +915,7 @@ class WorkflowEngine:
             )
 
             if error:
-                self._call_hook(
+                await self._call_hook(
                     "on_error",
                     {
                         "workflow_id": workflow_id,
@@ -959,7 +930,7 @@ class WorkflowEngine:
                 return result
 
             # Call on_complete hook
-            self._call_hook(
+            await self._call_hook(
                 "on_complete",
                 {
                     "workflow_id": workflow_id,
@@ -976,7 +947,7 @@ class WorkflowEngine:
             elapsed_ms = (time.time() - start_time) * 1000
 
             # Call on_error hook
-            self._call_hook(
+            await self._call_hook(
                 "on_error",
                 {
                     "workflow_id": workflow_id,
@@ -1005,7 +976,7 @@ class WorkflowEngine:
             elapsed_ms = (time.time() - start_time) * 1000
 
             # Call on_error hook
-            self._call_hook(
+            await self._call_hook(
                 "on_error",
                 {
                     "workflow_id": workflow_id,
@@ -1122,8 +1093,9 @@ class WorkflowEngine:
                     workflow_id=workflow_definition.get("workflow_id"),
                 )
 
-    def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
-        """Call a lifecycle hook if it exists.
+    async def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
+        """Call a lifecycle hook if it exists (awaited if it is a coroutine function,
+        else in a thread).
 
         Args:
             hook_name: Name of the hook (e.g., "on_start", "on_complete")
@@ -1135,7 +1107,7 @@ class WorkflowEngine:
 
         try:
             hook_func = resolve_function(hook_ref, self._hook_functions, self._allow_import_hooks)
-            hook_func(context)
+            await call_maybe_async(hook_func, context)
         except Exception as e:
             # Log hook errors but don't fail the workflow
             logger.warning(
@@ -1175,7 +1147,7 @@ class WorkflowEngine:
         # Initialize data router
         self._data_router = DataRouter(workflow_input, workflow_id)
         # MCP connections of this run: opened on first use, closed at the end
-        # (on the run's event loop: node threads call the tools on it)
+        # (on the run's event loop, where the nodes await the tools)
         self._mcp_tools = (
             MCPToolManager(self._mcp_servers, loop=asyncio.get_running_loop())
             if self._mcp_servers
@@ -1466,31 +1438,60 @@ class WorkflowEngine:
         executed again; any other node is (:meth:`_execute_top_level_node_async`)
         and its result checkpointed.
         """
-        restored = self._restored.pop(node_id, None)
+        return await self._checkpointed(node_id, self._execute_top_level_node_async)
+
+    async def _run_child_node(self, node_id: str) -> NodeExecutionResult:
+        """Run a member of a group or loop body, or restore it from its checkpoint
+        (keyed by its path: a container's children are checkpointed too, #294)."""
+        return await self._checkpointed(node_id, self._execute_single_node_by_id)
+
+    async def _checkpointed(
+        self, node_id: str, execute: Callable[[str], Awaitable[NodeExecutionResult]]
+    ) -> NodeExecutionResult:
+        """Restore the node at the current path plus ``node_id`` from its checkpoint,
+        or execute it (nested nodes see that path) and checkpoint its result."""
+        path = (*current_path.get(), node_id)
+        key = path_key(path)
+        restored = self._restored.pop(key, None)
         if restored is not None:
             result, outputs = restored
             for output_node_id, output in outputs.items():
                 self._router.store_output(output_node_id, output)
             return result
-        result = await self._execute_top_level_node_async(node_id)
-        self._save_checkpoint(result)
+        token = current_path.set(path)
+        try:
+            result = await execute(node_id)
+        finally:
+            current_path.reset(token)
+        self._save_checkpoint(result, key)
         return result
 
     # ------------------------------------------------------------ checkpoints
 
-    def _restore_checkpoints(self) -> None:
-        """Load the run's checkpoints (none unless it is executing again)."""
-        if self._checkpoints is not None:
-            self._restored = report_status(self._checkpoints.load, self._run_id) or {}
-            if self._restored:
-                logger.info(
-                    "Run %s resumes: %d finished node(s) restored from checkpoints",
-                    self._run_id,
-                    len(self._restored),
-                )
+    def _restore_checkpoints(self) -> bool:
+        """Load the run's checkpoints (none unless it is executing again) and count
+        on from their token count; whether the run resumes (it had started)."""
+        checkpoints = self._checkpoints
+        if checkpoints is None:
+            return False
+        self._restored = report_status(checkpoints.load, self._run_id) or {}
+        self._executor.count_tokens(report_status(checkpoints.tokens_used, self._run_id) or 0)
+        resumes = bool(report_status(checkpoints.started, self._run_id))
+        if resumes:
+            logger.info(
+                "Run %s resumes: %d finished node(s) restored from checkpoints",
+                self._run_id,
+                len(self._restored),
+            )
+        return resumes
 
-    def _save_checkpoint(self, result: NodeExecutionResult) -> None:
-        """Checkpoint a finished top-level node: its result and the outputs it
+    def _mark_started(self) -> None:
+        """Checkpoint that the run started (its on_start hooks ran)."""
+        if self._checkpoints is not None:
+            report_status(self._checkpoints.mark_started, self._run_id)
+
+    def _save_checkpoint(self, result: NodeExecutionResult, path: str) -> None:
+        """Checkpoint a finished node under its path: its result and the outputs it
         stored in the data router (its own and its child nodes')."""
         if self._checkpoints is None:
             return
@@ -1502,24 +1503,29 @@ class WorkflowEngine:
         }
         if result.success:
             outputs[result.node_id] = result.output
-        report_status(self._checkpoints.save, self._run_id, result, outputs)
+        report_status(
+            self._checkpoints.save, self._run_id, result, outputs, self._executor.tokens_used, path
+        )
 
     def _clear_checkpoints(self, run_id: str) -> None:
-        """Delete the checkpoints of a finished run."""
+        """Delete the checkpoints of a finished run, and cancel the escalations kept
+        for its resumed nodes that they didn't ask again."""
         if self._checkpoints is not None:
             report_status(self._checkpoints.clear, run_id)
+            if self._escalations is not None:
+                report_status(self._escalations.drop_resumable, run_id)
 
     async def _execute_top_level_node_async(self, node_id: str) -> NodeExecutionResult:
-        """Run _execute_top_level_node in a thread of its own (with this context).
+        """Run _execute_top_level_node (in this task).
 
-        If the awaiting task is cancelled, the run is cancelled: its in-flight
-        LLM requests and tool calls are aborted, and nodes that start from then
-        on raise WorkflowCancelledError.
+        If the awaiting task is cancelled, the run is cancelled: the node's
+        in-flight LLM requests, tool calls and waits are cancelled with it, and
+        nodes that start from then on raise WorkflowCancelledError.
         """
         try:
-            return await _in_thread(self._execute_top_level_node, node_id)
+            return await self._execute_top_level_node(node_id)
         except asyncio.CancelledError:
-            self._executor.cancel("task cancelled")
+            self._executor.cancel("task cancelled", stop_nodes=False)
             raise
 
     async def _watching_cancel_requests(self, work: Awaitable[T]) -> T:
@@ -1533,7 +1539,9 @@ class WorkflowEngine:
         async def watch() -> None:
             while executor.cancelled_by is None:
                 await asyncio.sleep(CANCEL_POLL_SECONDS)
-                cancelled_by = await _in_thread(report_status, escalations.cancel_requested, run_id)
+                cancelled_by = await asyncio.to_thread(
+                    report_status, escalations.cancel_requested, run_id
+                )
                 if cancelled_by is not None:
                     executor.cancel(cancelled_by)
 
@@ -1543,7 +1551,7 @@ class WorkflowEngine:
         finally:
             watcher.cancel()
 
-    def _execute_top_level_node(self, node_id: str) -> NodeExecutionResult:
+    async def _execute_top_level_node(self, node_id: str) -> NodeExecutionResult:
         """Execute a top-level node and turn node failures into failed results.
 
         A node whose error handling is exhausted raises NodeExecutionError. At the
@@ -1558,7 +1566,7 @@ class WorkflowEngine:
             contains "can_fail_gracefully"
         """
         try:
-            result = self._execute_single_node_by_id(node_id)
+            result = await self._execute_single_node_by_id(node_id)
         except (WorkflowTimeoutError, WorkflowValidationError, WorkflowCancelledError):
             raise
         except TokenBudgetExhaustedError as e:
@@ -1580,7 +1588,7 @@ class WorkflowEngine:
         result.metadata["can_fail_gracefully"] = self._is_graceful_failure(node_id)
         return result
 
-    def _execute_single_node_by_id(self, node_id: str) -> NodeExecutionResult:
+    async def _execute_single_node_by_id(self, node_id: str) -> NodeExecutionResult:
         """Execute a single node by its ID.
 
         Args:
@@ -1589,9 +1597,9 @@ class WorkflowEngine:
             NodeExecutionResult
         """
         node = self._graph.get_node(node_id)
-        return self._executor.execute_node(node)
+        return await self._executor.execute_node_async(node)
 
-    def _execute_single_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+    async def _execute_single_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a single node definition.
 
         Used as callback for conditional/loop nodes.
@@ -1603,12 +1611,12 @@ class WorkflowEngine:
         """
         if "node_id" in node and len(node) == 1:
             # This is a reference, look up the actual node
-            return self._execute_single_node_by_id(node["node_id"])
+            return await self._execute_single_node_by_id(node["node_id"])
         else:
             # This is a full node definition
-            return self._executor.execute_node(node)
+            return await self._executor.execute_node_async(node)
 
-    def _execute_group(self, node_ids: List[str], strategy: str) -> List[NodeExecutionResult]:
+    async def _execute_group(self, node_ids: List[str], strategy: str) -> List[NodeExecutionResult]:
         """Execute a group of nodes.
 
         Args:
@@ -1627,13 +1635,9 @@ class WorkflowEngine:
             nested.update(self._get_descendant_node_ids(node_id))
         node_ids = [node_id for node_id in node_ids if node_id not in nested]
         if strategy == "parallel":
-            # The members run as tasks on the run's loop (each in a thread of its
-            # own, with this thread's context: nested nodes keep their parent for
-            # status logging); this thread waits in the run's request scope.
-            assert self._loop is not None, "nested groups run within execute_async"
-            outcomes = wait_for(
-                asyncio.run_coroutine_threadsafe(self._run_parallel_group(node_ids), self._loop)
-            )
+            # The members run as tasks of their own (with this task's context:
+            # nested nodes keep their parent for status logging)
+            outcomes = await self._run_parallel_group(node_ids)
             for node_id, outcome in zip(node_ids, outcomes, strict=True):
                 if isinstance(
                     outcome,
@@ -1653,7 +1657,7 @@ class WorkflowEngine:
             # run and are absent from the results. A member that raises (its error
             # handling is exhausted) still propagates and fails the group or loop.
             for node_id in node_ids:
-                result = self._execute_single_node_by_id(node_id)
+                result = await self._run_child_node(node_id)
                 results.append(result)
                 if result.success:
                     self._router.store_output(node_id, result.output)
@@ -1670,7 +1674,7 @@ class WorkflowEngine:
 
         async def run(node_id: str) -> NodeExecutionResult:
             async with limit:
-                return await _in_thread(self._execute_single_node_by_id, node_id)
+                return await self._run_child_node(node_id)
 
         return await asyncio.gather(*(run(node_id) for node_id in node_ids), return_exceptions=True)
 

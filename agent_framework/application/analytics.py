@@ -2,19 +2,28 @@
 
 Every function takes the :class:`~agent_framework.application.context.AppContext`
 first, applies its analytics settings (``analytics_options()``,
-``recommendation_options()``) and returns plain data; failures raise
+``recommendation_options()``) and returns a model of :mod:`.models`; failures raise
 :mod:`~agent_framework.application.errors`.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from ..core import analytics as core
 from ..core import recommendations as recs
 from ..core.status_logger import WorkflowStatusLogger
 from .context import AppContext
 from .errors import Invalid, NotFound
-
-Record = Dict[str, Any]
+from .models import (
+    AnalyticsOverview,
+    NodeAnalysis,
+    OverviewRow,
+    Recommendation,
+    RecommendationItem,
+    RecommendationList,
+    WorkflowAnalytics,
+    WorkflowHistory,
+    WorkflowRecommendations,
+)
 
 
 def kpis(
@@ -23,14 +32,14 @@ def kpis(
     workflow_id: str,
     run_id: Optional[str] = None,
     last: Optional[int] = None,
-) -> Record:
+) -> WorkflowAnalytics:
     """The workflow's KPIs over its last runs, with the analytics settings, on an open logger."""
-    return core.workflow_analytics(
-        logger, workflow_id, run_id=run_id, **ctx.analytics_options(last)
+    return WorkflowAnalytics.model_validate(
+        core.workflow_analytics(logger, workflow_id, run_id=run_id, **ctx.analytics_options(last))
     )
 
 
-def analytics_overview(ctx: AppContext) -> Record:
+def analytics_overview(ctx: AppContext) -> AnalyticsOverview:
     """Every workflow with counted runs and its KPIs, degrading ones first.
 
     Each row's ``recommendations`` is how many its Inbox item holds.
@@ -40,30 +49,34 @@ def analytics_overview(ctx: AppContext) -> Record:
         items = {i["workflow_id"]: i for i in recs.recommendation_items(logger)}
     for row in rows:
         row["recommendations"] = len(items.get(row["workflow_id"], {}).get("recommendations") or [])
-    return {"workflows": rows}
+    return AnalyticsOverview(workflows=[OverviewRow.model_validate(row) for row in rows])
 
 
 def workflow_analytics(
     ctx: AppContext, workflow_id: str, run_id: Optional[str] = None, last: Optional[int] = None
-) -> Record:
+) -> WorkflowAnalytics:
     """The workflow's KPIs (all versions) over its last runs; ``run_id``: compare a run."""
     with ctx.status() as logger:
         return kpis(ctx, logger, workflow_id, run_id, last)
 
 
-def workflow_history(ctx: AppContext, workflow_id: str, last: Optional[int]) -> Record:
+def workflow_history(ctx: AppContext, workflow_id: str, last: Optional[int]) -> WorkflowHistory:
     """The workflow's KPIs over a rolling window of its last ``last`` runs (None: all)."""
     with ctx.status() as logger:
-        return core.workflow_history(logger, workflow_id, last=last)
+        return WorkflowHistory.model_validate(core.workflow_history(logger, workflow_id, last=last))
 
 
-def node_analysis(ctx: AppContext, workflow_id: str, node_id: str, last: Optional[int]) -> Record:
+def node_analysis(
+    ctx: AppContext, workflow_id: str, node_id: str, last: Optional[int]
+) -> NodeAnalysis:
     """A node's executions compared by segment, and its top errors, over ``last`` runs."""
     with ctx.status() as logger:
-        return core.node_analysis(logger, workflow_id, node_id, last)
+        return NodeAnalysis.model_validate(core.node_analysis(logger, workflow_id, node_id, last))
 
 
-def workflow_recommendations(ctx: AppContext, workflow_id: str, last: Optional[int]) -> Record:
+def workflow_recommendations(
+    ctx: AppContext, workflow_id: str, last: Optional[int]
+) -> WorkflowRecommendations:
     """The workflow's recommendations over ``last`` runs, without the dismissed ones."""
     options = ctx.recommendation_options()
     with ctx.status() as logger:
@@ -74,21 +87,23 @@ def workflow_recommendations(ctx: AppContext, workflow_id: str, last: Optional[i
         (item or {}).get("dismissed") or {},
         **({"delta": options["delta"]} if "delta" in options else {}),
     )
-    return {
-        "workflow_id": workflow_id,
-        "last": last,
-        "recommendations": shown,
-        "dismissed": len(found) - len(shown),
-        "item": item,
-    }
+    return WorkflowRecommendations(
+        workflow_id=workflow_id,
+        last=last,
+        recommendations=[Recommendation.model_validate(r) for r in shown],
+        dismissed=len(found) - len(shown),
+        item=RecommendationItem.model_validate(item) if item else None,
+    )
 
 
-def list_recommendations(ctx: AppContext, status: Optional[str] = None) -> Record:
+def list_recommendations(ctx: AppContext, status: Optional[str] = None) -> RecommendationList:
     """The recommendations Inbox items (``status``: comma-separated) and the open count."""
     with ctx.status() as logger:
         items = recs.recommendation_items(logger, status)
         open_count = len(recs.recommendation_items(logger, recs.OPEN))
-    return {"items": items, "open_count": open_count}
+    return RecommendationList(
+        items=[RecommendationItem.model_validate(i) for i in items], open_count=open_count
+    )
 
 
 def responder_name(responder: Any) -> str:
@@ -102,7 +117,7 @@ def responder_name(responder: Any) -> str:
     return responder
 
 
-def acknowledge(ctx: AppContext, workflow_id: str, responder: Any) -> Record:
+def acknowledge(ctx: AppContext, workflow_id: str, responder: Any) -> RecommendationItem:
     """Close the workflow's Inbox item until a new recommendation comes.
 
     Raises:
@@ -112,11 +127,12 @@ def acknowledge(ctx: AppContext, workflow_id: str, responder: Any) -> Record:
     responder = responder_name(responder)
     with ctx.escalations() as store:
         try:
-            return recs.acknowledge_recommendations(
+            item = recs.acknowledge_recommendations(
                 WorkflowStatusLogger(store=store.store), workflow_id, responder
             )
         except KeyError:
             raise NotFound(f"No such recommendation of '{workflow_id}'") from None
+    return RecommendationItem.model_validate(item)
 
 
 def dismiss(
@@ -125,7 +141,7 @@ def dismiss(
     recommendation_id: str,
     responder: Any,
     value: Optional[float] = None,
-) -> Record:
+) -> RecommendationItem:
     """Dismiss one recommendation until its value moves on (``value``: the one dismissed).
 
     Raises:
@@ -135,7 +151,7 @@ def dismiss(
     responder = responder_name(responder)
     with ctx.escalations() as store:
         try:
-            return recs.dismiss_recommendation(
+            item = recs.dismiss_recommendation(
                 WorkflowStatusLogger(store=store.store),
                 workflow_id,
                 recommendation_id,
@@ -144,3 +160,4 @@ def dismiss(
             )
         except KeyError:
             raise NotFound(f"No such recommendation of '{workflow_id}'") from None
+    return RecommendationItem.model_validate(item)

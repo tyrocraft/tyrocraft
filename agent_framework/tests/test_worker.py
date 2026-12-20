@@ -14,6 +14,7 @@ from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import runs as runs_uc
 from agent_framework.application import workflows as workflows_uc
 from agent_framework.application.context import AppContext
+from agent_framework.application.models import Escalation
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.runtime.worker import CLAIMED, DONE, QUEUED, JobQueue, Worker
@@ -104,6 +105,33 @@ def test_a_worker_executes_jobs_and_renews_their_lease(tmp_path: Path) -> None:
     store.close()
 
 
+def test_a_worker_runs_its_maintenance_every_interval(tmp_path: Path) -> None:
+    store = SQLiteEngine(str(tmp_path / "jobs.db"))
+    calls: List[float] = []
+
+    def maintain() -> None:
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            raise RuntimeError("logged, tried again")
+
+    async def execute(job: Dict[str, Any]) -> None:
+        pass
+
+    started = time.monotonic()
+    worker = Worker(
+        store, execute, poll_seconds=0.02, maintenance=maintain, maintenance_seconds=0.1
+    )
+    worker.start()
+    try:
+        _wait_for(lambda: len(calls) >= 3, timeout=5)
+    finally:
+        worker.stop()
+        worker.join(5)
+    assert calls[0] - started >= 0.1  # not at the start: short-lived workers don't prune
+    assert all(b - a >= 0.09 for a, b in zip(calls, calls[1:], strict=False))
+    store.close()
+
+
 # ------------------------------------------------------- runs across processes
 
 
@@ -152,17 +180,17 @@ def worker_process(tmp_path: Path) -> Iterator[Callable[[], "subprocess.Popen[by
 
 
 def _example(ctx: AppContext, file: str) -> Dict[str, Any]:
-    example: Dict[str, Any] = workflows_uc.get_workflow(ctx, file)["run"]["input"]
+    example: Dict[str, Any] = workflows_uc.get_workflow(ctx, file).run.input
     return example
 
 
 def _status(ctx: AppContext, run_id: str) -> str:
-    return str(runs_uc.get_run(ctx, run_id)["status"])
+    return str(runs_uc.get_run(ctx, run_id).status)
 
 
-def _open_escalations(ctx: AppContext, run_id: str) -> List[Dict[str, Any]]:
+def _open_escalations(ctx: AppContext, run_id: str) -> List[Escalation]:
     found = escalations_uc.list_escalations(ctx, status=["open"], run_id=run_id)
-    return list(found["escalations"])
+    return list(found.escalations)
 
 
 def test_a_run_started_in_one_process_finishes_in_a_worker_in_another(
@@ -170,7 +198,7 @@ def test_a_run_started_in_one_process_finishes_in_a_worker_in_another(
 ) -> None:
     run_id = runs_uc.start_run(ctx, SUMMARY, _example(ctx, SUMMARY), dry_run=True)
     assert _status(ctx, run_id) == "queued"
-    assert runs_uc.list_runs(ctx)["runs"][0]["run_id"] == run_id
+    assert runs_uc.list_runs(ctx).runs[0].run_id == run_id
 
     worker_process()
 
@@ -186,10 +214,10 @@ def test_cancelling_from_another_process(
     worker_process()
     _wait_for(lambda: _open_escalations(ctx, run_id))
 
-    assert runs_uc.cancel_run(ctx, run_id, "kim")["escalations_cancelled"] == 1
+    assert runs_uc.cancel_run(ctx, run_id, "kim").escalations_cancelled == 1
 
-    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id))["status"] == "cancelled" and r)
-    assert run["error"] == "Cancelled by kim"
+    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id)).status == "cancelled" and r)
+    assert run.error == "Cancelled by kim"
 
 
 def test_a_queued_run_cancelled_before_a_worker_claims_it_never_starts(
@@ -200,8 +228,8 @@ def test_a_queued_run_cancelled_before_a_worker_claims_it_never_starts(
     ctx.run_worker = True
     ctx.worker()
 
-    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id))["status"] == "cancelled" and r)
-    assert run["error"] == "Cancelled by kim" and run["nodes"] == []
+    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id)).status == "cancelled" and r)
+    assert run.error == "Cancelled by kim" and run.nodes == []
 
 
 def test_a_run_whose_worker_was_killed_resumes_in_another_worker(
@@ -212,31 +240,55 @@ def test_a_run_whose_worker_was_killed_resumes_in_another_worker(
     lost = _wait_for(lambda: _open_escalations(ctx, run_id))
     process.kill()  # mid-run: suspended at its human node
     process.wait()
+    # Answered while no worker runs it: the resumed run uses that answer
+    escalations_uc.act_on_escalation(
+        ctx, lost[0].escalation_id, "resolve", "alex", "approve", None, None
+    )
 
     ctx.run_worker = True
     ctx.worker(poll_seconds=0.1)  # claims the job once the dead worker's lease expired
-    escalation = _wait_for(
-        lambda: [
-            e
-            for e in _open_escalations(ctx, run_id)
-            if e["escalation_id"] != lost[0]["escalation_id"]
-        ]
-    )[0]
-    escalations_uc.act_on_escalation(
-        ctx, escalation["escalation_id"], "resolve", "alex", "approve", None, None
-    )
 
-    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id))["status"] == "succeeded" and r)
+    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id)).status == "succeeded" and r)
     job = ctx.run_store().find_one("jobs", {"run_id": run_id})
     assert job is not None and job["attempts"] == 2 and job["status"] == DONE
     with ctx.status() as status:
         assert isinstance(status, WorkflowStatusLogger)
         nodes = status.get_node_runs(run_id)
-    # The lost attempt's human node was closed, then it ran again
-    assert [n["status"] for n in nodes if n["node_type"] == "human"] == ["failed", "succeeded"]
-    lost_now = escalations_uc.get_escalation(ctx, lost[0]["escalation_id"])
-    assert lost_now["status"] == "cancelled"
-    assert run["error"] is None
+    # The lost attempt's human node was closed, then it ran again on the same escalation
+    human = [n for n in nodes if n["node_type"] == "human"]
+    assert [n["status"] for n in human] == ["failed", "succeeded"]
+    escalation = escalations_uc.get_escalation(ctx, lost[0].escalation_id)
+    assert escalation.status == "resolved"
+    assert escalation.node_run_id == human[1]["node_run_id"]
+    assert [e.event for e in escalation.events][-1] == "resumed"
+    assert len(escalations_uc.list_escalations(ctx, run_id=run_id).escalations) == 1
+    assert run.error is None
+
+
+def test_a_suspended_run_whose_job_is_not_done_is_not_abandoned(ctx: AppContext) -> None:
+    """Whatever the job lease (``--lease-seconds`` > the 60 s heartbeat age), a run a
+    worker will resume stays suspended; one without a job left is abandoned."""
+    store = ctx.run_store()
+    old = "2000-01-01T00:00:00+00:00"
+    for run_id in ("resumable", "lost"):
+        store.insert(
+            "workflow_runs",
+            {
+                "run_id": run_id,
+                "workflow_id": "w",
+                "status": "suspended",
+                "heartbeat_at": old,
+                "started_at": old,
+            },
+        )
+    JobQueue(store).enqueue("resumable", "run", {})
+    done = JobQueue(store).enqueue("lost", "run", {})
+    store.update("jobs", {"job_id": done}, {"status": DONE})
+
+    escalations_uc.list_escalations(ctx)  # marks abandoned runs first
+
+    assert _status(ctx, "resumable") == "suspended"
+    assert _status(ctx, "lost") == "abandoned"
 
 
 def test_a_resumed_run_does_not_repeat_its_finished_nodes(
@@ -249,9 +301,9 @@ def test_a_resumed_run_does_not_repeat_its_finished_nodes(
     approval.update(workflow_id="two_approvals", nodes=[first, second])
     (tmp_path / "workflows" / "two.json").write_text(json.dumps(approval))
 
-    def approve(escalation: Dict[str, Any]) -> None:
+    def approve(escalation: Escalation) -> None:
         escalations_uc.act_on_escalation(
-            ctx, escalation["escalation_id"], "resolve", "alex", "approve", None, None
+            ctx, escalation.escalation_id, "resolve", "alex", "approve", None, None
         )
 
     run_id = runs_uc.start_run(ctx, "two.json", _example(ctx, APPROVAL))
@@ -263,22 +315,21 @@ def test_a_resumed_run_does_not_repeat_its_finished_nodes(
 
     ctx.run_worker = True
     ctx.worker(poll_seconds=0.1)
-    approve(
-        _wait_for(
-            lambda: [
-                e
-                for e in _open_escalations(ctx, run_id)
-                if e["escalation_id"] != lost[0]["escalation_id"]
-            ]
-        )[0]
+    # The resumed run waits on the escalation its lost attempt opened
+    _wait_for(
+        lambda: (
+            escalations_uc.get_escalation(ctx, lost[0].escalation_id).events[-1].event == "resumed"
+        )
     )
+    approve(lost[0])
 
-    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id))["status"] == "succeeded" and r)
-    assert run["error"] is None
+    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id)).status == "succeeded" and r)
+    assert run.error is None
     # The first node ran once; only the second, running when the worker died, ran again
-    statuses = [(n["node_id"], n["status"]) for n in run["nodes"]]
+    statuses = [(n.node_id, n.status) for n in run.nodes]
     assert statuses == [("first", "succeeded"), ("second", "failed"), ("second", "succeeded")]
     assert ctx.run_store().find("run_checkpoints") == []
+    assert len(escalations_uc.list_escalations(ctx, run_id=run_id).escalations) == 2
 
 
 @pytest.mark.parametrize("flags, runs_worker", [([], True), (["--no-worker"], False)])
@@ -294,3 +345,10 @@ def test_the_studio_runs_a_worker_unless_told_not_to(
     SQLiteEngine(str(tmp_path / "status.db")).close()
     main(["studio", "--store", str(tmp_path / "status.db"), *flags])
     assert served[0].state.ctx.run_worker is runs_worker
+
+
+def test_the_context_worker_prunes_the_event_log(ctx: AppContext) -> None:
+    from agent_framework.application import events as events_uc
+
+    worker = ctx.worker()
+    assert getattr(worker.maintenance, "func", None) is events_uc.prune_events_due

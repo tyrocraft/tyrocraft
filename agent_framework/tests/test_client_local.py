@@ -2,6 +2,7 @@
 every use case."""
 
 import inspect
+import typing
 from types import ModuleType
 from typing import Iterator, List
 
@@ -19,7 +20,7 @@ from agent_framework.application import (
 )
 from agent_framework.application import settings as settings_uc
 from agent_framework.interfaces.client import AsyncClient, AsyncLocalClient, Client, LocalClient
-from agent_framework.interfaces.client.protocol import Operations
+from agent_framework.interfaces.client.protocol import AsyncOperations, Operations
 from agent_framework.tests.client_contract import ClientContract, Project, Synced, synced
 
 # Public helpers of the use case modules that are not operations of their own
@@ -28,6 +29,7 @@ HELPERS = {
     "list_events",
     "run_finished",
     "prune_events",
+    "prune_events_due",
     "kpis",
     "responder_name",
     "presentations",
@@ -96,4 +98,14 @@ def test_every_use_case_is_on_the_protocol() -> None:
         missing = [name for name in operations if not callable(getattr(client, name, None))]
         assert missing == []
     assert {"close"} == {name for name in vars(Client) if not name.startswith("_")}
+    async_operations = {name for name in vars(AsyncOperations) if not name.startswith("_")}
+    assert async_operations == operations
     assert {"close"} == {name for name in vars(AsyncClient) if not name.startswith("_")}
+
+
+@pytest.mark.parametrize("name", sorted(n for n in vars(Operations) if not n.startswith("_")))
+def test_the_async_protocol_declares_the_same_operations(name: str) -> None:
+    sync, coroutine = getattr(Operations, name), getattr(AsyncOperations, name)
+    assert inspect.iscoroutinefunction(coroutine)
+    assert inspect.signature(coroutine) == inspect.signature(sync)
+    assert typing.get_type_hints(coroutine) == typing.get_type_hints(sync)

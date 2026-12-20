@@ -1,4 +1,4 @@
-"""The async LLM port and the synchronous wrapper around it.
+"""The async LLM port, the synchronous wrapper around it, and :func:`create_async`.
 
 ``AsyncChatCompletionsClient`` is the port: anything with an awaitable
 ``chat.completions.create`` in the OpenAI SDK's shape (``openai.AsyncOpenAI``,
@@ -10,6 +10,11 @@ flight together on that one thread and share the async client's connection pool.
 
 A request waits in a :class:`RequestScope` (the run's, see :data:`request_scope`),
 so cancelling the run aborts its in-flight requests.
+
+The async engine doesn't block on requests: :func:`create_async` awaits them on
+the run's loop. A ``SyncLLMClient``'s request still runs on :data:`LLM_LOOP` (the
+async client's connection pool is bound to that loop), awaited from the run's
+loop; cancelling the awaiting task cancels the request.
 """
 
 import asyncio
@@ -163,6 +168,26 @@ class SyncLLMClient:
 def as_sync_client(client: Any) -> Any:
     """Wrap an async client in :class:`SyncLLMClient`; return any other unchanged."""
     return SyncLLMClient(client) if is_async_client(client) else client
+
+
+async def create_async(client: Any, **params: Any) -> Any:
+    """Await ``client.chat.completions.create(**params)`` without blocking the loop.
+
+    A :class:`SyncLLMClient`'s request runs on :data:`LLM_LOOP` (where its async
+    client's connections live), an async client's on this loop, a synchronous
+    client's in a thread (``asyncio.to_thread``; not abortable: the thread runs on
+    when the awaiting task is cancelled). Cancelling the awaiting task cancels the
+    request of an async client.
+    """
+    if isinstance(client, SyncLLMClient):
+        request = client.async_client.chat.completions.create(**params)
+        loop = LLM_LOOP.loop
+        if asyncio.get_running_loop() is loop:
+            return await request
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(request, loop))
+    if is_async_client(client):
+        return await client.chat.completions.create(**params)
+    return await asyncio.to_thread(client.chat.completions.create, **params)
 
 
 def openai_client(base_url: Optional[str], api_key: str, **options: Any) -> SyncLLMClient:

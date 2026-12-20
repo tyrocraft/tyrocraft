@@ -32,11 +32,11 @@ def stored(tmp_path: Path) -> Iterator[AppContext]:
 
 def test_save_never_overwrites_a_file(files: AppContext, tmp_path: Path) -> None:
     saved = uc.save_workflow(files, "drafts/a.json", EXAMPLE)
-    assert saved["file"] == "drafts/a.json" and saved["valid"] is True
+    assert saved.file == "drafts/a.json" and saved.valid is True
     assert (tmp_path / "workflows" / "drafts" / "a.json").read_bytes() == EXAMPLE
     with pytest.raises(Conflict):
         uc.save_workflow(files, "drafts/a.json", EXAMPLE)
-    listed = [w["file"] for w in uc.list_workflows(files)["workflows"] if not w["prebuilt"]]
+    listed = [w.file for w in uc.list_workflows(files).workflows if not w.prebuilt]
     assert listed == ["drafts/a.json"]
 
 
@@ -47,24 +47,24 @@ def test_save_refuses_unusable_names(files: AppContext, file: str) -> None:
 
 
 def test_prebuilt_workflows_are_listed_and_read_only(files: AppContext, stored: AppContext) -> None:
-    prebuilt = [w for w in uc.list_workflows(files)["workflows"] if w["prebuilt"]]
-    assert prebuilt and all(w["file"].startswith(uc.PREBUILT_PREFIX) for w in prebuilt)
-    assert uc.get_workflow(files, prebuilt[0]["file"])["prebuilt"] is True
+    prebuilt = [w for w in uc.list_workflows(files).workflows if w.prebuilt]
+    assert prebuilt and all(w.file.startswith(uc.PREBUILT_PREFIX) for w in prebuilt)
+    assert uc.get_workflow(files, prebuilt[0].file).prebuilt is True
     for ctx in (files, stored):
         with pytest.raises(BadRequest):
-            uc.save_workflow(ctx, prebuilt[0]["file"], EXAMPLE)
+            uc.save_workflow(ctx, prebuilt[0].file, EXAMPLE)
 
 
 def test_store_saves_add_revisions(stored: AppContext) -> None:
-    assert uc.save_workflow(stored, "a.json", EXAMPLE)["revision"] == 1
+    assert uc.save_workflow(stored, "a.json", EXAMPLE).revision == 1
     changed = json.loads(EXAMPLE)
     changed["workflow_name"] = "Changed"
-    assert uc.save_workflow(stored, "a.json", json.dumps(changed).encode())["revision"] == 2
+    assert uc.save_workflow(stored, "a.json", json.dumps(changed).encode()).revision == 2
     listing = uc.list_workflows(stored)
-    assert listing["store"] is True and listing["directory"] is None
-    assert uc.get_workflow(stored, "a.json")["revision"] == 2
+    assert listing.store is True and listing.directory is None
+    assert uc.get_workflow(stored, "a.json").revision == 2
     history = uc.asset_history(stored, "workflow", "a.json")
-    assert [v["revision"] for v in history["versions"]] == [1, 2]
+    assert [v.revision for v in history.versions] == [1, 2]
     with pytest.raises(NotFound):
         uc.asset_history(stored, "workflow", "missing.json")
 
@@ -74,7 +74,7 @@ def test_invalid_definitions_raise_invalid(files: AppContext) -> None:
         uc.save_workflow(files, "bad.json", b'{"workflow_id": "x"}')
     assert e.value.message == "Only a valid workflow can be saved" and e.value.errors
     detail = uc.validate_workflow(files, [1])
-    assert detail["valid"] is False and detail["errors"] == ["Not a JSON object"]
+    assert detail.valid is False and detail.errors == ["Not a JSON object"]
 
 
 def test_not_found(files: AppContext) -> None:
@@ -88,6 +88,6 @@ def test_not_found(files: AppContext) -> None:
 
 def test_schemas_list_and_detail(files: AppContext) -> None:
     listing = uc.list_schemas(files)
-    name = listing["schemas"][0]["name"]
+    name = listing.schemas[0].name
     detail = uc.get_schema(files, name + ".json")
-    assert detail["name"] == name and "used_by" in detail
+    assert detail.name == name and isinstance(detail.used_by, list)

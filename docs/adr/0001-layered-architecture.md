@@ -1,6 +1,6 @@
 # ADR 0001: One application core behind CLI, API and MCP
 
-- **Status:** Accepted; implemented (#221, sub-issues #222–#239) except the open ends listed in [the refactoring handover](../refactor/HANDOVER.md#open-ends)
+- **Status:** Accepted; implemented (#221). Decisions 1, 4, 5 and 6 revised on 2026-12-20 after implementation, see [Revisions](#revisions). Open work: [the refactoring handover](../refactor/HANDOVER.md#open-ends)
 - **Date:** 2026-12-16
 - **Issue:** #214
 
@@ -47,13 +47,13 @@ Every entry point is a thin adapter over that core.
 flowchart TB
     ui[UI, single-page app] --> api[REST API, FastAPI]
     mcp[MCP server] --> client{{Client protocol}}
-    cli[CLI, Typer] --> client
+    cli[CLI] --> client
     client -->|LocalClient, in-process| app
     client -->|HttpClient, remote| api
     api --> app[Application: use cases<br/>commands and queries]
     app --> domain[Domain: workflow model, validator,<br/>planner, run state machine; pure, no I/O]
     app --> ports[Ports: RunRepository, AssetRepository,<br/>JobQueue, EventLog, LLMClient, ToolProvider,<br/>EscalationStore, Clock]
-    ports --> adapters[Adapters: SQLite or Postgres,<br/>OpenAI-compatible LLM, MCP tool client, files]
+    ports --> adapters[Adapters: SQLite, TinyDB; pluggable,<br/>OpenAI-compatible LLM, MCP tool client, files]
     worker[Workers and scheduler] --> app
 ```
 
@@ -63,11 +63,18 @@ Each operation is a use case with Pydantic v2 request and response models:
 `ListWorkflows`, `GetWorkflow`, `ValidateWorkflow`, `SaveWorkflow`,
 `StartRun`, `StartBuild`, `GetRun`, `GetNodeRun`, `CancelRun`,
 `ListEscalations`, `ActOnEscalation`, the schedule operations, the analytics
-and recommendation operations, `CopyAssets`, `CopyStore`, `GetSettings` and
-`SaveSettings`.
+and recommendation operations, the event log operations, `CopyAssets`,
+`CopyStore`, `GetSettings` and `SaveSettings`.
 
-- The REST routes, the MCP tool schemas and the CLI commands are derived from
-  these models. A new operation is written once.
+- **No dicts across layers.** Use cases take and return Pydantic models,
+  nested items included (run nodes, workflow definitions, analytics rows,
+  build records). The `Client` methods take and return the same models; the
+  `HttpClient` parses responses into them.
+- **The API validates both ways.** FastAPI validates requests and responses
+  against the models, and they are its OpenAPI contract.
+- The `Client` protocol (`Operations`) is the single list of operations: the
+  REST routes, the MCP tools and the CLI commands are derived from it and its
+  models. A new operation is written once.
 - Failures raise typed errors from `application/errors.py`: `NotFound`,
   `Conflict`, `Invalid` (with `errors`), `Refused` and `Unavailable`.
   - The API maps them to HTTP status codes in one place.
@@ -93,23 +100,28 @@ external goes through ports. The existing `WorkflowValidator`,
 `dependency_graph`, schema loading and analytics functions are the starting
 point.
 
-### 4. Asynchronous at both levels
+### 4. Asynchronous operations, async edges, synchronous core
 
 - **Asynchronous operations.** Long work never runs inside a request.
   `StartRun` and `StartBuild` answer `202 {run_id}`. Clients follow progress
-  with `GetRun`, a Server-Sent Events (SSE) stream, or optionally a webhook.
-- **Asynchronous I/O.** Interfaces, use cases and the I/O ports and adapters
-  are `async def`:
-  - database: SQLAlchemy 2 async with aiosqlite or asyncpg
-  - LLMs: `AsyncOpenAI` or `httpx.AsyncClient`
-  - tools: the async MCP client
-- **The domain stays synchronous**, because it does no I/O.
-- **CPU-heavy work** (large validations, analytics over many runs) runs with
-  `asyncio.to_thread`.
-- **The CLI** wraps calls in `asyncio.run`.
-- **No blocking calls inside `async def`.** Synchronous third-party libraries
-  are wrapped with `to_thread` inside their adapter. Ruff's `ASYNC` rules
-  check this.
+  with `GetRun` or a Server-Sent Events (SSE) stream.
+- **Async edges.** The API (FastAPI), the MCP server, the `AsyncClient`
+  (`AsyncLocalClient`, `AsyncHttpClient`), run orchestration, LLM requests
+  (`AsyncOpenAI`) and MCP tool calls are `async`.
+- **Synchronous core.** Use cases, the domain and the store interface stay
+  synchronous. Async callers run them with `asyncio.to_thread`
+  (`AsyncLocalClient`, the API). The CLI uses the sync `Client`.
+  - Runs wait on LLM requests (seconds), not on the store, so a thread pool
+    rarely limits throughput.
+  - A server database (Postgres, MongoDB) gets a synchronous adapter behind
+    the same store interface (psycopg 3, pymongo). An async core is only
+    worth it for very high request concurrency per process; revisit then.
+- **Node execution is fully async (#289).** The node executor and the
+  components await LLM requests, tools, hooks, human waits and retry backoff
+  on the run's loop, so cancelling a run is a task cancellation. Its store
+  writes and other blocking work run in threads (`asyncio.to_thread`).
+- **No blocking calls inside `async def`.** Synchronous code is wrapped with
+  `to_thread`. Ruff's `ASYNC` rules check this.
 
 ### 5. Durable execution in workers
 
@@ -125,16 +137,30 @@ point.
 - **One scheduler at a time**, chosen by a lease in the database.
 - **Deployment:**
   - Locally, `agent-framework serve` runs API, worker and scheduler in one
-    process on SQLite (WAL mode).
-  - In production they are separate processes on Postgres and scale
-    independently. The code is the same.
+    process. TinyDB stores work in one process only.
+  - Several processes (API, workers, scheduler) share a SQLite store (WAL
+    mode). SQLite is the supported multi-process store.
+  - The store interface stays pluggable. A Postgres or MongoDB adapter is
+    added when a server deployment is planned; the code above it is the same.
+  - **No ORM.** The store is a document store; its adapter validates the
+    application's Pydantic models when reading and dumps them when writing.
+    Storage classes never become the API or `Client` contract. SQLModel was
+    considered and rejected for now: shared table/API classes would put
+    SQLAlchemy into `HttpClient` and remote CLIs, leak storage changes into
+    every interface, and mean replacing the document store. A server
+    database (SQLAlchemy/SQLModel with Postgres JSONB, or MongoDB) is chosen
+    when one is planned.
 
-### 6. Events instead of polling
+### 6. Events for notifications
 
-- Every state change is added to an `EventLog` table in the same transaction
-  as the change (an outbox).
-- The UI subscribes with SSE.
-- Run status and analytics are read models built from those events.
+- The event log is a **notification channel**, not the source of truth. Run,
+  node, build and escalation records hold the state; run status and analytics
+  are read from them, never rebuilt from events.
+- Each event is written **in the same store transaction** as the change it
+  reports (an outbox): no notification is lost, and none is sent for a
+  change that didn't happen.
+- The UI and clients subscribe with SSE or read the log from a cursor.
+  Old events are deleted by retention.
 
 ### 7. Conventions
 
@@ -166,16 +192,16 @@ agent_framework/
 - CLI and MCP work against a local store or a remote server.
 - The application layer can be tested without HTTP, with fake ports.
 - The API can run with several workers, and runs survive restarts.
-- One async worker can run many I/O-bound nodes at once.
+- One worker can run many I/O-bound nodes at once.
 
 **Negative**
 
 - A large refactor of `studio/__init__.py`, done in phases (below).
-- Moving the engine to async touches `node_executor`, `agent_component` and
-  the engine's parallel execution.
-- New dependencies: FastAPI, SQLAlchemy and Alembic, Typer.
-- SQLite allows only one writer at a time. That's fine locally; production
-  with several workers needs Postgres.
+- Moving node execution to async touches `node_executor`,
+  `agent_component`, hooks and retries (#289).
+- New dependencies: FastAPI, httpx.
+- SQLite allows only one writer at a time. A deployment that outgrows it
+  needs a server database adapter.
 
 ## Alternatives considered
 
@@ -205,3 +231,26 @@ until a phase says otherwise. The tracking issue lists the sub-issues.
    come in.
 4. **Durable execution and events.** A job table, workers with leases and
    checkpoints, scheduler leader election, the event log and SSE.
+
+## Revisions
+
+**2026-12-20, after implementing #221 and its follow-ups** (decided with the
+maintainer):
+
+- **1 (contracts):** use cases, clients and the API take and return Pydantic
+  models everywhere, nested items included; the API validates requests and
+  responses. Was: models as the contract, with dicts in between in practice
+  (#264 documented them only). Work: #288.
+- **4 (async):** the core (use cases, domain, store interface) stays
+  synchronous behind async edges, instead of async use cases and an async
+  database layer (SQLAlchemy with aiosqlite or asyncpg). Node execution still
+  becomes fully async (#289).
+- **5 (deployment):** SQLite is the supported multi-process store; Postgres
+  or MongoDB come as a pluggable adapter when a server deployment is planned,
+  instead of Postgres being the production target now. No ORM: the document
+  store reads and writes the Pydantic models (SQLModel considered, rejected
+  for now).
+- **6 (events):** the event log is for notifications only. It stays an
+  outbox written in the change's transaction, but run status and analytics
+  are read from the records, never built from events, and old events are
+  deleted by retention.

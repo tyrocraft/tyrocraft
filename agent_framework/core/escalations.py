@@ -31,19 +31,30 @@ a database with atomic updates, if that matters.
 A run lives only in the process that executes it. While it waits, the engine
 refreshes the run's ``heartbeat_at``; :meth:`EscalationStore.mark_abandoned`
 turns suspended runs without a recent heartbeat (their process died) into
-``abandoned`` ones and cancels their escalations.
+``abandoned`` ones and cancels their escalations, unless a worker will resume
+them (the ``resumable`` check, e.g. the run's job is not done).
+
+A run that resumes after its worker stopped keeps the escalations its open
+nodes asked (:meth:`EscalationStore.keep_for_resume`): the restarted node asks
+again and gets the same escalation back (:meth:`EscalationStore.resume`), still
+open or already answered, instead of a new one.
 """
 
+import asyncio
+import contextlib
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from .events import record_event
 from .nosql_engine import NoSQLEngine
 from .schema_validator import SchemaValidator
 from .status_logger import ABANDONED, DEFAULT_REDACT_KEYS, SUSPENDED, _public, _redact
 from .workflow_exceptions import WorkflowCancelledError
+
+#: Internal flag of an escalation kept for a resumed run (hidden by ``_public``)
+RESUMABLE = "_resumable"
 
 __all__ = [
     "ACTIVE",
@@ -76,14 +87,46 @@ SEVERITIES = ("low", "medium", "high", "critical")
 #: Who resolves an escalation whose timeout passed (with its ``on_timeout`` action)
 TIMEOUT_RESPONDER = "timeout"
 
-# Wakes threads waiting in this process as soon as an escalation changes
-_wakeups: Dict[str, threading.Event] = {}
+
+class _Wakeup(threading.Event):
+    """An event that also wakes tasks waiting for it (:meth:`wait_async`) on their loops."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._waiters: Set[asyncio.Future[None]] = set()
+
+    def set(self) -> None:
+        super().set()
+        for waiter in list(self._waiters):
+            with contextlib.suppress(RuntimeError):  # its loop has closed
+                waiter.get_loop().call_soon_threadsafe(_settle, waiter)
+
+    async def wait_async(self, seconds: float) -> None:
+        """Return once the event is set, or after ``seconds``."""
+        waiter = asyncio.get_running_loop().create_future()
+        self._waiters.add(waiter)
+        try:
+            if not self.is_set():
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(seconds):
+                        await waiter
+        finally:
+            self._waiters.discard(waiter)
+
+
+def _settle(waiter: "asyncio.Future[None]") -> None:
+    if not waiter.done():
+        waiter.set_result(None)
+
+
+# Wakes threads and tasks waiting in this process as soon as an escalation changes
+_wakeups: Dict[str, _Wakeup] = {}
 _wakeups_lock = threading.Lock()
 
 
-def _wakeup(escalation_id: str) -> threading.Event:
+def _wakeup(escalation_id: str) -> _Wakeup:
     with _wakeups_lock:
-        return _wakeups.setdefault(escalation_id, threading.Event())
+        return _wakeups.setdefault(escalation_id, _Wakeup())
 
 
 def _now() -> datetime:
@@ -420,6 +463,77 @@ class EscalationStore:
         with self.store.transaction():
             return self._cancel_escalations(run_id, _responder(by))
 
+    def keep_for_resume(self, run_id: str, node_run_ids: Iterable[str], by: str) -> int:
+        """Keep the escalations of the node executions a lost worker left open for
+        the resumed run (:meth:`resume`); cancel the run's other active ones.
+
+        Cancelled escalations are not kept. Returns how many were cancelled.
+        """
+        with self.store.transaction():
+            ids = list(node_run_ids)
+            if ids:
+                for escalation in self.store.find(
+                    self.escalations_collection,
+                    {"run_id": run_id, "node_run_id": {"$in": ids}},
+                ):
+                    if escalation["status"] != CANCELLED:
+                        self.store.update(
+                            self.escalations_collection,
+                            {"escalation_id": escalation["escalation_id"]},
+                            {RESUMABLE: True},
+                        )
+            return self._cancel_escalations(run_id, _responder(by), keep_resumable=True)
+
+    def resume(
+        self, run_id: str, node_id: str, kind: str, title: str, node_run_id: Optional[str]
+    ) -> Optional[Dict[str, Any]]:
+        """Take over the oldest escalation kept for the run (:meth:`keep_for_resume`)
+        that the same node asked with the same kind and title; None if there is none.
+
+        It now belongs to ``node_run_id`` and is no longer kept; its history
+        gets ``resumed``.
+        """
+        query = {"run_id": run_id, "node_id": node_id, "kind": kind, "title": title}
+        with self.store.transaction():
+            kept = self.store.find(self.escalations_collection, {**query, RESUMABLE: True})
+            if not kept:
+                return None
+            escalation = min(kept, key=lambda e: e["created_at"])
+            update = {RESUMABLE: False, "node_run_id": node_run_id}
+            self.store.update(
+                self.escalations_collection,
+                {"escalation_id": escalation["escalation_id"]},
+                update,
+            )
+            self._event(
+                escalation["escalation_id"], "resumed", None, None, run_id, escalation["status"]
+            )
+        return _public({**escalation, **update})
+
+    def drop_resumable(self, run_id: str) -> int:
+        """Cancel the active escalations still kept for a finished run (its resumed
+        nodes didn't ask them again) and stop keeping the others; how many were
+        cancelled."""
+        with self.store.transaction():
+            kept = self.store.find(self.escalations_collection, {"run_id": run_id, RESUMABLE: True})
+            for escalation in kept:
+                self.store.update(
+                    self.escalations_collection,
+                    {"escalation_id": escalation["escalation_id"]},
+                    {RESUMABLE: False},
+                )
+            active = [e for e in kept if e["status"] in ACTIVE]
+            for escalation in active:
+                self._update(
+                    escalation["escalation_id"],
+                    {"status": CANCELLED},
+                    "cancelled",
+                    "run",
+                    None,
+                    run_id,
+                )
+            return len(active)
+
     def cancel_requested(self, run_id: str) -> Optional[str]:
         """Who asked to cancel the run, or None if nobody did."""
         run = self.store.find_one(self.runs_collection, {"run_id": run_id}) or {}
@@ -431,16 +545,26 @@ class EscalationStore:
             self.runs_collection, {"run_id": run_id}, {"heartbeat_at": _now().isoformat()}
         )
 
-    def mark_abandoned(self, max_heartbeat_age_seconds: float = 60) -> List[str]:
+    def mark_abandoned(
+        self,
+        max_heartbeat_age_seconds: float = 60,
+        resumable: Optional[Callable[[str], bool]] = None,
+    ) -> List[str]:
         """Mark suspended runs whose process stopped (no recent heartbeat) as abandoned.
 
         Their active escalations are cancelled. Returns the IDs of those runs.
+
+        Args:
+            resumable: Runs for which it returns True are left alone: a worker
+                will resume them (e.g. their job is not done)
         """
         cutoff = (_now() - timedelta(seconds=max_heartbeat_age_seconds)).isoformat()
         abandoned: List[str] = []
         with self.store.transaction():
             for run in self.store.find(self.runs_collection, {"status": SUSPENDED}):
                 if (run.get("heartbeat_at") or run.get("started_at") or "") >= cutoff:
+                    continue
+                if resumable is not None and resumable(run["run_id"]):
                     continue
                 self.store.update(
                     self.runs_collection,
@@ -463,6 +587,7 @@ class EscalationStore:
         escalation_id: str,
         heartbeat_seconds: Optional[float] = None,
         on_heartbeat: Optional[Callable[[], None]] = None,
+        cancelled: Optional[Callable[[], Optional[str]]] = None,
     ) -> Dict[str, Any]:
         """Block until the escalation is resolved; return its resolution.
 
@@ -472,55 +597,102 @@ class EscalationStore:
         Args:
             heartbeat_seconds: Call ``on_heartbeat`` this often while waiting
             on_heartbeat: E.g. refresh the run's heartbeat
+            cancelled: Checked on every poll: who cancelled the waiter (e.g. its
+                run's attempt was lost), else None
         Raises:
-            WorkflowCancelledError: If the escalation or its run is cancelled
+            WorkflowCancelledError: If the escalation or its run is cancelled, or
+                ``cancelled`` returns someone
         """
         wakeup = _wakeup(escalation_id)
-        last_beat = 0.0
+        beats = [0.0]
         try:
             while True:
                 wakeup.clear()
-                escalation = self._get(escalation_id)
-                if escalation["status"] in (RESOLVED, EXPIRED):
-                    return dict(escalation["resolution"])
-                if escalation["status"] == CANCELLED:
-                    raise WorkflowCancelledError(
-                        escalation.get("workflow_id"),
-                        self.cancel_requested(escalation["run_id"]) or "abandoned",
-                    )
-                cancelled_by = self.cancel_requested(escalation["run_id"])
-                if cancelled_by is not None:
-                    raise WorkflowCancelledError(escalation.get("workflow_id"), cancelled_by)
-                now = _now()
-                timeout_at = escalation.get("timeout_at")
-                if timeout_at is not None and now.isoformat() >= timeout_at:
-                    try:
-                        self._resolve(
-                            escalation_id,
-                            escalation["on_timeout"],
-                            None,
-                            TIMEOUT_RESPONDER,
-                            None,
-                            status=EXPIRED,
-                        )
-                    except EscalationError:
-                        pass  # resolved meanwhile: read it on the next pass
-                    continue
-                if on_heartbeat is not None and heartbeat_seconds is not None:
-                    monotonic = now.timestamp()
-                    if monotonic - last_beat >= heartbeat_seconds:
-                        on_heartbeat()
-                        last_beat = monotonic
-                pause = self.poll_seconds
-                if timeout_at is not None:
-                    left = (datetime.fromisoformat(timeout_at) - now).total_seconds()
-                    pause = min(pause, max(left, 0.0))
+                resolution, pause = self._poll(
+                    escalation_id, beats, heartbeat_seconds, on_heartbeat, cancelled
+                )
+                if resolution is not None:
+                    return resolution
                 wakeup.wait(pause)
         finally:
             with _wakeups_lock:
                 _wakeups.pop(escalation_id, None)
 
+    async def wait_async(
+        self,
+        escalation_id: str,
+        heartbeat_seconds: Optional[float] = None,
+        on_heartbeat: Optional[Callable[[], None]] = None,
+        cancelled: Optional[Callable[[], Optional[str]]] = None,
+    ) -> Dict[str, Any]:
+        """:meth:`wait`, awaited: the store is read in a thread, and no thread is held
+        while it waits. Cancelling the awaiting task stops the wait."""
+        wakeup = _wakeup(escalation_id)
+        beats = [0.0]
+        try:
+            while True:
+                wakeup.clear()
+                resolution, pause = await asyncio.to_thread(
+                    self._poll, escalation_id, beats, heartbeat_seconds, on_heartbeat, cancelled
+                )
+                if resolution is not None:
+                    return resolution
+                await wakeup.wait_async(pause)
+        finally:
+            with _wakeups_lock:
+                _wakeups.pop(escalation_id, None)
+
     # ------------------------------------------------------------------ internals
+
+    def _poll(
+        self,
+        escalation_id: str,
+        beats: List[float],
+        heartbeat_seconds: Optional[float],
+        on_heartbeat: Optional[Callable[[], None]],
+        cancelled: Optional[Callable[[], Optional[str]]],
+    ) -> Tuple[Optional[Dict[str, Any]], float]:
+        """One look at a waited-for escalation (see :meth:`wait`): its resolution, or
+        None and how long to wait before the next look. ``beats[0]``: the last heartbeat."""
+        while True:
+            escalation = self._get(escalation_id)
+            if escalation["status"] in (RESOLVED, EXPIRED):
+                return dict(escalation["resolution"]), 0.0
+            if escalation["status"] == CANCELLED:
+                raise WorkflowCancelledError(
+                    escalation.get("workflow_id"),
+                    self.cancel_requested(escalation["run_id"]) or "abandoned",
+                )
+            cancelled_by = (cancelled and cancelled()) or self.cancel_requested(
+                escalation["run_id"]
+            )
+            if cancelled_by is not None:
+                raise WorkflowCancelledError(escalation.get("workflow_id"), cancelled_by)
+            now = _now()
+            timeout_at = escalation.get("timeout_at")
+            if timeout_at is not None and now.isoformat() >= timeout_at:
+                try:
+                    self._resolve(
+                        escalation_id,
+                        escalation["on_timeout"],
+                        None,
+                        TIMEOUT_RESPONDER,
+                        None,
+                        status=EXPIRED,
+                    )
+                except EscalationError:
+                    pass  # resolved meanwhile: read it on the next pass
+                continue
+            if on_heartbeat is not None and heartbeat_seconds is not None:
+                monotonic = now.timestamp()
+                if monotonic - beats[0] >= heartbeat_seconds:
+                    on_heartbeat()
+                    beats[0] = monotonic
+            pause = self.poll_seconds
+            if timeout_at is not None:
+                left = (datetime.fromisoformat(timeout_at) - now).total_seconds()
+                pause = min(pause, max(left, 0.0))
+            return None, pause
 
     def _get(self, escalation_id: str) -> Dict[str, Any]:
         escalation = self.get(escalation_id)
@@ -569,8 +741,12 @@ class EscalationStore:
             },
         )
 
-    def _cancel_escalations(self, run_id: str, by: str) -> int:
+    def _cancel_escalations(self, run_id: str, by: str, keep_resumable: bool = False) -> int:
         active = self.query(status=ACTIVE, run_id=run_id)
+        if keep_resumable:
+            kept = self.store.find(self.escalations_collection, {"run_id": run_id, RESUMABLE: True})
+            kept_ids = {e["escalation_id"] for e in kept}
+            active = [e for e in active if e["escalation_id"] not in kept_ids]
         for escalation in active:
             self._update(
                 escalation["escalation_id"],

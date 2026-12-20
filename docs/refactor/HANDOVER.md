@@ -6,8 +6,12 @@ first. Update it in your PR before you finish.**
 
 ## Rules
 
-- **Branches.** The integration branch is `claude/refactor-221-followups` (follow-ups #261–#268;
-  the first round used `claude/refactor-221-integration`, now merged).
+- **Branches.** The integration branch is `claude/refactor-221-round3` (follow-ups #284–#289;
+  earlier rounds used `claude/refactor-221-integration` and `claude/refactor-221-followups`, both merged).
+- **ADR.** `docs/adr/0001-layered-architecture.md` was revised on 2026-12-20 (see its *Revisions*):
+  Pydantic models everywhere (no dicts across layers), sync core behind async edges with fully async
+  node execution as a goal, SQLite as the multi-process store with no ORM, the event log for
+  notifications only (outbox kept). Follow it.
   Work on your own branch, `claude/refactor-<issue>`, created from the latest
   integration branch. Open a PR **into the integration branch**, never into
   `main`.
@@ -78,6 +82,22 @@ Second round, strictly in this order. Each PR still says "Closes #<n>".
 
 When you finish one, remove its entry from *Open ends*.
 
+## Round 3 status
+
+Third round, strictly in this order. Each PR still says "Closes #<n>".
+
+| Order | Issue | Title | Status | PR |
+|---|---|---|---|---|
+| 1 | #284 | Close the checkpoint resume gaps | done | #292 |
+| 2 | #285 | Make cancel complete for in-flight nodes | done | #293 |
+| 3 | #286 | Event log correctness and efficiency | done | #295 |
+| 4 | #287 | CLI store commands on the selected project | done | #296 |
+| 5 | #288 | Pydantic models everywhere: use cases, clients and API | done | #297 |
+| 6 | #289 | Fully async NodeExecutor | done | #298 |
+| 7 | #294 | Checkpoint children of container nodes | done | #299 |
+
+When you finish one, update its row and remove its entry from *Open ends*.
+
 ## Current architecture
 
 Final state after #222–#239 (ADR 0001 implemented, see *Open ends*). Layers,
@@ -94,20 +114,19 @@ outside in; dependencies point inwards only.
     `validation_error` (→ 400 `{"error","errors"}`), `body(Model)` OpenAPI
     helpers. Query params are `Optional[str]` parsed by hand (no 422s).
     `/openapi.json` on, `/docs` off. Pydantic request and response models in
-    `application/models.py`. Since #264 every JSON route documents its
-    response with `**returns(Model[, status])` (`base.returns`:
-    `response_model=None` + `responses={status: {"model": Model}}`), so the
-    handler's dict is still sent untouched (byte-identical bodies) while
-    `/openapi.json` shows the model; `RunAccepted` stays a real
-    `response_model`. Store records (`Run`, `NodeRun`, `Escalation`,
-    `Schedule`, `Event`, ...) subclass `models.Record` (`extra="allow"`);
-    keys not always present are optional, nested free-form data is `Object`
-    (`Dict[str, Any]`). A new route needs a model: `tests/test_api_models.py`
-    asserts a `$ref` schema for every non-stream route and reruns the client
-    contract over HTTP through an ASGI wrapper that validates each 2xx body
-    against its route's model (`scope["route"]`).
+    `application/models.py`. Since #288 every JSON route has
+    `**returns(Model)` (`base.returns`: `response_model=Model,
+    response_model_exclude_unset=True`) and returns the use case's model:
+    FastAPI validates it at runtime (a mismatch is a 500
+    `ResponseValidationError`) and the body keeps the model's keys and order
+    (see *Models* below). `tests/test_api_models.py` asserts a response model on
+    every non-stream route, reruns the client contract over HTTP through an ASGI
+    wrapper that validates each 2xx body, and checks that the contract reached
+    every JSON route (`REACHED`; skipped when run alone).
   - `api/events.py` (#239): `GET /api/runs/{run_id}/events` (from the run's
-    start, ends once the run finished; 404 for an unknown run) and
+    start, ends once the run finished, its chained build included (#286: after a
+    terminal `run` or any `build` event the stream asks `run_finished` before its
+    next read); 404 for an unknown run) and
     `GET /api/events` (all runs, from now on) as Server-Sent Events
     (`id: <seq>`, `event: run|node|escalation`, `data: <event JSON>`,
     `retry: 1000`). Cursor: `Last-Event-ID` header, else `?after=`. Streams
@@ -121,25 +140,37 @@ outside in; dependencies point inwards only.
     and `HttpClient(base_url | http=httpx.Client)`; since #263 also
     `AsyncClient` with `AsyncLocalClient(ctx)` (use cases via
     `anyio.to_thread`) and `AsyncHttpClient(base_url | http=httpx.AsyncClient)`.
-    The operations are declared once, in the generic `protocol.Operations[R_co]`
-    (`Client` = `Operations[Record]` + `close`, `AsyncClient` =
-    `Operations[Awaitable[Record]]` + `async close`), and implemented once per
-    transport in generic bases (`local._LocalOperations`, `http._HttpOperations`):
-    sync/async classes differ only in `_call`/`_request`, `close` and the
-    context manager. A new operation = one protocol method + one base method. Method name/arguments =
-    the use case's minus `ctx`, defaults = the REST API's, results = API
-    bodies, errors = `application.errors` classes rebuilt from the error body
+    Since #288 each operation returns its model (`models.Run`, ...). Python can't
+    derive an async protocol from a sync one, so the operations are declared twice:
+    `protocol.Operations` (sync, with docstrings) and `protocol.AsyncOperations`
+    (`async def`; `test_client_local.py` checks same names, signatures and hints);
+    `Client`/`AsyncClient` add `close`. Implementations: `LocalClient` methods call
+    the use cases directly; `AsyncLocalClient.x = _threaded(LocalClient.x)` (runs it
+    in a thread); `http._Requests.x(...)` (staticmethods) builds a `Call(model,
+    method, path, ...)`, and `HttpClient.x = _sent(_Requests.x)`,
+    `AsyncHttpClient.x = _sent_async(_Requests.x)` send it and parse the body into
+    the model (`Call.result`). The wrappers use `ParamSpec`/`Concatenate`, so mypy
+    checks every client against its protocol (`client/__init__._implements`). A new
+    operation = use case + `Operations` + `AsyncOperations` + `LocalClient` method +
+    one `AsyncLocalClient` line + `_Requests` method + one line in each HTTP
+    client. Method name/arguments = the use case's minus `ctx`, defaults = the
+    REST API's, results = the use case's models, errors = `application.errors` classes rebuilt from the error body
     (409 → `Conflict`). `tests/client_contract.py` runs one suite on all four (async clients
-    through `client_contract.synced`, an anyio blocking portal);
+    through `client_contract.synced`, an anyio blocking portal; its autouse
+    `_returns_models` checks each result's type against the protocol's hint);
     `tests/test_client_local.py::test_every_use_case_is_on_the_protocol`
     (with `HELPERS`, over `vars(Operations)`) keeps the protocol complete. Event
     log (#265): `events(after=0, limit=100)` → `{"events", "next_after"}`,
     `run_events(run_id, after=0)` → `{"run_id", "events", "next_after",
-    "finished"}` (`finished` read before the events, so none is missed).
+    "finished"}` (`finished` read before the events, so none is missed; since
+    #286 `run_finished` is true only once the run's status is final and its
+    `studio_builds` record, if any, is no longer `waiting`/`building`, or the run
+    is `abandoned`). `events` passes `limit` into the store query.
   - MCP server: `mcp_server.build_server(client: AsyncClient)` (tools are
     hand-written, not derived; `get_execution_events` = `run_events`); tools await
     the client (no thread per tool call over HTTP), `ApplicationError` →
-    `tool_error`. `agent-framework mcp [--server URL]` builds an
+    `tool_error`; `call` dumps the model (`models.dump`), so the tools build their
+    output from the same JSON data as before. `agent-framework mcp [--server URL]` builds an
     `AsyncLocalClient`/`AsyncHttpClient` and runs `run_stdio_async` /
     `run_streamable_http_async` in one `anyio.run`, closing the client on
     that loop.
@@ -149,13 +180,20 @@ outside in; dependencies point inwards only.
     `runs events RUN_ID [--after] [--follow]` (`commands._follow` polls
     `run_events` every 0.5 s, one line or JSON line per event, until
     `finished`), `events [--after] [--limit]`;
-    `--json`; exit codes in `commands.EXIT_CODES`. `studio [--no-worker]`,
+    `--json`; results are printed from `models.dump(result)` (same text and
+    JSON as before); exit codes in `commands.EXIT_CODES`. `studio [--no-worker]`,
     `worker [--lease-seconds]`, `mcp`. Since #267 `assets import|export` and
     `store copy` call `Client.copy_assets/copy_store` too: on a positional store
     a `LocalClient(cli._Store(store))` (store only, no settings, paths relative
     to the cwd), with `--server` (instead of the store) an `HttpClient` on the
-    server's store (paths on the server). `Client.copy_assets` takes `kinds`
-    (only the kinds given are imported). All four plus `analytics` print an
+    server's store (paths on the server), else (#287) a `LocalClient` on the
+    project of `--store`/`--settings` (`cli._add_store_options`: only those two,
+    as `--workflows/--schemas/--prompts` are the import sources; the CLI makes
+    paths absolute against the cwd, as the project's root may differ).
+    `Client.copy_assets` takes `kinds` (only the kinds given are imported).
+    `analytics [WORKFLOW_ID] [--node] [--last]` is a `COMMANDS` row with
+    `Command.call=commands.analytics` (a function on the client returning
+    `(result, exit code)`; always JSON, exit 1 on alarm). All print an
     `ApplicationError` via `commands.fail` (`error: ...`, `EXIT_CODES`).
   - UI (`studio/static/app.js`): pages poll at their interval; the run page
     (`api/runs/<id>/events`), run list and Inbox (`api/events`) open an
@@ -163,8 +201,21 @@ outside in; dependencies point inwards only.
     event; polling stops while the stream is connected and takes over on
     `onerror` / without `EventSource`; the stream closes when the page stops
     updating (finished run) or on navigation.
+- **Models** (`application/models.py`, #288): every use case returns a
+  `models.Model` (`start_run`/`start_build` return the run ID; the clients wrap
+  it in `RunAccepted`). `Model` remembers the keys it was validated from and their
+  order (`_keys`, wrap validator + serializer); `dump(model)` =
+  `model_dump(mode="json", exclude_unset=True)`, so bodies, CLI and MCP output
+  keep exactly the keys and order the use case gave. Store records (`Run`,
+  `RunNode`, `Escalation`, `Schedule`, `Event`, `BuildRecord`, analytics rows,
+  ...) subclass `Record` (`extra="allow"`); keys not always present are optional
+  with defaults; numbers that may be whole are `Number` (`int | float`, so `1`
+  stays `1`). Use cases build records with `Model.model_validate(store_dict)`
+  (no ORM; the store stays a document store). Workflow definitions, JSON
+  Schemas, run inputs and payload data stay `Object` (documents with JSON Schemas
+  of their own). `SettingsView.settings` is the `StudioSettings` dataclass.
 - **Application** (`agent_framework/application/`): every operation is a plain
-  function `op(ctx, ...) -> dict` in an area module (`analytics`, `assets`,
+  function `op(ctx, ...) -> Model` in an area module (`analytics`, `assets`,
   `workflows`, `runs`, `escalations`, `schedules`, `settings`, `events`).
   Failures raise `errors.py`: `ApplicationError(message, errors, details)`,
   `BadRequest` 400, `Forbidden` 403, `NotFound` 404, `Conflict` 409,
@@ -188,35 +239,97 @@ outside in; dependencies point inwards only.
   `run_worker=False`.
 - **Core** (`agent_framework/core/`)
   - Engine: `WorkflowEngine.execute_async()` (async orchestration; `execute()`
-    wraps it). No thread pool on this path (#262): each node's (still
-    synchronous) logic runs in a daemon thread of its own (`_in_thread`); top-level
-    nodes and the members of nested parallel groups are asyncio tasks on the
-    run's loop (`_run_parallel_group`; the group's node thread waits via
-    `run_coroutine_threadsafe`), bounded by `max_parallel`. LLM I/O runs on the
-    shared `LLM_LOOP` via `SyncLLMClient(AsyncOpenAI)`, MCP calls on the run's
-    MCP loop; node threads wait for both in the run's `llm_client.RequestScope`
-    (`NodeExecutor.requests`, set as the `request_scope` contextvar; also the
-    nested group waits). `NodeExecutor.cancel(by)` aborts the scope: in-flight
-    requests are cancelled and their waiters raise `WorkflowCancelledError`
-    (not wrapped in `LLMError`). Cancel triggers: the run's task is cancelled
-    (worker lost the job → "task cancelled") or a cancel request, polled by the
-    engine every `CANCEL_POLL_SECONDS` (1 s) during strategy execution
-    (`_watching_cancel_requests`) → run ends "Cancelled by X".
+    wraps it). Since #289 node execution is async too, with no thread per node:
+    top-level nodes and the members of nested parallel groups are asyncio tasks
+    on the run's loop (`_execute_parallel`, `_run_parallel_group` via `gather`),
+    bounded by `max_parallel`; a sequential run awaits its nodes in its own task.
+    The engine's callbacks (`_execute_group`, `_execute_single_node`) are `async`;
+    `NodeExecutor` awaits callbacks that return awaitables (`_awaited`), so sync
+    test doubles still work. `NodeExecutor.execute_node_async(node)` is the
+    entry point (`execute_node` = blocking wrapper: `asyncio.run`, in a thread of
+    its own when a loop is running); every node method that does I/O is `async`.
+    What is awaited on the loop: LLM requests (`AgentComponent.execute_async` →
+    `llm_client.create_async`: a `SyncLLMClient`'s request runs on the shared
+    `LLM_LOOP`, where its `AsyncOpenAI` pool lives, awaited via `wrap_future` —
+    the "loop-safe pool" option; an async client directly; a sync client in
+    `asyncio.to_thread`), MCP calls (`NodeToolbox.open/call_async`,
+    `MCPToolManager.resolve_async/call_async`, directly on the run's loop, where
+    the connections live), hooks / escalation handlers / tool approval handlers
+    (`effects.call`: coroutine functions awaited, others in a thread), human waits
+    (`EscalationStore.wait_async`: store reads in a thread, the pause on a
+    `_Wakeup` that also wakes tasks), retry backoff (`asyncio.sleep`). In threads
+    (`asyncio.to_thread`): status writes (`node_executor._status`), the
+    blocking prep of a task node (`_prepare_task_node`: config, model selection,
+    schema resolution, input routing, payload record), endpoint client + memory
+    recall, memory record, request log, escalation create/resume, cancel checks.
+    Components without a coroutine `execute_async` (e.g. a `Mock`) run `execute`
+    in a thread (`_execute_component`). `core/effects.py`: logic written once as
+    a generator of `Effect(run, arun)` steps, run blocking (`drive`) or awaited
+    (`drive_async`; errors are thrown into the generator) — used by
+    `AgentComponent` (`execute`/`execute_async`, `_llm_steps`, `_tool_steps`) and
+    `NodeToolbox` (`call`/`call_async`).
+    Cancel (#289): `NodeExecutor.cancel(by)` sets `cancelled_by`, aborts the
+    `RequestScope` (still used by sync callers of `SyncLLMClient`/MCP outside the
+    engine) and cancels the tasks running nodes (`_tasks`: each registered by its
+    outermost `execute_node_async`; `_stopped`: those cancel() hit; called off the
+    loop it schedules `_stop_nodes` with `call_soon_threadsafe`). The innermost
+    node of a stopped task turns the `CancelledError` into
+    `WorkflowCancelledError` (`_stop_error`: once per stop, `task.uncancel()`),
+    records its node failed and raises it, so containers, the strategies and
+    the result ("Cancelled by X") see what they saw before. When the run's task
+    itself is cancelled (worker lost the job), the engine calls
+    `cancel("task cancelled", stop_nodes=False)`: the node tasks stay cancelled
+    (`CancelledError` propagates, the run stays resumable) and each open node is
+    recorded failed with `WorkflowCancelledError("task cancelled")`
+    (`only_if_open`) at once. Cancel triggers: the run's task is cancelled, or a
+    cancel request, polled by the engine every `CANCEL_POLL_SECONDS` (1 s)
+    during strategy execution (`_watching_cancel_requests`) → run ends
+    "Cancelled by X". `_ask_person` doesn't write `node_resumed`/`run_resumed`
+    once cancelled or interrupted. Fence: a node whose logic returns after cancel
+    raises `WorkflowCancelledError` (result discarded), and once cancelled node
+    failures are recorded with `node_finished(only_if_open=True)`.
   - Checkpoints (`checkpoints.py`, #261): with `checkpoints=CheckpointStore(store)`
     (the Studio passes one for real runs, not preflight) the engine saves,
-    after each finished **top-level** node (also graceful failures), `{run_id,
+    after each finished **top-level** node (also graceful failures), `{run_id, tokens_used,
     node_id, result, outputs}` in collection `run_checkpoints` (`outputs` = the
     data-router outputs of the node and its descendants). On execution under
     the same run ID it loads them (`_restore_checkpoints`), and
     `_run_top_level_node` returns a restored result (outputs back into the
     router, no node record) instead of executing; strategies are unchanged.
+    Since #294 every member of a group or loop body (`_execute_group`, sequential
+    and parallel, via `_run_child_node`) is checkpointed too; both go through
+    `_checkpointed`. The key is the node's path (`checkpoints.path_key`, field
+    `path`, e.g. `loop/2/group/child`): the ContextVar `status_logger.current_path`
+    gets the node ID in `_checkpointed` and the iteration in
+    `NodeExecutor._run_loop_body`. A resumed container replays: restored children
+    put their outputs back in order, so a loop rebuilds `iteration_results` and
+    re-evaluates `while`/`for_each` from them, and the first unfinished child
+    runs. Conditional/switch branches add no path segment (node IDs are unique;
+    only iterations repeat) and are not checkpointed on their own: a
+    conditional in a loop body restarts with its branch.
     Cleared when the run finishes, not when its task is cancelled (a worker
     that lost its job). All in the engine's `# checkpoints` section plus the
     `_run_top_level_node` wrapper (node execution itself is
     `_execute_top_level_node_async`). Resume decisions: a node that was running,
-    a suspended human node included, restarts (`_forget_lost_attempt` fails its
-    record and cancels its escalation; a new escalation opens); a container
-    restarts as a whole. A `builds-workflow` run whose conversation finished
+    a suspended human node included, restarts; a container that was running
+    reruns, skipping its checkpointed children (#294).
+    Since #284: `_forget_lost_attempt` fails the open node records and keeps
+    their escalations (`EscalationStore.keep_for_resume`, internal flag
+    `_resumable`, hidden by `_public`), cancelling the run's other active ones;
+    `NodeExecutor._ask_person` first takes over the oldest kept escalation of
+    the same node, kind and title (`EscalationStore.resume`: new
+    `node_run_id`, history `resumed`; an answered one is used at once, no
+    suspension), else opens one; `_clear_checkpoints` also cancels kept ones
+    nobody asked again (`drop_resumable`). Each checkpoint stores the run's
+    `tokens_used` at save; a resumed run counts on from the highest
+    (`NodeExecutor.count_tokens`; with parallel nodes this includes tokens a
+    lost in-flight attempt spent, so it never undercounts). `on_start` hooks
+    run once per run: a `{run_id, started: true}` document in
+    `run_checkpoints` (`CheckpointStore.started/mark_started`, written after the
+    hook) marks a run that resumes. `mark_abandoned(resumable=...)` skips runs
+    a worker will resume; `application.escalations` passes
+    `JobQueue(store).pending` (a job `queued`/`claimed`), so the job lease, not
+    the 60 s heartbeat, decides for worker runs. A `builds-workflow` run whose conversation finished
     while the chained build ran builds again from the clarified task kept in
     its build record (`task`, hidden in `get_run`; `runs._resume_build`); the
     build itself starts over.
@@ -247,14 +360,22 @@ outside in; dependencies point inwards only.
     `event="cancel_requested"`, `cancelled_by`, status = the run's unchanged one)
     and build records (`kind="build"`, the record's status, `build_run_id`;
     `runs.launch` and `runs._update_build`, the one writer of build updates).
-    `events_after(store, after, run_id)` reads them in `seq` order.
+    `events_after(store, after, run_id, limit)` reads them in `seq` order (`limit`
+    in the store query since #286: insertion order is `seq` order).
     Retention (#266): `prune_events(store, before, keep)` deletes events with
     `at` < `before` per run ID unless `keep(run_id)`; the `events_seq` counter
     is untouched, so numbering and cursors go on. `application.events.
     prune_events(ctx, days=None)` (setting `event_retention_days`, default
-    `EVENT_RETENTION_DAYS` 30) keeps runs not in `FINISHED`; it is the
-    `maintenance` of the Studio's `Scheduler`, which the leader calls on a tick
-    at most every `maintenance_seconds` (3600; errors logged).
+    `EVENT_RETENTION_DAYS` 30) keeps runs not finished (`run_finished`). Since
+    #286 it runs through `prune_events_due(ctx, every=PRUNE_SECONDS)` (3600): a
+    fresh holder takes the named lease `PRUNE_LEASE` (`event-retention`) for
+    `every` seconds and keeps it, so one process at a time prunes, at most once an
+    hour store-wide. Callers: the `maintenance` of the Studio's `Scheduler`
+    (leader, on a tick, at most every `maintenance_seconds`) and of every
+    `Worker` from `ctx.worker()` (`Worker(maintenance=, maintenance_seconds=
+    MAINTENANCE_SECONDS` 600), called in a thread between claims, first one
+    interval after the start, so short-lived CLI workers don't prune; errors
+    logged).
   - Store (`nosql_engine.py`): `TinyDBEngine` (one process) and
     `SQLiteEngine` (WAL, multi-process, `BEGIN IMMEDIATE` transactions).
     `NOT_COPIED = {"leases", "events", "events_seq"}`: store copies leave
@@ -388,14 +509,62 @@ useful commands.
   approve the first, kill the worker at the second. Engine-level checkpoint
   tests simulate a dead worker with a `CheckpointStore` whose `clear` is a no-op.
 
+- #286: `test_events.py::_finished_run_with_build` fakes a `builds-workflow`
+  run (status logger + a `studio_builds` record, no LLM); a run stream is read in
+  a thread while `_update_build` moves the build on. A `prune_events_due` test
+  must expire the `event-retention` lease (`store.update("leases", ...)`) to
+  prune again; `every=0` doesn't help while another holder's hour lasts.
+- #284: `test_worker.py::test_a_suspended_run_whose_job_is_not_done_is_not_abandoned`
+  inserts run and job documents directly (no process needed); engine resume
+  tests in `test_checkpoints.py` use `CountingClient` (10 tokens per request)
+  and `KeptCheckpoints`. A `CheckpointStore` test double overriding `save`
+  must take `tokens_used`.
 - #264: to see which response shapes the tests really produce, wrap
   `fastapi.routing.run_endpoint_function` in a throwaway pytest plugin
   (`-p`, on `PYTHONPATH`) and record `dependant.call.__name__` → keys/types.
   `test_api.py` counts 38 routes; a model-less JSON route fails
   `test_api_models.py`.
+- #285: abandoned node threads are tested with a blocking *sync* LLM double
+  (not abortable) and a cancelled task (`test_workflow_engine_async.py::
+  test_a_node_finishing_after_cancel_does_not_record_its_result`); a status
+  write after cancel must be fenced in `NodeExecutor`, not in the engine (the
+  engine has already returned).
+- #294: to lose a worker mid-run in an engine test, an async LLM double hangs
+  on its n-th call and the test cancels the run's task
+  (`test_checkpoints.py::_lose_worker`). In a parallel group, a sibling's
+  checkpoint is written after its answer: wait for it (`saved=`) before
+  cancelling, or the test is racy. Loop conditions see `<node>.output.<field>`.
 - #267: CLI tests against a server: monkeypatch `interfaces.client.HttpClient`
   with `lambda url: real(http=TestClient(app))` (`test_cli._serve`); the CLI
   imports it at call time.
+
+- #287: a CLI command composed of several client calls is a `Command` with
+  `call` (signature, hints and help from that function, `client` skipped); it
+  must `sys.exit` (also 0): the analytics tests expect `SystemExit`.
+
+- #288: a model field typed too narrowly turns a real body into a 500: the
+  runtime validation found `Recommendation.action = None`. When adding fields,
+  prefer `Optional[...] = None` and `Number`. To find real shapes, record the
+  route results with a throwaway pytest plugin (see #264) before modelling.
+  Tests reading results use attributes (`run.status`, `run.nodes[0].node_id`);
+  dict-typed fields (`Object`, `Dict[...]`) keep subscripts. Pydantic's `__eq__`
+  also compares `_keys`: models built from differently ordered dicts differ.
+  `mypy` needs the serializer without a return annotation (an annotation would
+  replace the model's JSON Schema), hence its `type: ignore`.
+
+- #289: `asyncio.run` waits for the default executor's threads when it ends
+  (`shutdown_default_executor`): a test with a blocking *sync* double must
+  release it inside its coroutine, or `asyncio.run` blocks until the double
+  returns (see `test_a_cancelled_node_is_recorded_at_once_and_its_late_result_is_dropped`).
+  Private `NodeExecutor` methods are coroutines now: tests calling them use
+  `asyncio.run(...)`. Tests that patch `node_executor.AgentComponent` with a
+  `Mock` keep working: `_execute_component` runs `execute` in a thread when
+  `execute_async` isn't a coroutine function. A step function (`effects.Steps`)
+  must not catch `BaseException`, or a task cancellation thrown into it is lost.
+  `Task.cancel()` on a task awaiting another task cancels that one and returns
+  *its* outcome: an inner task that turns the cancellation into another error
+  passes that error up (hence `stop_nodes=False` when the run's own task is
+  cancelled).
 
 ## Open ends
 
@@ -403,44 +572,51 @@ What remains after the refactoring, deduplicated, with the issue that left it.
 
 **Not done (follow-up work)** — triaged after round 2 into #284–#289.
 
-- **Checkpoint limits** (#261, → #284): only top-level nodes are checkpointed (a
-  container that was running restarts with all its children); the token
-  budget's `tokens_used` doesn't count restored nodes; `on_start` hooks run
-  again on resume; a suspended human node gets a new escalation (an answer
-  given to the cancelled one is lost). The escalation heartbeat /
-  `mark_abandoned` (60 s) was left independent of the job lease: with the
-  default 30 s lease a re-claimed suspended run resumes first; with
-  `--lease-seconds` > 60 `mark_abandoned` may win (run `abandoned`, not resumed).
-- **Node logic still synchronous** (#262, done incrementally; → #285 cancel, #289 async): `NodeExecutor`
-  and `AgentComponent` are sync code in a thread per node; LLM requests are
-  not awaited on the run's loop but on `LLM_LOOP` (an `AsyncOpenAI` client's
-  connection pool is bound to one loop). A fully async `NodeExecutor` (2.4k
-  lines plus `AgentComponent`, hooks, human waits, retry backoff) remains.
-  Not abortable on cancel: requests of sync LLM clients, retry backoff sleeps,
-  hooks; an aborted node's thread is abandoned (daemon) and may still record
-  its node status. Cancel requests are polled (1 s), not pushed.
+- **Checkpoint limits** (#261/#284/#294): children of groups and loop bodies are
+  checkpointed, not the branch a conditional/switch chose (it restarts with its
+  conditional). Each child checkpoint is one more store write on the run's loop
+  (`report_status`, as for top-level ones). A kept escalation is matched by node, kind and title: a title
+  built from LLM output that differs on the rerun opens a new escalation (the
+  kept one is cancelled when the run finishes).
+- **Async node execution** (#289, done; not filed): engine-level store work
+  (run start/finish records, payloads, checkpoints save/load/clear,
+  recommendations) still runs on the loop via `report_status`, as since #236;
+  only node-level writes go through `asyncio.to_thread`. Synchronous LLM
+  clients, hooks and handlers run in threads that can't be aborted: on cancel
+  the node no longer waits for them, they finish on their own and their result
+  is discarded (`asyncio.run`, i.e. the sync `execute()`, still waits for them
+  when it ends). A `SyncLLMClient`'s requests still run on `LLM_LOOP` (one
+  shared connection pool per process), awaited from the run's loop; a client
+  per loop was not needed. Cancel requests are polled (1 s), not pushed.
+  `EscalationStore.wait`, `NodeExecutor.execute_node`, `NodeToolbox.call` and
+  `AgentComponent.execute` stay as blocking APIs.
 - **Async client** (#263, by design, not filed): the CLI commands keep the sync `Client` (no
   `asyncio.run` wrapping). `AsyncLocalClient` still runs each use case in a
   worker thread (the use cases and store are synchronous).
-- **Response models** (#264, → #288): documentation only (not enforced at runtime);
-  nested items (run nodes, workflow definitions, analytics rows, build
-  records, ...) are free-form objects. The validating contract rerun covers 33
-  of 36 JSON routes: not `POST /api/builds`, `POST /api/runs/{id}/cancel`,
-  `GET /api/assets/{kind}/history/{path}`.
-- **Event log** (#239/#265/#266, → #286; push notifications and more streaming pages not filed): retention runs only where a Studio's
-  scheduler runs (`schedule_interval_seconds` set); `agent-framework worker`
-  alone doesn't prune. A run still going keeps all its events, however old.
-  Not done from #266 (optional there): SSE streams and `runs events --follow`
-  poll the store (0.5 s, plus a cheap `last_seq` check) instead of an
-  in-process notification; the UI does not stream on the escalation detail,
-  workflow or analytics pages. `run_events`' `finished` (and the run stream's
-  end) follows the run status: a `builds-workflow` run's chained build events
-  come after it. `events` reads all events after `after` before applying
-  `limit`.
-- **CLI store commands** (#267, → #287): `assets`/`store copy` work on a positional
-  store or `--server`, not on the project of `--settings`/`--store` like the
-  other commands (their `--workflows/--schemas/--prompts` would clash with
-  the studio options). `analytics` keeps its own options (not `COMMANDS`).
+- **Models** (#288, not filed): use case *inputs* that are documents
+  (schedule, settings, escalation responses, workflow definitions, copy
+  requests) are still taken as raw JSON and checked by hand (their error
+  messages and exit codes are part of the CLI/API contract); only `start_run`/
+  `start_build` bodies are validated with request models. Workflow definitions,
+  JSON Schemas, run inputs and payload data are `Object` by design. Core stores
+  (`WorkflowStatusLogger`, `EscalationStore`, `ScheduleStore`, ...) still return
+  dicts; the use cases validate them into models at the application boundary.
+  Some nested parts stay `Object` (recommendation `evidence`/`action`, run
+  marks, node lessons, escalation `context`).
+- **Event log** (#239/#265/#266/#286; push notifications and more streaming pages not filed, by
+  decision): a run still going keeps all its events, however old; so does a
+  `succeeded` run whose build stays `building` with no job left
+  (`run_finished` false). SSE streams and `runs events --follow` poll the
+  store (0.5 s, plus a cheap `last_seq` check) instead of an in-process
+  notification; the UI does not stream on the escalation detail, workflow or
+  analytics pages. A worker's maintenance runs between claims, so a long prune
+  delays its next claim (not its running jobs).
+- **CLI store commands** (#287): `assets`/`store copy` take only `--store`/`--settings`
+  of the studio options (not `--assets`, `--base-url`, ...: irrelevant to them).
+  `analytics` now goes through the common options: without `--store` it uses the
+  default project (cwd or home `studio.json`) instead of failing, a missing
+  `.json`/SQLite store in an existing directory is created (as for every command),
+  and its options have no per-option help text.
 
 **Known limits (by design)**
 
@@ -450,8 +626,8 @@ What remains after the refactoring, deduplicated, with the issue that left it.
   holder may take over); fencing tokens keep scheduler launches exactly-once
   regardless. Job execution is not fenced: a worker that stalls past its job
   lease runs on until its next `renew` fails (as before). The scheduler's
-  `launch` runs inside a store write transaction (preflight included). The escalation heartbeat/`mark_abandoned` (60 s) is independent of
-  the job lease (#237).
+  `launch` runs inside a store write transaction (preflight included). Since #284 `mark_abandoned` leaves runs with a pending job to the
+  worker (the heartbeat only decides for runs without one).
 - Store copies leave out `leases`, `events`, `events_seq` (#238/#239).
 
 **Intended behaviour changes**
@@ -475,6 +651,33 @@ What remains after the refactoring, deduplicated, with the issue that left it.
 - #268: job documents use `holder`/`expires_at`/`token` (jobs claimed under
   the old field names before an upgrade aren't re-claimed); scheduled launches
   no longer wait for the worker to start the run.
+- #284: a resumed run takes over its lost attempt's escalations (no new one;
+  history event `resumed`), counts its restored nodes' tokens, and doesn't run
+  `on_start` hooks again; suspended runs with a pending job are not marked
+  `abandoned`.
+- #286: `run_events`' `finished` and the run stream's end wait for a
+  `builds-workflow` run's chained build (its `build` events come last); workers
+  started by `ctx.worker()` (Studio, `agent-framework worker`) prune the event
+  log too, at most once an hour store-wide.
+- #288: response bodies, CLI and MCP output are unchanged (same keys, values and
+  order). Responses are now validated: a body that doesn't match its model is a
+  500. Corrected in the OpenAPI description only (the bodies were already so):
+  `SettingsView.file`, `Browse.relative`, `WorkflowSummary.node_count`,
+  `AssetVersion.revision` and `Recommendation.action`/`evidence` may be null.
+  `Client` methods return models instead of dicts (`models.dump` for JSON data).
+- #289: nodes run as tasks on the run's loop (no thread per node). A cancelled
+  run task records its open nodes failed (`WorkflowCancelledError`, "task
+  cancelled") at once instead of when their thread ended; a cancel (task or
+  request) no longer waits for a synchronous LLM request or hook in flight.
+  Hooks, escalation handlers and tool approval handlers may be `async def`
+  (awaited); sync ones run in a thread. New: `AgentComponent.execute_async`,
+  `NodeExecutor.execute_node_async`, `NodeToolbox.open/call_async`,
+  `MCPToolManager.resolve_async/call_async`, `EscalationStore.wait_async`,
+  `llm_client.create_async`, `core/effects.py`; `NodeExecutor.cancel` takes
+  `stop_nodes`; group/node callbacks may be async.
+- #294: a re-claimed run no longer reruns the finished children of a group or
+  loop that was running (nor finished loop iterations); checkpoint documents
+  carry `path` (keyed by it; older ones by `node_id`).
 - #267: `assets`/`store copy` report use-case errors as `error: ...` with
   `EXIT_CODES` (was argparse usage + exit 2; local argument checks still exit
   2); `POST /api/assets/copy` and `Client.copy_assets` take `kinds`.

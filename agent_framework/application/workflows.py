@@ -2,7 +2,7 @@
 
 Shared by the Studio API (and later the CLI and MCP server). Every use case takes
 the :class:`~agent_framework.application.context.AppContext` first and returns
-plain data; failures raise :mod:`~agent_framework.application.errors`.
+a model of :mod:`.models`; failures raise :mod:`~agent_framework.application.errors`.
 
 Workflow files come from the workflows directory, or the store when assets are
 kept there, then the package's prebuilt workflows (``prebuilt:<file>``, read-only).
@@ -23,6 +23,17 @@ from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import full_instance
 from ..visualization import to_graph, to_mermaid
 from .errors import BadRequest, Conflict, Invalid, NotFound
+from .models import (
+    AssetHistory,
+    AssetVersion,
+    SavedWorkflow,
+    SchemaDetail,
+    SchemaList,
+    WorkflowDescription,
+    WorkflowDetail,
+    WorkflowList,
+    WorkflowSummary,
+)
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -366,7 +377,7 @@ def example_input(ctx: "AppContext", definition: Record) -> Any:
     return full_instance(resolver.resolve_workflow_schemas(definition).get("input_schema"))
 
 
-def list_workflows(ctx: "AppContext") -> Record:
+def list_workflows(ctx: "AppContext") -> WorkflowList:
     """Every listed workflow file (yours, then prebuilt) with its validity."""
     workflows = []
     checker = validator(ctx)
@@ -375,24 +386,26 @@ def list_workflows(ctx: "AppContext") -> Record:
         nodes = definition.get("nodes")
         valid, errors = _validate(ctx, entry, checker)
         workflows.append(
-            {
-                "file": entry["file"],
-                "prebuilt": entry.get("prebuilt", False),
-                "revision": entry.get("revision"),
-                "workflow_id": definition.get("workflow_id"),
-                "workflow_name": definition.get("workflow_name"),
-                "version": definition.get("version"),
-                "node_count": len(nodes) if isinstance(nodes, list) else None,
-                "valid": valid,
-                "error_count": len(errors),
-            }
+            WorkflowSummary.model_validate(
+                {
+                    "file": entry["file"],
+                    "prebuilt": entry.get("prebuilt", False),
+                    "revision": entry.get("revision"),
+                    "workflow_id": definition.get("workflow_id"),
+                    "workflow_name": definition.get("workflow_name"),
+                    "version": definition.get("version"),
+                    "node_count": len(nodes) if isinstance(nodes, list) else None,
+                    "valid": valid,
+                    "error_count": len(errors),
+                }
+            )
         )
     directory = str(ctx.workflows_dir) if ctx.workflows_dir is not None else None
     stored = ctx.settings.assets == "store"
-    return {"directory": None if stored else directory, "store": stored, "workflows": workflows}
+    return WorkflowList(directory=None if stored else directory, store=stored, workflows=workflows)
 
 
-def get_workflow(ctx: "AppContext", file: str) -> Record:
+def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
     """A listed workflow file described, with its schemas and how to run it.
 
     Raises:
@@ -414,20 +427,22 @@ def get_workflow(ctx: "AppContext", file: str) -> Record:
         if detail["valid"]
         else {}
     )
-    return {
-        "file": file,
-        "prebuilt": entry.get("prebuilt", False),
-        "revision": entry.get("revision"),
-        **detail,
-        "input_schema": schemas.get("input_schema"),
-        "output_schema": schemas.get("output_schema"),
-        "run": run,
-    }
+    return WorkflowDetail.model_validate(
+        {
+            "file": file,
+            "prebuilt": entry.get("prebuilt", False),
+            "revision": entry.get("revision"),
+            **detail,
+            "input_schema": schemas.get("input_schema"),
+            "output_schema": schemas.get("output_schema"),
+            "run": run,
+        }
+    )
 
 
-def validate_workflow(ctx: "AppContext", document: Any) -> Record:
+def validate_workflow(ctx: "AppContext", document: Any) -> WorkflowDescription:
     """A (parsed JSON) document described as :func:`describe` does; never raises for it."""
-    return describe(ctx, classify(document))
+    return WorkflowDescription.model_validate(describe(ctx, classify(document)))
 
 
 def check_save_target(ctx: "AppContext", file: str) -> Optional[Path]:
@@ -452,7 +467,7 @@ def check_save_target(ctx: "AppContext", file: str) -> Optional[Path]:
     return target
 
 
-def save_workflow(ctx: "AppContext", file: str, body: bytes) -> Record:
+def save_workflow(ctx: "AppContext", file: str, body: bytes) -> SavedWorkflow:
     """Save a valid workflow (JSON ``body``) as a new file, or a new store revision.
 
     Returns the description with ``file`` (and ``revision`` in the store).
@@ -464,7 +479,7 @@ def save_workflow(ctx: "AppContext", file: str, body: bytes) -> Record:
         Conflict: The file exists: files are never overwritten
     """
     target = check_save_target(ctx, file)
-    detail = validate_workflow(ctx, json.loads(body))
+    detail = describe(ctx, classify(json.loads(body)))
     if not detail["valid"]:
         raise Invalid("Only a valid workflow can be saved", errors=detail["errors"])
     if target is None:
@@ -474,12 +489,12 @@ def save_workflow(ctx: "AppContext", file: str, body: bytes) -> Record:
             saved = assets.save("workflow", file, body.decode("utf-8"))
         except AssetError as e:
             raise BadRequest(str(e)) from e
-        return {"file": file, "revision": saved.revision, **detail}
+        return SavedWorkflow.model_validate({"file": file, "revision": saved.revision, **detail})
     try:
         _create_file(target, body)
     except FileExistsError:
         raise Conflict(f"'{file}' already exists; the studio never overwrites files") from None
-    return {"file": file, **detail}
+    return SavedWorkflow.model_validate({"file": file, **detail})
 
 
 def _schema_uses(ctx: "AppContext") -> Dict[str, List[Record]]:
@@ -502,7 +517,7 @@ def _schema_uses(ctx: "AppContext") -> Dict[str, List[Record]]:
     return uses
 
 
-def list_schemas(ctx: "AppContext") -> Record:
+def list_schemas(ctx: "AppContext") -> SchemaList:
     """Every loadable schema with how many workflows use it, and the directories searched."""
     loader = ctx.schema_loader()  # fresh per call: files may change
     uses = _schema_uses(ctx)
@@ -517,10 +532,10 @@ def list_schemas(ctx: "AppContext") -> Record:
         }
         for directory in loader.schema_directories
     ] or [{"path": "store", "source": "yours"}, {"path": "bundled", "source": "bundled"}]
-    return {"directories": directories, "schemas": schemas}
+    return SchemaList.model_validate({"directories": directories, "schemas": schemas})
 
 
-def get_schema(ctx: "AppContext", name: str) -> Record:
+def get_schema(ctx: "AppContext", name: str) -> SchemaDetail:
     """A listed schema (``.json`` optional), raw and resolved, with where it's used.
 
     Raises:
@@ -540,16 +555,18 @@ def get_schema(ctx: "AppContext", name: str) -> Record:
             resolved = loader.get_resolved_schema(name)
         except Exception as e:  # shown on the page: a schema the engine can't use
             error = str(e)
-    return {
-        **entry,
-        "error": error,
-        "raw": raw,
-        "resolved": resolved,
-        "used_by": _schema_uses(ctx).get(name, []),
-    }
+    return SchemaDetail.model_validate(
+        {
+            **entry,
+            "error": error,
+            "raw": raw,
+            "resolved": resolved,
+            "used_by": _schema_uses(ctx).get(name, []),
+        }
+    )
 
 
-def asset_history(ctx: "AppContext", kind: str, path: str) -> Record:
+def asset_history(ctx: "AppContext", kind: str, path: str) -> AssetHistory:
     """Every stored version of a workflow, schema or prompt, oldest first.
 
     Raises:
@@ -565,17 +582,17 @@ def asset_history(ctx: "AppContext", kind: str, path: str) -> Record:
         raise BadRequest(str(e)) from e
     if not versions:
         raise NotFound(f"No stored {kind} {path}")
-    return {
-        "kind": kind,
-        "path": path,
-        "versions": [
-            {
-                "revision": v.revision,
-                "hash": v.hash,
-                "created_at": v.created_at,
-                "created_by": v.created_by,
-                "content": v.content,
-            }
+    return AssetHistory(
+        kind=kind,
+        path=path,
+        versions=[
+            AssetVersion(
+                revision=v.revision,
+                hash=v.hash,
+                created_at=v.created_at,
+                created_by=v.created_by,
+                content=v.content,
+            )
             for v in versions
         ],
-    }
+    )

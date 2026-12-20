@@ -78,6 +78,9 @@ current_parent_node: ContextVar[Optional[str]] = ContextVar("current_parent_node
 current_loop_iteration: ContextVar[Optional[int]] = ContextVar(
     "current_loop_iteration", default=None
 )
+# The checkpoint path of the node now running (core.checkpoints.path_key): the
+# top-level node, then each enclosing container and loop iteration
+current_path: ContextVar[Tuple[str, ...]] = ContextVar("current_path", default=())
 # The node execution record of the node now running (links tool calls to it)
 current_node_run_id: ContextVar[Optional[str]] = ContextVar("current_node_run_id", default=None)
 # The workflow run now executing (links log records to it; see StoreLogHandler)
@@ -323,12 +326,16 @@ class WorkflowStatusLogger:
         """Record that a waiting node execution runs on."""
         self._node_status(node_run_id, {"status": RUNNING})
 
-    def _node_status(self, node_run_id: str, update: Dict[str, Any]) -> Dict[str, Any]:
+    def _node_status(
+        self, node_run_id: str, update: Dict[str, Any], only_if_open: bool = False
+    ) -> Optional[Dict[str, Any]]:
         """Apply ``update`` (with a ``status``) to a node record and log the event; the
-        node record before the update."""
+        node record before the update (None if ``only_if_open`` and it was closed)."""
         query = {"node_run_id": node_run_id}
         with self.store.transaction():
             node = self.store.find_one(self.nodes_collection, query) or {}
+            if only_if_open and node.get("status") not in (RUNNING, WAITING):
+                return None
             self.store.update(self.nodes_collection, query, update)
             record_event(
                 self.store,
@@ -378,8 +385,10 @@ class WorkflowStatusLogger:
         node_run_id: str,
         result: Optional["NodeExecutionResult"] = None,
         error: Optional[BaseException] = None,
+        only_if_open: bool = False,
     ) -> None:
-        """Record the end of a node execution, from its result or the error it raised."""
+        """Record the end of a node execution, from its result or the error it raised
+        (``only_if_open``: only if its record is still running or waiting)."""
         node = self.store.find_one(self.nodes_collection, {"node_run_id": node_run_id}) or {}
         finished_at = _now()
         update: Dict[str, Any] = {
@@ -417,7 +426,8 @@ class WorkflowStatusLogger:
                     "requires_human_review": metadata.get("requires_human_review"),
                 }
             )
-        self._node_status(node_run_id, update)
+        if self._node_status(node_run_id, update, only_if_open) is None:
+            return
         level = {SUCCEEDED: logging.INFO, SKIPPED: logging.WARNING}.get(
             update["status"], logging.ERROR
         )

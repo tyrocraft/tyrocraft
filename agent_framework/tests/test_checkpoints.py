@@ -1,9 +1,11 @@
 """Per-node checkpoints: a run executed again under its run ID resumes (#261)."""
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -44,14 +46,36 @@ def _workflow(file: str) -> Dict[str, Any]:
     return workflow
 
 
+class CountingClient(RecordingClient):
+    """Reports 10 tokens per request."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        create = self.chat.completions.create
+
+        def counted(**request: Any) -> Any:
+            response = create(**request)
+            response.usage = SimpleNamespace(total_tokens=10)
+            return response
+
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=counted))
+
+
 def _execute(
-    store: TinyDBEngine, checkpoints: CheckpointStore, workflow: Dict[str, Any]
+    store: TinyDBEngine,
+    checkpoints: CheckpointStore,
+    workflow: Dict[str, Any],
+    client: Any = None,
+    on_start: Any = None,
 ) -> tuple[Any, RecordingClient, WorkflowStatusLogger]:
-    client = RecordingClient()
+    client = client or RecordingClient()
     status = WorkflowStatusLogger(store=store)
     engine = WorkflowEngine(
         llm_client=client, default_model="dry-run", status_logger=status, checkpoints=checkpoints
     )
+    if on_start is not None:
+        engine.register_hook("start", on_start)
+        workflow = {**workflow, "hooks": {"on_start": "start"}}
     result = engine.execute(workflow, workflow["workflow_input"]["examples"][0], run_id="r1")
     return result, client, status
 
@@ -67,8 +91,11 @@ def test_checkpoint_round_trip(store: TinyDBEngine) -> None:
     checkpoints.save("r1", result, {"a": {"x": 1}})
     checkpoints.save("r1", result, {"a": {"x": 2}})  # replaces
     assert checkpoints.load("r1") == {"a": (result, {"a": {"x": 2}})}
+    checkpoints.save("r1", result, {"a": {"x": 3}}, path="loop/1/a")  # a loop body's node
+    assert checkpoints.load("r1")["loop/1/a"] == (result, {"a": {"x": 3}})
+    assert checkpoints.clear("r1") == 2
     assert checkpoints.load("r2") == {}
-    assert checkpoints.clear("r1") == 1 and checkpoints.load("r1") == {}
+    assert checkpoints.load("r1") == {}
 
 
 @pytest.mark.parametrize(
@@ -101,6 +128,43 @@ def test_a_run_executed_again_skips_its_checkpointed_nodes(
     assert store.find(CHECKPOINTS_COLLECTION) == []  # gone once the run finished
 
 
+def test_a_resumed_run_counts_the_tokens_of_its_restored_nodes(store: TinyDBEngine) -> None:
+    workflow = _workflow("simple_sequential_workflow.json")
+    workflow["inherited_constraints"] = {
+        "domain": None,
+        "tone": None,
+        "audience": None,
+        "other_constraints": [],
+        "token_budget": 25,
+    }
+    first, _, _ = _execute(store, KeptCheckpoints(store), workflow, CountingClient())
+    # 3 nodes x 10 tokens: the third node starts with 5 left and runs over
+    assert first.metadata["tokens_used"] == 30
+    store.delete(CHECKPOINTS_COLLECTION, {"run_id": "r1", "node_id": "generate_report"})
+
+    again, client, _ = _execute(store, CheckpointStore(store), workflow, CountingClient())
+
+    # The two restored nodes count: the budget allows the third node as before, no more
+    assert len(client.requests) == 1
+    assert again.metadata["tokens_used"] == 30
+
+
+def test_on_start_hooks_run_once_per_run(store: TinyDBEngine) -> None:
+    calls: List[Any] = []
+    workflow = _workflow("simple_sequential_workflow.json")
+    first, _, _ = _execute(store, KeptCheckpoints(store), workflow, on_start=calls.append)
+    assert first.success and len(calls) == 1
+    store.delete(CHECKPOINTS_COLLECTION, {"run_id": "r1", "node_id": "generate_report"})
+
+    again, _, _ = _execute(store, CheckpointStore(store), workflow, on_start=calls.append)
+
+    assert again.success and len(calls) == 1  # the resumed run didn't run it again
+    assert store.find(CHECKPOINTS_COLLECTION) == []
+    # Executed again once finished (checkpoints cleared), the run starts over
+    _execute(store, CheckpointStore(store), workflow, on_start=calls.append)
+    assert len(calls) == 2
+
+
 def test_without_checkpoints_nothing_is_saved(store: TinyDBEngine) -> None:
     client = RecordingClient()
     engine = WorkflowEngine(llm_client=client, default_model="dry-run")
@@ -113,9 +177,16 @@ def test_a_failed_run_clears_its_checkpoints(store: TinyDBEngine) -> None:
     saved: List[str] = []
 
     class Watched(CheckpointStore):
-        def save(self, run_id: str, result: NodeExecutionResult, outputs: Any) -> None:
+        def save(
+            self,
+            run_id: str,
+            result: NodeExecutionResult,
+            outputs: Any,
+            tokens_used: int = 0,
+            path: Any = None,
+        ) -> None:
             saved.append(result.node_id)
-            super().save(run_id, result, outputs)
+            super().save(run_id, result, outputs, tokens_used, path)
 
     class Failing(RecordingClient):
         def __init__(self) -> None:
@@ -136,3 +207,164 @@ def test_a_failed_run_clears_its_checkpoints(store: TinyDBEngine) -> None:
     result = engine.execute(workflow, workflow["workflow_input"]["examples"][0], run_id="r1")
     assert not result.success and saved[:2] == ["extract_insights", "analyze_patterns"]
     assert store.find(CHECKPOINTS_COLLECTION) == []
+
+
+# ----------------------------------------------- children of containers (#294)
+
+
+def _node(node_id: str, dependencies: tuple = (), **fields: Any) -> Dict[str, Any]:
+    if fields:  # a container
+        return {"node_id": node_id, "dependencies": list(dependencies), **fields}
+    inline = {"source_type": "inline", "inline": {"type": "object"}}
+    return {
+        "node_id": node_id,
+        "node_type": "task",
+        "dependencies": list(dependencies),
+        "input_mapping": {},
+        "output_mapping": {},
+        "agent_component": {
+            "input_schema": inline,
+            "output_schema": inline,
+            "system_prompt": {"source_type": "inline", "inline": f"Node {node_id}"},
+        },
+    }
+
+
+def _loop_workflow(loop: Dict[str, Any]) -> Dict[str, Any]:
+    """Loop ``l`` (body: task ``a`` and sequential group ``g`` of ``b`` and ``c``),
+    then task ``z``."""
+    return {
+        "workflow_id": "w",
+        "workflow_name": "W",
+        "version": "1.0.0",
+        "execution_strategy": "sequential",
+        "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
+        "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
+        "nodes": [
+            _node("l", node_type="loop", loop_config={"loop_body": ["a", "g"], **loop}),
+            _node("a"),
+            _node("g", node_type="group", group_nodes=["b", "c"], group_execution="sequential"),
+            _node("b"),
+            _node("c"),
+            _node("z", ("l",)),
+        ],
+    }
+
+
+class NodeClient:
+    """An async LLM double answering ``{"node": <id>, "call": <n-th call of it>}``;
+    with ``lose_at``, that call never answers (its worker is lost there)."""
+
+    def __init__(self, lose_at: Optional[int] = None) -> None:
+        self.calls: List[str] = []
+        self.lose_at = lose_at
+        self.lost = threading.Event()
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **request: Any) -> Any:
+        node = request["messages"][0]["content"].split("Node ", 1)[1].split()[0]
+        self.calls.append(node)
+        if len(self.calls) == self.lose_at:
+            self.lost.set()
+            await asyncio.sleep(60)
+        content = json.dumps({"node": node, "call": self.calls.count(node)})
+        message = SimpleNamespace(content=content, tool_calls=None, refusal=None)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message)], usage=SimpleNamespace(total_tokens=1)
+        )
+
+
+def _engine(tmp_path: Path, client: NodeClient, store: TinyDBEngine) -> WorkflowEngine:
+    from agent_framework.core.prompt_loader import PromptLoader
+    from agent_framework.core.schema_loader import SchemaLoader
+
+    schemas = tmp_path / "schemas"
+    schemas.mkdir(parents=True, exist_ok=True)
+    (schemas / "workflow_definition_schema.json").write_text(
+        json.dumps({"type": "object", "required": ["workflow_id", "nodes"]})
+    )
+    return WorkflowEngine(
+        llm_client=client,
+        default_model="m",
+        schema_loader=SchemaLoader(str(schemas)),
+        prompt_loader=PromptLoader(str(tmp_path)),
+        status_logger=WorkflowStatusLogger(store=store),
+        checkpoints=CheckpointStore(store),
+    )
+
+
+def _lose_worker(
+    engine: WorkflowEngine, client: NodeClient, workflow: Dict[str, Any], saved: str = ""
+) -> None:
+    """Run until the client's ``lose_at``-th call (and the checkpoint at path
+    ``saved``, if given, exists), then cancel the run's task."""
+    store = engine._checkpoints.store  # type: ignore[union-attr]
+
+    async def main() -> None:
+        task = asyncio.create_task(engine.execute_async(workflow, {}, run_id="r1"))
+        assert await asyncio.to_thread(client.lost.wait, 5)
+        for _ in range(500):
+            if not saved or store.find_one(CHECKPOINTS_COLLECTION, {"path": saved}):
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        {"condition_type": "count", "count": 3, "max_iterations": 10},
+        # A while loop: its condition is evaluated again from the restored outputs
+        {"condition_type": "until_condition", "success_condition": "c.output.call == 3"},
+    ],
+)
+# 5: b of iteration 1 (the nested group's first member); 6: c (its second); 7: a
+@pytest.mark.parametrize("lose_at", [5, 6, 7])
+def test_a_run_lost_inside_a_loop_resumes_at_the_unfinished_child(
+    tmp_path: Path, loop: Dict[str, Any], lose_at: int
+) -> None:
+    workflow = _loop_workflow(loop)
+    full = NodeClient()
+    uninterrupted = _engine(tmp_path / "1", full, TinyDBEngine(str(tmp_path / "1.json")))
+    expected = asyncio.run(uninterrupted.execute_async(workflow, {}, run_id="r0"))
+    assert expected.success, expected.error
+    assert full.calls == ["a", "b", "c"] * 3 + ["z"]
+
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    lost = NodeClient(lose_at)
+    _lose_worker(_engine(tmp_path, lost, store), lost, workflow)
+    paths = {d["path"] for d in store.find(CHECKPOINTS_COLLECTION) if "path" in d}
+    assert "l/0/g/c" in paths and "l/0/g" in paths and "l/0/a" in paths
+    assert "l" not in paths  # the loop itself was still running
+
+    # Another worker: the finished iterations and children are not run again
+    resumed = NodeClient()
+    resumed.calls = lost.calls[: lose_at - 1]  # the answers count on as before
+    result = asyncio.run(_engine(tmp_path, resumed, store).execute_async(workflow, {}, run_id="r1"))
+
+    assert result.success, result.error
+    assert resumed.calls == full.calls
+    assert result.output == expected.output
+    assert result.node_results["l"].output == expected.node_results["l"].output
+    assert store.find(CHECKPOINTS_COLLECTION) == []
+
+
+def test_a_run_lost_inside_a_nested_parallel_group_reruns_only_unfinished_members(
+    tmp_path: Path,
+) -> None:
+    workflow = _loop_workflow({"condition_type": "count", "count": 1})
+    workflow["nodes"][2]["group_execution"] = "parallel"
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    lost = NodeClient(lose_at=3)  # a and b answered (b's checkpoint saved); c hangs
+    _lose_worker(_engine(tmp_path, lost, store), lost, workflow, saved="l/0/g/b")
+    assert lost.calls == ["a", "b", "c"]
+
+    resumed = NodeClient()
+    result = asyncio.run(_engine(tmp_path, resumed, store).execute_async(workflow, {}, run_id="r1"))
+
+    assert result.success, result.error
+    assert resumed.calls == ["c", "z"]

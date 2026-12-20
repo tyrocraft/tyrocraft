@@ -1,6 +1,8 @@
 """Tests for LLMComponent class."""
 
+import asyncio
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -678,3 +680,77 @@ class TestLLMComponent:
         )
 
         assert component.execute({"input_field": "test"}) == {"derived_field": None}
+
+
+class _AsyncClient:
+    """An async LLM double answering with ``answer``; ``hang`` makes requests wait."""
+
+    def __init__(self, answer: str, hang: bool = False) -> None:
+        self.answer, self.hang = answer, hang
+        self.cancelled = False
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **params):
+        if self.hang:
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+        message = SimpleNamespace(content=self.answer, tool_calls=None)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message)], usage=SimpleNamespace(total_tokens=7)
+        )
+
+
+def _async_component(client):
+    return AgentComponent(
+        input_schema={"type": "object"},
+        output_schema={"type": "object", "required": ["result"]},
+        system_prompt="Answer.",
+        llm_client=client,
+        llm_parameters={"model": "m"},
+    )
+
+
+class TestExecuteAsync:
+    def test_awaits_the_request_like_execute(self):
+        component = _async_component(_AsyncClient(json.dumps({"result": "ok"})))
+
+        assert asyncio.run(component.execute_async({})) == {"result": "ok"}
+        assert component.get_execution_metadata().total_tokens == 7
+        assert component.execute({}) == {"result": "ok"}  # the sync path still works
+
+    def test_a_sync_client_is_called_in_a_thread(self):
+        client = Mock()
+        message = SimpleNamespace(content=json.dumps({"result": "ok"}), tool_calls=None)
+        client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=message)], usage=None
+        )
+
+        assert asyncio.run(_async_component(client).execute_async({})) == {"result": "ok"}
+
+    def test_failures_are_llm_errors(self):
+        client = Mock()
+        client.chat.completions.create.side_effect = RuntimeError("down")
+
+        with pytest.raises(LLMError, match="down"):
+            asyncio.run(_async_component(client).execute_async({}))
+
+    def test_cancelling_the_task_cancels_the_request(self):
+        client = _AsyncClient("{}", hang=True)
+        component = _async_component(client)
+
+        async def main():
+            task = asyncio.create_task(component.execute_async({}))
+            await asyncio.sleep(0.1)  # the request runs on the LLM loop
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(main())
+        for _ in range(50):
+            if client.cancelled:
+                break
+            time.sleep(0.02)
+        assert client.cancelled

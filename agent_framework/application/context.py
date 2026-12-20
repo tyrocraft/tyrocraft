@@ -178,17 +178,20 @@ class AppContext:
 
     def worker(self, **options: Any) -> "Worker":
         """This process's worker on the run store, started on first use (with
-        ``options``: :class:`~agent_framework.runtime.worker.Worker` arguments).
+        ``options``: :class:`~agent_framework.runtime.worker.Worker` arguments). Its
+        maintenance prunes the event log when due (``events.prune_events_due``).
 
         The context is the composition root of the in-process worker until
         ``runtime/bootstrap.py`` exists (ADR 0001).
         """
         from ..runtime.worker import Worker
+        from .events import prune_events_due
         from .runs import execute_job
 
         store = self.run_store()
         with self._run_stores_guard:
             if self._worker is None:
+                options.setdefault("maintenance", partial(prune_events_due, self))
                 self._worker = Worker(store, partial(execute_job, self), **options)
                 self._worker.start()
             return self._worker

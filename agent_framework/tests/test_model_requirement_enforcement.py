@@ -1,5 +1,6 @@
 """Tests for model requirement enforcement in NodeExecutor."""
 
+import asyncio
 import json
 import tempfile
 from pathlib import Path
@@ -296,7 +297,7 @@ class TestModelRequirementEnforcement:
             with patch(
                 "agent_framework.core.node_executor.AgentComponent", return_value=mock_agent
             ):
-                result = node_executor._execute_task_node(node)
+                result = asyncio.run(node_executor._execute_task_node(node))
 
             assert result.success is True
             assert result.node_id == "test_node"
@@ -334,7 +335,7 @@ class TestModelRequirementEnforcement:
         with patch(
             "agent_framework.core.node_executor.AgentComponent", return_value=mock_agent
         ) as agent_cls:
-            result = node_executor._execute_task_node(node)
+            result = asyncio.run(node_executor._execute_task_node(node))
 
         assert result.success is True
         assert agent_cls.call_args.kwargs["llm_parameters"]["model"] == "recommended-model"
@@ -356,7 +357,7 @@ class TestModelRequirementEnforcement:
         }
 
         with pytest.raises(NodeExecutionError) as exc_info:
-            node_executor._execute_task_node(node)
+            asyncio.run(node_executor._execute_task_node(node))
 
         assert "No suitable model found" in str(exc_info.value)
 

@@ -30,9 +30,9 @@ def _files(root: Path) -> None:
 def test_import_saves_the_folders_in_the_store(ctx: AppContext, tmp_path: Path) -> None:
     _files(tmp_path)
     result = uc.copy_assets(ctx, "import", author="ann")
-    assert result["copied"] == {"workflow": 1, "schema": 1, "prompt": 1}
-    assert result["direction"] == "import" and not result["dry_run"]
-    assert result["folders"]["workflows"] == [str(tmp_path / "workflows")]
+    assert result.copied == {"workflow": 1, "schema": 1, "prompt": 1}
+    assert result.direction == "import" and not result.dry_run
+    assert result.folders["workflows"] == [str(tmp_path / "workflows")]
     stored = StoreAssets(ctx.run_store()).get("workflow", "a.json")
     assert stored is not None and stored.created_by == "ann"
 
@@ -41,7 +41,7 @@ def test_import_only_the_kinds_given(ctx: AppContext, tmp_path: Path) -> None:
     (tmp_path / "wf").mkdir()
     (tmp_path / "wf" / "a.json").write_text("{}")
     result = uc.copy_assets(ctx, "import", workflows="wf", kinds=["workflow"])
-    assert result["copied"] == {"workflow": 1}
+    assert result.copied == {"workflow": 1}
 
 
 def test_import_reports_missing_folders(ctx: AppContext) -> None:
@@ -62,12 +62,12 @@ def test_bad_arguments(ctx: AppContext, kwargs: dict) -> None:
 def test_export_dry_run_and_replaced_files(ctx: AppContext, tmp_path: Path) -> None:
     StoreAssets(ctx.run_store()).put("workflow", "a.json", "new")
     dry = uc.copy_assets(ctx, "export", workflows="out", dry_run=True)
-    assert dry["copied"]["workflow"] == 1 and dry["replaced"] == []
+    assert dry.copied["workflow"] == 1 and dry.replaced == []
     assert not (tmp_path / "out").exists()  # nothing written
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "a.json").write_text("old")
     dry = uc.copy_assets(ctx, "export", workflows="out", dry_run=True)
-    assert dry["replaced"] == [str(tmp_path / "out" / "a.json")]
+    assert dry.replaced == [str(tmp_path / "out" / "a.json")]
     uc.copy_assets(ctx, "export", workflows="out")
     assert (tmp_path / "out" / "a.json").read_text() == "new"
     assert (tmp_path / "schemas").is_dir()  # every folder, so the settings can name it
@@ -76,10 +76,10 @@ def test_export_dry_run_and_replaced_files(ctx: AppContext, tmp_path: Path) -> N
 def test_copy_store_and_dry_run(ctx: AppContext, tmp_path: Path) -> None:
     StoreAssets(ctx.run_store()).put("workflow", "a.json", "{}")
     dry = uc.copy_store(ctx, "new.json", dry_run=True)
-    assert dry["copied"] and dry["dry_run"] and not (tmp_path / "new.json").exists()
+    assert dry.copied and dry.dry_run and not (tmp_path / "new.json").exists()
     result = uc.copy_store(ctx, "new.json")
-    assert result["target"] == str(tmp_path / "new.json") and result["source"] == ctx.store
-    with open_store(result["target"]) as new:
+    assert result.target == str(tmp_path / "new.json") and result.source == ctx.store
+    with open_store(result.target) as new:
         assert StoreAssets(new).get("workflow", "a.json") is not None
 
 

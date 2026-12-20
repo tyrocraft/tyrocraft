@@ -53,8 +53,10 @@ from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union, cast
 
+from .effects import Effect, Steps, drive, drive_async
+from .effects import call as call_maybe_async
 from .llm_client import wait_for
 from .workflow_exceptions import WorkflowCancelledError
 
@@ -458,7 +460,8 @@ class MCPToolManager:
 
     # -- event loop thread
 
-    def _run_coroutine(self, coroutine: Any, timeout: float) -> Any:
+    def _manager_loop(self, coroutine: Any) -> asyncio.AbstractEventLoop:
+        """The loop the connections live on (its thread started on first use)."""
         with self._start_lock:
             if self._closed:
                 coroutine.close()
@@ -469,13 +472,25 @@ class MCPToolManager:
                     target=self._loop.run_forever, name="mcp-tools", daemon=True
                 )
                 self._thread.start()
-            loop = self._loop
+            return self._loop
+
+    def _run_coroutine(self, coroutine: Any, timeout: float) -> Any:
+        loop = self._manager_loop(coroutine)
         future = asyncio.run_coroutine_threadsafe(coroutine, loop)
         try:
             return wait_for(future, timeout)
         except TimeoutError:
             future.cancel()
             raise
+
+    async def _await_coroutine(self, coroutine: Any, seconds: float) -> Any:
+        """Await ``coroutine`` on the connections' loop, at most ``seconds``: directly
+        when that is the running loop (the async engine's run), else from this one."""
+        loop = self._manager_loop(coroutine)
+        if asyncio.get_running_loop() is not loop:
+            coroutine = asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coroutine, loop))
+        async with asyncio.timeout(seconds):
+            return await coroutine
 
     # -- connections
 
@@ -513,6 +528,14 @@ class MCPToolManager:
             MCPConfigError: Unknown server or tool
             ToolConnectionError: A server cannot be reached
         """
+        return self._run_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+
+    async def resolve_async(self, references: List[Dict[str, Any]]) -> List[ToolSpec]:
+        """:meth:`resolve`, awaited."""
+        return await self._await_coroutine(*self._resolving(references))  # type: ignore[no-any-return]
+
+    def _resolving(self, references: List[Dict[str, Any]]) -> Tuple[Any, float]:
+        """The coroutine resolving ``references`` and its time limit."""
 
         async def resolve_all() -> List[ToolSpec]:
             specs = []
@@ -529,7 +552,7 @@ class MCPToolManager:
             return specs
 
         timeout = CONNECT_TIMEOUT_SECONDS * max(1, len({r["server"] for r in references})) + 5
-        return self._run_coroutine(resolve_all(), timeout)  # type: ignore[no-any-return]
+        return resolve_all(), timeout
 
     def list_tools(self, server: str) -> List[ToolSpec]:
         """Every tool of a configured server (connects to it)."""
@@ -545,6 +568,22 @@ class MCPToolManager:
         Raises:
             ToolConnectionError: The server connection failed
         """
+        coroutine, timeout = self._calling(spec, arguments)
+        try:
+            return self._run_coroutine(coroutine, timeout + 5)  # type: ignore[no-any-return]
+        except Exception as e:
+            return self._call_failed(spec, timeout, e)
+
+    async def call_async(self, spec: ToolSpec, arguments: Dict[str, Any]) -> ToolResult:
+        """:meth:`call`, awaited; cancelling the awaiting task cancels the call."""
+        coroutine, timeout = self._calling(spec, arguments)
+        try:
+            return await self._await_coroutine(coroutine, timeout + 5)  # type: ignore[no-any-return]
+        except Exception as e:
+            return self._call_failed(spec, timeout, e)
+
+    def _calling(self, spec: ToolSpec, arguments: Dict[str, Any]) -> Tuple[Any, float]:
+        """The coroutine calling the tool and the server's time limit."""
         mcp = _require_mcp()
         connection_closed = importlib.import_module("mcp_types").CONNECTION_CLOSED
         timeout = self.servers[spec.server].timeout_seconds
@@ -564,16 +603,18 @@ class MCPToolManager:
                 return ToolResult(text=str(e), is_error=True)
             return ToolResult(text=_result_text(result), is_error=bool(result.is_error))
 
-        try:
-            return self._run_coroutine(call(), timeout + 5)  # type: ignore[no-any-return]
-        except (MCPConfigError, ToolConnectionError):
-            raise
-        except TimeoutError:
+        return call(), timeout
+
+    @staticmethod
+    def _call_failed(spec: ToolSpec, timeout: float, error: Exception) -> ToolResult:
+        """A timed-out call's error result; raise any other failure."""
+        if isinstance(error, (MCPConfigError, ToolConnectionError)):
+            raise error
+        if isinstance(error, TimeoutError):
             return ToolResult(text=f"The tool call timed out after {timeout:g}s", is_error=True)
-        except Exception as e:
-            raise ToolConnectionError(
-                f"MCP server '{spec.server}' failed during '{spec.name}': {_describe_error(e)}"
-            ) from e
+        raise ToolConnectionError(
+            f"MCP server '{spec.server}' failed during '{spec.name}': {_describe_error(error)}"
+        ) from error
 
     async def _close_all(self) -> None:
         await asyncio.gather(*(c.close() for c in self._connections.values()))
@@ -652,6 +693,7 @@ class NodeToolbox:
         workflow_id: Optional[str] = None,
         node_id: Optional[str] = None,
         listener: Optional[ToolCallListener] = None,
+        specs: Optional[List[ToolSpec]] = None,
     ) -> None:
         self._manager = manager
         self.max_tool_calls = max_tool_calls
@@ -661,7 +703,8 @@ class NodeToolbox:
         self._listener = listener
         self.calls_used = 0
 
-        specs = manager.resolve(references)
+        if specs is None:
+            specs = manager.resolve(references)
         needs_approval = sorted(f"{s.server}.{s.name}" for s in specs if s.side_effects)
         if needs_approval and approval_handler is None:
             raise MCPConfigError(
@@ -670,6 +713,14 @@ class NodeToolbox:
                 "(escalations) through which a person could approve the calls"
             )
         self._tools = {spec.function_name: spec for spec in specs}
+
+    @classmethod
+    async def open(
+        cls, manager: MCPToolManager, references: List[Dict[str, Any]], **options: Any
+    ) -> "NodeToolbox":
+        """A toolbox whose tools are resolved without blocking (``resolve_async``)."""
+        specs = await manager.resolve_async(references)
+        return cls(manager, references, specs=specs, **options)
 
     @property
     def specs(self) -> List[ToolSpec]:
@@ -695,6 +746,14 @@ class NodeToolbox:
         Raises:
             ToolConnectionError: The server connection failed
         """
+        return drive(self._calling(function_name, raw_arguments))
+
+    async def call_async(self, function_name: str, raw_arguments: Optional[str]) -> str:
+        """:meth:`call`, awaited (approval, tool call and status record)."""
+        return await drive_async(self._calling(function_name, raw_arguments))
+
+    def _calling(self, function_name: str, raw_arguments: Optional[str]) -> "Steps[str]":
+        """The steps of :meth:`call`."""
         self.calls_used += 1
         spec = self._tools.get(function_name)
         if spec is None:
@@ -716,30 +775,36 @@ class NodeToolbox:
             if not isinstance(arguments, dict):
                 raise ValueError("arguments must be a JSON object")
         except ValueError as e:
-            self._report(record, started, TOOL_FAILED, "invalid_arguments")
+            yield self._report(record, started, TOOL_FAILED, "invalid_arguments")
             return f"Error: invalid arguments for '{function_name}': {e}"
 
         if spec.side_effects:
-            approved, reason = self._approved(spec, arguments)
+            approved, reason = yield from self._approved(spec, arguments)
             if not approved:
-                self._report(record, started, TOOL_DENIED, "not_approved")
+                yield self._report(record, started, TOOL_DENIED, "not_approved")
                 because = f" Reason: {reason}" if reason else ""
                 return f"Error: the call to '{function_name}' was not approved.{because}"
 
         try:
-            result = self._manager.call(spec, arguments)
+            result = yield Effect(
+                lambda: self._manager.call(spec, arguments),
+                lambda: self._manager.call_async(spec, arguments),
+            )
         except ToolConnectionError as e:
-            self._report(record, started, TOOL_FAILED, type(e).__name__)
+            yield self._report(record, started, TOOL_FAILED, type(e).__name__)
             raise
         record["result_chars"] = len(result.text)
         if result.is_error:
-            self._report(record, started, TOOL_FAILED, "tool_error")
+            yield self._report(record, started, TOOL_FAILED, "tool_error")
             return f"Error: {result.text}"
-        self._report(record, started, TOOL_SUCCEEDED, None)
-        return result.text
+        yield self._report(record, started, TOOL_SUCCEEDED, None)
+        return cast(str, result.text)
 
-    def _approved(self, spec: ToolSpec, arguments: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
-        assert self._approval_handler is not None  # checked in __init__
+    def _approved(
+        self, spec: ToolSpec, arguments: Dict[str, Any]
+    ) -> "Steps[Tuple[bool, Optional[str]]]":
+        handler = self._approval_handler
+        assert handler is not None  # checked in __init__
         context = {
             "workflow_id": self._workflow_id,
             "node_id": self._node_id,
@@ -748,7 +813,9 @@ class NodeToolbox:
             "arguments": arguments,
         }
         try:
-            decision = self._approval_handler(context)
+            decision = yield Effect(
+                lambda: handler(context), lambda: call_maybe_async(handler, context)
+            )
         except WorkflowCancelledError:
             raise  # the run was cancelled while the call waited for approval
         except Exception as e:  # noqa: BLE001 - a failing handler denies the call
@@ -760,9 +827,8 @@ class NodeToolbox:
 
     def _report(
         self, record: Dict[str, Any], started: float, status: str, error_type: Optional[str]
-    ) -> None:
-        if self._listener is None:
-            return
+    ) -> Effect:
+        """The status record of a call: the listener gets it (in a thread when awaited)."""
         record.update(
             {
                 "status": status,
@@ -770,6 +836,11 @@ class NodeToolbox:
                 "duration_ms": round((time.monotonic() - started) * 1000, 3),
             }
         )
+        return Effect(lambda: self._notify(record))
+
+    def _notify(self, record: Dict[str, Any]) -> None:
+        if self._listener is None:
+            return
         try:
             self._listener(record)
         except Exception:  # noqa: BLE001 - status logging never breaks a node

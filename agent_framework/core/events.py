@@ -63,12 +63,16 @@ def last_seq(store: NoSQLEngine) -> int:
     return int(counter["value"]) if counter else 0
 
 
-def events_after(store: NoSQLEngine, after: int = 0, run_id: Optional[str] = None) -> List[Event]:
-    """The events with ``seq`` > ``after`` (of one run if ``run_id``), oldest first."""
+def events_after(
+    store: NoSQLEngine, after: int = 0, run_id: Optional[str] = None, limit: Optional[int] = None
+) -> List[Event]:
+    """The events with ``seq`` > ``after`` (of one run if ``run_id``), oldest first, at
+    most ``limit`` (in the store query: events are inserted in ``seq`` order, as
+    :func:`record_event` numbers and inserts them in one transaction)."""
     query: Dict[str, Any] = {"seq": {"$gt": after}}
     if run_id is not None:
         query = {"run_id": run_id, **query}
-    found = store.find(EVENTS_COLLECTION, query)
+    found = store.find(EVENTS_COLLECTION, query, limit=limit)
     return sorted(
         ({k: v for k, v in e.items() if not k.startswith("_")} for e in found),
         key=lambda e: int(e["seq"]),

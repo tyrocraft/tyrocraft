@@ -2,7 +2,7 @@
 
 Shared by the Studio API (and later the CLI and MCP server). Every use case takes
 the :class:`~agent_framework.application.context.AppContext` first and returns
-plain data; failures raise :mod:`~agent_framework.application.errors`.
+a model of :mod:`.models`; failures raise :mod:`~agent_framework.application.errors`.
 
 A schedule is saved only if its workflow passes the run preflight and, unless it
 allows overlapping runs, it doesn't run more often than its runs take (p95). The
@@ -26,6 +26,7 @@ from ..core.schedules import (
 from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
 from . import runs
 from .errors import BadRequest, Invalid, NotFound
+from .models import Deleted, SavedSchedule, Schedule, ScheduleCheck, ScheduleList, dump
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -36,23 +37,25 @@ SCHEDULED_TAG = "scheduled"
 EDITABLE = ("workflow_file", "cron", "timezone", "input", "overlap", "enabled")
 
 
-def list_schedules(ctx: "AppContext") -> Dict[str, Any]:
+def list_schedules(ctx: "AppContext") -> ScheduleList:
     """Every schedule, and the time zone new ones default to."""
     with ctx.status() as logger:
         found = ScheduleStore(logger.store).list()
-    return {"schedules": found, "timezone": local_timezone()}
+    return ScheduleList(
+        schedules=[Schedule.model_validate(s) for s in found], timezone=local_timezone()
+    )
 
 
-def get_schedule(ctx: "AppContext", schedule_id: str) -> Dict[str, Any]:
+def get_schedule(ctx: "AppContext", schedule_id: str) -> Schedule:
     """One schedule (``NotFound`` if there is none)."""
     with ctx.status() as logger:
         found = ScheduleStore(logger.store).get(schedule_id)
     if found is None:
         raise NotFound("No such schedule")
-    return found
+    return Schedule.model_validate(found)
 
 
-def check_schedule(ctx: "AppContext", file: str, cron: Any, timezone: Any) -> Dict[str, Any]:
+def check_schedule(ctx: "AppContext", file: str, cron: Any, timezone: Any) -> ScheduleCheck:
     """How often a schedule of ``file`` would run, against the p95 duration of its runs.
 
     ``interval_seconds``: the shortest time between two runs (None: invalid
@@ -74,15 +77,15 @@ def check_schedule(ctx: "AppContext", file: str, cron: Any, timezone: Any) -> Di
     except (CronError, ValueError, ZoneInfoNotFoundError):
         interval = None
     too_often = interval is not None and p95 is not None and interval < p95
-    return {"interval_seconds": interval, "p95_seconds": p95, "too_often": too_often}
+    return ScheduleCheck(interval_seconds=interval, p95_seconds=p95, too_often=too_often)
 
 
-def create_schedule(ctx: "AppContext", document: Any) -> Dict[str, Any]:
+def create_schedule(ctx: "AppContext", document: Any) -> SavedSchedule:
     """Create a schedule from ``document`` (see :func:`update_schedule`)."""
     return _save(ctx, document, None)
 
 
-def update_schedule(ctx: "AppContext", schedule_id: str, document: Any) -> Dict[str, Any]:
+def update_schedule(ctx: "AppContext", schedule_id: str, document: Any) -> SavedSchedule:
     """Change some of a schedule's :data:`EDITABLE` fields, after checking it can run.
 
     Returns the saved schedule plus its ``check`` (:func:`check_schedule`).
@@ -94,7 +97,7 @@ def update_schedule(ctx: "AppContext", schedule_id: str, document: Any) -> Dict[
     return _save(ctx, document, schedule_id)
 
 
-def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Dict[str, Any]:
+def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> SavedSchedule:
     if not isinstance(document, dict) or set(document) - set(EDITABLE):
         raise BadRequest(f"Send a JSON object with some of: {', '.join(EDITABLE)}")
     store = ctx.run_store()
@@ -113,12 +116,12 @@ def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Dict[
             ctx, merged["workflow_file"], merged["input"], runs.engine(ctx, True)
         )
         check = check_schedule(ctx, merged["workflow_file"], merged.get("cron"), merged["timezone"])
-        if check["too_often"] and merged["overlap"] != "allow":
+        if check.too_often and merged["overlap"] != "allow":
             raise Invalid(
-                f"Runs every {check['interval_seconds']:g}s, but its runs take "
-                f"up to {check['p95_seconds']:g}s (p95): choose a longer interval, "
+                f"Runs every {check.interval_seconds:g}s, but its runs take "
+                f"up to {check.p95_seconds:g}s (p95): choose a longer interval, "
                 "or allow overlapping runs",
-                details={"check": check},
+                details={"check": dump(check)},
             )
         fields = {k: merged[k] for k in EDITABLE if k in merged}
         fields["workflow_id"] = entry["definition"]["workflow_id"]
@@ -129,10 +132,10 @@ def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Dict[
                 saved = schedules.create(**fields)
         except ScheduleError as e:
             raise Invalid(str(e)) from e
-    return {**saved, "check": check}
+    return SavedSchedule.model_validate({**saved, "check": check})
 
 
-def delete_schedule(ctx: "AppContext", schedule_id: str) -> Dict[str, Any]:
+def delete_schedule(ctx: "AppContext", schedule_id: str) -> Deleted:
     """Delete a schedule (``NotFound`` if there is none)."""
     store = ctx.run_store()
     with store.transaction():
@@ -140,7 +143,7 @@ def delete_schedule(ctx: "AppContext", schedule_id: str) -> Dict[str, Any]:
         deleted = ScheduleStore(store).delete(schedule_id)
     if not deleted:
         raise NotFound("No such schedule")
-    return {"deleted": True}
+    return Deleted(deleted=True)
 
 
 def launch_scheduled(ctx: "AppContext", schedule: Dict[str, Any]) -> str:

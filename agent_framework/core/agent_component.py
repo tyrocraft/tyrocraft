@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol, Union, cast
 
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
-from .llm_client import as_sync_client
+from .effects import Effect, Steps, drive, drive_async
+from .effects import call as call_maybe_async
+from .llm_client import as_sync_client, create_async
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
 from .schema_validator import SchemaValidator
@@ -70,6 +72,17 @@ class Toolbox(Protocol):
     def remaining(self) -> int: ...
 
     def call(self, function_name: str, raw_arguments: Optional[str]) -> str: ...
+
+
+def _tool_call(toolbox: Toolbox, function_name: str, raw_arguments: Optional[str]) -> Effect:
+    """A tool call: awaited through the toolbox's ``call_async``, if it has one."""
+    call_async = getattr(toolbox, "call_async", None)
+    return Effect(
+        lambda: toolbox.call(function_name, raw_arguments),
+        (lambda: call_maybe_async(call_async, function_name, raw_arguments))
+        if call_async
+        else None,
+    )
 
 
 @dataclass
@@ -343,7 +356,7 @@ class AgentComponent:
     def _call_llm(self, instruction: str, use_strict_schema: bool = True) -> str:
         """Call LLM and return raw response.
 
-        With a toolbox, runs the tool-calling loop (see ``_call_llm_with_tools``).
+        With a toolbox, runs the tool-calling loop (see ``_llm_steps``).
 
         Args:
             instruction: Complete instruction prompt
@@ -355,9 +368,14 @@ class AgentComponent:
         Raises:
             LLMError: If LLM call fails
         """
+        return drive(self._llm_steps(instruction, use_strict_schema))
+
+    def _llm_steps(self, instruction: str, use_strict_schema: bool) -> "Steps[str]":
+        """The steps of one LLM call (see ``_call_llm``); with a toolbox, of the
+        tool-calling loop (``_tool_steps``)."""
         if self.toolbox is not None:
-            return self._call_llm_with_tools(instruction, use_strict_schema)
-        message = self._request([{"role": "user", "content": instruction}], use_strict_schema)
+            return (yield from self._tool_steps(instruction, use_strict_schema))
+        message = yield self._request([{"role": "user", "content": instruction}], use_strict_schema)
         return cast("str", message.content)
 
     def _request(
@@ -365,12 +383,13 @@ class AgentComponent:
         messages: List[Dict[str, Any]],
         use_strict_schema: bool,
         **extra: Any,
-    ) -> Any:
-        """Send one chat completion request and return the response message.
+    ) -> Effect:
+        """One chat completion request; its result is the response message.
 
         Raises:
             LLMError: If no model is set (``llm_parameters["model"]``), the
-                deadline has passed or the request fails (e.g. times out)
+                deadline has passed (both at once) or the request fails (e.g.
+                times out)
         """
         model = self.llm_parameters.get("model")
         if not model:
@@ -385,38 +404,54 @@ class AgentComponent:
             if remaining <= 0:
                 raise LLMError("LLM call not started: the time limit is used up")
             extra["timeout"] = remaining
-        try:
-            request_params = {
-                "model": model,
-                "messages": messages,
-                **{k: v for k, v in self.llm_parameters.items() if k != "model"},
-                **extra,
+        request_params = {
+            "model": model,
+            "messages": messages,
+            **{k: v for k, v in self.llm_parameters.items() if k != "model"},
+            **extra,
+        }
+        if use_strict_schema:
+            request_params["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "response",
+                    "strict": True,
+                    "schema": self.output_schema,
+                },
             }
-            if use_strict_schema:
-                request_params["response_format"] = {
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "response",
-                        "strict": True,
-                        "schema": self.output_schema,
-                    },
-                }
 
-            response = self.llm_client.chat.completions.create(**request_params)
+        def send() -> Any:
+            try:
+                response = self.llm_client.chat.completions.create(**request_params)
+            except WorkflowCancelledError:  # the run was cancelled: the request was aborted
+                raise
+            except Exception as e:
+                raise LLMError(f"LLM call failed: {e}", original_error=e) from e
+            return self._message(response)
 
-            usage = getattr(response, "usage", None)
-            total_tokens = getattr(usage, "total_tokens", None)
-            if isinstance(total_tokens, int):
-                self._last_execution_metadata.total_tokens += total_tokens
+        async def send_async() -> Any:
+            try:
+                response = await create_async(self.llm_client, **request_params)
+            except WorkflowCancelledError:
+                raise
+            except Exception as e:
+                raise LLMError(f"LLM call failed: {e}", original_error=e) from e
+            return self._message(response)
 
+        return Effect(send, send_async)
+
+    def _message(self, response: Any) -> Any:
+        """The response's message; its tokens are counted."""
+        usage = getattr(response, "usage", None)
+        total_tokens = getattr(usage, "total_tokens", None)
+        if isinstance(total_tokens, int):
+            self._last_execution_metadata.total_tokens += total_tokens
+        try:
             return response.choices[0].message
-
-        except WorkflowCancelledError:  # the run was cancelled: the request was aborted
-            raise
         except Exception as e:
             raise LLMError(f"LLM call failed: {e}", original_error=e) from e
 
-    def _call_llm_with_tools(self, instruction: str, use_strict_schema: bool) -> str:
+    def _tool_steps(self, instruction: str, use_strict_schema: bool) -> "Steps[str]":
         """Let the model call tools until it answers, within the tool budget.
 
         While calls are left, the model gets the tools and no response format
@@ -442,7 +477,7 @@ class AgentComponent:
             final = toolbox.remaining == 0
             if final and messages[-1]["role"] == "tool":
                 messages.append({"role": "user", "content": TOOL_BUDGET_EXHAUSTED})
-            message = self._request(
+            message = yield self._request(
                 messages,
                 use_strict_schema and final,
                 tools=toolbox.openai_tools,
@@ -473,7 +508,7 @@ class AgentComponent:
                 if toolbox.remaining == 0:
                     content = "Error: the tool budget is used up; this call was not run."
                 else:
-                    content = toolbox.call(call.function.name, call.function.arguments)
+                    content = yield _tool_call(toolbox, call.function.name, call.function.arguments)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
             self._last_execution_metadata.tool_calls = toolbox.calls_used
 
@@ -687,6 +722,15 @@ Please provide a corrected response in valid JSON format that addresses all vali
             >>> metadata = component.get_execution_metadata()
             >>> print(f"Confidence: {metadata.confidence}")
         """
+        return drive(self._execution(input_data))
+
+    async def execute_async(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """:meth:`execute`, awaiting the LLM requests and tool calls (see
+        ``llm_client.create_async``); cancelling the awaiting task cancels them."""
+        return await drive_async(self._execution(input_data))
+
+    def _execution(self, input_data: Dict[str, Any]) -> "Steps[Dict[str, Any]]":
+        """The steps of :meth:`execute`."""
         start_time = time.time()
 
         # Step 1: Validate input data (fail fast)
@@ -712,20 +756,20 @@ Please provide a corrected response in valid JSON format that addresses all vali
             if attempt == 1:
                 # 1st attempt: Simple schema guide
                 instruction = self._build_instruction_prompt(input_data, "simple")
-                response_text = self._call_llm(instruction, use_strict_schema=True)
+                response_text = yield from self._llm_steps(instruction, True)
             elif attempt == 2:
                 # 2nd attempt: Enhanced schema guide
                 instruction = self._build_instruction_prompt(input_data, "enhanced")
-                response_text = self._call_llm(instruction, use_strict_schema=True)
+                response_text = yield from self._llm_steps(instruction, True)
             elif attempt == 3:
                 # 3rd attempt: Full schema guide
                 instruction = self._build_instruction_prompt(input_data, "full")
-                response_text = self._call_llm(instruction, use_strict_schema=True)
+                response_text = yield from self._llm_steps(instruction, True)
             else:
                 # 4th+ attempt: Correction with custom prompt
                 self._last_execution_metadata.correction_errors = list(errors)
                 instruction = self._build_correction_prompt(response_text or "", errors, attempt)
-                response_text = self._call_llm(instruction, use_strict_schema=True)
+                response_text = yield from self._llm_steps(instruction, True)
 
             # Parse response
             try:

@@ -27,6 +27,7 @@ e.g. ``{Unavailable: Conflict}``.
 import json
 import shutil
 import time
+import typing
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -46,16 +47,24 @@ from agent_framework.application.errors import (
     NotFound,
     Unavailable,
 )
+from agent_framework.application.models import Run, dump
 from agent_framework.application.project_settings import StudioSettings, save_settings
+from agent_framework.core import PREBUILT_WORKFLOWS_DIR
 from agent_framework.core.nosql_engine import open_store
 from agent_framework.core.recommendations import refresh_recommendations
 from agent_framework.interfaces.client import AsyncClient, Client
+from agent_framework.interfaces.client.protocol import Operations
 from agent_framework.tests.test_analytics import Recorder, _task
 from agent_framework.tests.test_escalations import ACTIONS
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "workflows"
 FILE = "single_task_summary.json"
 RECOMMENDATION = "model:a:m1->m2"  # the one recommendation of the recorded ``flow`` runs
+RUNNING = "going"  # the ID of a run of workflow ``other`` that is still running
+#: A clarified task (``start_build``)
+TASK = json.loads((PREBUILT_WORKFLOWS_DIR / "workflow_builder.json").read_text())["workflow_input"][
+    "examples"
+][0]["task_clarifier_output"]
 
 
 @dataclass
@@ -63,7 +72,8 @@ class Project:
     """A project on disk: a settings file, a SQLite store and a workflows folder.
 
     The store holds 20 recorded runs of workflow ``flow`` (node ``a``) with one
-    open recommendation, and one open escalation (``escalation_id``).
+    open recommendation, a running run ``RUNNING`` and one open escalation
+    (``escalation_id``).
     """
 
     root: Path
@@ -80,6 +90,7 @@ def _seed(project: Project) -> None:
         for _ in range(10):
             recorder.run([_task(llm_attempts=2)])
         refresh_recommendations(recorder.status, "flow")
+        recorder.status.workflow_started(RUNNING, {"workflow_id": "other"})
     ctx = AppContext.from_settings(settings_path=project.settings_path)
     try:
         with ctx.escalations() as escalations:
@@ -87,6 +98,19 @@ def _seed(project: Project) -> None:
         project.escalation_id = str(created["escalation_id"])
     finally:
         ctx.close()
+
+
+#: Every operation of the protocol
+OPERATIONS = [name for name in vars(Operations) if not name.startswith("_")]
+
+
+def _checked(operation: Callable[..., Any], model: type, name: str) -> Callable[..., Any]:
+    def call(*args: Any, **kwargs: Any) -> Any:
+        result = operation(*args, **kwargs)
+        assert type(result) is model, f"{name} returned {type(result).__name__}, not {model}"
+        return result
+
+    return call
 
 
 class Synced:
@@ -136,21 +160,29 @@ class ClientContract:
     def client(self, project: Project) -> Iterator[Client]:
         raise NotImplementedError("Provide a client on project.options")
 
+    @pytest.fixture(autouse=True)
+    def _returns_models(self, client: Client, monkeypatch: Any) -> None:
+        """Every operation returns the model its protocol method declares."""
+        for name in OPERATIONS:
+            model = typing.get_type_hints(getattr(Operations, name))["return"]
+            monkeypatch.setattr(client, name, _checked(getattr(client, name), model, name))
+
     def raises(self, error: Type[ApplicationError], match: str = "") -> Any:
         """``pytest.raises`` for ``error`` (or its equivalent for this client)."""
         return pytest.raises(self.equivalent_errors.get(error, error), match=match or None)
 
     @staticmethod
-    def _finished(client: Client, run_id: str, timeout: float = 10) -> Dict[str, Any]:
+    def _finished(client: Client, run_id: str, timeout: float = 10) -> Run:
         deadline = time.monotonic() + timeout
-        while (run := client.get_run(run_id))["status"] in ("running", "suspended"):
+        while (run := client.get_run(run_id)).status in ("queued", "running", "suspended"):
             assert time.monotonic() < deadline, "the run did not finish"
             time.sleep(0.01)
         return run
 
     @staticmethod
     def _input(client: Client) -> Dict[str, Any]:
-        example: Dict[str, Any] = client.get_workflow(FILE)["run"]["input"]
+        example = client.get_workflow(FILE).run.input
+        assert example is not None
         return example
 
     def test_is_a_client(self, client: Client) -> None:
@@ -159,11 +191,11 @@ class ClientContract:
     # Workflows and schemas
 
     def test_workflows(self, client: Client) -> None:
-        assert FILE in [w["file"] for w in client.list_workflows()["workflows"]]
-        definition = client.get_workflow(FILE)["definition"]
-        assert client.validate_workflow(definition)["valid"] is True
+        assert FILE in [w.file for w in client.list_workflows().workflows]
+        definition = client.get_workflow(FILE).definition
+        assert client.validate_workflow(definition).valid is True
         text = json.dumps(definition, indent=1)
-        assert client.save_workflow("copy.json", text)["file"] == "copy.json"
+        assert client.save_workflow("copy.json", text).file == "copy.json"
         with self.raises(NotFound):
             client.get_workflow("missing.json")
         with self.raises(Conflict):
@@ -175,25 +207,37 @@ class ClientContract:
             client.save_workflow("../outside.json", definition)
 
     def test_schemas_and_asset_history(self, client: Client) -> None:
-        name = client.list_schemas()["schemas"][0]["name"]
-        assert client.get_schema(name)["name"] == name
+        name = client.list_schemas().schemas[0].name
+        assert client.get_schema(name).name == name
         with self.raises(NotFound):
             client.get_schema("no_such_schema.json")
         with self.raises(NotFound):  # assets are kept as files
             client.asset_history("workflow", FILE)
+        client.copy_assets("import")
+        client.save_settings({**client.get_settings().settings.to_dict(), "assets": "store"})
+        history = client.asset_history("workflow", FILE)
+        assert [(v.revision, v.content) for v in history.versions] == [
+            (1, (EXAMPLES / FILE).read_text())
+        ]
 
     # Runs and builds
 
     def test_dry_run(self, client: Client) -> None:
-        run_id = client.start_run(FILE, self._input(client), dry_run=True)["run_id"]
+        run_id = client.start_run(FILE, self._input(client), dry_run=True).run_id
         run = self._finished(client, run_id)
-        assert run["status"] == "succeeded" and "dry-run" in run["tags"]
-        node_run_id = run["nodes"][0]["node_run_id"]
-        assert client.get_node_run(run_id, node_run_id)["node_run_id"] == node_run_id
-        listed = client.list_runs(workflow_id=run["workflow_id"], limit=5)
-        assert [r["run_id"] for r in listed["runs"]] == [run_id]
+        assert run.status == "succeeded" and "dry-run" in run.tags
+        node_run_id = run.nodes[0].node_run_id
+        assert client.get_node_run(run_id, node_run_id).node_run_id == node_run_id
+        listed = client.list_runs(workflow_id=run.workflow_id, limit=5)
+        assert [r.run_id for r in listed.runs] == [run_id]
         with self.raises(Conflict):
             client.cancel_run(run_id, "alex")
+
+    def test_build_and_cancel(self, client: Client) -> None:
+        run = self._finished(client, client.start_build(TASK, dry_run=True).run_id, timeout=30)
+        assert run.workflow_id == "workflow_builder" and run.build is not None
+        cancelled = client.cancel_run(RUNNING, "alex")
+        assert (cancelled.run_id, cancelled.escalations_cancelled) == (RUNNING, 0)
 
     def test_run_errors(self, client: Client) -> None:
         with self.raises(NotFound):
@@ -217,44 +261,44 @@ class ClientContract:
     # Event log
 
     def test_event_log(self, client: Client) -> None:
-        run_id = client.start_run(FILE, self._input(client), dry_run=True)["run_id"]
+        run_id = client.start_run(FILE, self._input(client), dry_run=True).run_id
         self._finished(client, run_id)
         page = client.run_events(run_id)
-        assert page["run_id"] == run_id and page["finished"] is True
-        events = page["events"]
-        assert {e["run_id"] for e in events} == {run_id}
-        runs = [e["status"] for e in events if e["kind"] == "run"]
+        assert page.run_id == run_id and page.finished is True
+        events = page.events
+        assert {e.run_id for e in events} == {run_id}
+        runs = [e.status for e in events if e.kind == "run"]
         assert runs[0] == "queued" and runs[-1] == "succeeded"
-        seqs = [e["seq"] for e in events]
-        assert seqs == sorted(seqs) and page["next_after"] == seqs[-1]
+        seqs = [e.seq for e in events]
+        assert seqs == sorted(seqs) and page.next_after == seqs[-1]
         newer = client.run_events(run_id, after=seqs[-2])
-        assert newer["events"] == events[-1:] and newer["finished"] is True
-        assert client.run_events(run_id, seqs[-1])["events"] == []
-        assert client.run_events(run_id, seqs[-1])["next_after"] == seqs[-1]
+        assert newer.events == events[-1:] and newer.finished is True
+        assert client.run_events(run_id, seqs[-1]).events == []
+        assert client.run_events(run_id, seqs[-1]).next_after == seqs[-1]
         with self.raises(NotFound):
             client.run_events("nope")
 
         first = client.events(limit=2)
-        assert len(first["events"]) == 2 and first["next_after"] == first["events"][1]["seq"]
-        rest = client.events(after=first["next_after"], limit=1000)["events"]
-        assert [e["seq"] for e in first["events"] + rest] == list(range(1, seqs[-1] + 1))
-        assert client.events(after=seqs[-1]) == {"events": [], "next_after": seqs[-1]}
+        assert len(first.events) == 2 and first.next_after == first.events[1].seq
+        rest = client.events(after=first.next_after, limit=1000).events
+        assert [e.seq for e in first.events + rest] == list(range(1, seqs[-1] + 1))
+        assert dump(client.events(after=seqs[-1])) == {"events": [], "next_after": seqs[-1]}
 
     # Analytics and recommendations
 
     def test_analytics(self, client: Client) -> None:
-        [row] = client.analytics_overview()["workflows"]
-        assert (row["workflow_id"], row["recommendations"]) == ("flow", 1)
-        assert client.workflow_analytics("flow", last=5)["runs"] == 5
-        assert client.workflow_history("flow", None)["last"] is None
-        assert client.node_analysis("flow", "a", 5)["runs"] == 5
+        [row] = client.analytics_overview().workflows
+        assert (row.workflow_id, row.recommendations) == ("flow", 1)
+        assert client.workflow_analytics("flow", last=5).runs == 5
+        assert client.workflow_history("flow", None).last is None
+        assert client.node_analysis("flow", "a", 5).runs == 5
         found = client.workflow_recommendations("flow")
-        assert [r["id"] for r in found["recommendations"]] == [RECOMMENDATION]
-        assert len(client.list_recommendations("open")["items"]) == 1
+        assert [r.id for r in found.recommendations] == [RECOMMENDATION]
+        assert len(client.list_recommendations("open").items) == 1
 
     def test_recommendation_actions(self, client: Client) -> None:
-        assert client.acknowledge("flow", "ann")["status"] == "acknowledged"
-        assert RECOMMENDATION in client.dismiss("flow", RECOMMENDATION, "ann")["dismissed"]
+        assert client.acknowledge("flow", "ann").status == "acknowledged"
+        assert RECOMMENDATION in client.dismiss("flow", RECOMMENDATION, "ann").dismissed
         with self.raises(Invalid):
             client.acknowledge("flow", " ")
         with self.raises(NotFound):
@@ -267,10 +311,10 @@ class ClientContract:
     def test_escalations(self, client: Client, project: Project) -> None:
         escalation_id = project.escalation_id
         listed = client.list_escalations(status=["open"], unclaimed=True, limit=10)
-        assert listed["open_count"] == 1
-        assert [e["escalation_id"] for e in listed["escalations"]] == [escalation_id]
-        assert client.get_escalation(escalation_id)["escalation_id"] == escalation_id
-        assert client.act_on_escalation(escalation_id, "claim", "alex")["claimed_by"] == "alex"
+        assert listed.open_count == 1
+        assert [e.escalation_id for e in listed.escalations] == [escalation_id]
+        assert client.get_escalation(escalation_id).escalation_id == escalation_id
+        assert client.act_on_escalation(escalation_id, "claim", "alex").claimed_by == "alex"
         with self.raises(Conflict):
             client.act_on_escalation(escalation_id, "release", "kim")
         with self.raises(Invalid) as invalid:
@@ -279,7 +323,7 @@ class ClientContract:
         resolved = client.act_on_escalation(
             escalation_id, "resolve", "alex", "edit", {"reply": "ok"}, "key-1"
         )
-        assert resolved["status"] == "resolved"
+        assert resolved.status == "resolved"
         with self.raises(NotFound):
             client.get_escalation("nope")
         with self.raises(NotFound):
@@ -290,11 +334,11 @@ class ClientContract:
     def test_schedules(self, client: Client) -> None:
         body = {"workflow_file": FILE, "cron": "0 9 * * *", "input": self._input(client)}
         created = client.create_schedule(body)
-        schedule_id = created["schedule_id"]
-        assert client.get_schedule(schedule_id)["cron"] == "0 9 * * *"
-        assert [s["schedule_id"] for s in client.list_schedules()["schedules"]] == [schedule_id]
-        assert client.update_schedule(schedule_id, {"enabled": False})["enabled"] is False
-        assert client.check_schedule(FILE, "*/5 * * * *")["interval_seconds"] == 300
+        schedule_id = created.schedule_id
+        assert client.get_schedule(schedule_id).cron == "0 9 * * *"
+        assert [s.schedule_id for s in client.list_schedules().schedules] == [schedule_id]
+        assert client.update_schedule(schedule_id, {"enabled": False}).enabled is False
+        assert client.check_schedule(FILE, "*/5 * * * *").interval_seconds == 300
         client.delete_schedule(schedule_id)
         with self.raises(NotFound):
             client.get_schedule(schedule_id)
@@ -311,17 +355,17 @@ class ClientContract:
 
     def test_settings(self, client: Client, project: Project) -> None:
         view = client.get_settings()
-        assert view["editable"] is True and view["settings"]["store"] == "status.db"
+        assert view.editable is True and view.settings.store == "status.db"
         (project.root / "flows").mkdir()
-        saved = client.save_settings({**view["settings"], "workflows": "flows"})
-        assert saved["settings"]["workflows"] == "flows"
+        saved = client.save_settings({**view.settings.to_dict(), "workflows": "flows"})
+        assert saved.settings.workflows == "flows"
         with self.raises(Invalid) as invalid:
             client.save_settings({"store": "status.db", "workflows": "missing"})
         assert isinstance(invalid.value.errors, dict) and "workflows" in invalid.value.errors
 
     def test_browse(self, client: Client, project: Project, monkeypatch: Any) -> None:
         listed = client.browse(str(project.root), files=True)
-        assert "workflows" in listed["folders"] and "studio.json" in listed["files"]
+        assert "workflows" in listed.folders and "studio.json" in listed.files
         with self.raises(NotFound):
             client.browse(str(project.root / "missing"))
 
@@ -336,22 +380,22 @@ class ClientContract:
 
     def test_copy_assets(self, client: Client, project: Project) -> None:
         imported = client.copy_assets("import", author="ann")
-        assert imported["direction"] == "import"
+        assert imported.direction == "import"
         dry = client.copy_assets("export", workflows="out", dry_run=True)
-        assert dry["dry_run"] and not (project.root / "out").exists()
+        assert dry.dry_run and not (project.root / "out").exists()
         with self.raises(BadRequest):
             client.copy_assets("sideways")
         with self.raises(Invalid):
             client.copy_assets("import", schemas=["nope"])
         only = client.copy_assets("import", schemas=["nope"], kinds=["workflow"], dry_run=True)
-        assert list(only["copied"]) == ["workflow"]
+        assert list(only.copied) == ["workflow"]
         with self.raises(BadRequest):
             client.copy_assets("import", kinds=["table"])
 
     def test_copy_store(self, client: Client, project: Project) -> None:
         dry = client.copy_store("new.json", dry_run=True)
-        assert dry["dry_run"] and not (project.root / "new.json").exists()
-        assert client.copy_store("new.json")["target"] == str(project.root / "new.json")
+        assert dry.dry_run and not (project.root / "new.json").exists()
+        assert client.copy_store("new.json").target == str(project.root / "new.json")
         with self.raises(Invalid):
             client.copy_store("new.json")
         with self.raises(BadRequest):

@@ -40,8 +40,8 @@ flowchart TB
   (`core/events.py`: each run, node, escalation and build change and each
   cancel request is added in the transaction that makes it, streamed at
   `GET /api/events` and `GET /api/runs/{run_id}/events`, and on the `Client`
-  as `events` / `run_events`, hence the CLI and MCP; the scheduler leader
-  prunes it after `event_retention_days`).
+  as `events` / `run_events`, hence the CLI and MCP; workers and the scheduler leader
+  prune it after `event_retention_days`).
 
 ## Components
 

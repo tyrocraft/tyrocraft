@@ -260,7 +260,7 @@ def create_app(
             partial(schedules_uc.launch_scheduled, ctx),
             partial(schedules_uc.run_active, ctx),
             interval_seconds=schedule_interval_seconds or 0,
-            maintenance=partial(events_uc.prune_events, ctx),
+            maintenance=partial(events_uc.prune_events_due, ctx),
         )
         app.state.scheduler = scheduler
         if schedule_interval_seconds is not None:

@@ -2,13 +2,13 @@
 
 Shared by the Studio API (and later the CLI and MCP server). Every use case takes
 the :class:`~agent_framework.application.context.AppContext` first and returns
-plain data; failures raise :mod:`~agent_framework.application.errors`.
+a model of :mod:`.models`; failures raise :mod:`~agent_framework.application.errors`.
 
 Reads first mark the escalations of suspended runs whose process stopped as
 abandoned, so nobody answers a question no run waits for.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from ..core.escalations import (
     ACTIVE,
@@ -17,8 +17,10 @@ from ..core.escalations import (
     EscalationStore,
     EscalationValidationError,
 )
+from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from .errors import Conflict, Invalid, NotFound
+from .models import Escalation, EscalationDetail, EscalationList
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -30,7 +32,8 @@ VERBS = ("claim", "release", "resolve")
 
 def _mark_abandoned(ctx: "AppContext") -> None:
     with ctx.escalations() as store:
-        store.mark_abandoned()  # runs whose process stopped while they waited
+        # runs whose process stopped while they waited, unless a worker resumes them
+        store.mark_abandoned(resumable=JobQueue(store.store).pending)
 
 
 def list_escalations(
@@ -40,8 +43,8 @@ def list_escalations(
     claimed_by: Optional[str] = None,
     unclaimed: bool = False,
     limit: Optional[int] = None,
-) -> Dict[str, Any]:
-    """``{"escalations", "open_count"}``: the matching escalations, and how many are active."""
+) -> EscalationList:
+    """The matching escalations, and how many are active (``open_count``)."""
     _mark_abandoned(ctx)
     with ctx.status() as logger:
         store = EscalationStore(logger.store)
@@ -49,10 +52,12 @@ def list_escalations(
             status=status, run_id=run_id, claimed_by=claimed_by, unclaimed=unclaimed, limit=limit
         )
         open_count = len(store.query(status=ACTIVE))
-    return {"escalations": found, "open_count": open_count}
+    return EscalationList(
+        escalations=[Escalation.model_validate(e) for e in found], open_count=open_count
+    )
 
 
-def get_escalation(ctx: "AppContext", escalation_id: str) -> Dict[str, Any]:
+def get_escalation(ctx: "AppContext", escalation_id: str) -> EscalationDetail:
     """One escalation with its ``events``, ``run`` (without nodes), ``workflow_file``,
     ``graph`` and ``diagram`` (None when the workflow is not in the catalog).
 
@@ -78,7 +83,7 @@ def get_escalation(ctx: "AppContext", escalation_id: str) -> Dict[str, Any]:
     rejected = input_rejected(run["nodes"]) if run else set()
     escalation["graph"] = graph(entry["definition"], statuses, rejected) if entry else None
     escalation["diagram"] = diagram(entry["definition"], statuses, rejected) if entry else None
-    return escalation
+    return EscalationDetail.model_validate(escalation)
 
 
 def act_on_escalation(
@@ -89,7 +94,7 @@ def act_on_escalation(
     action: str = "",
     response: Any = None,
     idempotency_key: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Escalation:
     """Claim, release or resolve an escalation; returns it as it is now.
 
     ``action``, ``response`` and ``idempotency_key`` apply to ``resolve`` only;
@@ -106,13 +111,15 @@ def act_on_escalation(
     try:
         with ctx.escalations() as store:
             if verb == "claim":
-                return store.claim(escalation_id, responder)
-            if verb == "release":
-                return store.release(escalation_id, responder)
-            return store.resolve(escalation_id, action, response, responder, idempotency_key)
+                changed = store.claim(escalation_id, responder)
+            elif verb == "release":
+                changed = store.release(escalation_id, responder)
+            else:
+                changed = store.resolve(escalation_id, action, response, responder, idempotency_key)
     except EscalationNotFound as e:
         raise NotFound(str(e)) from e
     except EscalationConflict as e:
         raise Conflict(str(e)) from e
     except EscalationValidationError as e:
         raise Invalid(str(e), e.errors) from e
+    return Escalation.model_validate(changed)

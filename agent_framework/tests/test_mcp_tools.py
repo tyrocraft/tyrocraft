@@ -1,5 +1,6 @@
 """Tests for MCP tools: configuration, connections, the tool-calling loop and the engine."""
 
+import asyncio
 import json
 import socket
 import subprocess
@@ -515,6 +516,30 @@ class TestNodeToolbox:
         assert records[0]["argument_chars"] == len('{"a": 1, "b": 2}')
         assert records[0]["result_chars"] == 1
         assert not {"arguments", "result"} & set(records[0])
+
+    def test_awaited_calls_and_async_approval(
+        self, manager: MCPToolManager, notes: List[str]
+    ) -> None:
+        records: List[Dict[str, Any]] = []
+
+        async def approve(context: Dict[str, Any]) -> Any:
+            return context["arguments"]["text"] == "yes", "said no"
+
+        async def main() -> List[str]:
+            toolbox = await NodeToolbox.open(
+                manager, [ADD, WRITE_NOTE], approval_handler=approve, listener=records.append
+            )
+            return [
+                await toolbox.call_async("calc__add", '{"a": 1, "b": 2}'),
+                await toolbox.call_async("calc__write_note", '{"text": "yes"}'),
+                await toolbox.call_async("calc__write_note", '{"text": "no"}'),
+            ]
+
+        added, stored, denied = asyncio.run(main())
+        assert (added, stored) == ("3", "stored note 1")
+        assert "not approved" in denied and "said no" in denied
+        assert notes == ["yes"]
+        assert [r["status"] for r in records] == ["succeeded", "succeeded", "denied"]
 
     def test_side_effects_need_an_approval_handler(self, manager: MCPToolManager) -> None:
         with pytest.raises(MCPConfigError, match="no tool_approval_handler"):

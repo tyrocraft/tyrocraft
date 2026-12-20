@@ -17,6 +17,7 @@ import socket
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any, Awaitable, Callable, Dict, Optional, Set
 
 from ..core.leases import EXPIRES_AT, HOLDER, TOKEN, Lease, expired
@@ -29,6 +30,8 @@ QUEUED, CLAIMED, DONE = "queued", "claimed", "done"
 #: Defaults: how long a claim lasts unless renewed, how often idle workers look
 LEASE_SECONDS = 30.0
 POLL_SECONDS = 1.0
+#: Default: how often a worker calls its ``maintenance``
+MAINTENANCE_SECONDS = 600.0
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +113,11 @@ class JobQueue:
             )
             self._lease(job_id, worker).release()
 
+    def pending(self, run_id: str) -> bool:
+        """Whether the run has a job not done yet (a worker will run or resume it)."""
+        query = {"run_id": run_id, "status": {"$in": [QUEUED, CLAIMED]}}
+        return self.store.find_one(self.collection, query) is not None
+
     def get(self, job_id: str) -> Optional[Job]:
         """A job by its id."""
         self.store.refresh()
@@ -133,6 +141,9 @@ class Worker:
         lease_seconds: How long a claim lasts without renewal
         poll_seconds: How often an idle worker looks for jobs (:meth:`wake`: at once)
         max_jobs: Most jobs at a time (None: no limit)
+        maintenance: Called (in a thread, between claims) every ``maintenance_seconds``,
+            the first time one interval after the start (e.g. event log retention,
+            which decides itself whether it is due); errors are logged
     """
 
     def __init__(
@@ -143,11 +154,14 @@ class Worker:
         lease_seconds: float = LEASE_SECONDS,
         poll_seconds: float = POLL_SECONDS,
         max_jobs: Optional[int] = None,
+        maintenance: Optional[Callable[[], Any]] = None,
+        maintenance_seconds: float = MAINTENANCE_SECONDS,
     ):
         self.queue = JobQueue(store)
         self.execute = execute
         self.name = name or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self.lease_seconds, self.poll_seconds, self.max_jobs = lease_seconds, poll_seconds, max_jobs
+        self.maintenance, self.maintenance_seconds = maintenance, maintenance_seconds
         self.jobs: Dict[str, asyncio.Task[None]] = {}  # job id -> its task, while it runs
         self._stopping = False
         self._released: Set[str] = set()  # jobs given back by stop(release=True)
@@ -198,6 +212,7 @@ class Worker:
     async def _main(self) -> None:
         self._loop, self._wakeup = asyncio.get_running_loop(), asyncio.Event()
         tasks: Set[asyncio.Task[None]] = set()
+        maintained = monotonic()
         while not self._stopping:
             self._wakeup.clear()
             try:
@@ -211,6 +226,15 @@ class Worker:
                     task.add_done_callback(self._job_done)
             except Exception:  # e.g. the store is unavailable for a moment
                 logger.exception("Worker %s could not claim a job", self.name)
+            if (
+                self.maintenance is not None
+                and monotonic() - maintained >= self.maintenance_seconds
+            ):
+                maintained = monotonic()
+                try:
+                    await asyncio.to_thread(self.maintenance)
+                except Exception:  # retried after maintenance_seconds
+                    logger.exception("Worker %s maintenance failed", self.name)
             try:
                 async with asyncio.timeout(self.poll_seconds):
                     await self._wakeup.wait()

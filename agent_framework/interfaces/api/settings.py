@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api", tags=["settings"])
 
 
 @router.get("/settings", **returns(SettingsView))
-async def get_settings(ctx: Ctx) -> Dict[str, Any]:
+async def get_settings(ctx: Ctx) -> SettingsView:
     """The settings, where each comes from, and whether they can be saved."""
     return await run_in_threadpool(settings_uc.get_settings, ctx)
 
@@ -33,7 +33,7 @@ async def browse(
     ctx: Ctx,
     path: Optional[str] = None,
     files: Optional[str] = Query(None, description="1: list files too"),
-) -> Dict[str, Any]:
+) -> Browse:
     """The folders (and, with ``files=1``, files) in ``path``, for the Settings page's picker."""
     return await run_in_threadpool(settings_uc.browse, ctx, path, files=files == "1")
 
@@ -41,7 +41,7 @@ async def browse(
 @router.put(
     "/settings", **returns(SettingsView), openapi_extra=object_body("The whole settings object")
 )
-async def save_settings(request: Request, ctx: Ctx) -> Dict[str, Any]:
+async def save_settings(request: Request, ctx: Ctx) -> SettingsView:
     """PUT the whole settings object: checked, written to the file, applied at once."""
     settings_uc.check_editable(ctx)
     document = await json_body(request)
@@ -57,7 +57,7 @@ async def _settings_document(request: Request, ctx: AppContext) -> Dict[str, Any
 
 
 @router.post("/assets/copy", **returns(AssetsCopied), openapi_extra=body(CopyAssetsRequest))
-async def copy_assets(request: Request, ctx: Ctx) -> Dict[str, Any]:
+async def copy_assets(request: Request, ctx: Ctx) -> AssetsCopied:
     """Copy the latest assets between the store and folders, for the Settings page."""
     doc = await _settings_document(request, ctx)
     return await run_in_threadpool(
@@ -75,7 +75,7 @@ async def copy_assets(request: Request, ctx: Ctx) -> Dict[str, Any]:
 
 
 @router.post("/store/copy", **returns(StoreCopied), openapi_extra=body(CopyStoreRequest))
-async def copy_store(request: Request, ctx: Ctx) -> Dict[str, Any]:
+async def copy_store(request: Request, ctx: Ctx) -> StoreCopied:
     """Copy everything in the status store to an empty or new store."""
     doc = await _settings_document(request, ctx)
     return await run_in_threadpool(

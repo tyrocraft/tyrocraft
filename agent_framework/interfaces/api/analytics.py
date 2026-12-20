@@ -1,6 +1,6 @@
 """Analytics and the recommendations Inbox."""
 
-from typing import Any, Dict, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
@@ -36,7 +36,7 @@ def history_range(last: str) -> Optional[int]:
 
 
 @router.get("/analytics/workflows", **returns(AnalyticsOverview))
-async def analytics_overview(ctx: Ctx) -> Dict[str, Any]:
+async def analytics_overview(ctx: Ctx) -> AnalyticsOverview:
     """Every workflow with counted runs and its KPIs, degrading ones first, and how many
     recommendations its Inbox item holds."""
     return await run_in_threadpool(analytics_uc.analytics_overview, ctx)
@@ -48,7 +48,7 @@ async def workflow_analytics(
     ctx: Ctx,
     run_id: Optional[str] = None,
     last: Optional[str] = Query(None, description="How many runs (from 1); default: settings"),
-) -> Dict[str, Any]:
+) -> WorkflowAnalytics:
     """KPIs of a workflow (all versions) over its last runs; ``run_id``: compare a run."""
     if last is not None and not (last.isdigit() and int(last) >= 1):
         raise BadRequest("last must be a whole number from 1")
@@ -62,7 +62,7 @@ async def workflow_analytics(
 
 
 @router.get("/analytics/workflows/{workflow_id}/history", **returns(WorkflowHistory))
-async def workflow_history(workflow_id: str, ctx: Ctx, last: str = Last) -> Dict[str, Any]:
+async def workflow_history(workflow_id: str, ctx: Ctx, last: str = Last) -> WorkflowHistory:
     """A workflow's KPIs over a rolling window of runs."""
     return await run_in_threadpool(
         analytics_uc.workflow_history, ctx, workflow_id, history_range(last)
@@ -72,7 +72,9 @@ async def workflow_history(workflow_id: str, ctx: Ctx, last: str = Last) -> Dict
 @router.get(
     "/analytics/workflows/{workflow_id}/recommendations", **returns(WorkflowRecommendations)
 )
-async def workflow_recommendations(workflow_id: str, ctx: Ctx, last: str = Last) -> Dict[str, Any]:
+async def workflow_recommendations(
+    workflow_id: str, ctx: Ctx, last: str = Last
+) -> WorkflowRecommendations:
     """The workflow's recommendations over ``?last=`` runs, without the dismissed ones."""
     return await run_in_threadpool(
         analytics_uc.workflow_recommendations, ctx, workflow_id, history_range(last)
@@ -83,7 +85,7 @@ async def workflow_recommendations(workflow_id: str, ctx: Ctx, last: str = Last)
 async def list_recommendations(
     ctx: Ctx,
     status: Optional[str] = Query(None, description="open,acknowledged,closed"),
-) -> Dict[str, Any]:
+) -> RecommendationList:
     """The workflows' recommendations Inbox items and ``open_count``."""
     return await run_in_threadpool(analytics_uc.list_recommendations, ctx, status)
 
@@ -109,7 +111,7 @@ async def list_recommendations(
 )
 async def recommendation_action(
     workflow_id: str, verb: str, request: Request, ctx: Ctx
-) -> Dict[str, Any]:
+) -> RecommendationItem:
     """``acknowledge`` ``{"responder"}`` closes the Inbox item until a new recommendation
     comes; ``dismiss`` ``{"responder", "id"}`` hides one until its evidence moves."""
     document = await json_body(request)
@@ -119,7 +121,7 @@ async def recommendation_action(
     if verb not in ("acknowledge", "dismiss"):
         raise NotFound(f"Unknown action '{verb}'")
 
-    def act() -> Dict[str, Any]:
+    def act() -> RecommendationItem:
         if verb == "acknowledge":
             return analytics_uc.acknowledge(ctx, workflow_id, responder)
         value = document.get("value")
@@ -135,9 +137,7 @@ async def recommendation_action(
 
 
 @router.get("/analytics/workflows/{workflow_id}/nodes/{node_id}", **returns(NodeAnalysis))
-async def node_analysis(
-    workflow_id: str, node_id: str, ctx: Ctx, last: str = Last
-) -> Dict[str, Any]:
+async def node_analysis(workflow_id: str, node_id: str, ctx: Ctx, last: str = Last) -> NodeAnalysis:
     """A node's executions compared by segment, and its top errors."""
     return await run_in_threadpool(
         analytics_uc.node_analysis, ctx, workflow_id, node_id, history_range(last)

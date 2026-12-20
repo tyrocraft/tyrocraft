@@ -40,8 +40,10 @@ from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel
 
 from agent_framework.application.errors import ApplicationError
+from agent_framework.application.models import dump
 from agent_framework.interfaces.client.protocol import AsyncClient
 
 #: Who cancels a run through the MCP server, as the run's records say
@@ -129,9 +131,10 @@ def build_server(client: AsyncClient) -> MCPServer:
     An ``AsyncLocalClient`` never runs schedules: a Studio serving the same store does.
     """
 
-    async def call(operation: Callable[..., Awaitable[Any]], *args: Any) -> Any:
+    async def call(operation: Callable[..., Awaitable[BaseModel]], *args: Any) -> Dict[str, Any]:
+        """The operation's result as JSON data (``ApplicationError`` as a tool error)."""
         try:
-            return await operation(*args)
+            return dump(await operation(*args))
         except ApplicationError as e:
             raise tool_error(e) from e
 
@@ -204,7 +207,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         ``succeeded``; save it with save_workflow.
         """
         task = _task(task_name, task_description, clarifications or [])
-        return await call(client.start_build, task, dry_run)  # type: ignore[no-any-return]
+        return await call(client.start_build, task, dry_run)
 
     @server.tool()
     async def execute_workflow(
@@ -216,7 +219,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         (get_workflow_definition with ``type="input"``). Follow the run with
         get_execution_status.
         """
-        return await call(client.start_run, file, workflow_input, dry_run)  # type: ignore[no-any-return]
+        return await call(client.start_run, file, workflow_input, dry_run)
 
     @server.tool()
     async def get_execution_status(run_id: str) -> Dict[str, Any]:
@@ -234,11 +237,11 @@ def build_server(client: AsyncClient) -> MCPServer:
         status changes of the run, its nodes, escalations and build. Pass
         ``next_after`` as ``after`` to get only newer ones; ``finished``: no more
         will come."""
-        return await call(client.run_events, run_id, after)  # type: ignore[no-any-return]
+        return await call(client.run_events, run_id, after)
 
     @server.tool()
     async def cancel_execution(run_id: str) -> Dict[str, Any]:
         """Cancel a running or suspended run, and its open escalations."""
-        return await call(client.cancel_run, run_id, RESPONDER)  # type: ignore[no-any-return]
+        return await call(client.cancel_run, run_id, RESPONDER)
 
     return server

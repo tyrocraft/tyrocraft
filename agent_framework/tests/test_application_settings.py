@@ -21,11 +21,11 @@ def ctx(tmp_path: Path) -> AppContext:
 
 def test_get_settings(ctx, tmp_path):
     view = uc.get_settings(ctx)
-    assert view["file"] == str(tmp_path / "studio.json")
-    assert view["editable"] is True
-    assert view["root"] == str(tmp_path)
-    assert view["settings"]["store"] == "status.json"
-    assert view["problems"] == {}
+    assert view.file == str(tmp_path / "studio.json")
+    assert view.editable is True
+    assert view.root == str(tmp_path)
+    assert view.settings.store == "status.json"
+    assert view.problems == {}
 
 
 def test_save_invalid_settings_raises_invalid(ctx):
@@ -40,7 +40,7 @@ def test_save_applies_to_live_context(ctx, tmp_path):
     view = uc.save_settings(ctx, {"store": "status.json", "workflows": "flows"})
     assert ctx.workflows_dir == tmp_path / "flows"
     assert ctx.overridden == []
-    assert view["settings"]["workflows"] == "flows"
+    assert view.settings.workflows == "flows"
     assert json.loads((tmp_path / "studio.json").read_text())["workflows"] == "flows"
 
 
@@ -53,9 +53,9 @@ def test_save_without_settings_file_conflicts(tmp_path):
 def test_browse(ctx, tmp_path):
     (tmp_path / ".hidden").mkdir()
     listing = uc.browse(ctx, ".", files=True)
-    assert listing["folders"] == ["flows"]
-    assert set(listing["files"]) == {"status.json", "studio.json"}
-    assert listing["relative"] == "."
-    assert uc.browse(ctx, "flows")["files"] == []
+    assert listing.folders == ["flows"]
+    assert set(listing.files) == {"status.json", "studio.json"}
+    assert listing.relative == "."
+    assert uc.browse(ctx, "flows").files == []
     with pytest.raises(NotFound):
         uc.browse(ctx, "nowhere")

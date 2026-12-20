@@ -1,5 +1,6 @@
 """Tests for the escalation store (agent_framework.core.escalations, #173)."""
 
+import asyncio
 import threading
 import time
 from typing import Any, Dict, List
@@ -216,6 +217,60 @@ class TestWait:
         assert escalations.get(escalation_id)["status"] == CANCELLED  # type: ignore[index]
         assert escalations.cancel_requested("run1") == "alex"
 
+    def test_a_cancelled_waiter_stops_waiting_and_keeps_the_escalation(
+        self, store: TinyDBEngine, escalations: EscalationStore
+    ) -> None:
+        _start_run(store)
+        escalation_id = _open(escalations)
+        cancelled: List[str] = []
+        threading.Timer(0.1, lambda: cancelled.append("task cancelled")).start()
+
+        with pytest.raises(WorkflowCancelledError, match="task cancelled"):
+            escalations.wait(escalation_id, cancelled=lambda: cancelled[0] if cancelled else None)
+        # e.g. kept for the attempt that resumes the run
+        assert escalations.get(escalation_id)["status"] != CANCELLED  # type: ignore[index]
+
+    def test_wait_async_wakes_at_once_when_another_thread_resolves(
+        self, store: TinyDBEngine
+    ) -> None:
+        escalations = EscalationStore(store, poll_seconds=30)  # only the wakeup can end it
+        escalation_id = _open(escalations)
+        threading.Timer(
+            0.1, lambda: escalations.resolve(escalation_id, "approve", responder="alex")
+        ).start()
+        start = time.monotonic()
+
+        resolution = asyncio.run(escalations.wait_async(escalation_id))
+
+        assert (resolution["action"], resolution["responder"]) == ("approve", "alex")
+        assert time.monotonic() - start < 5
+
+    def test_wait_async_takes_timeouts_and_cancels(
+        self, store: TinyDBEngine, escalations: EscalationStore
+    ) -> None:
+        expiring = _open(escalations, timeout_seconds=0.1, on_timeout="reject")
+        resolution = asyncio.run(escalations.wait_async(expiring))
+        assert resolution["responder"] == "timeout"
+
+        _start_run(store)
+        escalation_id = _open(escalations)
+        threading.Timer(0.1, lambda: escalations.cancel_run("run1", "alex")).start()
+        with pytest.raises(WorkflowCancelledError, match="alex"):
+            asyncio.run(escalations.wait_async(escalation_id))
+
+    def test_cancelling_the_task_stops_wait_async(self, escalations: EscalationStore) -> None:
+        escalation_id = _open(escalations)
+
+        async def main() -> None:
+            task = asyncio.create_task(escalations.wait_async(escalation_id))
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(main())
+        assert escalations.get(escalation_id)["status"] == "open"  # type: ignore[index]
+
     def test_heartbeat_while_waiting(
         self, store: TinyDBEngine, escalations: EscalationStore
     ) -> None:
@@ -253,3 +308,38 @@ def test_mark_abandoned_cancels_the_escalations_of_stale_suspended_runs(
     assert status.get_run("alive")["status"] == "suspended"  # type: ignore[index]
     assert escalations.get(stale)["status"] == CANCELLED  # type: ignore[index]
     assert escalations.get(alive)["status"] == OPEN  # type: ignore[index]
+
+
+def test_escalations_kept_for_a_resumed_run_are_taken_over_once(
+    escalations: EscalationStore,
+) -> None:
+    lost = _open(escalations, node_id="n", node_run_id="lost")
+    answered = _open(escalations, node_id="m", node_run_id="lost-m")
+    escalations.resolve(answered, "approve", responder="alex")
+    elsewhere = _open(escalations, node_id="x", node_run_id="other")
+
+    assert escalations.keep_for_resume("run1", ["lost", "lost-m"], "worker") == 1
+    assert escalations.get(elsewhere)["status"] == CANCELLED  # type: ignore[index]
+
+    resumed = escalations.resume("run1", "n", "human_task", "Approve the reply", "new")
+    assert resumed is not None and resumed["escalation_id"] == lost
+    assert resumed["status"] == OPEN and resumed["node_run_id"] == "new"
+    assert "_resumable" not in resumed
+    assert escalations.events(lost)[-1]["event"] == "resumed"
+    assert escalations.resume("run1", "n", "human_task", "Approve the reply", "again") is None
+    assert escalations.resume("run1", "n", "human_task", "Another title", "new") is None
+
+    # The run finished without asking "m" again: nothing left kept
+    assert escalations.drop_resumable("run1") == 0
+    assert escalations.resume("run1", "m", "human_task", "Approve the reply", "new") is None
+    assert escalations.get(lost)["status"] == OPEN  # type: ignore[index]
+
+
+def test_a_finished_run_cancels_the_kept_escalations_it_did_not_ask_again(
+    escalations: EscalationStore,
+) -> None:
+    kept = _open(escalations, node_id="n", node_run_id="lost")
+    escalations.keep_for_resume("run1", ["lost"], "worker")
+
+    assert escalations.drop_resumable("run1") == 1
+    assert escalations.get(kept)["status"] == CANCELLED  # type: ignore[index]

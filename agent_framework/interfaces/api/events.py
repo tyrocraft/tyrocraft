@@ -4,7 +4,7 @@ Each event is sent as ``id: <seq>``, ``event: <kind>`` and ``data: <event JSON>`
 A client resumes where it left off with the ``Last-Event-ID`` header (browsers'
 ``EventSource`` sends it when it reconnects) or ``?after=<seq>``. A stream ends
 after ``STREAM_SECONDS`` (``EventSource`` reconnects by itself) and a run's
-stream once the run has finished.
+stream once the run and its chained build (if any) have finished.
 """
 
 import asyncio
@@ -51,18 +51,27 @@ def _response(stream: AsyncIterator[str]) -> StreamingResponse:
 async def _stream(
     request: Request, ctx: Ctx, after: int, run_id: Optional[str], finished: bool
 ) -> AsyncIterator[str]:
-    """Events after ``after`` as they come; ends once ``run_id`` has finished."""
+    """Events after ``after`` as they come; ends once ``run_id`` has finished
+    (:func:`~agent_framework.application.events.run_finished`, its chained build
+    included), after its last events. ``finished`` was read before any event."""
     yield f"retry: {RETRY_MS}\n\n"
     deadline = time.monotonic() + STREAM_SECONDS
+    check = False  # the run may have finished: ask before the next read
     while True:
+        if check and run_id:
+            finished = await run_in_threadpool(events_uc.run_finished, ctx, run_id)
+            check = False
         for event in await run_in_threadpool(events_uc.list_events, ctx, after, run_id):
             yield _sse(event)
             after = int(event["seq"])
-            if run_id and event["kind"] == "run" and event["status"] in events_uc.FINISHED:
-                finished = True
+            kind, status = event["kind"], event["status"]
+            if run_id and (kind == "build" or (kind == "run" and status in events_uc.FINISHED)):
+                check = True
+                check = True
         if finished or time.monotonic() >= deadline or await request.is_disconnected():
             return
-        await asyncio.sleep(POLL_SECONDS)
+        if not check:
+            await asyncio.sleep(POLL_SECONDS)
 
 
 @router.get("/events", responses=_STREAM)
@@ -77,14 +86,14 @@ async def all_events(request: Request, ctx: Ctx, after: Optional[str] = None) ->
 @router.get("/event-log", **returns(EventPage))
 async def event_log(
     ctx: Ctx, after: Optional[str] = None, limit: Optional[str] = None
-) -> Dict[str, Any]:
+) -> EventPage:
     """Every run's events after ``after`` (default 0), oldest first, at most ``limit``."""
     count = int(limit) if limit and limit.isdigit() else events_uc.EVENTS_LIMIT
     return await run_in_threadpool(events_uc.events, ctx, _int(after), count)
 
 
 @router.get("/runs/{run_id}/event-log", **returns(RunEventPage))
-async def run_event_log(run_id: str, ctx: Ctx, after: Optional[str] = None) -> Dict[str, Any]:
+async def run_event_log(run_id: str, ctx: Ctx, after: Optional[str] = None) -> RunEventPage:
     """The run's events after ``after`` (default 0), and whether it has finished."""
     return await run_in_threadpool(events_uc.run_events, ctx, run_id, _int(after))
 

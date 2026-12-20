@@ -61,6 +61,8 @@ component = AgentComponent(
 # Execute
 result = component.execute({"task": "Analyze this"})
 print(result)  # {"result": "...", "confidence": 0.95}
+# In async code: result = await component.execute_async({...}) awaits the
+# requests (and tool calls); cancelling the task cancels the request in flight.
 
 # Check metadata (an ExecutionMetadata dataclass)
 metadata = component.get_execution_metadata()

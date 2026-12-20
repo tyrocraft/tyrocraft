@@ -549,8 +549,7 @@ class TestCli:
         from agent_framework import cli
 
         for args in (
-            ["analytics"],
-            ["analytics", "--store", str(tmp_path / "nope.json")],
+            ["analytics", "--store", str(tmp_path / "nope" / "status.json")],
             ["analytics", "--store", self._store(tmp_path, False), "--last", "0"],
             ["analytics", "--node", "a", "--store", self._store(tmp_path, False)],
         ):

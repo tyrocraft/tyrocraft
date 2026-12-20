@@ -22,6 +22,7 @@ from ..core.nosql_engine import (
 )
 from ..core.nosql_engine import copy_store as _copy_store
 from .errors import BadRequest, Invalid
+from .models import AssetsCopied, StoreCopied
 
 KINDS = {"workflow": "workflows", "schema": "schemas", "prompt": "prompts"}
 
@@ -44,7 +45,7 @@ def copy_assets(
     dry_run: bool = False,
     author: Optional[str] = None,
     kinds: Optional[Sequence[str]] = None,
-) -> Dict[str, Any]:
+) -> AssetsCopied:
     """Copy the latest assets between the store and folders.
 
     ``direction`` ``export`` writes every stored asset into the folders (created;
@@ -105,17 +106,17 @@ def copy_assets(
             copied = _copy(source, target, kinds, author=None if exporting else author)
     except AssetError as e:
         raise BadRequest(str(e)) from e
-    return {
-        "direction": direction,
-        "dry_run": bool(dry_run),
-        "copied": copied,
-        "replaced": replaced,
-        "folders": {KINDS[k]: [str(d) for d in ds] for k, ds in folders.items()},
-        "store": ctx.store,
-    }
+    return AssetsCopied(
+        direction=direction,
+        dry_run=bool(dry_run),
+        copied=copied,
+        replaced=replaced,
+        folders={KINDS[k]: [str(d) for d in ds] for k, ds in folders.items()},
+        store=ctx.store,
+    )
 
 
-def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> Dict[str, Any]:
+def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCopied:
     """Copy everything in the store to ``target``, an empty or new store.
 
     ``target`` is relative to ``ctx.root``. With ``dry_run`` nothing is copied
@@ -155,4 +156,4 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> Dict[st
                 copied = _copy_store(source, new)
     except StoreNotEmpty as e:
         raise Invalid(str(e)) from e
-    return {"dry_run": bool(dry_run), "copied": copied, "source": ctx.store, "target": location}
+    return StoreCopied(dry_run=bool(dry_run), copied=copied, source=ctx.store, target=location)

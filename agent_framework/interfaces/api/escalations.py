@@ -1,6 +1,6 @@
 """Escalations: the Inbox of human tasks."""
 
-from typing import Any, Dict, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
@@ -26,7 +26,7 @@ async def list_escalations(
     unclaimed: Optional[str] = Query(None, description="1: only unclaimed ones"),
     run_id: Optional[str] = None,
     limit: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> EscalationList:
     """Escalations and ``open_count``; suspended runs whose process stopped are marked
     abandoned first."""
     return await run_in_threadpool(
@@ -41,7 +41,7 @@ async def list_escalations(
 
 
 @router.get("/escalations/{escalation_id}", **returns(EscalationDetail))
-async def get_escalation(escalation_id: str, ctx: Ctx) -> Dict[str, Any]:
+async def get_escalation(escalation_id: str, ctx: Ctx) -> EscalationDetail:
     """One escalation with its events, run and the run's graph and diagram."""
     return await run_in_threadpool(escalations_uc.get_escalation, ctx, escalation_id)
 
@@ -53,7 +53,7 @@ async def get_escalation(escalation_id: str, ctx: Ctx) -> Dict[str, Any]:
 )
 async def act_on_escalation(
     escalation_id: str, verb: str, request: Request, ctx: Ctx
-) -> Dict[str, Any]:
+) -> Escalation:
     """``claim``, ``release`` or ``resolve`` an escalation."""
     document = await json_body(request)
     if not isinstance(document, dict):

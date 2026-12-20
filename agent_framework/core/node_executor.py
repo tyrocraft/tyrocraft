@@ -3,8 +3,12 @@
 This module provides node execution functionality for workflow nodes.
 """
 
+import asyncio
+import contextlib
+import contextvars
 import copy
 import importlib
+import inspect
 import json
 import logging
 import re
@@ -13,7 +17,20 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, cast
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 from urllib.parse import urlsplit
 
 from jsonpath_ng import parse as jsonpath_parse
@@ -26,6 +43,7 @@ from .agent_component import AgentComponent, ChatCompletionsClient, instruction_
 from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons, format_prompt
 from .assets import content_hash
 from .data_router import DataRouter
+from .effects import call as call_maybe_async
 from .escalations import ACTIVE, EscalationStore
 from .llm_client import RequestScope, SyncLLMClient
 from .mcp_tools import (
@@ -43,6 +61,7 @@ from .status_logger import (
     current_loop_iteration,
     current_node_run_id,
     current_parent_node,
+    current_path,
     report_status,
 )
 from .workflow_exceptions import (
@@ -202,6 +221,23 @@ def resolve_function(
         )
     module_path, func_name = ref.rsplit(".", 1)
     return cast(HookFunction, getattr(importlib.import_module(module_path), func_name))
+
+
+async def _awaited(result: Any) -> Any:
+    """``result``, awaited if it is awaitable (callbacks may be sync or async)."""
+    return await result if inspect.isawaitable(result) else result
+
+
+async def _status(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """A status write (``report_status``), run in a thread."""
+    return await asyncio.to_thread(report_status, method, *args, **kwargs)
+
+
+async def _execute_component(component: AgentComponent, input_data: Dict[str, Any]) -> Any:
+    """Await the component's ``execute_async``; one without it executes in a thread."""
+    if inspect.iscoroutinefunction(getattr(component, "execute_async", None)):
+        return await component.execute_async(input_data)
+    return await asyncio.to_thread(component.execute, input_data)
 
 
 def _reviewer_note_prompt() -> str:
@@ -398,8 +434,13 @@ class NodeExecutor:
         self._memory = memory
         self._workflow_version = workflow_version
         self._escalations = escalations
-        #: Set by cancel() (the async run's task was cancelled)
+        #: Set by cancel() (the async run's task was cancelled, or a cancel request)
         self.cancelled_by: Optional[str] = None
+        # The tasks running nodes (each registered by its outermost node), their
+        # loop, and those cancel() stopped (their nodes raise WorkflowCancelledError)
+        self._tasks: Set[asyncio.Task[Any]] = set()
+        self._stopped: Set[asyncio.Task[Any]] = set()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         #: The run's in-flight LLM requests and tool calls, aborted by cancel()
         self.requests = RequestScope()
         # Deadlines are on the run's clock, which stops while people are asked
@@ -466,7 +507,11 @@ class NodeExecutor:
             raise self._timeout_error(*enclosing[1:])
 
     def set_group_executor(
-        self, executor: Callable[[List[str], str], List[NodeExecutionResult]]
+        self,
+        executor: Callable[
+            [List[str], str],
+            Union[List[NodeExecutionResult], Awaitable[List[NodeExecutionResult]]],
+        ],
     ) -> None:
         """Set the callback for executing group nodes.
 
@@ -475,12 +520,16 @@ class NodeExecutor:
         execution strategy.
 
         Args:
-            executor: Callback function (node_ids, strategy) -> results
+            executor: Callback function (node_ids, strategy) -> results (or an
+                awaitable of them)
         """
         self._group_executor = executor
 
     def set_node_executor_callback(
-        self, callback: Callable[[Dict[str, Any]], NodeExecutionResult]
+        self,
+        callback: Callable[
+            [Dict[str, Any]], Union[NodeExecutionResult, Awaitable[NodeExecutionResult]]
+        ],
     ) -> None:
         """Set the callback for executing individual nodes.
 
@@ -488,7 +537,7 @@ class NodeExecutor:
         their branches.
 
         Args:
-            callback: Callback function (node_definition) -> result
+            callback: Callback function (node_definition) -> result (or an awaitable of it)
         """
         self._node_executor_callback = callback
 
@@ -500,8 +549,9 @@ class NodeExecutor:
         """
         self._upstream_resolver = resolver
 
-    def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
-        """Call a lifecycle hook if it exists.
+    async def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
+        """Call a lifecycle hook if it exists (awaited if it is a coroutine function,
+        else in a thread).
 
         Args:
             hook_name: Name of the hook (e.g., "on_node_start", "on_node_complete")
@@ -513,7 +563,7 @@ class NodeExecutor:
 
         try:
             hook_func = resolve_function(hook_ref, self._hook_functions, self._allow_import_hooks)
-            hook_func(context)
+            await call_maybe_async(hook_func, context)
         except Exception as e:
             # Log hook errors but don't fail the node execution
             logger.warning(
@@ -521,12 +571,40 @@ class NodeExecutor:
             )
 
     def execute_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """:meth:`execute_node_async`, blocking (``asyncio.run``; in a thread of its own
+        when an event loop is running in this one)."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.execute_node_async(node))
+        outcome: List[Any] = []
+        context = contextvars.copy_context()
+
+        def run() -> None:
+            try:
+                outcome.append(context.run(asyncio.run, self.execute_node_async(node)))
+            except BaseException as e:  # noqa: BLE001 - re-raised in the caller
+                outcome.append(e)
+
+        thread = threading.Thread(target=run, name="workflow-node")
+        thread.start()
+        thread.join()
+        if isinstance(outcome[0], BaseException):
+            raise outcome[0]
+        return cast(NodeExecutionResult, outcome[0])
+
+    async def execute_node_async(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a single workflow node.
 
         Dispatches to the appropriate executor based on node type.
         Applies error handling strategy if configured. With a status logger,
         records the node's start and outcome; nodes it runs itself (group,
         loop, switch and conditional children) are recorded with it as parent.
+
+        The node runs in the calling task (its LLM requests, tool calls, hooks and
+        waits are awaited; store writes and other blocking work run in threads).
+        :meth:`cancel` cancels the tasks running nodes: their nodes raise
+        WorkflowCancelledError.
 
         Args:
             node: Node definition dictionary
@@ -535,28 +613,65 @@ class NodeExecutor:
         Raises:
             NodeExecutionError: If execution fails
         """
-        self._check_cancelled()
-        if self._status_logger is None:
-            return self._execute_node_with_strategy(node)
+        task = asyncio.current_task()
+        owner = task is not None and task not in self._tasks
+        if owner:
+            assert task is not None
+            self._loop = asyncio.get_running_loop()
+            self._tasks.add(task)
+        try:
+            return await self._execute_node(node)
+        except asyncio.CancelledError:
+            stopped = self._stop_error()  # not turned into WorkflowCancelledError yet
+            if stopped is None:
+                raise
+            raise stopped from None
+        finally:
+            if owner:
+                assert task is not None
+                self._tasks.discard(task)
+                self._stopped.discard(task)
 
-        node_run_id = report_status(
+    async def _execute_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """execute_node_async, once the task is registered. A node of a task stopped by
+        :meth:`cancel` is recorded as failed with WorkflowCancelledError."""
+        await self._check_cancelled()
+        if self._status_logger is None:
+            return await self._execute_node_with_strategy(node)
+
+        node_run_id = await _status(
             self._status_logger.node_started, self._run_id, self._workflow_id, node
         )
         parent_token = current_parent_node.set(node.get("node_id", "unknown"))
         node_run_token = current_node_run_id.set(node_run_id)
         try:
-            result = self._execute_node_with_strategy(node)
+            result = await self._execute_node_with_strategy(node)
+            if self.cancelled_by is not None:  # aborted meanwhile: discard its result
+                raise WorkflowCancelledError(self._workflow_id, self.cancelled_by)
+        except asyncio.CancelledError:
+            # Stopped by cancel(): WorkflowCancelledError; else the task was cancelled
+            # (e.g. the worker lost the run): the node fails, the task stays cancelled
+            stopped = self._stop_error()
+            if node_run_id:
+                await self._record_node_failure(
+                    node_run_id,
+                    stopped or WorkflowCancelledError(self._workflow_id, "task cancelled"),
+                    only_if_open=True,
+                )
+            if stopped is None:
+                raise
+            raise stopped from None
         except Exception as e:
             if node_run_id:
-                report_status(self._status_logger.node_finished, node_run_id, error=e)
+                await self._record_node_failure(node_run_id, e)
             raise
         finally:
             current_node_run_id.reset(node_run_token)
             current_parent_node.reset(parent_token)
         if node_run_id:
-            report_status(self._status_logger.node_finished, node_run_id, result=result)
+            await _status(self._status_logger.node_finished, node_run_id, result=result)
             if self._status_logger.capture_payloads:
-                report_status(
+                await _status(
                     self._status_logger.record_payload,
                     self._run_id,
                     "output",
@@ -566,25 +681,74 @@ class NodeExecutor:
                 )
         return result
 
-    def cancel(self, cancelled_by: str) -> None:
+    async def _record_node_failure(
+        self, node_run_id: str, error: BaseException, only_if_open: bool = False
+    ) -> None:
+        """Record a node execution as failed. Once the run is cancelled, only while its
+        record is still open: an aborted node that ends after its record was closed
+        (e.g. failed by a resumed attempt) changes nothing."""
+        await _status(
+            cast(WorkflowStatusLogger, self._status_logger).node_finished,
+            node_run_id,
+            error=error,
+            only_if_open=only_if_open or self.cancelled_by is not None,
+        )
+
+    def cancel(self, cancelled_by: str, stop_nodes: bool = True) -> None:
         """Stop the run: every node that starts from now on raises WorkflowCancelledError,
-        and so do the run's in-flight LLM requests and tool calls, which are aborted
-        (those waited for in :attr:`requests`)."""
+        and (with ``stop_nodes``) the tasks running nodes are cancelled, so their
+        nodes raise it too: in-flight LLM requests, tool calls, hooks, retry
+        backoffs and waits for people end at once. Nodes that finish anyway are
+        recorded as cancelled, not with their result.
+
+        The engine passes ``stop_nodes=False`` when the run's own task was
+        cancelled: its node tasks are cancelled with it (and stay cancelled).
+
+        Not aborted, but no longer waited for: requests of synchronous LLM clients
+        and synchronous hooks (they run in threads, which finish on their own)."""
         self.cancelled_by = cancelled_by
         workflow_id = self._workflow_id
         self.requests.abort(lambda: WorkflowCancelledError(workflow_id, cancelled_by))
+        loop = self._loop
+        if not stop_nodes or loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._stop_nodes()
+        else:
+            with contextlib.suppress(RuntimeError):  # the loop has closed
+                loop.call_soon_threadsafe(self._stop_nodes)
 
-    def _check_cancelled(self) -> None:
+    def _stop_nodes(self) -> None:
+        """Cancel the tasks running nodes (on their loop)."""
+        for task in list(self._tasks - self._stopped):
+            self._stopped.add(task)
+            task.cancel()
+
+    def _stop_error(self) -> Optional[WorkflowCancelledError]:
+        """For a CancelledError in a task :meth:`cancel` stopped: the error its node
+        raises instead (once per stop); else None."""
+        task = asyncio.current_task()
+        if task is None or task not in self._stopped:
+            return None
+        self._stopped.discard(task)
+        task.uncancel()
+        return WorkflowCancelledError(self._workflow_id, self.cancelled_by or "cancelled")
+
+    async def _check_cancelled(self) -> None:
         """Raise WorkflowCancelledError if someone asked to cancel the run."""
         if self.cancelled_by is not None:
             raise WorkflowCancelledError(self._workflow_id, self.cancelled_by)
         if self._escalations is None:
             return
-        cancelled_by = self._escalations.cancel_requested(self._run_id)
+        cancelled_by = await asyncio.to_thread(self._escalations.cancel_requested, self._run_id)
         if cancelled_by is not None:
             raise WorkflowCancelledError(self._workflow_id, cancelled_by)
 
-    def _execute_node_with_strategy(self, node: Dict[str, Any]) -> NodeExecutionResult:
+    async def _execute_node_with_strategy(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a node with its error handling strategy (see execute_node).
 
         Every strategy except ``fail`` first retries a failing node up to
@@ -608,7 +772,7 @@ class NodeExecutor:
             strategy = "retry"
 
         # Call on_node_start hook
-        self._call_hook(
+        await self._call_hook(
             "on_node_start",
             {
                 "node_id": node_id,
@@ -624,7 +788,7 @@ class NodeExecutor:
             0 if strategy == "fail" or node_type == "human" else self._max_retries(error_handling)
         )
         try:
-            result = self._execute_with_retries(node, max_retries)
+            result = await self._execute_with_retries(node, max_retries)
         except _STOP_ERRORS:
             raise
         except Exception as e:
@@ -634,7 +798,7 @@ class NodeExecutor:
             result.metadata["max_retries"] = max_retries
             if strategy == "fallback":
                 result.metadata["fallback_used"] = False
-            self._complete(node, result, start_time)
+            await self._complete(node, result, start_time)
             return result
 
         if strategy == "skip":
@@ -651,19 +815,19 @@ class NodeExecutor:
                     "error_cause": type(root_cause(error)).__name__,
                 },
             )
-            self._complete(node, result, start_time)
+            await self._complete(node, result, start_time)
             return result
         if strategy == "fallback":
-            return self._run_fallback(node, error_handling, error, start_time)
+            return await self._run_fallback(node, error_handling, error, start_time)
         if strategy == "escalate":
-            self._escalate(node, error_handling, error)
+            await self._escalate(node, error_handling, error)
             if error_handling.get("wait_for_human") and self._can_ask_people():
-                return self._decide_failure(
+                return await self._decide_failure(
                     node, error_handling, error, start_time, max_retries + 1
                 )
-        raise self._fail(node, error, start_time, attempts=max_retries + 1)
+        raise await self._fail(node, error, start_time, attempts=max_retries + 1)
 
-    def _decide_failure(
+    async def _decide_failure(
         self,
         node: Dict[str, Any],
         error_handling: Dict[str, Any],
@@ -689,7 +853,7 @@ class NodeExecutor:
                 action["response_schema"] = self._output_schema(node)
         human_retries = 0
         while True:
-            resolution, escalation_id = self._ask_person(
+            resolution, escalation_id = await self._ask_person(
                 "node_failure",
                 config.get("title") or f"Node '{node_id}' failed",
                 actions,
@@ -719,7 +883,7 @@ class NodeExecutor:
                 note = (resolution.get("response") or {}).get("note")
                 token = _reviewer_note.set(note)
                 try:
-                    result = self._execute_with_retries(node, 0)
+                    result = await self._execute_with_retries(node, 0)
                 except _STOP_ERRORS:
                     raise
                 except Exception as e:
@@ -728,7 +892,7 @@ class NodeExecutor:
                 finally:
                     _reviewer_note.reset(token)
                 result.metadata.update({**metadata, "human_retries": human_retries})
-                self._complete(node, result, start_time)
+                await self._complete(node, result, start_time)
                 return result
             if outcome == "continue":
                 result = NodeExecutionResult(
@@ -739,7 +903,7 @@ class NodeExecutor:
                     attempts=attempts + human_retries,
                     metadata={**metadata, "output_provided_by": resolution.get("responder")},
                 )
-                self._complete(node, result, start_time)
+                await self._complete(node, result, start_time)
                 return result
             if outcome == "skip":
                 result = NodeExecutionResult(
@@ -754,9 +918,9 @@ class NodeExecutor:
                         "error_type": type(error).__name__,
                     },
                 )
-                self._complete(node, result, start_time)
+                await self._complete(node, result, start_time)
                 return result
-            raise self._fail(node, error, start_time, attempts=attempts + human_retries)
+            raise await self._fail(node, error, start_time, attempts=attempts + human_retries)
 
     def _output_schema(self, node: Dict[str, Any]) -> Dict[str, Any]:
         """A task node's resolved output schema (any object for other nodes)."""
@@ -771,7 +935,9 @@ class NodeExecutor:
         value = error_handling.get("max_retries", DEFAULT_MAX_RETRIES)
         return max(int(value), 0)
 
-    def _execute_with_retries(self, node: Dict[str, Any], max_retries: int) -> NodeExecutionResult:
+    async def _execute_with_retries(
+        self, node: Dict[str, Any], max_retries: int
+    ) -> NodeExecutionResult:
         """Run a node up to 1 + max_retries times; raise the last error if every attempt fails.
 
         Each attempt has the node's time limit: the smallest of its ``timeout`` and
@@ -792,7 +958,8 @@ class NodeExecutor:
         last_error: Optional[Exception] = None
         for attempt in range(1, max_retries + 2):
             if attempt > 1:
-                time.sleep(RETRY_BACKOFF_SECONDS * (attempt - 1))
+                await asyncio.sleep(RETRY_BACKOFF_SECONDS * (attempt - 1))  # cancel() ends it
+                await self._check_cancelled()
             self._check_deadline(node_id)
             deadline = self.clock.now() + limit if limit else None
             enclosing = _node_deadline.get()
@@ -801,7 +968,7 @@ class NodeExecutor:
                 assert limit is not None
                 token = _node_deadline.set((deadline, node_id, node_type, limit))
             try:
-                result = self._execute_node_impl(node)
+                result = await self._execute_node_impl(node)
                 if deadline is not None and self.clock.now() > deadline:
                     raise self._timeout_error(node_id, node_type, cast(float, limit))
             except _STOP_ERRORS:
@@ -825,12 +992,12 @@ class NodeExecutor:
         assert last_error is not None
         raise last_error
 
-    def _complete(
+    async def _complete(
         self, node: Dict[str, Any], result: NodeExecutionResult, start_time: float
     ) -> None:
         """Set the elapsed time and call the on_node_complete hook."""
         result.execution_time_ms = (time.time() - start_time) * 1000
-        self._call_hook(
+        await self._call_hook(
             "on_node_complete",
             {
                 "node_id": node.get("node_id", "unknown"),
@@ -843,7 +1010,7 @@ class NodeExecutor:
             },
         )
 
-    def _fail(
+    async def _fail(
         self,
         node: Dict[str, Any],
         error: Exception,
@@ -853,7 +1020,7 @@ class NodeExecutor:
         """Call the on_node_error hook and return the error to raise."""
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
-        self._call_hook(
+        await self._call_hook(
             "on_node_error",
             {
                 "node_id": node_id,
@@ -877,7 +1044,7 @@ class NodeExecutor:
         failure.__cause__ = error
         return failure
 
-    def _run_fallback(
+    async def _run_fallback(
         self,
         node: Dict[str, Any],
         error_handling: Dict[str, Any],
@@ -889,18 +1056,20 @@ class NodeExecutor:
         node_type = node.get("node_type", "task")
         fallback_node_id = error_handling.get("fallback_node")
         if not fallback_node_id:
-            raise self._fail(node, primary_error, start_time)
+            raise await self._fail(node, primary_error, start_time)
         if not self._node_executor_callback:
             error = ValueError("Node executor callback not configured for fallback")
-            raise self._fail(node, error, start_time) from primary_error
+            raise await self._fail(node, error, start_time) from primary_error
         try:
-            fallback_result = self._node_executor_callback({"node_id": fallback_node_id})
+            fallback_result = await _awaited(
+                self._node_executor_callback({"node_id": fallback_node_id})
+            )
         except Exception as fallback_error:
             combined = Exception(
                 f"Primary execution failed: {primary_error}. "
                 f"Fallback execution also failed: {fallback_error}"
             )
-            self._fail(node, fallback_error, start_time)
+            await self._fail(node, fallback_error, start_time)
             raise NodeExecutionError(
                 node_id=node_id,
                 node_type=node_type,
@@ -925,10 +1094,10 @@ class NodeExecutor:
                 "primary_error_type": type(primary_error).__name__,
             },
         )
-        self._complete(node, result, start_time)
+        await self._complete(node, result, start_time)
         return result
 
-    def _escalate(
+    async def _escalate(
         self, node: Dict[str, Any], error_handling: Dict[str, Any], error: Exception
     ) -> None:
         """Call the configured escalation handler with the error context."""
@@ -939,7 +1108,8 @@ class NodeExecutor:
             handler_func = resolve_function(
                 escalation_handler, self._escalation_handlers, self._allow_import_hooks
             )
-            handler_func(
+            await call_maybe_async(
+                handler_func,
                 {
                     "node_id": node.get("node_id", "unknown"),
                     "node_type": node.get("node_type", "task"),
@@ -947,7 +1117,7 @@ class NodeExecutor:
                     "error": str(error),
                     "error_type": type(error).__name__,
                     "timestamp": time.time(),
-                }
+                },
             )
         except Exception as handler_error:
             logger.warning("Escalation handler '%s' failed: %s", escalation_handler, handler_error)
@@ -971,7 +1141,7 @@ class NodeExecutor:
 
         return cast("Dict[str, Any]", error_handling)
 
-    def _execute_node_impl(self, node: Dict[str, Any]) -> NodeExecutionResult:
+    async def _execute_node_impl(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a node without error handling.
 
         Internal implementation that dispatches to the appropriate executor
@@ -989,19 +1159,19 @@ class NodeExecutor:
 
         try:
             if node_type == "task":
-                result = self._execute_task_node(node)
+                result = await self._execute_task_node(node)
             elif node_type == "group":
-                result = self._execute_group_node(node)
+                result = await self._execute_group_node(node)
             elif node_type == "conditional":
-                result = self._execute_conditional_node(node)
+                result = await self._execute_conditional_node(node)
             elif node_type == "loop":
-                result = self._execute_loop_node(node)
+                result = await self._execute_loop_node(node)
             elif node_type == "aggregator":
                 result = self._execute_aggregator_node(node)
             elif node_type == "switch":
-                result = self._execute_switch_node(node)
+                result = await self._execute_switch_node(node)
             elif node_type == "human":
-                result = self._execute_human_node(node)
+                result = await self._execute_human_node(node)
             else:
                 raise NodeExecutionError(
                     node_id=node_id,
@@ -1051,6 +1221,10 @@ class NodeExecutor:
             if self.token_budget_error is None:
                 self.token_budget_error = error
         raise error
+
+    def count_tokens(self, tokens: int) -> None:
+        """Add tokens spent outside this executor (a resumed run's restored nodes)."""
+        self._record_tokens(tokens)
 
     def _record_tokens(self, tokens: int) -> None:
         with self._token_lock:
@@ -1473,14 +1647,100 @@ class NodeExecutor:
                 workflow_id=self._workflow_id,
             )
 
-    def _execute_task_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
-        """Execute a task node using AgentComponent.
+    async def _execute_task_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """Execute a task node using AgentComponent (its requests and tool calls awaited).
 
         Args:
             node: Task node definition
         Returns:
             NodeExecutionResult with LLM output
         """
+        node_id = node.get("node_id", "unknown")
+        # Configuration, model selection, schemas and input: blocking work, in a thread
+        (
+            agent_config,
+            model_reqs,
+            resolved_config,
+            input_data,
+            llm_parameters,
+            remaining,
+            max_tokens,
+        ) = await asyncio.to_thread(self._prepare_task_node, node)
+        tools = agent_config.get("tools") or []
+        memory = self._memory_settings(agent_config)
+        toolbox = await self._node_toolbox(node_id, tools, agent_config) if tools else None
+        llm_client, memory_prompt = await asyncio.to_thread(
+            lambda: (
+                self._client_for_model(model_reqs.get("selected_model"), node_id),
+                self._memory_prompt(node_id, memory),
+            )
+        )
+
+        # Create AgentComponent
+        max_retries = resolved_config.get("max_retries", 3)
+        component = AgentComponent(
+            input_schema=resolved_config["input_schema"],
+            output_schema=resolved_config["output_schema"],
+            system_prompt=resolved_config["system_prompt"]
+            + self._constraints_prompt()
+            + memory_prompt
+            + _reviewer_note_prompt(),
+            llm_client=llm_client,
+            llm_parameters=llm_parameters,
+            max_retries=max_retries,
+            custom_correction_prompt=resolved_config.get("correction_prompt"),
+            toolbox=toolbox,
+            # Read before each request: the deadline moves while people are asked
+            deadline=self._real_deadline,
+        )
+        # Execute; tokens of failed attempts count toward the budget too
+        try:
+            output = await _execute_component(component, input_data)
+        finally:
+            if remaining is not None:
+                self._record_tokens(component.get_execution_metadata().total_tokens)
+            if memory is not None:
+                await asyncio.to_thread(self._remember, node_id, component)
+            await asyncio.to_thread(
+                self._log_request,
+                component,
+                llm_parameters,
+                max_tokens,
+                resolved_config["system_prompt"],
+                toolbox,
+            )
+        exec_metadata = component.get_execution_metadata()
+        # Convert ExecutionMetadata dataclass to dict for storage
+        metadata_dict = {
+            "attempts": exec_metadata.attempts,
+            "confidence": exec_metadata.confidence,
+            "validation_errors": exec_metadata.validation_errors,
+            "input_valid": exec_metadata.input_valid,
+            "output_valid": exec_metadata.output_valid,
+            "requires_human_review": exec_metadata.requires_human_review,
+            "total_tokens": exec_metadata.total_tokens,
+            "execution_time_ms": exec_metadata.execution_time_ms,
+        }
+        if model_reqs.get("selected_model"):
+            metadata_dict["model"] = model_reqs["selected_model"]
+        host = endpoint_host(llm_client)
+        if host:
+            metadata_dict["endpoint_host"] = host
+        if toolbox is not None:
+            metadata_dict["tool_calls"] = exec_metadata.tool_calls
+        return NodeExecutionResult(
+            node_id=node_id,
+            node_type="task",
+            output=output,
+            success=True,
+            attempts=exec_metadata.attempts,
+            confidence=exec_metadata.confidence,
+            metadata=metadata_dict,
+        )
+
+    def _prepare_task_node(self, node: Dict[str, Any]) -> Tuple[Any, ...]:
+        """A task node's agent config, model requirements, resolved config, input,
+        LLM parameters, tokens left and configured ``max_tokens`` (blocking)."""
         node_id = node.get("node_id", "unknown")
         # Deep copy: defaults, injected parameters and resolved templates must not
         # leak back into the workflow definition (it may be executed again)
@@ -1601,68 +1861,17 @@ class NodeExecutor:
                 remaining if max_tokens is None else min(max_tokens, remaining)
             )
 
-        memory = self._memory_settings(agent_config)
-        toolbox = self._node_toolbox(node_id, tools, agent_config) if tools else None
-        llm_client = self._client_for_model(model_reqs.get("selected_model"), node_id)
-
-        # Create AgentComponent
-        max_retries = resolved_config.get("max_retries", 3)
-        component = AgentComponent(
-            input_schema=resolved_config["input_schema"],
-            output_schema=resolved_config["output_schema"],
-            system_prompt=resolved_config["system_prompt"]
-            + self._constraints_prompt()
-            + self._memory_prompt(node_id, memory)
-            + _reviewer_note_prompt(),
-            llm_client=llm_client,
-            llm_parameters=llm_parameters,
-            max_retries=max_retries,
-            custom_correction_prompt=resolved_config.get("correction_prompt"),
-            toolbox=toolbox,
-            # Read before each request: the deadline moves while people are asked
-            deadline=self._real_deadline,
-        )
-        # Execute; tokens of failed attempts count toward the budget too
-        try:
-            output = component.execute(input_data)
-        finally:
-            if remaining is not None:
-                self._record_tokens(component.get_execution_metadata().total_tokens)
-            if memory is not None:
-                self._remember(node_id, component)
-            self._log_request(
-                component, llm_parameters, max_tokens, resolved_config["system_prompt"], toolbox
-            )
-        exec_metadata = component.get_execution_metadata()
-        # Convert ExecutionMetadata dataclass to dict for storage
-        metadata_dict = {
-            "attempts": exec_metadata.attempts,
-            "confidence": exec_metadata.confidence,
-            "validation_errors": exec_metadata.validation_errors,
-            "input_valid": exec_metadata.input_valid,
-            "output_valid": exec_metadata.output_valid,
-            "requires_human_review": exec_metadata.requires_human_review,
-            "total_tokens": exec_metadata.total_tokens,
-            "execution_time_ms": exec_metadata.execution_time_ms,
-        }
-        if model_reqs.get("selected_model"):
-            metadata_dict["model"] = model_reqs["selected_model"]
-        host = endpoint_host(llm_client)
-        if host:
-            metadata_dict["endpoint_host"] = host
-        if toolbox is not None:
-            metadata_dict["tool_calls"] = exec_metadata.tool_calls
-        return NodeExecutionResult(
-            node_id=node_id,
-            node_type="task",
-            output=output,
-            success=True,
-            attempts=exec_metadata.attempts,
-            confidence=exec_metadata.confidence,
-            metadata=metadata_dict,
+        return (
+            agent_config,
+            model_reqs,
+            resolved_config,
+            input_data,
+            llm_parameters,
+            remaining,
+            max_tokens,
         )
 
-    def _node_toolbox(
+    async def _node_toolbox(
         self, node_id: str, tools: List[Dict[str, Any]], agent_config: Dict[str, Any]
     ) -> NodeToolbox:
         """The MCP tools of a task node, connecting to their servers as needed."""
@@ -1677,7 +1886,7 @@ class NodeExecutor:
             def listener(call: Dict[str, Any]) -> None:
                 report_status(status_logger.tool_called, run_id, call)
 
-        return NodeToolbox(
+        return await NodeToolbox.open(
             self._mcp_tools,
             tools,
             max_tool_calls=agent_config.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS),
@@ -1688,7 +1897,7 @@ class NodeExecutor:
             listener=listener,
         )
 
-    def _execute_group_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+    async def _execute_group_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a group node containing sub-nodes.
 
         Args:
@@ -1711,7 +1920,7 @@ class NodeExecutor:
                 workflow_id=self._workflow_id,
             )
         # Execute sub-nodes
-        results = self._group_executor(group_nodes, execution_strategy)
+        results = await _awaited(self._group_executor(group_nodes, execution_strategy))
         # Check for failures
         failed_nodes = [r for r in results if not r.success]
         if failed_nodes:
@@ -1734,7 +1943,7 @@ class NodeExecutor:
             metadata={"sub_node_count": len(results)},
         )
 
-    def _execute_conditional_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+    async def _execute_conditional_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a conditional node.
         Evaluates the condition and executes the appropriate branch.
 
@@ -1769,7 +1978,7 @@ class NodeExecutor:
                 original_error=ValueError("Node executor callback not configured"),
                 workflow_id=self._workflow_id,
             )
-        branch_result = self._run_branch(branch_id)
+        branch_result = await self._run_branch(branch_id)
         return NodeExecutionResult(
             node_id=node_id,
             node_type="conditional",
@@ -1966,7 +2175,7 @@ class NodeExecutor:
         else:
             raise ValueError(f"Unknown operator: {operator}")
 
-    def _execute_loop_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+    async def _execute_loop_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a loop node.
 
         Args:
@@ -2014,7 +2223,9 @@ class NodeExecutor:
 
                     try:
                         # Execute loop body with current item available
-                        results = self._run_loop_body(node_id, loop_body, len(iteration_results))
+                        results = await self._run_loop_body(
+                            node_id, loop_body, len(iteration_results)
+                        )
 
                         # Store iteration output
                         iteration_output = {r.node_id: r.output for r in results}
@@ -2053,7 +2264,7 @@ class NodeExecutor:
                     if self._evaluate_condition(condition, node_id):
                         break
                 # Execute loop body
-                results = self._run_loop_body(node_id, loop_body, len(iteration_results))
+                results = await self._run_loop_body(node_id, loop_body, len(iteration_results))
                 # Store iteration output
                 iteration_output = {r.node_id: r.output for r in results}
                 iteration_results.append(iteration_output)
@@ -2089,7 +2300,7 @@ class NodeExecutor:
                 workflow_id=self._workflow_id,
             ) from e
 
-    def _run_branch(self, branch_id: str) -> NodeExecutionResult:
+    async def _run_branch(self, branch_id: str) -> NodeExecutionResult:
         """Run the branch a conditional or switch chose.
 
         A successful branch's output is also stored under its own node ID, so
@@ -2097,12 +2308,15 @@ class NodeExecutor:
         ``branch_output`` (which the next loop iteration replaces).
         """
         assert self._node_executor_callback is not None
-        result = cast(NodeExecutionResult, self._node_executor_callback({"node_id": branch_id}))
+        result = cast(
+            NodeExecutionResult,
+            await _awaited(self._node_executor_callback({"node_id": branch_id})),
+        )
         if result.success:
             self._data_router.store_output(branch_id, result.output)
         return result
 
-    def _run_loop_body(
+    async def _run_loop_body(
         self, node_id: str, loop_body: List[str], iteration: int
     ) -> List[NodeExecutionResult]:
         """Run one loop iteration; the status logger records the (0-based) iteration.
@@ -2112,12 +2326,18 @@ class NodeExecutor:
         assert self._group_executor is not None
         self._check_deadline(node_id)
         token = current_loop_iteration.set(iteration)
+        # Checkpoints of the body's nodes are keyed by the iteration (#294)
+        path_token = current_path.set((*current_path.get(), str(iteration)))
         try:
-            return cast(List[NodeExecutionResult], self._group_executor(loop_body, "sequential"))
+            return cast(
+                List[NodeExecutionResult],
+                await _awaited(self._group_executor(loop_body, "sequential")),
+            )
         finally:
+            current_path.reset(path_token)
             current_loop_iteration.reset(token)
 
-    def _execute_human_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+    async def _execute_human_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Ask a person (an escalation) and wait for the answer.
 
         The node's mapped input is the escalation's context. The chosen action's
@@ -2129,7 +2349,7 @@ class NodeExecutor:
         node_id = node.get("node_id", "unknown")
         config = node.get("human_config") or {}
         context = self._data_router.route_input(node.get("input_mapping", {}), node_id)
-        self._record_input(node_id, context)
+        await asyncio.to_thread(self._record_input, node_id, context)
         actions = [
             {
                 **action,
@@ -2157,7 +2377,7 @@ class NodeExecutor:
                 "(WorkflowEngine(..., escalations=EscalationStore(store)))"
             )
         else:
-            resolution, escalation_id = self._ask_person(
+            resolution, escalation_id = await self._ask_person(
                 "human_task",
                 config.get("title") or node.get("name") or node_id,
                 actions,
@@ -2193,7 +2413,7 @@ class NodeExecutor:
             metadata=metadata,
         )
 
-    def _ask_person(
+    async def _ask_person(
         self,
         kind: str,
         title: str,
@@ -2209,6 +2429,9 @@ class NodeExecutor:
         """Open an escalation and wait for its resolution; the run's clock stops.
 
         While it waits, the run is ``suspended`` and the node execution ``waiting``.
+        A resumed run takes over the escalation its lost attempt asked
+        (``EscalationStore.resume``): still open, it waits for it; already
+        answered, it uses the answer.
 
         Returns:
             The resolution and the escalation's ID
@@ -2217,49 +2440,61 @@ class NodeExecutor:
         """
         store = cast(EscalationStore, self._escalations)
         node_run_id = current_node_run_id.get()
-        escalation = store.create(
-            kind,
-            title,
-            actions,
-            run_id=self._run_id,
-            workflow_id=self._workflow_id,
-            version=self._workflow_version,
-            node_id=node_id,
-            node_run_id=node_run_id,
-            message=message,
-            severity=severity,
-            context=context,
-            timeout_seconds=timeout_seconds,
-            on_timeout=on_timeout,
-        )
+
+        def take_over_or_open() -> Dict[str, Any]:
+            return store.resume(self._run_id, node_id, kind, title, node_run_id) or store.create(
+                kind,
+                title,
+                actions,
+                run_id=self._run_id,
+                workflow_id=self._workflow_id,
+                version=self._workflow_version,
+                node_id=node_id,
+                node_run_id=node_run_id,
+                message=message,
+                severity=severity,
+                context=context,
+                timeout_seconds=timeout_seconds,
+                on_timeout=on_timeout,
+            )
+
+        escalation = await asyncio.to_thread(take_over_or_open)
         escalation_id = escalation["escalation_id"]
-        status = self._status_logger
+        status = self._status_logger if escalation["status"] in ACTIVE else None
         if status is not None:
-            report_status(status.run_suspended, self._run_id)
+            await _status(status.run_suspended, self._run_id)
             if node_run_id:
-                report_status(status.node_waiting, node_run_id, escalation_id)
+                await _status(status.node_waiting, node_run_id, escalation_id)
+        interrupted = False
         try:
             with self.clock.paused():
-                resolution = store.wait(
+                resolution = await store.wait_async(
                     escalation_id,
                     heartbeat_seconds=store.poll_seconds * 5,
                     on_heartbeat=lambda: store.heartbeat(self._run_id),
+                    cancelled=lambda: self.cancelled_by,
                 )
+        except asyncio.CancelledError:
+            interrupted = True
+            raise
         finally:
-            if status is not None:
+            # A cancelled run's status is no longer this attempt's to change
+            if status is not None and self.cancelled_by is None and not interrupted:
                 if node_run_id:
-                    report_status(status.node_resumed, node_run_id)
-                if not store.query(status=ACTIVE, run_id=self._run_id):
-                    report_status(status.run_resumed, self._run_id)
+                    await _status(status.node_resumed, node_run_id)
+                if not await asyncio.to_thread(store.query, status=ACTIVE, run_id=self._run_id):
+                    await _status(status.run_resumed, self._run_id)
+        if self.cancelled_by is not None:  # e.g. the worker lost the run meanwhile
+            raise WorkflowCancelledError(self._workflow_id, self.cancelled_by)
         return resolution, escalation_id
 
-    def _approve_tool_call(self, call: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    async def _approve_tool_call(self, call: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         """Ask a person to approve a side-effecting tool call (the toolbox's approval handler).
 
         Used when the engine has an escalation store and no tool_approval_handler.
         Returns whether it was approved and the reason given for a rejection.
         """
-        resolution, _ = self._ask_person(
+        resolution, _ = await self._ask_person(
             "tool_approval",
             f"Approve {call['server']}.{call['tool']}",
             TOOL_APPROVAL_ACTIONS,
@@ -2325,7 +2560,7 @@ class NodeExecutor:
             metadata={"strategy": strategy, "source_count": len(results)},
         )
 
-    def _execute_switch_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+    async def _execute_switch_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Execute a switch/case node for multi-way routing.
 
         Evaluates a switch field and routes execution to the matching case node.
@@ -2389,7 +2624,7 @@ class NodeExecutor:
                 workflow_id=self._workflow_id,
             )
 
-        branch_result = self._run_branch(target_node_id)
+        branch_result = await self._run_branch(target_node_id)
 
         return NodeExecutionResult(
             node_id=node_id,
