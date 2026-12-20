@@ -563,6 +563,34 @@ def start_run(
     if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):
         model = "dry-run" if dry_run else ctx.default_model
         build_models = [] if ctx.model_registry_path else assumed_models(model)
+    return _queue_run(ctx, definition, workflow_input, dry_run, tags, build_models, wait)
+
+
+def start_draft_run(ctx: "AppContext", definition: Record, workflow_input: Record) -> str:
+    """Queue a dry run of an unsaved definition (the Studio's draft); its run ID.
+
+    Tagged ``dry-run`` and ``draft``. Only dry runs: a draft needs no model, and
+    a run with one is of a saved workflow.
+
+    Raises:
+        Invalid: Preflight problems
+    """
+    errors = engine(ctx, True).preflight(definition, workflow_input)
+    if errors:
+        raise Invalid("The run can't start", errors)
+    return _queue_run(ctx, definition, workflow_input, True, ["draft"])
+
+
+def _queue_run(
+    ctx: "AppContext",
+    definition: Record,
+    workflow_input: Record,
+    dry_run: bool,
+    tags: Sequence[str] = (),
+    build_models: Optional[List[Record]] = None,
+    wait: bool = True,
+) -> str:
+    """Launch a checked run of ``definition`` with ``tags`` added; its run ID."""
     # Recorded with the run: dry runs' placeholder outputs are recognised, scheduled runs found
     tags = [*tags, *(["dry-run"] if dry_run else [])]
     if tags:

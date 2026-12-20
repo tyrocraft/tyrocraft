@@ -65,7 +65,9 @@ JSON API (``GET`` unless noted):
 - ``POST /api/validate``: the same for a workflow definition sent as the
   request body (``application/json``, at most 2 MiB); stores nothing
 - ``POST /api/runs``: starts a run of a listed workflow file (yours or a
-  prebuilt one): ``{"file": ..., "input": {...}, "dry_run": false}`` (as
+  prebuilt one): ``{"file": ..., "input": {...}, "dry_run": false}``, or a
+  dry run of an unsaved definition tagged ``draft``:
+  ``{"definition": {...}, "input": {...}, "dry_run": true}`` (as
   ``/api/validate``: ``application/json``, at most 2 MiB). A real run uses the
   ``llm_client`` and ``default_model`` the app was created with (none: 409); a
   dry run answers every task node with the smallest valid output for its schema

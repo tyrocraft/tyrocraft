@@ -417,11 +417,7 @@ def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
     if entry is None:
         raise NotFound(f"No workflow file '{file}'")
     detail = describe(ctx, entry)
-    run = {
-        "available": ctx.llm_client is not None,
-        "model": ctx.default_model,
-        "input": example_input(ctx, entry["definition"]) if detail["valid"] else None,
-    }
+    run = _run_form(ctx, entry["definition"], detail["valid"])
     schemas = (
         SchemaResolver(ctx.schema_loader(ctx.catalog())).resolve_workflow_schemas(
             entry["definition"]
@@ -499,8 +495,21 @@ def _stored_content(ctx: "AppContext", entry: Record) -> str:
 
 
 def validate_workflow(ctx: "AppContext", document: Any) -> WorkflowDescription:
-    """A (parsed JSON) document described as :func:`describe` does; never raises for it."""
-    return WorkflowDescription.model_validate(describe(ctx, classify(document)))
+    """A (parsed JSON) document described as :func:`describe` does, with how to run it;
+    never raises for it."""
+    entry = classify(document)
+    detail = describe(ctx, entry)
+    run = _run_form(ctx, entry["definition"], detail["valid"])
+    return WorkflowDescription.model_validate({**detail, "run": run})
+
+
+def _run_form(ctx: "AppContext", definition: Any, valid: bool) -> Record:
+    """How to run a definition: whether a model is configured, which, and an example input."""
+    return {
+        "available": ctx.llm_client is not None,
+        "model": ctx.default_model,
+        "input": example_input(ctx, definition) if valid else None,
+    }
 
 
 def check_save_target(ctx: "AppContext", file: str) -> Optional[Path]:

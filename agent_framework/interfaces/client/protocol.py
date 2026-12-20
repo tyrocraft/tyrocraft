@@ -297,6 +297,24 @@ class Operations:
 
     @operation
     @staticmethod
+    def start_draft_run(
+        definition: Record, workflow_input: Optional[Record] = None
+    ) -> Call[models.RunAccepted]:
+        """``POST /api/runs``: ``{"run_id"}`` of a dry run of an unsaved definition, started
+        in the background. Raises ``Invalid``."""
+        body = {"definition": definition, "input": workflow_input or {}, "dry_run": True}
+        return Call(
+            lambda ctx: models.RunAccepted(
+                run_id=runs_uc.start_draft_run(ctx, definition, workflow_input or {})
+            ),
+            models.RunAccepted,
+            "POST",
+            "/api/runs",
+            body=body,
+        )
+
+    @operation
+    @staticmethod
     def start_run(
         file: str, workflow_input: Optional[Record] = None, dry_run: bool = False
     ) -> Call[models.RunAccepted]:

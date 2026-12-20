@@ -598,7 +598,7 @@ def test_validate_endpoint_matches_the_file_endpoint(client: TestClient) -> None
     assert posted.json() == {
         k: v
         for k, v in from_file.items()
-        if k not in ("file", "prebuilt", "revision", "run", "input_schema", "output_schema")
+        if k not in ("file", "prebuilt", "revision", "input_schema", "output_schema")
     }
     assert posted.json()["valid"] and posted.json()["plan"]["output_nodes"] == ["compose_reply"]
 
@@ -3066,3 +3066,63 @@ def test_export_reads_only_listed_workflow_files(
         assert client.get(f"/api/workflows/{file}/export").status_code == 404
         bad = client.get("/api/workflows/export.json/export?mode=zip")
     assert bad.status_code == 400
+
+
+# ------------------------------------------------------------ dry runs of the draft (#291)
+
+
+def test_dry_run_of_an_unsaved_definition(run_store_path: Path) -> None:
+    workflow = _load("simple_sequential_workflow")
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        response = client.post(
+            "/api/runs",
+            json={
+                "definition": workflow,
+                "input": workflow["workflow_input"]["examples"][0],
+                "dry_run": True,
+            },
+        )
+        assert response.status_code == 202, response.text
+        run = _finished(client, response.json()["run_id"])
+
+    assert run["status"] == "succeeded", run["error"]
+    assert {"dry-run", "draft"} <= set(run["tags"])
+
+
+def test_an_unsaved_definition_runs_only_as_a_checked_dry_run(run_store_path: Path) -> None:
+    workflow = _load("simple_sequential_workflow")
+    example = workflow["workflow_input"]["examples"][0]
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        real = client.post("/api/runs", json={"definition": workflow, "input": example})
+        both = client.post(
+            "/api/runs",
+            json={
+                "file": "simple_sequential_workflow.json",
+                "definition": workflow,
+                "dry_run": True,
+            },
+        )
+        bad_input = client.post(
+            "/api/runs", json={"definition": workflow, "input": {}, "dry_run": True}
+        )
+        invalid = client.post(
+            "/api/runs", json={"definition": {"nodes": []}, "input": {}, "dry_run": True}
+        )
+
+    assert real.status_code == 400
+    assert "only as a dry run" in real.json()["error"]
+    assert both.status_code == 400
+    assert bad_input.status_code == 422
+    assert invalid.status_code == 422
+    assert _runs(run_store_path) == []
+
+
+def test_validate_says_how_to_run_the_draft(run_store_path: Path) -> None:
+    workflow = _load("simple_sequential_workflow")
+    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+        valid = client.post("/api/validate", json=workflow).json()
+        invalid = client.post("/api/validate", json={"nodes": []}).json()
+
+    assert valid["run"]["input"] == workflow["workflow_input"]["examples"][0]
+    assert valid["run"]["available"] is False  # no model configured
+    assert invalid["run"]["input"] is None

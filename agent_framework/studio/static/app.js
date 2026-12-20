@@ -999,39 +999,62 @@ function requirements(node, key) {
   return el("div", { class: "json json-inline" }, jsonTree(required, key, 0, null, 0));
 }
 
+// The header of the Workflow and Create pages: back link, title, tabs, intro, then one row of
+// action groups (change, JSON, history) and the message the actions leave
+function workflowHeader({ back = null, title, tabs = null, intro = null, actions, message = null }) {
+  return [
+    back,
+    el("h2", {}, title),
+    tabs,
+    intro ? el("p", { class: "muted" }, intro) : null,
+    el("div", { class: "create-actions" }, actions),
+    message,
+  ];
+}
+
+// Both pages: header, graph (the Create page: JSON box and canvas), Run (and Save), sections
 async function renderWorkflow(detail) {
   const downloadMessage = el("div", {});
   show(
-    el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
-    el("h2", {}, (detail.definition || {}).workflow_name || detail.file),
-    detail.definition?.workflow_id ? workflowTabs(detail.definition.workflow_id, detail.file, "definition") : null,
-    el("div", { class: "create-actions" },
-      detail.definition && typeof detail.definition === "object"
-        ? group("Change this workflow",
-          el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
-          el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
-        : null,
-      workflowDownloads(detail.file, downloadMessage)),
-    downloadMessage,
+    ...workflowHeader({
+      back: el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
+      title: (detail.definition || {}).workflow_name || detail.file,
+      tabs: detail.definition?.workflow_id ? workflowTabs(detail.definition.workflow_id, detail.file, "definition") : null,
+      actions: [
+        detail.definition && typeof detail.definition === "object"
+          ? group("Change this workflow",
+            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
+            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
+          : null,
+        workflowDownloads(detail.file, downloadMessage),
+      ],
+      message: downloadMessage,
+    }),
+    el("h3", {}, "Graph"),
+    graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram }),
+    detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
     detail.valid ? runForm(detail) : null,
     await workflowSections(detail));
 }
 
-// Starts a run of a saved workflow (POST /api/runs) and opens its live run page
+// Starts a run of a saved workflow, or a dry run of the Create page's draft (no file:
+// POST /api/runs with its definition), and opens its live run page
 function runForm(detail) {
   const run = detail.run;
+  const isDraft = !detail.file;
+  const inputKey = detail.file ?? "draft";
   const input = el("textarea", {
     class: "draft run-input",
     rows: "6",
     spellcheck: "false",
     "aria-label": "Workflow input (JSON)",
   });
-  input.value = runInputs.get(detail.file) ?? JSON.stringify(run.input ?? {}, null, 2);
-  input.addEventListener("input", () => runInputs.set(detail.file, input.value));
+  input.value = runInputs.get(inputKey) ?? JSON.stringify(run.input ?? {}, null, 2);
+  input.addEventListener("input", () => runInputs.set(inputKey, input.value));
   const inputActions = jsonActions("Workflow input", {
     text: () => input.value,
     filename: `${detail.definition?.workflow_id || "workflow"}_input.json`,
-    set: (text) => { input.value = text; runInputs.set(detail.file, text); },
+    set: (text) => { input.value = text; runInputs.set(inputKey, text); },
     box: input,
   });
   const message = el("div", {});
@@ -1050,7 +1073,9 @@ function runForm(detail) {
       const response = await fetch("api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file: detail.file, input: workflowInput, dry_run: dryRun }),
+        body: JSON.stringify(isDraft
+          ? { definition: detail.definition, input: workflowInput, dry_run: true }
+          : { file: detail.file, input: workflowInput, dry_run: dryRun }),
       });
       const body = await response.json();
       if (response.status === 202) {
@@ -1062,19 +1087,21 @@ function runForm(detail) {
     } catch (error) {
       fill(message, el("p", { class: "error" }, error.message));
     }
-    buttons[0].disabled = !run.available;
-    buttons[1].disabled = false;
+    for (const button of buttons) button.disabled = button.dataset.real !== undefined && !run.available;
   };
-  buttons.push(
-    el("button", { onclick: () => start(false), ...(run.available ? {} : { disabled: "" }) },
-      icon("play"), run.model ? `Run with ${run.model}` : "Run"),
-    el("button", { onclick: () => start(true) }, icon("flask"), "Dry run"));
+  if (!isDraft) {
+    buttons.push(el("button", { "data-real": "", onclick: () => start(false), ...(run.available ? {} : { disabled: "" }) },
+      icon("play"), run.model ? `Run with ${run.model}` : "Run"));
+  }
+  buttons.push(el("button", { onclick: () => start(true) }, icon("flask"), "Dry run"));
   return el("details", { class: "run-form", open: "" },
     el("summary", {}, "Run"),
     el("p", { class: "muted" },
-      run.available
-        ? "Runs with the studio's model, in the background; the run page shows it live."
-        : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
+      isDraft
+        ? "A draft runs only as a dry run; save it to run it with a model."
+        : run.available
+          ? "Runs with the studio's model, in the background; the run page shows it live."
+          : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
       " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
     inputActions,
     input,
@@ -1083,9 +1110,9 @@ function runForm(detail) {
 }
 
 // The sections of a workflow page for a describe() response (GET /api/workflows/{file},
-// POST /api/validate): summary, errors, names left to the engine, graph, plan, nodes
-// withGraph false: without the graph (the Create page draws its canvas instead)
-async function workflowSections(detail, withGraph = true) {
+// POST /api/validate): summary, errors, names left to the engine, plan, nodes (the pages
+// draw the graph above it: the Workflow page read-only, the Create page as its canvas)
+async function workflowSections(detail) {
   const definition = detail.definition || {};
   const context = detail.file ? `workflow:${detail.file}` : "draft"; // keys tree state
   const nodes = Array.isArray(definition.nodes) ? definition.nodes.filter((n) => n && typeof n === "object") : [];
@@ -1100,10 +1127,6 @@ async function workflowSections(detail, withGraph = true) {
       ["Validation", validity(detail.valid, detail.errors.length)],
       ["Description", definition.description ?? ""],
     ]);
-
-  const graph = withGraph
-    ? graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram })
-    : null;
 
   const planSection = plan
     ? [
@@ -1194,9 +1217,6 @@ async function workflowSections(detail, withGraph = true) {
             el("tr", {}, el("td", { class: "mono" }, ref.where), el("td", {}, schemaLink(ref.name)))))),
       ]
       : null,
-    graph ? el("h3", {}, "Graph") : null,
-    graph,
-    graph && detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
     el("h3", {}, "Execution plan"),
     planSection,
     nodes.length
@@ -1870,10 +1890,11 @@ function renderCreate(data) {
       draft.name = `${workflowId}.json`;
       storeDraft();
     }
-    const sections = await workflowSections(body, false);
+    const sections = await workflowSections(body);
     if (current !== checks) return;
     fill(result,
       el("h3", {}, body.definition?.workflow_name || workflowId || "Result"),
+      body.valid ? runForm(body) : null,
       body.valid ? saveForm() : null,
       sections);
   }
@@ -1914,17 +1935,20 @@ function renderCreate(data) {
   };
 
   show(
-    el("h2", {}, "Create"),
-    el("p", { class: "muted" },
-      "Write or edit a workflow definition: it is checked with the engine's validation as you type, " +
-      "and a valid one can be saved into the workflows folder as a new file. " +
-      "To change a saved workflow, use Edit (next version) or Duplicate on its page. " +
-      "The draft is kept in this browser."),
-    el("div", { class: "create-actions" },
-      el("button", { onclick: startNew }, icon("file"), "New"),
-      draftActions,
-      el("button", { onclick: () => check() }, icon("validate"), "Check"),
-      group("History", undoButton, redoButton)),
+    ...workflowHeader({
+      title: "Create",
+      intro: "Write or edit a workflow definition: it is checked with the engine's validation as you type; " +
+        "a valid one can be dry-run, and saved into the workflows folder as a new file. " +
+        "To change a saved workflow, use Edit (next version) or Duplicate on its page. " +
+        "The draft is kept in this browser.",
+      actions: [
+        group("Change the draft",
+          el("button", { onclick: startNew }, icon("file"), "New"),
+          el("button", { onclick: () => check() }, icon("validate"), "Check")),
+        draftActions,
+        group("History", undoButton, redoButton),
+      ],
+    }),
     textarea,
     el("div", { class: "editor" },
       el("section", { class: "canvas-pane", "aria-label": "Canvas" },

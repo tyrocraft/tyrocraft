@@ -41,13 +41,24 @@ async def list_runs(
 
 @router.post("/runs", status_code=202, **returns(RunAccepted), openapi_extra=body(StartRunRequest))
 async def start_run(request: Request, ctx: Ctx) -> RunAccepted:
-    """Start a run of a listed workflow file in the background."""
-    start = await request_model(
-        request,
-        StartRunRequest,
-        BadRequest('Send {"file": "<workflow file>", "input": {...}, "dry_run": false}'),
+    """Start a run of a listed workflow file, or a dry run of an unsaved definition, in the background."""
+    refused = BadRequest(
+        'Send {"file": "<workflow file>", "input": {...}, "dry_run": false}, '
+        'or {"definition": {...}, "input": {...}, "dry_run": true}'
     )
-    run_id = await run_in_threadpool(runs_uc.start_run, ctx, start.file, start.input, start.dry_run)
+    start = await request_model(request, StartRunRequest, refused)
+    if start.file is not None and start.definition is None:
+        run_id = await run_in_threadpool(
+            runs_uc.start_run, ctx, start.file, start.input, start.dry_run
+        )
+    elif start.definition is not None and start.file is None:
+        if not start.dry_run:
+            raise BadRequest("An unsaved definition runs only as a dry run: save it to run it")
+        run_id = await run_in_threadpool(
+            runs_uc.start_draft_run, ctx, start.definition, start.input
+        )
+    else:
+        raise refused
     return RunAccepted(run_id=run_id)
 
 

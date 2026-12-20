@@ -39,7 +39,7 @@ def test_openapi_documents_request_and_response_models(app):
     paths = TestClient(app).get("/openapi.json").json()["paths"]
     start = paths["/api/runs"]["post"]
     schema = start["requestBody"]["content"]["application/json"]["schema"]
-    assert schema["required"] == ["file"] and "dry_run" in schema["properties"]
+    assert {"file", "definition", "dry_run"} <= set(schema["properties"])
     assert "202" in start["responses"]
 
 

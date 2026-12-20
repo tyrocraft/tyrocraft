@@ -141,11 +141,16 @@ __all__ = [
 
 
 class StartRunRequest(Model):
-    """``POST /api/runs``: run a listed workflow file."""
+    """``POST /api/runs``: run a listed workflow file, or dry-run an unsaved definition."""
 
     model_config = ConfigDict(strict=True)
 
-    file: str = Field(description="A listed workflow file (yours or prebuilt:<file>)")
+    file: Optional[str] = Field(
+        None, description="A listed workflow file (yours or prebuilt:<file>)"
+    )
+    definition: Optional[Dict[str, Any]] = Field(
+        None, description="Instead of file: an unsaved definition (dry runs only)"
+    )
     input: Dict[str, Any] = Field(default_factory=dict, description="The workflow input")
     dry_run: bool = Field(False, description="Answer task nodes with minimal valid output")
 
@@ -597,6 +602,7 @@ class WorkflowDescription(Model):
     graph: Optional[Graph]
     plan: Optional[Plan] = Field(description="The execution plan of a valid definition")
     prompts: Dict[str, Any]
+    run: Optional["RunForm"] = Field(None, description="available, model and an example input")
 
 
 class RunForm(Model):
@@ -605,6 +611,9 @@ class RunForm(Model):
     available: bool
     model: Optional[str] = None
     input: Optional[Object] = Field(None, description="An example input")
+
+
+WorkflowDescription.model_rebuild()  # run: RunForm, defined after it
 
 
 class WorkflowDetail(WorkflowDescription):

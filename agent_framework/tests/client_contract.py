@@ -275,6 +275,15 @@ class ClientContract:
         with self.raises(Conflict):
             client.cancel_run(run_id, "alex")
 
+    def test_draft_dry_run(self, client: Client) -> None:
+        definition = client.get_workflow(FILE).definition
+        assert definition is not None
+        run_id = client.start_draft_run(definition, self._input(client)).run_id
+        run = self._finished(client, run_id)
+        assert run.status == "succeeded" and {"dry-run", "draft"} <= set(run.tags)
+        with self.raises(Invalid):
+            client.start_draft_run(definition, {})
+
     def test_build_and_cancel(self, client: Client) -> None:
         run = self._finished(client, client.start_build(TASK, dry_run=True).run_id, timeout=30)
         assert run.workflow_id == "workflow_builder" and run.build is not None
