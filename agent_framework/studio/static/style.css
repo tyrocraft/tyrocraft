@@ -437,7 +437,8 @@ nav .count:not(:empty) {
   border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 700;
 }
 header .responder { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
-header .responder input { width: 150px; }
+header a.responder { text-decoration: none; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+header a.responder:hover { color: var(--fg); }
 /* Theme switch: shows the icon of the current choice */
 .theme-switching *, .theme-switching *::before { transition: none !important; }
 .theme-toggle svg.i { display: none; }
@@ -481,7 +482,6 @@ ul.history { padding-left: 18px; color: var(--muted); font-size: 13px; }
   #theme { order: 1; margin-left: auto; }
   .live { order: 2; }
   header .responder { order: 3; flex-basis: 100%; margin: 0; }
-  header .responder input { flex: 1; width: auto; }
   nav { order: 4; width: 100%; overflow-x: auto; scrollbar-width: none; }
   nav a { padding: 0 10px; }
   main { padding: 20px 16px 48px; }

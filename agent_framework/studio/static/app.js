@@ -1882,15 +1882,21 @@ const INBOX_FILTERS = {
 };
 const responseDrafts = new Map(); // "<escalation>:<action>" -> response being edited (kept across redraws)
 
-// Who acts (claims, resolves, cancels): the name in the header, kept in this browser
+// Who acts (claims, resolves, cancels): the name set in Settings, kept in this browser
 function responder() {
   return (localStorage.getItem(RESPONDER_KEY) || "").trim();
 }
 
+// The header shows the name; it is edited in Settings only
+function showResponder() {
+  const header = document.getElementById("responder");
+  if (header) header.textContent = responder() || "Set your name";
+}
+
 function needName(message) {
   if (responder()) return false;
-  fill(message, el("p", { class: "error" }, "Enter your name in the header first: it is recorded with what you do."));
-  document.getElementById("responder")?.focus();
+  fill(message, el("p", { class: "error" }, "Set your name in ", el("a", { href: "#/settings" }, "Settings"),
+    " first: it is recorded with what you do."));
   return true;
 }
 
@@ -2504,14 +2510,7 @@ function closeStream() {
   streaming = false;
 }
 
-const responderInput = document.getElementById("responder");
-if (responderInput) {
-  responderInput.value = responder();
-  responderInput.addEventListener("change", () => {
-    localStorage.setItem(RESPONDER_KEY, responderInput.value.trim());
-    if (location.hash.startsWith("#/inbox") || location.hash.startsWith("#/escalations")) route();
-  });
-}
+showResponder();
 window.addEventListener("hashchange", route);
 setInterval(() => { if (prefs().notify) updateInboxCount(); }, 15000); // notifications while on any page
 document.addEventListener("visibilitychange", () => {

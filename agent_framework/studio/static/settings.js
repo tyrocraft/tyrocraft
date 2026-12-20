@@ -39,8 +39,7 @@ function preferencesSection() {
   name.value = responder();
   name.addEventListener("change", () => {
     localStorage.setItem(RESPONDER_KEY, name.value.trim());
-    const header = document.getElementById("responder");
-    if (header) header.value = name.value.trim();
+    showResponder();
   });
   const notify = el("input", { type: "checkbox", ...(p.notify ? { checked: "" } : {}) });
   const notifyHint = el("span", {});

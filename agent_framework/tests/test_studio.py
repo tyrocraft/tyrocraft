@@ -234,6 +234,13 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/vendor/mermaid.min.js").status_code == 404
 
 
+def test_header_shows_the_name_read_only() -> None:
+    # The name is edited in Settings only (#276): the header shows it as a link there
+    index = (STATIC_DIR / "index.html").read_text()
+    assert '<a id="responder" class="responder" href="#/settings"' in index
+    assert '<input id="responder"' not in index
+
+
 def test_ui_loads_nothing_from_elsewhere() -> None:
     # Works offline: icons are inline SVG, no web fonts, CDNs or remote images. The only
     # URL is the SVG namespace, an identifier that is never fetched.
