@@ -12,6 +12,7 @@ from agent_framework.core.recommendations import (
     recommendations,
     refresh_recommendations,
 )
+from agent_framework.tests.records import plain
 from agent_framework.tests.test_analytics import Recorder, _task
 
 
@@ -134,42 +135,42 @@ class TestInboxItem:
 
     def test_no_item_without_recommendations(self, rec: Recorder) -> None:
         _runs(rec, 10)
-        assert refresh_recommendations(rec.status, "flow") is None
-        assert recommendation_items(rec.status) == []
+        assert plain(refresh_recommendations(rec.status, "flow")) is None
+        assert plain(recommendation_items(rec.status)) == []
 
     def test_open_acknowledge_and_reopen(self, rec: Recorder) -> None:
         self._model_case(rec)
-        item = refresh_recommendations(rec.status, "flow")
+        item = plain(refresh_recommendations(rec.status, "flow"))
         assert item is not None
         assert item["status"] == "open"
         assert [r["id"] for r in item["recommendations"]] == ["model:a:m1->m2"]
 
-        acknowledged = acknowledge_recommendations(rec.status, "flow", "ada")
+        acknowledged = plain(acknowledge_recommendations(rec.status, "flow", "ada"))
         assert (acknowledged["status"], acknowledged["acknowledged_by"]) == ("acknowledged", "ada")
-        again = refresh_recommendations(rec.status, "flow")
+        again = plain(refresh_recommendations(rec.status, "flow"))
         assert again is not None and again["status"] == "acknowledged"  # nothing new
 
         _runs(rec, 10, status="failed", validation_errors=[MISSING])  # a new one
-        reopened = refresh_recommendations(rec.status, "flow")
+        reopened = plain(refresh_recommendations(rec.status, "flow"))
         assert reopened is not None and reopened["status"] == "open"
-        assert recommendation_items(rec.status, status="open")[0]["workflow_id"] == "flow"
+        assert plain(recommendation_items(rec.status, status="open"))[0]["workflow_id"] == "flow"
 
     def test_dismissed_until_the_evidence_moves(self, rec: Recorder) -> None:
         self._model_case(rec)
-        refresh_recommendations(rec.status, "flow")
-        item = dismiss_recommendation(rec.status, "flow", "model:a:m1->m2", "ada")
+        plain(refresh_recommendations(rec.status, "flow"))
+        item = plain(dismiss_recommendation(rec.status, "flow", "model:a:m1->m2", "ada"))
         assert item["recommendations"] == []
         assert item["status"] == "closed"
         assert item["dismissed"]["model:a:m1->m2"]["by"] == "ada"
 
         _runs(rec, 1, **BAD)  # m1 still 0% first pass: the same evidence
-        assert refresh_recommendations(rec.status, "flow")["recommendations"] == []  # type: ignore[index]
+        assert plain(refresh_recommendations(rec.status, "flow"))["recommendations"] == []  # type: ignore[index]
 
         # The gap grows past the threshold again? It can't (100 pp); m2 falling back
         # narrows it by more than 10 pp: a different picture, shown again
         _runs(rec, 10, llm_parameters={"model": "m2", "temperature": 0.2}, **BAD)
         _runs(rec, 1, **BAD)
-        item = refresh_recommendations(rec.status, "flow", delta=0.05)
+        item = plain(refresh_recommendations(rec.status, "flow", delta=0.05))
         assert item is not None
         assert [r["id"] for r in item["recommendations"]] == ["model:a:m1->m2"]
         assert "model:a:m1->m2" not in item["dismissed"]
@@ -177,18 +178,20 @@ class TestInboxItem:
     def test_dismissing_one_computed_over_another_range(self, rec: Recorder) -> None:
         self._model_case(rec)
         with pytest.raises(KeyError):
-            dismiss_recommendation(rec.status, "flow", "model:a:m1->m2", "ada")  # no item, no value
-        item = dismiss_recommendation(rec.status, "flow", "model:a:m1->m2", "ada", value=1.0)
+            plain(
+                dismiss_recommendation(rec.status, "flow", "model:a:m1->m2", "ada")
+            )  # no item, no value
+        item = plain(dismiss_recommendation(rec.status, "flow", "model:a:m1->m2", "ada", value=1.0))
         assert item["dismissed"]["model:a:m1->m2"]["value"] == 1.0
-        assert refresh_recommendations(rec.status, "flow")["recommendations"] == []  # type: ignore[index]
+        assert plain(refresh_recommendations(rec.status, "flow"))["recommendations"] == []  # type: ignore[index]
 
     def test_closes_when_nothing_is_left(self, rec: Recorder) -> None:
         self._model_case(rec)
-        refresh_recommendations(rec.status, "flow")
+        plain(refresh_recommendations(rec.status, "flow"))
         _runs(rec, 30, llm_parameters={"model": "m2", "temperature": 0.2})  # m2 now in use
-        item = refresh_recommendations(rec.status, "flow")
+        item = plain(refresh_recommendations(rec.status, "flow"))
         assert item is not None and item["status"] == "closed"
-        assert recommendation_items(rec.status, status="open") == []
+        assert plain(recommendation_items(rec.status, status="open")) == []
 
 
 class TestEngineRefresh:

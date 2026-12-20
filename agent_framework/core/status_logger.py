@@ -40,6 +40,7 @@ Example:
     >>> failed = status.query(workflow_id="feedback_pipeline", status="failed")
 """
 
+import asyncio
 import json
 import logging
 import uuid
@@ -49,6 +50,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional,
 
 from .events import record_event
 from .nosql_engine import NoSQLEngine, open_store
+from .records import NodeMemory, Payload, RunNode, RunRecord, RunSummary, ToolCall
 from .workflow_exceptions import root_cause
 
 if TYPE_CHECKING:
@@ -559,20 +561,23 @@ class WorkflowStatusLogger:
         counts = {"used": len(document["used"]), "learned": len(document["learned"])}
         self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts})
 
-    def get_node_memory(self, run_id: str, node_run_id: str) -> Optional[Dict[str, Any]]:
+    def get_node_memory(self, run_id: str, node_run_id: str) -> Optional[NodeMemory]:
         """The agent memory of a node execution (``used``, ``learned``), or None."""
         document = self.store.find_one(
             self.memory_collection, {"run_id": run_id, "node_run_id": node_run_id}
         )
-        return _public(document) if document is not None else None
+        return NodeMemory.model_validate(_public(document)) if document is not None else None
 
-    def get_payloads(self, run_id: str, node_run_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_payloads(self, run_id: str, node_run_id: Optional[str] = None) -> List[Payload]:
         """Captured payloads of a run (or of one node execution): inputs before outputs."""
         filters: Dict[str, Any] = {"run_id": run_id}
         if node_run_id is not None:
             filters["node_run_id"] = node_run_id
-        payloads = [_public(p) for p in self.store.find(self.payloads_collection, filters)]
-        return sorted(payloads, key=lambda p: (p["recorded_at"], p["kind"] != "input"))
+        payloads = [
+            Payload.model_validate(_public(p))
+            for p in self.store.find(self.payloads_collection, filters)
+        ]
+        return sorted(payloads, key=lambda p: (p.recorded_at or "", p.kind != "input"))
 
     def purge_payloads(
         self, before: Optional[Union[str, datetime]] = None, run_id: Optional[str] = None
@@ -593,7 +598,7 @@ class WorkflowStatusLogger:
             raise ValueError("purge_payloads needs before or run_id")
         return self.store.delete(self.payloads_collection, filters)
 
-    def get_run(self, run_id: str, include_nodes: bool = True) -> Optional[Dict[str, Any]]:
+    def get_run(self, run_id: str, include_nodes: bool = True) -> Optional[RunRecord]:
         """A workflow run with (by default) its node executions in start order."""
         run = self.store.find_one(self.runs_collection, {"run_id": run_id})
         if run is None:
@@ -601,29 +606,31 @@ class WorkflowStatusLogger:
         run = _public(run)
         if include_nodes:
             run["nodes"] = self.get_node_runs(run_id)
-        return run
+        return RunRecord.model_validate(run)
 
-    def get_node_runs(self, run_id: str) -> List[Dict[str, Any]]:
+    def get_node_runs(self, run_id: str) -> List[RunNode]:
         """Node execution records of a run, in start order."""
         nodes = self.store.find(self.nodes_collection, {"run_id": run_id})
-        return sorted((_public(n) for n in nodes), key=lambda n: n["started_at"])
+        found = [RunNode.model_validate(_public(n)) for n in nodes]
+        return sorted(found, key=lambda n: n.started_at or "")
 
-    def get_node_run(self, run_id: str, node_run_id: str) -> Optional[Dict[str, Any]]:
+    def get_node_run(self, run_id: str, node_run_id: str) -> Optional[RunNode]:
         """One node execution record of a run, or None."""
         node = self.store.find_one(
             self.nodes_collection, {"run_id": run_id, "node_run_id": node_run_id}
         )
-        return _public(node) if node is not None else None
+        return RunNode.model_validate(_public(node)) if node is not None else None
 
-    def get_tool_calls(
-        self, run_id: str, node_run_id: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
+    def get_tool_calls(self, run_id: str, node_run_id: Optional[str] = None) -> List[ToolCall]:
         """Tool call records of a run (or of one node execution), in call order."""
         filters = {"run_id": run_id}
         if node_run_id is not None:
             filters["node_run_id"] = node_run_id
-        calls = self.store.find(self.tool_calls_collection, filters)
-        return sorted((_public(c) for c in calls), key=lambda c: c["called_at"])
+        calls = [
+            ToolCall.model_validate(_public(c))
+            for c in self.store.find(self.tool_calls_collection, filters)
+        ]
+        return sorted(calls, key=lambda c: c.called_at or "")
 
     def query(
         self,
@@ -632,7 +639,7 @@ class WorkflowStatusLogger:
         since: Optional[Union[str, datetime]] = None,
         until: Optional[Union[str, datetime]] = None,
         limit: Optional[int] = None,
-    ) -> List[Dict[str, Any]]:
+    ) -> List[RunSummary]:
         """Workflow runs matching the filters, most recent first.
 
         Args:
@@ -654,8 +661,11 @@ class WorkflowStatusLogger:
             started["$lt"] = _iso(until)
         if started:
             filters["started_at"] = started
-        runs = [_public(r) for r in self.store.find(self.runs_collection, filters)]
-        runs.sort(key=lambda r: r["started_at"], reverse=True)
+        runs = [
+            RunSummary.model_validate(_public(r))
+            for r in self.store.find(self.runs_collection, filters)
+        ]
+        runs.sort(key=lambda r: r.started_at or "", reverse=True)
         return runs[:limit] if limit is not None else runs
 
     # ------------------------------------------------------------------ helpers
@@ -680,3 +690,8 @@ def report_status(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     except Exception:
         _internal_log.warning("Workflow status logging failed", exc_info=True)
         return None
+
+
+async def report_status_async(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """:func:`report_status` in a thread: async code never blocks its loop on the store."""
+    return await asyncio.to_thread(report_status, method, *args, **kwargs)

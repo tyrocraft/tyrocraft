@@ -171,7 +171,7 @@ def main() -> None:
 
     print("\nModel each node ran with:")
     for node in status.get_node_runs(result.metadata["run_id"]):
-        print(f"  {node['node_id']}: {node['model']}")
+        print(f"  {node.node_id}: {node.model}")
     print(f"\nSuccess: {result.success}")
     if not result.success:
         raise SystemExit(f"Workflow failed: {result.error}")

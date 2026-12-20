@@ -16,6 +16,7 @@ from openai import OpenAI
 from agent_framework.core.prompt_loader import PromptLoader
 from agent_framework.core.schema_loader import SchemaLoader
 from agent_framework.core.workflow_engine import WorkflowEngine, WorkflowExecutionResult
+from agent_framework.tests.records import plain
 
 
 class TestWorkflowEngineSetup:
@@ -4628,7 +4629,7 @@ class TestModelEndpointRouting:
         engine_client.with_options.assert_called_once_with(base_url=self.URL_A)
         hosts = {"n0": "gpu-a:8001", "n1": "default:8000", "n2": "gpu-a:8001", "n3": "default:8000"}
         assert {n: r.metadata["endpoint_host"] for n, r in result.node_results.items()} == hosts
-        nodes = status.get_node_runs(result.metadata["run_id"])
+        nodes = plain(status.get_node_runs(result.metadata["run_id"]))
         assert {n["node_id"]: n["endpoint_host"] for n in nodes} == hosts
 
     def test_model_endpoints_override_registry(self, registry_path):

@@ -1,11 +1,11 @@
 """What every router shares: the context dependency, the JSON body, the error mapping."""
 
 import json
-from typing import Annotated, Any, Dict, Optional, Type, cast
+from typing import Annotated, Any, Dict, List, Optional, Type, TypeVar, cast
 
 from fastapi import Depends, Request
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from starlette.responses import JSONResponse
 
 from ...application.context import AppContext
@@ -21,6 +21,8 @@ from ...application.errors import (
 
 #: Largest JSON request body the API accepts (a workflow definition, a run input, ...)
 MAX_BODY_BYTES = 2 * 1024 * 1024
+
+M = TypeVar("M", bound=BaseModel)
 
 #: The HTTP status of each application error (others: 400)
 ERROR_STATUS: Dict[type, int] = {
@@ -60,11 +62,15 @@ async def application_error(request: Request, error: Exception) -> JSONResponse:
 
 async def validation_error(request: Request, error: Exception) -> JSONResponse:
     """FastAPI's request validation errors, in the API's error shape (400)."""
-    errors = [
-        f"{'.'.join(str(p) for p in e.get('loc', ()))}: {e.get('msg')}"
-        for e in cast(RequestValidationError, error).errors()
+    return error_response(invalid_request(cast(RequestValidationError, error).errors()))
+
+
+def invalid_request(errors: Any) -> BadRequest:
+    """``BadRequest("The request is not valid")`` listing Pydantic's ``errors`` as ``"loc: msg"``."""
+    lines: List[str] = [
+        f"{'.'.join(str(p) for p in e.get('loc', ()))}: {e.get('msg')}" for e in errors
     ]
-    return error_response(BadRequest("The request is not valid", errors))
+    return BadRequest("The request is not valid", lines)
 
 
 def context(request: Request) -> AppContext:
@@ -107,6 +113,22 @@ async def json_body(request: Request) -> Any:
     return json.loads(await raw_body(request))
 
 
+async def request_model(
+    request: Request, model: Type[M], refused: Optional[ApplicationError] = None
+) -> M:
+    """The JSON body (:func:`json_body`) validated as the route's request ``model``.
+
+    Handlers call it after their own checks (a save target, an editable settings
+    file), so those come first. A body the model refuses raises ``refused``, the
+    error the route gave before it had a model, else :func:`invalid_request`.
+    """
+    document = await json_body(request)
+    try:
+        return model.model_validate(document)
+    except ValidationError as e:
+        raise (refused or invalid_request(e.errors())) from None
+
+
 def body(model: Type[BaseModel], description: Optional[str] = None) -> Dict[str, Any]:
     """``openapi_extra`` documenting a JSON request body read by :func:`json_body`."""
     schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
@@ -115,17 +137,6 @@ def body(model: Type[BaseModel], description: Optional[str] = None) -> Dict[str,
             "required": True,
             "description": description or model.__doc__ or "",
             "content": {"application/json": {"schema": schema}},
-        }
-    }
-
-
-def object_body(description: str) -> Dict[str, Any]:
-    """``openapi_extra`` for a body that is any JSON object (a workflow definition, settings)."""
-    return {
-        "requestBody": {
-            "required": True,
-            "description": description,
-            "content": {"application/json": {"schema": {"type": "object"}}},
         }
     }
 

@@ -115,8 +115,8 @@ def main() -> None:
     print(f"Tickets opened on the server: {tickets}")
     print("Tool calls logged (metadata only, never arguments or results):")
     for call in status.get_tool_calls(result.metadata["run_id"]):
-        error = f" ({call['error_type']})" if call["error_type"] else ""
-        print(f"  {call['server']}.{call['tool']}: {call['status']}{error}")
+        error = f" ({call.error_type})" if call.error_type else ""
+        print(f"  {call.server}.{call.tool}: {call.status}{error}")
     if not result.success:
         raise SystemExit(f"Workflow failed: {result.error}")
 

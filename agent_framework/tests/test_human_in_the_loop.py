@@ -13,6 +13,7 @@ from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.escalations import EscalationStore, EscalationValidationError
 from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.dry_run import DryRunClient
+from agent_framework.tests.records import plain
 from agent_framework.visualization import node_status, to_graph
 
 SKELETON = Path(__file__).resolve().parents[1] / "studio" / "static" / "new_workflow.json"
@@ -92,13 +93,15 @@ class Harness:
             for answer in answers:
                 deadline = time.time() + 10
                 while True:
-                    open_ = self.escalations.query(status="open")
+                    open_ = plain(self.escalations.query(status="open"))
                     if open_:
                         break
                     assert time.time() < deadline, "no escalation was opened"
                     time.sleep(0.01)
                 escalation = open_[0]
-                self.seen.append({**escalation, "run_status": self.status.query()[0]["status"]})
+                self.seen.append(
+                    {**escalation, "run_status": plain(self.status.query())[0]["status"]}
+                )
                 time.sleep(delay)
                 answer(escalation)
 
@@ -107,8 +110,8 @@ class Harness:
         return thread
 
     def take(self, action: str, response: Any = None) -> Callable[[Dict[str, Any]], None]:
-        return lambda e: self.escalations.resolve(
-            e["escalation_id"], action, response, responder="alex"
+        return lambda e: plain(
+            self.escalations.resolve(e["escalation_id"], action, response, responder="alex")
         )
 
     def run(self, workflow_input: Optional[Dict[str, Any]] = None) -> Any:
@@ -136,9 +139,11 @@ def test_continue_outputs_the_action_response_and_responder() -> None:
         "approve",
         "human_task",
     )
-    run = harness.status.query()[0]
+    run = plain(harness.status.query())[0]
     assert run["status"] == "succeeded"
-    assert node_status(harness.status.get_run(run["run_id"])["nodes"])["approve"] == "succeeded"  # type: ignore[index]
+    assert (
+        node_status(plain(harness.status.get_run(run["run_id"]))["nodes"])["approve"] == "succeeded"
+    )  # type: ignore[index]
 
 
 def test_a_conditional_branches_on_the_chosen_action() -> None:
@@ -173,7 +178,7 @@ def test_a_conditional_branches_on_the_chosen_action() -> None:
     result = harness.run()
 
     assert result.success, result.error
-    ran = {n["node_id"] for n in harness.status.get_run(result.metadata["run_id"])["nodes"]}  # type: ignore[index]
+    ran = {n["node_id"] for n in plain(harness.status.get_run(result.metadata["run_id"]))["nodes"]}  # type: ignore[index]
     assert "send" in ran and "discard" not in ran
 
 
@@ -189,7 +194,7 @@ def test_fail_is_not_retried_and_its_error_handling_applies() -> None:
     result = harness.run()
 
     assert result.success, result.error
-    assert len(harness.escalations.query()) == 1  # asked once, not retried
+    assert len(plain(harness.escalations.query())) == 1  # asked once, not retried
     assert result.node_results["approve"].metadata.get("fallback_used") is True
 
 
@@ -201,7 +206,7 @@ def test_skip_skips_the_node() -> None:
 
     assert result.success, result.error
     run_id = result.metadata["run_id"]
-    nodes = harness.status.get_run(run_id)["nodes"]  # type: ignore[index]
+    nodes = plain(harness.status.get_run(run_id))["nodes"]  # type: ignore[index]
     assert {n["node_id"]: n["status"] for n in nodes}["approve"] == "skipped"
 
 
@@ -223,7 +228,7 @@ def test_timeout_takes_the_on_timeout_action() -> None:
 
     assert result.success, result.error
     assert result.output["responder"] == "timeout"
-    assert harness.escalations.query()[0]["status"] == "expired"
+    assert plain(harness.escalations.query())[0]["status"] == "expired"
 
 
 def test_cancelling_a_suspended_run() -> None:
@@ -239,10 +244,12 @@ def test_cancelling_a_suspended_run() -> None:
     assert not result.success
     assert result.metadata.get("cancelled") is True
     assert "Cancelled by kim" in (result.error or "")
-    run = harness.status.query()[0]
+    run = plain(harness.status.query())[0]
     assert run["status"] == "cancelled"
-    assert "after" not in {n["node_id"] for n in harness.status.get_run(run["run_id"])["nodes"]}  # type: ignore[index]
-    assert harness.escalations.query()[0]["status"] == "cancelled"
+    assert "after" not in {
+        n["node_id"] for n in plain(harness.status.get_run(run["run_id"]))["nodes"]
+    }  # type: ignore[index]
+    assert plain(harness.escalations.query())[0]["status"] == "cancelled"
 
 
 def test_a_cancel_request_stops_the_run_before_the_next_node() -> None:
@@ -260,7 +267,7 @@ def test_a_cancel_request_stops_the_run_before_the_next_node() -> None:
     result = harness.run()
 
     assert result.metadata.get("cancelled") is True
-    assert harness.status.get_run(result.metadata["run_id"])["nodes"] == []  # type: ignore[index]
+    assert plain(harness.status.get_run(result.metadata["run_id"]))["nodes"] == []  # type: ignore[index]
 
 
 def test_a_human_node_in_a_loop_asks_once_per_item() -> None:
@@ -448,7 +455,7 @@ def test_a_failed_retry_asks_again() -> None:
     result = harness.run()
 
     assert not result.success
-    assert len(harness.escalations.query()) == 2
+    assert len(plain(harness.escalations.query())) == 2
     assert harness.seen[1]["context"]["attempts"] == 2
 
 
@@ -458,13 +465,20 @@ def test_provide_output_is_checked_against_the_output_schema() -> None:
 
     def provide(escalation: Dict[str, Any]) -> None:
         try:
-            harness.escalations.resolve(
-                escalation["escalation_id"], "provide_output", {"wrong": 1}, responder="alex"
+            plain(
+                harness.escalations.resolve(
+                    escalation["escalation_id"], "provide_output", {"wrong": 1}, responder="alex"
+                )
             )
         except EscalationValidationError as e:
             rejected.extend(e.errors)
-        harness.escalations.resolve(
-            escalation["escalation_id"], "provide_output", {"result": "by hand"}, responder="alex"
+        plain(
+            harness.escalations.resolve(
+                escalation["escalation_id"],
+                "provide_output",
+                {"result": "by hand"},
+                responder="alex",
+            )
         )
 
     harness.answer(provide)
@@ -486,10 +500,10 @@ def test_skip_and_a_restricted_set_of_actions_with_a_timeout() -> None:
     result = harness.run()
 
     assert result.success, result.error
-    [escalation] = harness.escalations.query()
+    [escalation] = plain(harness.escalations.query())
     assert [a["id"] for a in escalation["actions"]] == ["skip", "fail"]
     assert escalation["status"] == "expired"
-    nodes = harness.status.get_run(result.metadata["run_id"])["nodes"]  # type: ignore[index]
+    nodes = plain(harness.status.get_run(result.metadata["run_id"]))["nodes"]  # type: ignore[index]
     assert nodes[0]["status"] == "skipped"
 
 
@@ -501,7 +515,7 @@ def test_without_wait_for_human_a_failure_still_fails_at_once() -> None:
     result = harness.run()
 
     assert not result.success
-    assert harness.escalations.query() == []
+    assert plain(harness.escalations.query()) == []
     assert len(harness.notified) == 1
 
 

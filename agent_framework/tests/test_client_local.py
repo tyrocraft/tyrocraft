@@ -19,8 +19,15 @@ from agent_framework.application import (
     workflows,
 )
 from agent_framework.application import settings as settings_uc
-from agent_framework.interfaces.client import AsyncClient, AsyncLocalClient, Client, LocalClient
-from agent_framework.interfaces.client.protocol import AsyncOperations, Operations
+from agent_framework.interfaces.client import (
+    AsyncClient,
+    AsyncHttpClient,
+    AsyncLocalClient,
+    Client,
+    HttpClient,
+    LocalClient,
+)
+from agent_framework.interfaces.client.protocol import Operations
 from agent_framework.tests.client_contract import ClientContract, Project, Synced, synced
 
 # Public helpers of the use case modules that are not operations of their own
@@ -94,18 +101,18 @@ def test_every_use_case_is_on_the_protocol() -> None:
     } - HELPERS
     operations = {name for name in vars(Operations) if not name.startswith("_")}
     assert use_cases == operations
-    for client in (LocalClient, AsyncLocalClient):
+    for client in (LocalClient, AsyncLocalClient, HttpClient, AsyncHttpClient):
         missing = [name for name in operations if not callable(getattr(client, name, None))]
         assert missing == []
-    assert {"close"} == {name for name in vars(Client) if not name.startswith("_")}
-    async_operations = {name for name in vars(AsyncOperations) if not name.startswith("_")}
-    assert async_operations == operations
-    assert {"close"} == {name for name in vars(AsyncClient) if not name.startswith("_")}
+    # the clients declare only how they send a call (#305)
+    for protocol in (Client, AsyncClient):
+        assert {"send", "close"} == {n for n in vars(protocol) if not n.startswith("_")}
 
 
 @pytest.mark.parametrize("name", sorted(n for n in vars(Operations) if not n.startswith("_")))
-def test_the_async_protocol_declares_the_same_operations(name: str) -> None:
-    sync, coroutine = getattr(Operations, name), getattr(AsyncOperations, name)
-    assert inspect.iscoroutinefunction(coroutine)
-    assert inspect.signature(coroutine) == inspect.signature(sync)
-    assert typing.get_type_hints(coroutine) == typing.get_type_hints(sync)
+def test_every_client_has_the_declared_signature(name: str) -> None:
+    declared = getattr(Operations, name)
+    assert typing.get_origin(typing.get_type_hints(declared)["return"]).__name__ == "Call"
+    for client in (LocalClient(None), AsyncLocalClient(None)):  # type: ignore[arg-type]
+        assert inspect.signature(getattr(client, name)) == inspect.signature(declared)
+        assert getattr(client, name).__doc__ == declared.__doc__

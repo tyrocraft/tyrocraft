@@ -18,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ...application import events as events_uc
 from ...application.models import EventPage, RunEventPage
-from ...core.events import Event
+from ...core.records import Event, dump
 from .base import Ctx, returns
 
 router = APIRouter(prefix="/api", tags=["events"])
@@ -40,7 +40,7 @@ def _cursor(request: Request, after: Optional[str]) -> Optional[int]:
 
 
 def _sse(event: Event) -> str:
-    return f"id: {event['seq']}\nevent: {event['kind']}\ndata: {json.dumps(event)}\n\n"
+    return f"id: {event.seq}\nevent: {event.kind}\ndata: {json.dumps(dump(event))}\n\n"
 
 
 def _response(stream: AsyncIterator[str]) -> StreamingResponse:
@@ -63,8 +63,8 @@ async def _stream(
             check = False
         for event in await run_in_threadpool(events_uc.list_events, ctx, after, run_id):
             yield _sse(event)
-            after = int(event["seq"])
-            kind, status = event["kind"], event["status"]
+            after = event.seq
+            kind, status = event.kind, event.status
             if run_id and (kind == "build" or (kind == "run" and status in events_uc.FINISHED)):
                 check = True
                 check = True

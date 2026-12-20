@@ -18,6 +18,7 @@ from agent_framework.application.models import Escalation
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.runtime.worker import CLAIMED, DONE, QUEUED, JobQueue, Worker
+from agent_framework.tests.records import plain
 
 EXAMPLES = Path(__file__).parents[1] / "examples" / "workflows"
 SUMMARY, APPROVAL = "single_task_summary.json", "approval.json"
@@ -31,6 +32,15 @@ def _wait_for(check: Callable[[], Any], timeout: float = 30) -> Any:
         assert time.monotonic() < deadline, "timed out"
         time.sleep(0.05)
     return value
+
+
+def _finished_job(ctx: AppContext, run_id: str) -> Dict[str, Any]:
+    """The run's job once its worker finished it: the worker marks the job done only
+    after the run's terminal status is written, so wait rather than read once."""
+    store = ctx.run_store()
+    return _wait_for(
+        lambda: (j := store.find_one("jobs", {"run_id": run_id})) and j["status"] == DONE and j
+    )
 
 
 # ------------------------------------------------------------------ job queue
@@ -203,8 +213,7 @@ def test_a_run_started_in_one_process_finishes_in_a_worker_in_another(
     worker_process()
 
     _wait_for(lambda: _status(ctx, run_id) == "succeeded")
-    job = ctx.run_store().find_one("jobs", {"run_id": run_id})
-    assert job is not None and job["status"] == DONE and job["attempts"] == 1
+    assert _finished_job(ctx, run_id)["attempts"] == 1
 
 
 def test_cancelling_from_another_process(
@@ -249,11 +258,10 @@ def test_a_run_whose_worker_was_killed_resumes_in_another_worker(
     ctx.worker(poll_seconds=0.1)  # claims the job once the dead worker's lease expired
 
     run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id)).status == "succeeded" and r)
-    job = ctx.run_store().find_one("jobs", {"run_id": run_id})
-    assert job is not None and job["attempts"] == 2 and job["status"] == DONE
+    assert _finished_job(ctx, run_id)["attempts"] == 2
     with ctx.status() as status:
         assert isinstance(status, WorkflowStatusLogger)
-        nodes = status.get_node_runs(run_id)
+        nodes = plain(status.get_node_runs(run_id))
     # The lost attempt's human node was closed, then it ran again on the same escalation
     human = [n for n in nodes if n["node_type"] == "human"]
     assert [n["status"] for n in human] == ["failed", "succeeded"]

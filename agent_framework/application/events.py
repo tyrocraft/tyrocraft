@@ -63,9 +63,9 @@ def run_finished(ctx: "AppContext", run_id: str) -> bool:
         run = status.get_run(run_id, include_nodes=False)
     if run is None:
         raise NotFound(f"No run '{run_id}'")
-    if run.get("status") not in FINISHED:
+    if run.status not in FINISHED:
         return False
-    if run.get("status") == ABANDONED:
+    if run.status == ABANDONED:
         return True
     build = ctx.run_store().find_one(BUILDS_COLLECTION, {"run_id": run_id})
     return build is None or build.get("status") not in _BUILD_PENDING
@@ -76,8 +76,8 @@ def events(ctx: "AppContext", after: int = 0, limit: int = EVENTS_LIMIT) -> mode
     pass ``next_after`` as ``after`` for the next page."""
     found = list_events(ctx, after, limit=max(1, limit))
     return models.EventPage(
-        events=[models.Event.model_validate(e) for e in found],
-        next_after=int(found[-1]["seq"]) if found else after,
+        events=found,
+        next_after=found[-1].seq if found else after,
     )
 
 
@@ -92,8 +92,8 @@ def run_events(ctx: "AppContext", run_id: str, after: int = 0) -> models.RunEven
     found = list_events(ctx, after, run_id)
     return models.RunEventPage(
         run_id=run_id,
-        events=[models.Event.model_validate(e) for e in found],
-        next_after=int(found[-1]["seq"]) if found else after,
+        events=found,
+        next_after=found[-1].seq if found else after,
         finished=finished,
     )
 

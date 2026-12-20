@@ -18,6 +18,7 @@ from agent_framework.core.nosql_engine import (
     is_sqlite_store,
     open_store,
 )
+from agent_framework.tests.records import plain
 
 
 class TestTinyDBEngine:
@@ -814,15 +815,15 @@ class TestSQLiteStore:
         with open_store(path) as store:
             WorkflowStatusLogger(store=store).workflow_started("r1", {"workflow_id": "wf"})
             escalations = EscalationStore(store)
-            created = escalations.create("approval", "Ship it?", actions, run_id="r1")
-            escalations.claim(created["escalation_id"], "ana")
+            created = plain(escalations.create("approval", "Ship it?", actions, run_id="r1"))
+            plain(escalations.claim(created["escalation_id"], "ana"))
             NodeMemory(store=store).record("wf", "1", "a", ["lesson"], run_id="r1")
         with ModelRegistry(db_path=f"sqlite:///{tmp_path / 'models.db'}") as registry:
             registry.engine.insert("models", {"model_id": "m"})
         with open_store(path) as store:
             assert isinstance(store, SQLiteEngine)
             assert store.find_one("workflow_runs", {"run_id": "r1"})["status"] == "running"
-            assert EscalationStore(store).query()[0]["claimed_by"] == "ana"
+            assert plain(EscalationStore(store).query())[0]["claimed_by"] == "ana"
             assert store.count("agent_memories") == 1
         with open_store(tmp_path / "models.db") as models:
             assert isinstance(models, SQLiteEngine) and models.count("models") == 1
@@ -860,7 +861,7 @@ class TestCopyStore:
             for collection in set(old.list_collections()) - NOT_COPIED:
                 assert new.find(collection) == old.find(collection)  # _created_at too
                 assert copied.get(collection, 0) == old.count(collection)
-            assert WorkflowStatusLogger(store=new).get_run("run-1")["status"] == "succeeded"
+            assert WorkflowStatusLogger(store=new).get_run("run-1").status == "succeeded"
             history = AssetCatalog(StoreAssets(new)).history("schema", "t.json")
             old_history = catalog.history("schema", "t.json")
             assert [(a.revision, a.created_by, a.created_at) for a in history] == [

@@ -31,9 +31,13 @@ recorded, which cover nested nodes and loop iterations too:
     >>> print(to_mermaid(workflow, node_status(runs)))
 """
 
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Union
 
 from .core.dependency_graph import DependencyGraph, collect_child_node_ids
+from .core.records import RunNode, dump
+
+#: A node execution record, as a model or as a document
+NodeRunRecord = Union[RunNode, Mapping[str, Any]]
 
 #: Node status classes, in the order a node run by several executions (loop
 #: iterations) takes them: any failed execution makes the node failed, etc.
@@ -89,7 +93,11 @@ _EXCLUSIVE_GATEWAYS = {"conditional", "switch"}
 _MARKERS = {"aggregator": "Σ", "loop": "↻", "human": "👤"}
 
 
-def node_status(node_runs: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
+def _documents(node_runs: Iterable[NodeRunRecord]) -> List[Mapping[str, Any]]:
+    return [dump(run) if isinstance(run, RunNode) else run for run in node_runs]
+
+
+def node_status(node_runs: Iterable[NodeRunRecord]) -> Dict[str, str]:
     """One status per node from the node runs of a workflow run.
 
     Args:
@@ -103,7 +111,7 @@ def node_status(node_runs: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
         that any of them has
     """
     statuses: Dict[str, str] = {}
-    for run in node_runs:
+    for run in _documents(node_runs):
         node_id, status = run.get("node_id"), run.get("status")
         if not isinstance(node_id, str) or status not in STATUS_PRIORITY:
             continue
@@ -113,7 +121,7 @@ def node_status(node_runs: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
     return statuses
 
 
-def input_rejected(node_runs: Iterable[Mapping[str, Any]]) -> Set[str]:
+def input_rejected(node_runs: Iterable[NodeRunRecord]) -> Set[str]:
     """The nodes that rejected their input in a workflow run.
 
     Args:
@@ -126,7 +134,7 @@ def input_rejected(node_runs: Iterable[Mapping[str, Any]]) -> Set[str]:
     """
     return {
         run["node_id"]
-        for run in node_runs
+        for run in _documents(node_runs)
         if isinstance(run.get("node_id"), str)
         and run.get("status") in ("failed", "skipped")
         and run.get("error_cause") in INPUT_ERRORS

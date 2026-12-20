@@ -5,9 +5,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, List
 
 import pytest
+
+from agent_framework.core.records import RunNode
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
@@ -178,14 +180,16 @@ def test_offline_trace_groups_interleaved_parallel_runs(capsys: pytest.CaptureFi
     finally:
         sys.path.remove(str(EXAMPLES))
 
-    def run(node_id: str, parent: str = "", iteration: Any = None) -> Dict[str, Any]:
-        return {
-            "node_id": node_id,
-            "node_type": "task",
-            "status": "succeeded",
-            "parent_node_id": parent or None,
-            "loop_iteration": iteration,
-        }
+    def run(node_id: str, parent: str = "", iteration: Any = None) -> RunNode:
+        return RunNode(
+            node_run_id=f"{node_id}-{iteration}",
+            run_id="r",
+            node_id=node_id,
+            node_type="task",
+            status="succeeded",
+            parent_node_id=parent or None,
+            loop_iteration=iteration,
+        )
 
     # Start order as parallel threads may produce it: children interleaved
     nodes = [

@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Union
 
 from .nosql_engine import NoSQLEngine
+from .records import LogRecord
 from .status_logger import current_node_run_id, current_run_id
 
 DEFAULT_LOG_COLLECTION = "log_records"
@@ -75,7 +76,7 @@ class StoreLogHandler(logging.Handler):
 
     def records(
         self, run_id: Optional[str] = None, level: Optional[Union[int, str]] = None
-    ) -> List[Dict[str, Any]]:
+    ) -> List[LogRecord]:
         """The stored records, oldest first; of one run, and at ``level`` or above."""
         return log_records(self.store, run_id, level, self.collection)
 
@@ -85,10 +86,10 @@ def log_records(
     run_id: Optional[str] = None,
     level: Optional[Union[int, str]] = None,
     collection: str = DEFAULT_LOG_COLLECTION,
-) -> List[Dict[str, Any]]:
+) -> List[LogRecord]:
     """The records a StoreLogHandler stored, oldest first; of one run, at ``level`` or above."""
     found = store.find(collection, {"run_id": run_id} if run_id is not None else {})
     if level is not None:
         minimum = level if isinstance(level, int) else logging.getLevelName(level.upper())
         found = [r for r in found if logging.getLevelName(r["level"]) >= minimum]
-    return sorted(found, key=lambda r: r["logged_at"])
+    return [LogRecord.model_validate(r) for r in sorted(found, key=lambda r: r["logged_at"])]

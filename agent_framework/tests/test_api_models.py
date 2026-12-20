@@ -65,6 +65,39 @@ def test_openapi_describes_every_json_response(tmp_path):
                 assert schemas[name]["properties"], (method, path)
 
 
+def test_openapi_describes_every_request_body_with_a_model(tmp_path):
+    """#304: every operation that takes a body names its request model in OpenAPI."""
+    app = create_app(tmp_path / "status.json", schedule_interval_seconds=None)
+    spec = TestClient(app).get("/openapi.json").json()
+    for route in json_routes():
+        path = route.path_format.replace(":path", "")
+        for method in route.methods - {"GET", "DELETE"}:
+            body = spec["paths"][path][method.lower()]["requestBody"]
+            schema = body["content"]["application/json"]["schema"]
+            for each in schema.get("anyOf", [schema]):
+                assert each["title"].endswith(("Request", "Document")), (method, path)
+
+
+@pytest.mark.parametrize(
+    "path, document, status, error",
+    [
+        ("/api/runs/r1/cancel", {"responder": 5}, 422, "A responder name is required"),
+        ("/api/runs/r1/cancel", [], 422, "A responder name is required"),
+        ("/api/schedules", {"cron": "* * * * *", "x": 1}, 400, "Send a JSON object with some"),
+        ("/api/schedules", [], 400, "Send a JSON object with some"),
+        ("/api/escalations/e1/claim", [], 400, "The request is not valid"),
+        ("/api/recommendations/w/dismiss", {"responder": "a"}, 400, "The request is not valid"),
+        ("/api/recommendations/w/acknowledge", {"responder": 1}, 422, "A responder name"),
+        ("/api/recommendations/w/other", {}, 404, "Unknown action 'other'"),
+        ("/api/runs", {"file": 1}, 400, 'Send {"file"'),
+    ],
+)
+def test_a_refused_body_keeps_its_error(tmp_path, path, document, status, error):
+    app = create_app(tmp_path / "status.json", schedule_interval_seconds=None)
+    response = TestClient(app).post(path, json=document)
+    assert (response.status_code, response.json()["error"][: len(error)]) == (status, error)
+
+
 def checking(app: Callable[..., Any]) -> Callable[..., Any]:
     """``app`` validating each successful JSON body against its route's response model."""
 

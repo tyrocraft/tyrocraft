@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Set
 from fake_llm import schema_llm
 
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core.records import RunNode
 from agent_framework.visualization import node_status, to_mermaid
 
 WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
@@ -41,7 +42,7 @@ def load_workflow(name_or_path: str) -> Dict[str, Any]:
 
 
 def print_trace(
-    nodes: List[Dict[str, Any]], indent: str = "  ", order: Optional[List[str]] = None
+    nodes: List[RunNode], indent: str = "  ", order: Optional[List[str]] = None
 ) -> None:
     """The node executions as a tree, each under the container that ran it.
 
@@ -50,26 +51,23 @@ def print_trace(
     depend on how parallel branches happened to interleave.
     """
     position = {node_id: i for i, node_id in enumerate(order or [])}
-    ran = {node["node_id"] for node in nodes}
-    children: Dict[str, List[Dict[str, Any]]] = {}
+    ran = {node.node_id for node in nodes}
+    children: Dict[str, List[RunNode]] = {}
     for node in nodes:
-        parent = node["parent_node_id"] if node["parent_node_id"] in ran else ""
+        parent = node.parent_node_id if node.parent_node_id in ran else ""
         children.setdefault(parent, []).append(node)
     expanded: Set[str] = set()  # a container run several times lists its children once
 
     def visit(parent: str, level: int) -> None:
         for node in sorted(
-            children.get(parent, []), key=lambda n: position.get(n["node_id"], len(position))
+            children.get(parent, []), key=lambda n: position.get(n.node_id, len(position))
         ):
-            iteration = node.get("loop_iteration")
+            iteration = node.loop_iteration
             where = f" [iteration {iteration}]" if iteration is not None else ""
-            print(
-                f"{indent}{'  ' * level}{node['node_id']} ({node['node_type']}): "
-                f"{node['status']}{where}"
-            )
-            if node["node_id"] not in expanded:
-                expanded.add(node["node_id"])
-                visit(node["node_id"], level + 1)
+            print(f"{indent}{'  ' * level}{node.node_id} ({node.node_type}): {node.status}{where}")
+            if node.node_id not in expanded:
+                expanded.add(node.node_id)
+                visit(node.node_id, level + 1)
 
     visit("", 0)
 
@@ -115,13 +113,13 @@ def main() -> None:
     run = status.get_run(result.metadata["run_id"])
     assert run is not None
     print("\nWhat ran:")
-    print_trace(run["nodes"], order=[node["node_id"] for node in workflow["nodes"]])
-    ran = {node["node_id"] for node in run["nodes"]}
+    print_trace(run.nodes, order=[node["node_id"] for node in workflow["nodes"]])
+    ran = {node.node_id for node in run.nodes}
     skipped = [node["node_id"] for node in workflow["nodes"] if node["node_id"] not in ran]
     print(f"Not run: {', '.join(skipped) or 'none'}")
     if args.mermaid:
         print("\nMermaid diagram (paste into a ```mermaid block):")
-        print(to_mermaid(workflow, node_status(run["nodes"])), end="")
+        print(to_mermaid(workflow, node_status(run.nodes)), end="")
 
     print(f"\nSuccess: {result.success}")
     if result.error:

@@ -42,7 +42,7 @@ from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
 from .errors import Conflict, Invalid, NotFound, Unavailable
-from .models import NodeRun, Run, RunCancelled, RunList, RunSummary
+from .models import Lessons, NodeRun, Payload, Run, RunCancelled, RunList, RunRecord, dump
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -169,7 +169,7 @@ def launch(
         ctx.worker().wake()
 
 
-def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[Record]:
+def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[RunRecord]:
     """With this process's worker, wait until a worker started the run (as starting a
     run did before jobs); the run, or None without a worker or after the timeout."""
     if not ctx.run_worker:
@@ -178,7 +178,7 @@ def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[Record]:
     deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         run = status.get_run(run_id, include_nodes=False)
-        if run is not None and run.get("status") != QUEUED:
+        if run is not None and run.status != QUEUED:
             return run
         time.sleep(0.01)
     return None
@@ -188,7 +188,7 @@ def _fail_if_queued(store: NoSQLEngine, run_id: str, error: str) -> None:
     """Record a run that ended before it started as failed."""
     status = WorkflowStatusLogger(store=store)
     run = status.get_run(run_id, include_nodes=False)
-    if run is not None and run.get("status") == QUEUED:
+    if run is not None and run.status == QUEUED:
         status.workflow_finished(run_id, False, error=error)
 
 
@@ -239,7 +239,7 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     run = await asyncio.to_thread(
         WorkflowStatusLogger(store=store).get_run, run_id, include_nodes=False
     )
-    if run is None or run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
+    if run is None or run.status not in (QUEUED, RUNNING, SUSPENDED):
         if run is not None and job["kind"] != "build":
             await _resume_build(ctx, run_id, spec)
         return
@@ -253,7 +253,7 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
             cancelled=True,
         )
         return
-    if run.get("status") != QUEUED:
+    if run.status != QUEUED:
         await asyncio.to_thread(_forget_lost_attempt, store, run_id)
     try:
         run_logger = RunLogger(store)
@@ -398,8 +398,8 @@ def list_runs(
     """Runs, most recent first (``runs``), and every workflow ID with runs (``workflow_ids``)."""
     with ctx.status() as status_logger:
         runs = status_logger.query(workflow_id=workflow_id, status=status, limit=limit)
-        workflow_ids = sorted({run["workflow_id"] for run in status_logger.query()})
-    return RunList(runs=[RunSummary.model_validate(r) for r in runs], workflow_ids=workflow_ids)
+        workflow_ids = sorted({run.workflow_id for run in status_logger.query()})
+    return RunList(runs=list(runs), workflow_ids=workflow_ids)
 
 
 def get_run(ctx: "AppContext", run_id: str) -> Run:
@@ -410,39 +410,54 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
         NotFound: No such run
     """
     with ctx.status() as status_logger:
-        run = status_logger.get_run(run_id)
-        if run is None:
+        record = status_logger.get_run(run_id)
+        if record is None:
             raise NotFound(f"No run '{run_id}'")
-        run["tool_calls"] = status_logger.get_tool_calls(run_id)
-        run["logs"] = log_records(status_logger.store, run_id)  # from a StoreLogHandler, if any
-        # The run's own payloads; a node's come with its node execution
+        tool_calls = status_logger.get_tool_calls(run_id)
+        logs = log_records(status_logger.store, run_id)  # from a StoreLogHandler, if any
+        # The run's own payloads; a node's come with its node execution (kind and size only)
         payloads = status_logger.get_payloads(run_id)
-        run["payloads"] = [p for p in payloads if p["node_run_id"] is None]
-        for node in run["nodes"]:
-            node["payloads"] = [
-                {k: p[k] for k in ("kind", "size_bytes", "truncated")}
-                for p in payloads
-                if p["node_run_id"] == node["node_run_id"]
-            ]
-        run["escalations"] = EscalationStore(status_logger.store).query(run_id=run_id)
-        run["build"] = status_logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
-        if run["build"] is not None:
-            run["build"].pop("task", None)  # kept for a re-claimed job only
-        run["analytics"] = analytics_uc.kpis(ctx, status_logger, run["workflow_id"], run_id)
-    entry = by_id_and_version(ctx.workflow_files()).get(
-        (run["workflow_id"], str(run.get("version")))
-    )
-    run["workflow_file"] = entry["file"] if entry else None
-    statuses, rejected = node_status(run["nodes"]), input_rejected(run["nodes"])
-    run["diagram"] = diagram(entry["definition"], statuses, rejected) if entry else None
-    run["graph"] = graph(entry["definition"], statuses, rejected) if entry else None
+        nodes = [
+            node.model_copy(
+                update={
+                    "payloads": [
+                        Payload(kind=p.kind, size_bytes=p.size_bytes, truncated=p.truncated)
+                        for p in payloads
+                        if p.node_run_id == node.node_run_id
+                    ]
+                }
+            )
+            for node in record.nodes
+        ]
+        escalations = EscalationStore(status_logger.store).query(run_id=run_id)
+        build = status_logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
+        if build is not None:
+            build.pop("task", None)  # kept for a re-claimed job only
+        analytics = analytics_uc.kpis(ctx, status_logger, record.workflow_id, run_id)
+    entry = by_id_and_version(ctx.workflow_files()).get((record.workflow_id, str(record.version)))
+    statuses, rejected = node_status(nodes), input_rejected(nodes)
     asks = presentations(entry["definition"]) if entry else {}
-    for escalation in run["escalations"]:
-        escalation["presentation"] = asks.get(escalation.get("node_id"), "form")
-    built = (run["build"] or {}).get("workflow_definition")
-    if built:
-        run["build"]["graph"] = graph(built)
-    return Run.model_validate(run)
+    built = (build or {}).get("workflow_definition")
+    if build is not None and built:
+        build["graph"] = graph(built)
+    return Run.model_validate(
+        {
+            **dump(record),
+            "nodes": nodes,
+            "tool_calls": tool_calls,
+            "logs": logs,
+            "payloads": [p for p in payloads if p.node_run_id is None],
+            "escalations": [
+                e.model_copy(update={"presentation": asks.get(e.node_id or "", "form")})
+                for e in escalations
+            ],
+            "build": build,
+            "analytics": analytics,
+            "workflow_file": entry["file"] if entry else None,
+            "diagram": diagram(entry["definition"], statuses, rejected) if entry else None,
+            "graph": graph(entry["definition"], statuses, rejected) if entry else None,
+        }
+    )
 
 
 def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
@@ -455,15 +470,17 @@ def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
         node = status_logger.get_node_run(run_id, node_run_id)
         if node is None:
             raise NotFound(f"No node execution '{node_run_id}' in run '{run_id}'")
-        node["payloads"] = status_logger.get_payloads(run_id, node_run_id)
-        node["tool_call_records"] = status_logger.get_tool_calls(run_id, node_run_id)
+        payloads = status_logger.get_payloads(run_id, node_run_id)
+        tool_calls = status_logger.get_tool_calls(run_id, node_run_id)
         memory = status_logger.get_node_memory(run_id, node_run_id)
-    node["lessons"] = (
-        {"used": memory["used"], "learned": memory["learned"], "attempts": memory["attempts"]}
+    lessons = (
+        Lessons(used=memory.used, learned=memory.learned, attempts=memory.attempts)
         if memory
         else None
     )
-    return NodeRun.model_validate(node)
+    return NodeRun.model_validate(
+        {**dump(node), "payloads": payloads, "tool_call_records": tool_calls, "lessons": lessons}
+    )
 
 
 def engine(
@@ -596,7 +613,7 @@ def start_build(ctx: "AppContext", task: Record, dry_run: bool = False) -> str:
     spec = {"task": task, "dry_run": dry_run, "models": build_models}
     launch(ctx, run_id, "build", spec, builder, building)
     run = _wait_until_started(ctx, run_id)
-    if run is not None and run.get("status") == FAILED and not run.get("nodes_executed"):
+    if run is not None and run.status == FAILED and not run.nodes_executed:
         build = ctx.run_store().find_one(BUILDS_COLLECTION, {"run_id": run_id}) or {}
         if build.get("status") == "failed" and build.get("finished_at"):
             raise Invalid(build.get("error") or "The build did not start")

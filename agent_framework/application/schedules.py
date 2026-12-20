@@ -11,7 +11,7 @@ runs through :func:`launch_scheduled` and asks :func:`run_active` about them.
 """
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.analytics import workflow_analytics
@@ -41,9 +41,7 @@ def list_schedules(ctx: "AppContext") -> ScheduleList:
     """Every schedule, and the time zone new ones default to."""
     with ctx.status() as logger:
         found = ScheduleStore(logger.store).list()
-    return ScheduleList(
-        schedules=[Schedule.model_validate(s) for s in found], timezone=local_timezone()
-    )
+    return ScheduleList(schedules=found, timezone=local_timezone())
 
 
 def get_schedule(ctx: "AppContext", schedule_id: str) -> Schedule:
@@ -52,7 +50,7 @@ def get_schedule(ctx: "AppContext", schedule_id: str) -> Schedule:
         found = ScheduleStore(logger.store).get(schedule_id)
     if found is None:
         raise NotFound("No such schedule")
-    return Schedule.model_validate(found)
+    return found
 
 
 def check_schedule(ctx: "AppContext", file: str, cron: Any, timezone: Any) -> ScheduleCheck:
@@ -104,10 +102,11 @@ def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Saved
     with store.transaction():
         store.refresh()
         schedules = ScheduleStore(store)
-        current = schedules.get(schedule_id) if schedule_id else {}
-        if current is None:
+        current = schedules.get(schedule_id) if schedule_id else None
+        if schedule_id and current is None:
             raise NotFound(f"No schedule '{schedule_id}'")
-        merged = {"input": {}, "overlap": "skip", "timezone": None, **current, **document}
+        stored = dump(current) if current else {}
+        merged = {"input": {}, "overlap": "skip", "timezone": None, **stored, **document}
         if not isinstance(merged.get("workflow_file"), str) or not isinstance(
             merged["input"], dict
         ):
@@ -132,7 +131,7 @@ def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Saved
                 saved = schedules.create(**fields)
         except ScheduleError as e:
             raise Invalid(str(e)) from e
-    return SavedSchedule.model_validate({**saved, "check": check})
+    return SavedSchedule.model_validate({**dump(saved), "check": check})
 
 
 def delete_schedule(ctx: "AppContext", schedule_id: str) -> Deleted:
@@ -146,19 +145,17 @@ def delete_schedule(ctx: "AppContext", schedule_id: str) -> Deleted:
     return Deleted(deleted=True)
 
 
-def launch_scheduled(ctx: "AppContext", schedule: Dict[str, Any]) -> str:
+def launch_scheduled(ctx: "AppContext", schedule: Schedule) -> str:
     """Queue a due schedule's run (tagged :data:`SCHEDULED_TAG`); its run ID.
 
     Called inside the scheduler's fenced store transaction, so it doesn't wait
     for a worker to start the run.
     """
     tags: List[str] = [SCHEDULED_TAG]
-    return runs.start_run(
-        ctx, schedule["workflow_file"], schedule["input"], False, tags, wait=False
-    )
+    return runs.start_run(ctx, schedule.workflow_file, schedule.input, False, tags, wait=False)
 
 
 def run_active(ctx: "AppContext", run_id: str) -> bool:
     """Whether a run is still queued, running or suspended (for a schedule's overlap)."""
     run = WorkflowStatusLogger(store=ctx.run_store()).get_run(run_id, include_nodes=False)
-    return run is not None and run.get("status") in (QUEUED, RUNNING, SUSPENDED)
+    return run is not None and run.status in (QUEUED, RUNNING, SUSPENDED)

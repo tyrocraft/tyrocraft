@@ -20,6 +20,7 @@ from agent_framework.core.events import (
 )
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from agent_framework.core.status_logger import WorkflowStatusLogger
+from agent_framework.tests.records import plain
 from agent_framework.tests.test_escalations import ACTIONS
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "workflows"
@@ -50,18 +51,18 @@ def test_every_change_of_a_run_is_logged_in_order(store: Any) -> None:
     status.workflow_queued("r1", {"workflow_id": "wf"})
     status.workflow_started("r1", {"workflow_id": "wf"})
     node = status.node_started("r1", "wf", {"node_id": "ask", "node_type": "human"})
-    escalation = escalations.create("human_task", "Approve?", ACTIONS, run_id="r1")
+    escalation = plain(escalations.create("human_task", "Approve?", ACTIONS, run_id="r1"))
     status.node_waiting(node, escalation["escalation_id"])
     status.run_suspended("r1")
-    escalations.claim(escalation["escalation_id"], "kim")
-    escalations.resolve(escalation["escalation_id"], "approve", None, "kim")
+    plain(escalations.claim(escalation["escalation_id"], "kim"))
+    plain(escalations.resolve(escalation["escalation_id"], "approve", None, "kim"))
     status.run_resumed("r1")
     status.node_resumed(node)
     status.node_finished(node, error=RuntimeError("boom"))
     status.workflow_finished("r1", success=False, error="boom")
     status.workflow_started("r2", {"workflow_id": "wf"})
 
-    events = events_after(store, 0, "r1")
+    events = plain(events_after(store, 0, "r1"))
     assert _changes(events) == [
         "run:queued",
         "run:running",
@@ -79,8 +80,8 @@ def test_every_change_of_a_run_is_logged_in_order(store: Any) -> None:
     assert [e["seq"] for e in events] == list(range(1, 13))
     assert events[2]["node_run_id"] == node and events[3]["run_id"] == "r1"
     assert events[3]["escalation_id"] == escalation["escalation_id"]
-    assert last_seq(store) == 13 and _changes(events_after(store, 12)) == ["run:running"]
-    assert _changes(events_after(store, 10, "r1")) == ["node:ask:failed", "run:failed"]
+    assert last_seq(store) == 13 and _changes(plain(events_after(store, 12))) == ["run:running"]
+    assert _changes(plain(events_after(store, 10, "r1"))) == ["node:ask:failed", "run:failed"]
 
 
 def test_an_event_is_only_kept_with_its_change(tmp_path: Path) -> None:
@@ -89,16 +90,16 @@ def test_an_event_is_only_kept_with_its_change(tmp_path: Path) -> None:
         WorkflowStatusLogger(store=store).workflow_started("r1", {"workflow_id": "wf"})
         raise RuntimeError("rolled back")
     assert store.find("workflow_runs") == [] and last_seq(store) == 0
-    assert record_event(store, "run", "r1", "running")["seq"] == 1
+    assert plain(record_event(store, "run", "r1", "running"))["seq"] == 1
     store.close()
 
 
 def test_cancelling_a_run_logs_the_request_and_its_escalations(store: Any) -> None:
     WorkflowStatusLogger(store=store).workflow_started("r1", {"workflow_id": "wf"})
     escalations = EscalationStore(store)
-    escalations.create("human_task", "Approve?", ACTIONS, run_id="r1")
+    plain(escalations.create("human_task", "Approve?", ACTIONS, run_id="r1"))
     escalations.cancel_run("r1", "kim")
-    events = events_after(store, 0)
+    events = plain(events_after(store, 0))
     assert _changes(events) == [
         "run:running",
         "escalation:created:open",
@@ -113,22 +114,22 @@ def test_build_record_changes_are_logged(store: Any) -> None:
     _update_build(store, "r1", {"status": "building", "task": {}})
     _update_build(store, "r1", {"build_run_id": "r2"})
     _update_build(store, "r1", {"status": "succeeded"})
-    events = events_after(store, 0, "r1")
+    events = plain(events_after(store, 0, "r1"))
     assert _changes(events) == ["build:building", "build:building", "build:succeeded"]
     assert [e.get("build_run_id") for e in events] == [None, "r2", "r2"]
 
 
 def test_the_limit_is_part_of_the_store_query(store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     for run_id in ("r1", "r2", "r1", "r1"):
-        record_event(store, "run", run_id, "running")
+        plain(record_event(store, "run", run_id, "running"))
     limits: List[Any] = []
     find = store.find
     monkeypatch.setattr(
         store, "find", lambda *a, **k: limits.append(k.get("limit")) or find(*a, **k)
     )
-    assert [e["seq"] for e in events_after(store, 0, limit=2)] == [1, 2]
-    assert [e["seq"] for e in events_after(store, 1, "r1", limit=2)] == [3, 4]
-    assert [e["seq"] for e in events_after(store, 3)] == [4]
+    assert [e["seq"] for e in plain(events_after(store, 0, limit=2))] == [1, 2]
+    assert [e["seq"] for e in plain(events_after(store, 1, "r1", limit=2))] == [3, 4]
+    assert [e["seq"] for e in plain(events_after(store, 3))] == [4]
     assert limits == [2, 2, None]
 
 
@@ -140,28 +141,31 @@ OLD = "2000-01-01T00:00:00+00:00"
 
 def test_pruning_keeps_recent_events_and_kept_runs_and_numbering_goes_on(store: Any) -> None:
     for run_id in ("done", "going", "done", None, "recent"):
-        record_event(store, "run", run_id, "running")
+        plain(record_event(store, "run", run_id, "running"))
     store.update(EVENTS_COLLECTION, {"seq": {"$lte": 4}}, {"at": OLD})
 
     assert prune_events(store, "2001-01-01", keep=lambda run_id: run_id == "going") == 3
-    assert [(e["seq"], e["run_id"]) for e in events_after(store)] == [(2, "going"), (5, "recent")]
-    assert record_event(store, "run", "new", "queued")["seq"] == 6  # numbering goes on
-    assert [e["seq"] for e in events_after(store, 1)] == [2, 5, 6]  # cursors still work
-    assert [e["seq"] for e in events_after(store, 3)] == [5, 6]  # also into the pruned part
+    assert [(e["seq"], e["run_id"]) for e in plain(events_after(store))] == [
+        (2, "going"),
+        (5, "recent"),
+    ]
+    assert plain(record_event(store, "run", "new", "queued"))["seq"] == 6  # numbering goes on
+    assert [e["seq"] for e in plain(events_after(store, 1))] == [2, 5, 6]  # cursors still work
+    assert [e["seq"] for e in plain(events_after(store, 3))] == [5, 6]  # also into the pruned part
     assert prune_events(store, "2001-01-01", keep=lambda run_id: run_id == "going") == 0
 
 
 def test_the_global_query_uses_an_index_on_sqlite(tmp_path: Path) -> None:
     with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
-        events_after(store, 0)  # the first query asks for the index ...
-        record_event(store, "run", "r1", "running")  # ... the next write creates it
+        plain(events_after(store, 0))  # the first query asks for the index ...
+        plain(record_event(store, "run", "r1", "running"))  # ... the next write creates it
         where, params = store._where(EVENTS_COLLECTION, {"seq": {"$gt": 0}})
         plan = store._conn.execute(
             f"EXPLAIN QUERY PLAN SELECT id FROM documents WHERE {where} ORDER BY id", params
         ).fetchall()
         index = "documents_" + hashlib.sha1(b"seq").hexdigest()[:16]  # the seq index
         assert f"USING INDEX {index} (collection=? AND <expr>>?)" in plan[0][-1]
-        assert [e["seq"] for e in events_after(store, 0)] == [1]
+        assert [e["seq"] for e in plain(events_after(store, 0))] == [1]
 
 
 def _parse(text: str) -> List[Dict[str, Any]]:
@@ -324,11 +328,11 @@ def test_pruning_is_due_once_per_interval_for_all_processes(client: Any) -> None
     _finished_run_with_build(ctx, "old", status="skipped")
     ctx.run_store().update(EVENTS_COLLECTION, {}, {"at": OLD})
     assert events_uc.prune_events_due(ctx) == 2  # started, succeeded
-    record_event(ctx.run_store(), "run", "old", "succeeded")
+    plain(record_event(ctx.run_store(), "run", "old", "succeeded"))
     ctx.run_store().update(EVENTS_COLLECTION, {}, {"at": OLD})
     assert events_uc.prune_events_due(ctx) is None  # pruned within the hour
     client.app.state.scheduler.tick()  # the leader's maintenance: not due either
-    assert len(events_after(ctx.run_store())) == 1
+    assert len(plain(events_after(ctx.run_store()))) == 1
     assert events_uc.prune_events_due(ctx, every=0) is None  # the hour's lease still holds
     ctx.run_store().update("leases", {"name": events_uc.PRUNE_LEASE}, {"expires_at": OLD})
     assert events_uc.prune_events_due(ctx) == 1

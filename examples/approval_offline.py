@@ -36,15 +36,15 @@ def reviewer(escalations: EscalationStore, status: WorkflowStatusLogger) -> None
     while not escalations.query(status="open"):
         time.sleep(0.05)
     escalation = escalations.query(status="open")[0]
-    run = status.get_run(escalation["run_id"])
+    run = status.get_run(escalation.run_id)
     assert run is not None
-    print(f"Run status while it waits: {run['status']}")
-    print(f"Escalation: {escalation['title']} (node {escalation['node_id']})")
-    print(f"  context: {json.dumps(escalation['context'])}")
-    print(f"  actions: {', '.join(a['id'] for a in escalation['actions'])}")
-    escalations.claim(escalation["escalation_id"], "alex")
+    print(f"Run status while it waits: {run.status}")
+    print(f"Escalation: {escalation.title} (node {escalation.node_id})")
+    print(f"  context: {json.dumps(escalation.context)}")
+    print(f"  actions: {', '.join(a.id for a in escalation.actions)}")
+    escalations.claim(escalation.escalation_id, "alex")
     escalations.resolve(
-        escalation["escalation_id"],
+        escalation.escalation_id,
         "edit",
         {"reply": "Sorry about that! A replacement for A-100 is on its way."},
         responder="alex",
@@ -69,10 +69,11 @@ def main() -> None:
 
     print(f"Success: {result.success}")
     print(f"Output: {json.dumps(result.output)}")
-    escalation_id = escalations.query()[0]["escalation_id"]
-    history = [f"{e['event']} ({e['by'] or 'engine'})" for e in escalations.events(escalation_id)]
+    escalation_id = escalations.query()[0].escalation_id
+    history = [f"{e.event} ({e.by or 'engine'})" for e in escalations.events(escalation_id)]
     print(f"History: {', '.join(history)}")
-    print(f"Run status: {status.get_run(result.metadata['run_id'])['status']}")  # type: ignore[index]
+    run = status.get_run(result.metadata["run_id"])
+    print(f"Run status: {run.status if run else None}")
 
 
 if __name__ == "__main__":

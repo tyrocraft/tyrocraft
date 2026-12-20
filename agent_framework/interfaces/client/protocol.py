@@ -1,14 +1,21 @@
 """The ``Client`` protocol: every Studio operation, whether in-process or remote.
 
-The CLI and the MCP server depend only on this protocol (ADR 0001, decision 2).
-:class:`~agent_framework.interfaces.client.local.LocalClient` runs the use cases
-of :mod:`agent_framework.application` in-process; an ``HttpClient`` calls the
-Studio REST API.
+The CLI and the MCP server depend only on :class:`Client` / :class:`AsyncClient`
+(ADR 0001, decision 2). Each operation is declared once, in :class:`Operations`:
+a function of the operation's arguments that returns its :class:`Call` — the use
+case to run in-process (``local``) and the REST request that does the same
+(``method``, ``path``, ``params``, ``body``). ``@operation`` turns it into a
+method of every client: :meth:`Client.send` (or the awaited
+:meth:`AsyncClient.send`) performs the call. ``LocalClient`` runs ``local`` on its
+context, ``AsyncLocalClient`` does so in a worker thread, ``HttpClient`` and
+``AsyncHttpClient`` send the request and parse the response into ``model``.
+mypy types ``client.x`` as ``Callable[P, M]`` on a :class:`Client` and as a
+coroutine function on an :class:`AsyncClient` (``Operation.__get__`` overloads).
 
-Conventions every implementation follows:
+Conventions every operation follows:
 
-- One method per use case, named as the use case function, taking its
-  arguments without ``ctx``. Defaults are those of the REST API.
+- Named as its use case function, taking its arguments without ``ctx``.
+  Defaults are those of the REST API.
 - Results are the use cases' Pydantic models (:mod:`agent_framework.application.models`),
   the REST API's response bodies: ``start_run`` and ``start_build`` return
   ``RunAccepted`` (``run_id``), as the API's 202. ``models.dump`` gives their JSON data.
@@ -17,226 +24,636 @@ Conventions every implementation follows:
   ``details`` the API puts in its error body.
 - ``close()`` releases what the client holds (store handles, connections).
 
-:class:`Client` is synchronous; :class:`AsyncClient` has the same operations as
-coroutines (declared twice, as Python can't derive one from the other) (``await client.get_run(run_id)``, ``await client.close()``), for
-callers on an event loop such as the MCP server.
+A new operation: its use case, one ``@operation`` here, its route (and a
+``commands.COMMANDS`` row for the CLI); see ``docs/ARCHITECTURE.md``.
 """
 
-from typing import Any, Dict, List, Mapping, Optional, Protocol, Union, runtime_checkable
+import functools
+import json
+from dataclasses import dataclass
+from typing import (
+    Any,
+    Callable,
+    Coroutine,
+    Dict,
+    Generic,
+    List,
+    Mapping,
+    Optional,
+    ParamSpec,
+    Type,
+    TypeVar,
+    Union,
+    overload,
+)
+from urllib.parse import quote
 
+from pydantic import BaseModel
+
+from agent_framework.application import analytics as analytics_uc
+from agent_framework.application import assets as assets_uc
+from agent_framework.application import escalations as escalations_uc
+from agent_framework.application import events as events_uc
 from agent_framework.application import models
+from agent_framework.application import runs as runs_uc
+from agent_framework.application import schedules as schedules_uc
+from agent_framework.application import settings as settings_uc
+from agent_framework.application import workflows as workflows_uc
+from agent_framework.application.context import AppContext
 
 #: A JSON object passed to an operation (a run input, a clarified task)
 Record = Dict[str, Any]
 
+Params = Dict[str, Any]
+M = TypeVar("M", bound=BaseModel)
+P = ParamSpec("P")
 
-class Operations(Protocol):
-    """Every Studio operation, synchronous. See the module docstring for the conventions."""
+
+@dataclass(frozen=True)
+class Call(Generic[M]):
+    """One operation with its arguments: ``local`` runs it on an :class:`AppContext`;
+    over HTTP it is ``method`` ``path`` with ``params`` (None ones left out), ``body``
+    sent as JSON or ``content`` as JSON text verbatim, answered by a ``model``."""
+
+    local: Callable[[AppContext], M]
+    model: Type[M]
+    method: str
+    path: str
+    params: Optional[Params] = None
+    body: Any = None
+    content: Optional[str] = None
+
+
+class Operation(Generic[P, M]):
+    """An operation declared by ``request`` (its arguments -> its :class:`Call`), as a
+    method of every client: the client's ``send`` of the call."""
+
+    def __init__(self, request: Callable[P, Call[M]]) -> None:
+        self.request: Callable[P, Call[M]] = getattr(request, "__func__", request)
+
+    @overload
+    def __get__(self, client: None, owner: Any) -> Callable[P, Call[M]]: ...
+
+    @overload
+    def __get__(self, client: "Client", owner: Any) -> Callable[P, M]: ...
+
+    @overload
+    def __get__(self, client: "AsyncClient", owner: Any) -> Callable[P, Coroutine[Any, Any, M]]: ...
+
+    def __get__(self, client: Any, owner: Any) -> Any:
+        if client is None:  # on the class: the declaration (signature, hints, docstring)
+            return self.request
+        request = self.request
+
+        def operation(*args: Any, **kwargs: Any) -> Any:
+            return client.send(request(*args, **kwargs))
+
+        return functools.update_wrapper(operation, request)
+
+
+operation = Operation
+
+
+def _segment(value: str, path: bool = False) -> str:
+    """``value`` quoted for a URL path: one segment, or (``path``) several separated
+    by ``/``. Dot segments are escaped so that they reach the server unresolved."""
+    parts = value.split("/") if path else [value]
+    return "/".join(
+        part.replace(".", "%2E") if part in (".", "..") else quote(part, safe="") for part in parts
+    )
+
+
+def _last(last: Optional[int]) -> str:
+    """``?last=`` of the analytics windows: a number of runs, or ``all`` for None."""
+    return "all" if last is None else str(last)
+
+
+def _save_workflow(
+    ctx: AppContext, file: str, document: Union[str, Mapping[str, Any]]
+) -> models.SavedWorkflow:
+    workflows_uc.check_save_target(ctx, file)  # name problems before body problems
+    text = document if isinstance(document, str) else json.dumps(document, indent=2)
+    return workflows_uc.save_workflow(ctx, file, text.encode("utf-8"))
+
+
+def _start_run(
+    ctx: AppContext, file: str, workflow_input: Optional[Record], dry_run: bool
+) -> models.RunAccepted:
+    return models.RunAccepted(run_id=runs_uc.start_run(ctx, file, workflow_input or {}, dry_run))
+
+
+def _start_build(ctx: AppContext, task: Record, dry_run: bool) -> models.RunAccepted:
+    return models.RunAccepted(run_id=runs_uc.start_build(ctx, task, dry_run))
+
+
+def _save_settings(ctx: AppContext, document: Any) -> models.SettingsView:
+    settings_uc.check_editable(ctx)
+    return settings_uc.save_settings(ctx, document)
+
+
+class Operations:
+    """Every Studio operation, declared once. See the module docstring."""
 
     # Workflows and schemas (application/workflows.py)
 
-    def list_workflows(self) -> models.WorkflowList:
+    @operation
+    @staticmethod
+    def list_workflows() -> Call[models.WorkflowList]:
         """``GET /api/workflows``: the workflow catalog."""
-        ...
+        return Call(
+            lambda ctx: workflows_uc.list_workflows(ctx),
+            models.WorkflowList,
+            "GET",
+            "/api/workflows",
+        )
 
-    def get_workflow(self, file: str) -> models.WorkflowDetail:
+    @operation
+    @staticmethod
+    def get_workflow(file: str) -> Call[models.WorkflowDetail]:
         """``GET /api/workflows/{file}``: one workflow's description. Raises ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: workflows_uc.get_workflow(ctx, file),
+            models.WorkflowDetail,
+            "GET",
+            f"/api/workflows/{_segment(file, path=True)}",
+        )
 
-    def validate_workflow(self, document: Any) -> models.WorkflowDescription:
+    @operation
+    @staticmethod
+    def validate_workflow(document: Any) -> Call[models.WorkflowDescription]:
         """``POST /api/validate``: ``{"valid", "errors", ...}`` of a workflow definition."""
-        ...
+        return Call(
+            lambda ctx: workflows_uc.validate_workflow(ctx, document),
+            models.WorkflowDescription,
+            "POST",
+            "/api/validate",
+            content=json.dumps(document),
+        )
 
+    @operation
+    @staticmethod
     def save_workflow(
-        self, file: str, document: Union[str, Mapping[str, Any]]
-    ) -> models.SavedWorkflow:
+        file: str, document: Union[str, Mapping[str, Any]]
+    ) -> Call[models.SavedWorkflow]:
         """``POST /api/workflows/{file}``: save a valid workflow (JSON text kept verbatim,
         or an object). Raises ``BadRequest``, ``NotFound``, ``Invalid``, ``Conflict``."""
-        ...
+        text = document if isinstance(document, str) else json.dumps(document, indent=2)
+        return Call(
+            lambda ctx: _save_workflow(ctx, file, document),
+            models.SavedWorkflow,
+            "POST",
+            f"/api/workflows/{_segment(file, path=True)}",
+            content=text,
+        )
 
-    def list_schemas(self) -> models.SchemaList:
+    @operation
+    @staticmethod
+    def list_schemas() -> Call[models.SchemaList]:
         """``GET /api/schemas``: every schema, and where it's used."""
-        ...
+        return Call(
+            lambda ctx: workflows_uc.list_schemas(ctx), models.SchemaList, "GET", "/api/schemas"
+        )
 
-    def get_schema(self, name: str) -> models.SchemaDetail:
+    @operation
+    @staticmethod
+    def get_schema(name: str) -> Call[models.SchemaDetail]:
         """``GET /api/schemas/{name}``: one schema. Raises ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: workflows_uc.get_schema(ctx, name),
+            models.SchemaDetail,
+            "GET",
+            f"/api/schemas/{_segment(name, path=True)}",
+        )
 
-    def asset_history(self, kind: str, path: str) -> models.AssetHistory:
+    @operation
+    @staticmethod
+    def asset_history(kind: str, path: str) -> Call[models.AssetHistory]:
         """``GET /api/assets/{kind}/history/{path}``: every stored version.
         Raises ``NotFound``, ``BadRequest``."""
-        ...
+        return Call(
+            lambda ctx: workflows_uc.asset_history(ctx, kind, path),
+            models.AssetHistory,
+            "GET",
+            f"/api/assets/{_segment(kind)}/history/{_segment(path, path=True)}",
+        )
 
     # Runs and builds (application/runs.py)
 
+    @operation
+    @staticmethod
     def list_runs(
-        self,
         workflow_id: Optional[str] = None,
         status: Optional[str] = None,
         limit: Optional[int] = None,
-    ) -> models.RunList:
+    ) -> Call[models.RunList]:
         """``GET /api/runs``: ``{"runs", "workflow_ids"}``, most recent first."""
-        ...
+        params = {"workflow_id": workflow_id, "status": status, "limit": limit}
+        return Call(
+            lambda ctx: runs_uc.list_runs(ctx, workflow_id, status, limit),
+            models.RunList,
+            "GET",
+            "/api/runs",
+            params,
+        )
 
-    def get_run(self, run_id: str) -> models.Run:
+    @operation
+    @staticmethod
+    def get_run(run_id: str) -> Call[models.Run]:
         """``GET /api/runs/{run_id}``: a run with its nodes. Raises ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: runs_uc.get_run(ctx, run_id),
+            models.Run,
+            "GET",
+            f"/api/runs/{_segment(run_id)}",
+        )
 
-    def get_node_run(self, run_id: str, node_run_id: str) -> models.NodeRun:
+    @operation
+    @staticmethod
+    def get_node_run(run_id: str, node_run_id: str) -> Call[models.NodeRun]:
         """``GET /api/runs/{run_id}/nodes/{node_run_id}``. Raises ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: runs_uc.get_node_run(ctx, run_id, node_run_id),
+            models.NodeRun,
+            "GET",
+            f"/api/runs/{_segment(run_id)}/nodes/{_segment(node_run_id)}",
+        )
 
+    @operation
+    @staticmethod
     def start_run(
-        self, file: str, workflow_input: Optional[Record] = None, dry_run: bool = False
-    ) -> models.RunAccepted:
+        file: str, workflow_input: Optional[Record] = None, dry_run: bool = False
+    ) -> Call[models.RunAccepted]:
         """``POST /api/runs``: ``{"run_id"}`` of a run started in the background.
         Raises ``Unavailable``, ``NotFound``, ``Invalid``."""
-        ...
+        body = {"file": file, "input": workflow_input or {}, "dry_run": dry_run}
+        return Call(
+            lambda ctx: _start_run(ctx, file, workflow_input, dry_run),
+            models.RunAccepted,
+            "POST",
+            "/api/runs",
+            body=body,
+        )
 
-    def start_build(self, task: Record, dry_run: bool = False) -> models.RunAccepted:
+    @operation
+    @staticmethod
+    def start_build(task: Record, dry_run: bool = False) -> Call[models.RunAccepted]:
         """``POST /api/builds``: ``{"run_id"}`` of a build from a clarified task.
         Raises ``Unavailable``, ``Invalid``."""
-        ...
+        return Call(
+            lambda ctx: _start_build(ctx, task, dry_run),
+            models.RunAccepted,
+            "POST",
+            "/api/builds",
+            body={"task": task, "dry_run": dry_run},
+        )
 
-    def cancel_run(self, run_id: str, responder: Any) -> models.RunCancelled:
+    @operation
+    @staticmethod
+    def cancel_run(run_id: str, responder: Any) -> Call[models.RunCancelled]:
         """``POST /api/runs/{run_id}/cancel``. Raises ``NotFound``, ``Conflict``, ``Invalid``."""
-        ...
+        return Call(
+            lambda ctx: runs_uc.cancel_run(ctx, run_id, responder),
+            models.RunCancelled,
+            "POST",
+            f"/api/runs/{_segment(run_id)}/cancel",
+            body={"responder": responder},
+        )
 
     # Event log (application/events.py)
 
-    def events(self, after: int = 0, limit: int = 100) -> models.EventPage:
+    @operation
+    @staticmethod
+    def events(after: int = 0, limit: int = 100) -> Call[models.EventPage]:
         """``GET /api/event-log``: every run's events after ``after``, oldest first, at
         most ``limit``: ``{"events", "next_after"}`` (the next page's ``after``)."""
-        ...
+        return Call(
+            lambda ctx: events_uc.events(ctx, after, limit),
+            models.EventPage,
+            "GET",
+            "/api/event-log",
+            {"after": after, "limit": limit},
+        )
 
-    def run_events(self, run_id: str, after: int = 0) -> models.RunEventPage:
+    @operation
+    @staticmethod
+    def run_events(run_id: str, after: int = 0) -> Call[models.RunEventPage]:
         """``GET /api/runs/{run_id}/event-log``: the run's events after ``after``:
         ``{"run_id", "events", "next_after", "finished"}``. Raises ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: events_uc.run_events(ctx, run_id, after),
+            models.RunEventPage,
+            "GET",
+            f"/api/runs/{_segment(run_id)}/event-log",
+            {"after": after},
+        )
 
     # Analytics and recommendations (application/analytics.py)
 
-    def analytics_overview(self) -> models.AnalyticsOverview:
+    @operation
+    @staticmethod
+    def analytics_overview() -> Call[models.AnalyticsOverview]:
         """``GET /api/analytics/workflows``: every workflow with runs and its KPIs."""
-        ...
+        return Call(
+            lambda ctx: analytics_uc.analytics_overview(ctx),
+            models.AnalyticsOverview,
+            "GET",
+            "/api/analytics/workflows",
+        )
 
+    @operation
+    @staticmethod
     def workflow_analytics(
-        self, workflow_id: str, run_id: Optional[str] = None, last: Optional[int] = None
-    ) -> models.WorkflowAnalytics:
+        workflow_id: str, run_id: Optional[str] = None, last: Optional[int] = None
+    ) -> Call[models.WorkflowAnalytics]:
         """``GET /api/analytics/workflows/{id}``: KPIs (``last``: the settings' window)."""
-        ...
+        return Call(
+            lambda ctx: analytics_uc.workflow_analytics(ctx, workflow_id, run_id, last),
+            models.WorkflowAnalytics,
+            "GET",
+            f"/api/analytics/workflows/{_segment(workflow_id)}",
+            {"run_id": run_id, "last": last},
+        )
 
+    @operation
+    @staticmethod
     def workflow_history(
-        self, workflow_id: str, last: Optional[int] = 200
-    ) -> models.WorkflowHistory:
+        workflow_id: str, last: Optional[int] = 200
+    ) -> Call[models.WorkflowHistory]:
         """``GET .../{id}/history``: KPIs over a rolling window (``last`` None: all runs)."""
-        ...
+        return Call(
+            lambda ctx: analytics_uc.workflow_history(ctx, workflow_id, last),
+            models.WorkflowHistory,
+            "GET",
+            f"/api/analytics/workflows/{_segment(workflow_id)}/history",
+            {"last": _last(last)},
+        )
 
+    @operation
+    @staticmethod
     def node_analysis(
-        self, workflow_id: str, node_id: str, last: Optional[int] = 200
-    ) -> models.NodeAnalysis:
+        workflow_id: str, node_id: str, last: Optional[int] = 200
+    ) -> Call[models.NodeAnalysis]:
         """``GET .../{id}/nodes/{node_id}``: a node's executions by segment, top errors."""
-        ...
+        return Call(
+            lambda ctx: analytics_uc.node_analysis(ctx, workflow_id, node_id, last),
+            models.NodeAnalysis,
+            "GET",
+            f"/api/analytics/workflows/{_segment(workflow_id)}/nodes/{_segment(node_id)}",
+            {"last": _last(last)},
+        )
 
+    @operation
+    @staticmethod
     def workflow_recommendations(
-        self, workflow_id: str, last: Optional[int] = 200
-    ) -> models.WorkflowRecommendations:
+        workflow_id: str, last: Optional[int] = 200
+    ) -> Call[models.WorkflowRecommendations]:
         """``GET .../{id}/recommendations``: recommendations without the dismissed ones."""
-        ...
+        return Call(
+            lambda ctx: analytics_uc.workflow_recommendations(ctx, workflow_id, last),
+            models.WorkflowRecommendations,
+            "GET",
+            f"/api/analytics/workflows/{_segment(workflow_id)}/recommendations",
+            {"last": _last(last)},
+        )
 
-    def list_recommendations(self, status: Optional[str] = None) -> models.RecommendationList:
+    @operation
+    @staticmethod
+    def list_recommendations(status: Optional[str] = None) -> Call[models.RecommendationList]:
         """``GET /api/recommendations``: Inbox items (``status``: comma-separated)."""
-        ...
+        return Call(
+            lambda ctx: analytics_uc.list_recommendations(ctx, status),
+            models.RecommendationList,
+            "GET",
+            "/api/recommendations",
+            {"status": status},
+        )
 
-    def acknowledge(self, workflow_id: str, responder: Any) -> models.RecommendationItem:
+    @operation
+    @staticmethod
+    def acknowledge(workflow_id: str, responder: Any) -> Call[models.RecommendationItem]:
         """``POST /api/recommendations/{id}/acknowledge``. Raises ``Invalid``, ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: analytics_uc.acknowledge(ctx, workflow_id, responder),
+            models.RecommendationItem,
+            "POST",
+            f"/api/recommendations/{_segment(workflow_id)}/acknowledge",
+            body={"responder": responder},
+        )
 
+    @operation
+    @staticmethod
     def dismiss(
-        self,
         workflow_id: str,
         recommendation_id: str,
         responder: Any,
         value: Optional[float] = None,
-    ) -> models.RecommendationItem:
+    ) -> Call[models.RecommendationItem]:
         """``POST /api/recommendations/{id}/dismiss``. Raises ``Invalid``, ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: analytics_uc.dismiss(
+                ctx,
+                workflow_id,
+                recommendation_id,
+                responder,
+                value,
+            ),
+            models.RecommendationItem,
+            "POST",
+            f"/api/recommendations/{_segment(workflow_id)}/dismiss",
+            body={"responder": responder, "id": recommendation_id, "value": value},
+        )
 
     # Escalations (application/escalations.py)
 
+    @operation
+    @staticmethod
     def list_escalations(
-        self,
         status: Optional[List[str]] = None,
         run_id: Optional[str] = None,
         claimed_by: Optional[str] = None,
         unclaimed: bool = False,
         limit: Optional[int] = None,
-    ) -> models.EscalationList:
+    ) -> Call[models.EscalationList]:
         """``GET /api/escalations``: ``{"escalations", "open_count"}``."""
-        ...
+        params = {
+            "status": ",".join(status) if status else None,
+            "run_id": run_id,
+            "claimed_by": claimed_by,
+            "unclaimed": "1" if unclaimed else None,
+            "limit": limit,
+        }
+        return Call(
+            lambda ctx: escalations_uc.list_escalations(
+                ctx,
+                status,
+                run_id,
+                claimed_by,
+                unclaimed,
+                limit,
+            ),
+            models.EscalationList,
+            "GET",
+            "/api/escalations",
+            params,
+        )
 
-    def get_escalation(self, escalation_id: str) -> models.EscalationDetail:
+    @operation
+    @staticmethod
+    def get_escalation(escalation_id: str) -> Call[models.EscalationDetail]:
         """``GET /api/escalations/{id}``: with events, run and graph. Raises ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: escalations_uc.get_escalation(ctx, escalation_id),
+            models.EscalationDetail,
+            "GET",
+            f"/api/escalations/{_segment(escalation_id)}",
+        )
 
+    @operation
+    @staticmethod
     def act_on_escalation(
-        self,
         escalation_id: str,
         verb: str,
         responder: str = "",
         action: str = "",
         response: Any = None,
         idempotency_key: Optional[str] = None,
-    ) -> models.Escalation:
+    ) -> Call[models.Escalation]:
         """``POST /api/escalations/{id}/{verb}``: claim, release or resolve.
         Raises ``NotFound``, ``Invalid``, ``Conflict``."""
-        ...
+        body = {
+            "responder": responder,
+            "action": action,
+            "response": response,
+            "idempotency_key": idempotency_key,
+        }
+        return Call(
+            lambda ctx: escalations_uc.act_on_escalation(
+                ctx,
+                escalation_id,
+                verb,
+                responder,
+                action,
+                response,
+                idempotency_key,
+            ),
+            models.Escalation,
+            "POST",
+            f"/api/escalations/{_segment(escalation_id)}/{_segment(verb)}",
+            body=body,
+        )
 
     # Schedules (application/schedules.py)
 
-    def list_schedules(self) -> models.ScheduleList:
+    @operation
+    @staticmethod
+    def list_schedules() -> Call[models.ScheduleList]:
         """``GET /api/schedules``: every schedule and the default time zone."""
-        ...
+        return Call(
+            lambda ctx: schedules_uc.list_schedules(ctx),
+            models.ScheduleList,
+            "GET",
+            "/api/schedules",
+        )
 
-    def get_schedule(self, schedule_id: str) -> models.Schedule:
+    @operation
+    @staticmethod
+    def get_schedule(schedule_id: str) -> Call[models.Schedule]:
         """``GET /api/schedules/{id}``. Raises ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: schedules_uc.get_schedule(ctx, schedule_id),
+            models.Schedule,
+            "GET",
+            f"/api/schedules/{_segment(schedule_id)}",
+        )
 
-    def check_schedule(self, file: str, cron: Any, timezone: Any = None) -> models.ScheduleCheck:
+    @operation
+    @staticmethod
+    def check_schedule(file: str, cron: Any, timezone: Any = None) -> Call[models.ScheduleCheck]:
         """``GET /api/schedules/check``: the interval check, for a form's hint."""
-        ...
+        params = {"file": file, "cron": cron, "timezone": timezone}
+        return Call(
+            lambda ctx: schedules_uc.check_schedule(ctx, file, cron, timezone),
+            models.ScheduleCheck,
+            "GET",
+            "/api/schedules/check",
+            params,
+        )
 
-    def create_schedule(self, document: Any) -> models.SavedSchedule:
+    @operation
+    @staticmethod
+    def create_schedule(document: Any) -> Call[models.SavedSchedule]:
         """``POST /api/schedules``. Raises ``BadRequest``, ``Invalid``."""
-        ...
+        return Call(
+            lambda ctx: schedules_uc.create_schedule(ctx, document),
+            models.SavedSchedule,
+            "POST",
+            "/api/schedules",
+            content=json.dumps(document),
+        )
 
-    def update_schedule(self, schedule_id: str, document: Any) -> models.SavedSchedule:
+    @operation
+    @staticmethod
+    def update_schedule(schedule_id: str, document: Any) -> Call[models.SavedSchedule]:
         """``PUT /api/schedules/{id}``. Raises ``BadRequest``, ``NotFound``, ``Invalid``."""
-        ...
+        return Call(
+            lambda ctx: schedules_uc.update_schedule(ctx, schedule_id, document),
+            models.SavedSchedule,
+            "PUT",
+            f"/api/schedules/{_segment(schedule_id)}",
+            content=json.dumps(document),
+        )
 
-    def delete_schedule(self, schedule_id: str) -> models.Deleted:
+    @operation
+    @staticmethod
+    def delete_schedule(schedule_id: str) -> Call[models.Deleted]:
         """``DELETE /api/schedules/{id}``. Raises ``NotFound``."""
-        ...
+        return Call(
+            lambda ctx: schedules_uc.delete_schedule(ctx, schedule_id),
+            models.Deleted,
+            "DELETE",
+            f"/api/schedules/{_segment(schedule_id)}",
+        )
 
     # Settings and browse (application/settings.py)
 
-    def get_settings(self) -> models.SettingsView:
+    @operation
+    @staticmethod
+    def get_settings() -> Call[models.SettingsView]:
         """``GET /api/settings``: the settings, where they come from, their problems."""
-        ...
+        return Call(
+            lambda ctx: settings_uc.get_settings(ctx), models.SettingsView, "GET", "/api/settings"
+        )
 
-    def save_settings(self, document: Any) -> models.SettingsView:
+    @operation
+    @staticmethod
+    def save_settings(document: Any) -> Call[models.SettingsView]:
         """``PUT /api/settings``: check, write and apply the whole settings object.
         Raises ``Conflict`` (no settings file), ``Invalid`` (per-field ``errors``)."""
-        ...
+        return Call(
+            lambda ctx: _save_settings(ctx, document),
+            models.SettingsView,
+            "PUT",
+            "/api/settings",
+            content=json.dumps(document),
+        )
 
-    def browse(self, path: Optional[str] = None, files: bool = False) -> models.Browse:
+    @operation
+    @staticmethod
+    def browse(path: Optional[str] = None, files: bool = False) -> Call[models.Browse]:
         """``GET /api/browse``: folder (and file) names. Raises ``NotFound``, ``Forbidden``."""
-        ...
+        return Call(
+            lambda ctx: settings_uc.browse(ctx, path, files),
+            models.Browse,
+            "GET",
+            "/api/browse",
+            {"path": path, "files": "1" if files else None},
+        )
 
     # Copy assets and stores (application/assets.py)
 
+    @operation
+    @staticmethod
     def copy_assets(
-        self,
         direction: Any,
         workflows: Any = None,
         schemas: Any = None,
@@ -244,176 +661,69 @@ class Operations(Protocol):
         dry_run: bool = False,
         author: Optional[str] = None,
         kinds: Optional[List[str]] = None,
-    ) -> models.AssetsCopied:
+    ) -> Call[models.AssetsCopied]:
         """``POST /api/assets/copy``: ``export`` or ``import`` the latest assets
         (only ``kinds``: ``workflow``, ``schema``, ``prompt``; default all).
         Raises ``BadRequest``, ``Invalid``."""
-        ...
+        body = {
+            "direction": direction,
+            "workflows": workflows,
+            "schemas": schemas,
+            "prompts": prompts,
+            "dry_run": dry_run,
+            "author": author,
+            "kinds": kinds,
+        }
+        return Call(
+            lambda ctx: assets_uc.copy_assets(
+                ctx,
+                direction,
+                workflows,
+                schemas,
+                prompts,
+                dry_run=dry_run,
+                author=author,
+                kinds=kinds,
+            ),
+            models.AssetsCopied,
+            "POST",
+            "/api/assets/copy",
+            body=body,
+        )
 
-    def copy_store(self, target: Any, dry_run: bool = False) -> models.StoreCopied:
+    @operation
+    @staticmethod
+    def copy_store(target: Any, dry_run: bool = False) -> Call[models.StoreCopied]:
         """``POST /api/store/copy``: copy everything to an empty or new store.
         Raises ``BadRequest``, ``Invalid``."""
-        ...
+        return Call(
+            lambda ctx: assets_uc.copy_store(ctx, target, dry_run),
+            models.StoreCopied,
+            "POST",
+            "/api/store/copy",
+            body={"target": target, "dry_run": dry_run},
+        )
 
 
-class AsyncOperations(Protocol):
-    """The :class:`Operations` as coroutines (``tests/test_client_local.py`` keeps them alike)."""
+class Client(Operations):
+    """Every Studio operation, synchronous: ``client.get_run(run_id)``."""
 
-    # Workflows and schemas (application/workflows.py)
-
-    async def list_workflows(self) -> models.WorkflowList: ...
-
-    async def get_workflow(self, file: str) -> models.WorkflowDetail: ...
-
-    async def validate_workflow(self, document: Any) -> models.WorkflowDescription: ...
-
-    async def save_workflow(
-        self, file: str, document: Union[str, Mapping[str, Any]]
-    ) -> models.SavedWorkflow: ...
-
-    async def list_schemas(self) -> models.SchemaList: ...
-
-    async def get_schema(self, name: str) -> models.SchemaDetail: ...
-
-    async def asset_history(self, kind: str, path: str) -> models.AssetHistory: ...
-
-    # Runs and builds (application/runs.py)
-
-    async def list_runs(
-        self,
-        workflow_id: Optional[str] = None,
-        status: Optional[str] = None,
-        limit: Optional[int] = None,
-    ) -> models.RunList: ...
-
-    async def get_run(self, run_id: str) -> models.Run: ...
-
-    async def get_node_run(self, run_id: str, node_run_id: str) -> models.NodeRun: ...
-
-    async def start_run(
-        self, file: str, workflow_input: Optional[Record] = None, dry_run: bool = False
-    ) -> models.RunAccepted: ...
-
-    async def start_build(self, task: Record, dry_run: bool = False) -> models.RunAccepted: ...
-
-    async def cancel_run(self, run_id: str, responder: Any) -> models.RunCancelled: ...
-
-    # Event log (application/events.py)
-
-    async def events(self, after: int = 0, limit: int = 100) -> models.EventPage: ...
-
-    async def run_events(self, run_id: str, after: int = 0) -> models.RunEventPage: ...
-
-    # Analytics and recommendations (application/analytics.py)
-
-    async def analytics_overview(self) -> models.AnalyticsOverview: ...
-
-    async def workflow_analytics(
-        self, workflow_id: str, run_id: Optional[str] = None, last: Optional[int] = None
-    ) -> models.WorkflowAnalytics: ...
-
-    async def workflow_history(
-        self, workflow_id: str, last: Optional[int] = 200
-    ) -> models.WorkflowHistory: ...
-
-    async def node_analysis(
-        self, workflow_id: str, node_id: str, last: Optional[int] = 200
-    ) -> models.NodeAnalysis: ...
-
-    async def workflow_recommendations(
-        self, workflow_id: str, last: Optional[int] = 200
-    ) -> models.WorkflowRecommendations: ...
-
-    async def list_recommendations(
-        self, status: Optional[str] = None
-    ) -> models.RecommendationList: ...
-
-    async def acknowledge(self, workflow_id: str, responder: Any) -> models.RecommendationItem: ...
-
-    async def dismiss(
-        self,
-        workflow_id: str,
-        recommendation_id: str,
-        responder: Any,
-        value: Optional[float] = None,
-    ) -> models.RecommendationItem: ...
-
-    # Escalations (application/escalations.py)
-
-    async def list_escalations(
-        self,
-        status: Optional[List[str]] = None,
-        run_id: Optional[str] = None,
-        claimed_by: Optional[str] = None,
-        unclaimed: bool = False,
-        limit: Optional[int] = None,
-    ) -> models.EscalationList: ...
-
-    async def get_escalation(self, escalation_id: str) -> models.EscalationDetail: ...
-
-    async def act_on_escalation(
-        self,
-        escalation_id: str,
-        verb: str,
-        responder: str = "",
-        action: str = "",
-        response: Any = None,
-        idempotency_key: Optional[str] = None,
-    ) -> models.Escalation: ...
-
-    # Schedules (application/schedules.py)
-
-    async def list_schedules(self) -> models.ScheduleList: ...
-
-    async def get_schedule(self, schedule_id: str) -> models.Schedule: ...
-
-    async def check_schedule(
-        self, file: str, cron: Any, timezone: Any = None
-    ) -> models.ScheduleCheck: ...
-
-    async def create_schedule(self, document: Any) -> models.SavedSchedule: ...
-
-    async def update_schedule(self, schedule_id: str, document: Any) -> models.SavedSchedule: ...
-
-    async def delete_schedule(self, schedule_id: str) -> models.Deleted: ...
-
-    # Settings and browse (application/settings.py)
-
-    async def get_settings(self) -> models.SettingsView: ...
-
-    async def save_settings(self, document: Any) -> models.SettingsView: ...
-
-    async def browse(self, path: Optional[str] = None, files: bool = False) -> models.Browse: ...
-
-    # Copy assets and stores (application/assets.py)
-
-    async def copy_assets(
-        self,
-        direction: Any,
-        workflows: Any = None,
-        schemas: Any = None,
-        prompts: Any = None,
-        dry_run: bool = False,
-        author: Optional[str] = None,
-        kinds: Optional[List[str]] = None,
-    ) -> models.AssetsCopied: ...
-
-    async def copy_store(self, target: Any, dry_run: bool = False) -> models.StoreCopied: ...
-
-
-@runtime_checkable
-class Client(Operations, Protocol):
-    """Every Studio operation, synchronous."""
+    def send(self, call: Call[M]) -> M:
+        """The result of ``call``."""
+        raise NotImplementedError
 
     def close(self) -> None:
         """Release what the client holds."""
-        ...
+        raise NotImplementedError
 
 
-@runtime_checkable
-class AsyncClient(AsyncOperations, Protocol):
-    """Every Studio operation, as a coroutine."""
+class AsyncClient(Operations):
+    """Every Studio operation as a coroutine: ``await client.get_run(run_id)``."""
+
+    async def send(self, call: Call[M]) -> M:
+        """The result of ``call``."""
+        raise NotImplementedError
 
     async def close(self) -> None:
         """Release what the client holds."""
-        ...
+        raise NotImplementedError

@@ -11,6 +11,7 @@ import pytest
 
 from agent_framework.core.leases import Lease, LeaseLost
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
+from agent_framework.core.records import Schedule
 from agent_framework.core.schedules import (
     Cron,
     CronError,
@@ -21,6 +22,7 @@ from agent_framework.core.schedules import (
     local_timezone,
     min_interval_seconds,
 )
+from agent_framework.tests.records import plain
 
 BERLIN = ZoneInfo("Europe/Berlin")
 FRIDAY = datetime(2026, 12, 18, 10, 0, tzinfo=UTC)
@@ -91,24 +93,24 @@ def schedules() -> ScheduleStore:
 
 
 def test_store_create_update_delete(schedules: ScheduleStore) -> None:
-    created = schedules.create("a.json", " */5  * * * *", timezone="UTC", now=at(1))
+    created = plain(schedules.create("a.json", " */5  * * * *", timezone="UTC", now=at(1)))
     assert created["cron"] == "*/5 * * * *"
     assert created["next_run_at"] == at(5).isoformat()
     assert created["overlap"] == "skip" and created["enabled"] and created["input"] == {}
-    assert schedules.get(created["schedule_id"]) == created
+    assert plain(schedules.get(created["schedule_id"])) == created
 
-    paused = schedules.update(created["schedule_id"], {"enabled": False}, now=at(2))
+    paused = plain(schedules.update(created["schedule_id"], {"enabled": False}, now=at(2)))
     assert paused["next_run_at"] is None
-    resumed = schedules.update(
-        created["schedule_id"], {"enabled": True, "cron": "0 * * * *"}, now=at(2)
+    resumed = plain(
+        schedules.update(created["schedule_id"], {"enabled": True, "cron": "0 * * * *"}, now=at(2))
     )
     assert resumed["next_run_at"] == at(0, hour=11).isoformat()
-    assert [s["schedule_id"] for s in schedules.list()] == [created["schedule_id"]]
+    assert [s["schedule_id"] for s in plain(schedules.list())] == [created["schedule_id"]]
 
     assert schedules.delete(created["schedule_id"])
-    assert schedules.get(created["schedule_id"]) is None
+    assert plain(schedules.get(created["schedule_id"])) is None
     with pytest.raises(ScheduleNotFound):
-        schedules.update(created["schedule_id"], {"enabled": False})
+        plain(schedules.update(created["schedule_id"], {"enabled": False}))
 
 
 @pytest.mark.parametrize(
@@ -126,13 +128,13 @@ def test_store_rejects_invalid(
     schedules: ScheduleStore, fields: Dict[str, Any], message: str
 ) -> None:
     with pytest.raises(ScheduleError, match=message):
-        schedules.create(**{"workflow_file": "a.json", "cron": "* * * * *", **fields})
+        plain(schedules.create(**{"workflow_file": "a.json", "cron": "* * * * *", **fields}))
 
 
 def test_store_rejects_unknown_change(schedules: ScheduleStore) -> None:
-    created = schedules.create("a.json", "* * * * *", timezone="UTC")
+    created = plain(schedules.create("a.json", "* * * * *", timezone="UTC"))
     with pytest.raises(ScheduleError, match="last_run_id"):
-        schedules.update(created["schedule_id"], {"last_run_id": "x"})
+        plain(schedules.update(created["schedule_id"], {"last_run_id": "x"}))
 
 
 class Runs:
@@ -142,7 +144,7 @@ class Runs:
         self.started: List[Dict[str, Any]] = []
         self.active: Set[str] = set()
 
-    def launch(self, schedule: Dict[str, Any]) -> str:
+    def launch(self, schedule: Schedule) -> str:
         self.started.append(schedule)
         run_id = f"r{len(self.started)}"
         self.active.add(run_id)
@@ -152,14 +154,16 @@ class Runs:
 def test_scheduler_fires_due_schedules(schedules: ScheduleStore) -> None:
     runs = Runs()
     scheduler = Scheduler(schedules, runs.launch, runs.active.__contains__)
-    due = schedules.create("a.json", "*/5 * * * *", timezone="UTC", input={"x": 1}, now=at(1))
-    schedules.create("b.json", "*/5 * * * *", timezone="UTC", enabled=False, now=at(1))
+    due = plain(
+        schedules.create("a.json", "*/5 * * * *", timezone="UTC", input={"x": 1}, now=at(1))
+    )
+    plain(schedules.create("b.json", "*/5 * * * *", timezone="UTC", enabled=False, now=at(1)))
 
     assert scheduler.tick(at(4)) == []
     [fired] = scheduler.tick(at(5))
     assert fired["last_outcome"] == "started" and fired["last_run_id"] == "r1"
-    assert [s["input"] for s in runs.started] == [{"x": 1}]
-    stored = schedules.get(due["schedule_id"])
+    assert [s.input for s in runs.started] == [{"x": 1}]
+    stored = plain(schedules.get(due["schedule_id"]))
     assert stored and stored["next_run_at"] == at(10).isoformat()
     assert stored["last_run_at"] == at(5).isoformat()
 
@@ -167,8 +171,10 @@ def test_scheduler_fires_due_schedules(schedules: ScheduleStore) -> None:
 def test_scheduler_overlap(schedules: ScheduleStore) -> None:
     runs = Runs()
     scheduler = Scheduler(schedules, runs.launch, runs.active.__contains__)
-    skip = schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1))
-    allow = schedules.create("b.json", "*/5 * * * *", timezone="UTC", overlap="allow", now=at(1))
+    skip = plain(schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1)))
+    allow = plain(
+        schedules.create("b.json", "*/5 * * * *", timezone="UTC", overlap="allow", now=at(1))
+    )
     scheduler.tick(at(5))
     outcomes = {f["schedule_id"]: f for f in scheduler.tick(at(10))}  # r1 and r2 still active
     assert outcomes[skip["schedule_id"]]["last_outcome"] == "skipped"
@@ -181,14 +187,14 @@ def test_scheduler_overlap(schedules: ScheduleStore) -> None:
 
 
 def test_scheduler_records_launch_failure(schedules: ScheduleStore) -> None:
-    def launch(schedule: Dict[str, Any]) -> str:
+    def launch(schedule: Schedule) -> str:
         raise RuntimeError("No model configured")
 
     scheduler = Scheduler(schedules, launch, lambda run_id: False)
-    created = schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1))
+    created = plain(schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1)))
     [fired] = scheduler.tick(at(5))
     assert fired["last_outcome"] == "failed" and fired["last_error"] == "No model configured"
-    stored = schedules.get(created["schedule_id"])
+    stored = plain(schedules.get(created["schedule_id"]))
     assert stored and stored["next_run_at"] == at(10).isoformat()
 
 
@@ -219,9 +225,9 @@ def test_only_the_leader_runs_maintenance_at_most_every_interval(
 def test_scheduler_skips_missed_runs(schedules: ScheduleStore) -> None:
     runs = Runs()
     scheduler = Scheduler(schedules, runs.launch, runs.active.__contains__)
-    created = schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1))
+    created = plain(schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1)))
     scheduler.skip_missed(at(32))  # down from 10:01 to 10:32
-    stored = schedules.get(created["schedule_id"])
+    stored = plain(schedules.get(created["schedule_id"]))
     assert stored and stored["next_run_at"] == at(35).isoformat()
     assert scheduler.tick(at(33)) == [] and runs.started == []
 
@@ -239,7 +245,7 @@ def test_only_the_lease_holder_fires_and_the_lease_moves_on_stop(
     runs = Runs()
     first = Scheduler(schedules, runs.launch, runs.active.__contains__, name="first")
     second = Scheduler(schedules, runs.launch, runs.active.__contains__, name="second")
-    schedules.create("a.json", "*/5 * * * *", timezone="UTC", overlap="allow", now=at(1))
+    plain(schedules.create("a.json", "*/5 * * * *", timezone="UTC", overlap="allow", now=at(1)))
 
     assert first.tick(at(4)) == [] and first.lease.holder_now() == "first"
     assert second.tick(at(5)) == []  # due, but not the leader
@@ -257,7 +263,7 @@ def test_an_expired_lease_passes_to_another_scheduler(schedules: ScheduleStore) 
     kw: Dict[str, Any] = {"lease_seconds": 0.05}
     first = Scheduler(schedules, runs.launch, lambda run_id: False, name="first", **kw)
     second = Scheduler(schedules, runs.launch, lambda run_id: False, name="second", **kw)
-    schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1))
+    plain(schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1)))
     assert first.tick(at(4)) == [] and second.tick(at(5)) == []
     time.sleep(0.1)  # the first scheduler died: its lease runs out
     assert len(second.tick(at(5))) == 1 and first.tick(at(10)) == []
@@ -287,7 +293,7 @@ def test_schedulers_in_two_processes_start_each_due_run_once(tmp_path: Path) -> 
     for thread in threads:
         thread.join()
     assert len(runs.started) == len(minutes)  # one leader: each due run once
-    stored = stores[1].list()[0]
+    stored = plain(stores[1].list()[0])
     assert stored["last_run_id"] == f"r{len(runs.started)}"
 
     leader = next(s for s in schedulers if s.lease.holder_now() == s.lease.holder)
@@ -324,7 +330,7 @@ def test_a_stalled_leader_does_not_start_a_run_the_new_leader_started(
     kw: Dict[str, Any] = {"lease_seconds": 0.05}
     first = Scheduler(stalled_store, runs.launch, lambda run_id: False, name="first", **kw)
     second = Scheduler(schedules, runs.launch, lambda run_id: False, name="second", **kw)
-    schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1))
+    plain(schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1)))
     listed, resume = threading.Event(), threading.Event()
     list_schedules = stalled_store.list
 

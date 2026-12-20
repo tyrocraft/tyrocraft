@@ -10,16 +10,21 @@ from typing import Any, Dict, Optional
 import pytest
 
 from agent_framework.core.agent_component import AgentComponent
+from agent_framework.core.checkpoints import CHECKPOINTS_COLLECTION, CheckpointStore
+from agent_framework.core.events import events_after
 from agent_framework.core.llm_client import (
     SyncLLMClient,
     as_sync_client,
     is_async_client,
     openai_client,
 )
+from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.core.prompt_loader import PromptLoader
 from agent_framework.core.schema_loader import SchemaLoader
+from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.core.workflow_engine import WorkflowEngine
 from agent_framework.tests import test_workflow_engine as engine_tests
+from agent_framework.tests.records import plain
 
 # The engine's execution tests again, with execute() going through execute_async()
 # awaited inside a running event loop (see run_through_execute_async)
@@ -523,7 +528,7 @@ def test_a_cancel_request_does_not_wait_for_a_blocking_hook(make_engine, tmp_pat
 
 def _first_open(escalations):
     for _ in range(250):
-        open_now = escalations.query(status="open")
+        open_now = plain(escalations.query(status="open"))
         if open_now:
             return open_now[0]
         time.sleep(0.02)
@@ -563,3 +568,102 @@ def test_a_cancel_request_ends_a_wait_for_a_person(make_engine, tmp_path, monkey
 
     assert result.error == "Cancelled by alex"
     assert elapsed < 5
+
+
+class SlowStore(TinyDBEngine):
+    """An in-memory store whose every call blocks its thread for ``delay`` seconds."""
+
+    def __init__(self, delay: float) -> None:
+        super().__init__()
+        self.delay = delay
+        self.saves = 0
+
+    def _slow(self) -> None:
+        time.sleep(self.delay)
+
+    def insert(self, collection, document):
+        self._slow()
+        if collection == CHECKPOINTS_COLLECTION:
+            self.saves += 1
+        return super().insert(collection, document)
+
+    def update(self, collection, query, update_data):
+        self._slow()
+        return super().update(collection, query, update_data)
+
+    def find(self, collection, query=None, **options):
+        self._slow()
+        return super().find(collection, query, **options)
+
+    def find_one(self, collection, query):
+        self._slow()
+        return super().find_one(collection, query)
+
+    def delete(self, collection, query):
+        self._slow()
+        return super().delete(collection, query)
+
+
+def test_a_slow_store_does_not_block_other_runs_on_the_loop(make_engine):
+    """#303: every store call of the async engine runs in a thread, so a slow store
+    never stalls the loop; two runs on one loop progress together, and each run's
+    events and checkpoints stay in order."""
+    delay = 0.05
+    store = SlowStore(delay)
+    workflow = _workflow("sequential", [_task("a"), _task("b", ["a"])])
+
+    def engine() -> WorkflowEngine:
+        return make_engine(
+            SlowAsyncClient(delay=0.01),
+            status_logger=WorkflowStatusLogger(store=store),
+            checkpoints=CheckpointStore(store),
+        )
+
+    async def main():
+        gaps = []
+
+        async def ticker(done: asyncio.Event) -> None:
+            last = time.monotonic()
+            while not done.is_set():
+                await asyncio.sleep(0.005)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        done = asyncio.Event()
+        ticks = asyncio.create_task(ticker(done))
+        one, two = engine(), engine()
+        results = await asyncio.gather(
+            one.execute_async(workflow, {}, run_id="one"),
+            two.execute_async(workflow, {}, run_id="two"),
+        )
+        done.set()
+        await ticks
+        return results, gaps
+
+    store.delay = 0  # a first run warms up imports and caches
+    asyncio.run(engine().execute_async(workflow, {}, run_id="warm-up"))
+    store.delay, store.saves = delay, 0
+
+    results, gaps = asyncio.run(main())
+
+    assert all(r.success for r in results), [r.error for r in results]
+    # The loop kept ticking while store calls slept in threads
+    assert max(gaps) < delay, f"the loop was blocked for {max(gaps):.3f}s"
+    assert store.saves == 6  # per run: its start and one checkpoint per node
+    for run_id in ("one", "two"):
+        events = [(e.kind, e.status) for e in events_after(store, 0, run_id)]
+        assert events[0] == ("run", "running") and events[-1] == ("run", "succeeded"), events
+        nodes = [e for e in events if e[0] == "node"]
+        assert nodes and all(e[0] == "node" for e in events[1:-1]), events
+        assert CheckpointStore(store).load(run_id) == {}  # cleared after the finish
+    # Both runs progressed together: each one's nodes ran before the other finished
+    seq = {
+        (e.run_id, e.kind, e.status): e.seq
+        for e in events_after(store, 0)
+        if e.kind in ("run", "node") and e.run_id in ("one", "two")
+    }
+    for run_id, other in (("one", "two"), ("two", "one")):
+        assert seq[(run_id, "node", "running")] < seq[(other, "run", "succeeded")], seq
+        run = WorkflowStatusLogger(store=store).get_run(run_id)
+        assert run.status == "succeeded" and [n.node_id for n in run.nodes] == ["a", "b"]

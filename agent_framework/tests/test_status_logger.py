@@ -14,6 +14,7 @@ from agent_framework.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLog
 from agent_framework.core.assets import content_hash
 from agent_framework.core.node_executor import NodeExecutionResult
 from agent_framework.core.workflow_exceptions import NodeExecutionError
+from agent_framework.tests.records import plain
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR, schema_driven_llm
 
 TRIAGE = EXAMPLES_DIR / "support_ticket_triage.json"
@@ -95,7 +96,7 @@ class TestRunRecords:
         ).execute(_two_step_workflow(), {})
         assert result.success, result.error
 
-        run = status.get_run(result.metadata["run_id"])
+        run = plain(status.get_run(result.metadata["run_id"]))
         assert run is not None
         assert run["workflow_id"] == "two_steps"
         assert run["workflow_name"] == "Two Steps"
@@ -125,7 +126,7 @@ class TestRunRecords:
         result = WorkflowEngine(
             default_model="gpt-4", llm_client=_client(), status_logger=status
         ).execute(_two_step_workflow(), {"secret": "do-not-log"})
-        run = status.get_run(result.metadata["run_id"])
+        run = plain(status.get_run(result.metadata["run_id"]))
         assert "do-not-log" not in json.dumps(run)
         assert '"ok"' not in json.dumps(run)  # node output
 
@@ -137,7 +138,7 @@ class TestRunRecords:
         result = engine.execute(workflow, {})
         assert not result.success
 
-        run = status.get_run(result.metadata["run_id"])
+        run = plain(status.get_run(result.metadata["run_id"]))
         assert run is not None
         assert run["status"] == "failed"
         assert run["error"] == result.error
@@ -163,7 +164,7 @@ class TestRunRecords:
         engine = WorkflowEngine(default_model="gpt-4", llm_client=llm, status_logger=status)
         result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
 
-        nodes = {n["node_id"]: n for n in status.get_node_runs(result.metadata["run_id"])}
+        nodes = {n["node_id"]: n for n in plain(status.get_node_runs(result.metadata["run_id"]))}
         rejected = nodes["analyze_patterns"]
         assert rejected["status"] == ("failed" if strategy == "fail" else "skipped")
         assert (rejected["error_type"], rejected["error_cause"]) == (
@@ -188,7 +189,7 @@ class TestRunRecords:
         )
         status.node_finished(node_run_id, result=skipped)
 
-        node = status.get_node_runs("run")[0]
+        node = plain(status.get_node_runs("run"))[0]
         assert (node["status"], node["error"], node["error_type"], node["error_cause"]) == (
             "skipped",
             "LLM unavailable",
@@ -204,7 +205,7 @@ class TestRunRecords:
         ).execute(workflow, {})
         assert not result.success
 
-        run = status.get_run(result.metadata["run_id"])
+        run = plain(status.get_run(result.metadata["run_id"]))
         assert run is not None
         assert run["status"] == "failed"
         assert run["nodes"] == []
@@ -231,7 +232,7 @@ class TestNestedNodes:
         )
         result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
         assert result.success, result.error
-        run = status.get_run(result.metadata["run_id"])
+        run = plain(status.get_run(result.metadata["run_id"]))
         assert run is not None
         return run
 
@@ -339,26 +340,32 @@ class TestQuery:
         return ids
 
     def test_filters(self, status: WorkflowStatusLogger, runs: List[str]) -> None:
-        assert [r["run_id"] for r in status.query()] == runs[::-1]
-        assert [r["run_id"] for r in status.query(workflow_id="two_steps")] == runs[1::-1]
-        assert [r["run_id"] for r in status.query(status="failed")] == [runs[0]]
-        assert [r["run_id"] for r in status.query(limit=1)] == [runs[2]]
-        assert all("nodes" not in r for r in status.query())
+        assert [r["run_id"] for r in plain(status.query())] == runs[::-1]
+        assert [r["run_id"] for r in plain(status.query(workflow_id="two_steps"))] == runs[1::-1]
+        assert [r["run_id"] for r in plain(status.query(status="failed"))] == [runs[0]]
+        assert [r["run_id"] for r in plain(status.query(limit=1))] == [runs[2]]
+        assert all("nodes" not in r for r in plain(status.query()))
 
     def test_time_range(self, status: WorkflowStatusLogger, runs: List[str]) -> None:
         now = datetime.now(UTC)
-        assert len(status.query(since=now - timedelta(minutes=1))) == 3
-        assert status.query(since=now + timedelta(minutes=1)) == []
-        assert status.query(until=(now - timedelta(minutes=1)).isoformat()) == []
+        assert len(plain(status.query(since=now - timedelta(minutes=1)))) == 3
+        assert plain(status.query(since=now + timedelta(minutes=1))) == []
+        assert plain(status.query(until=(now - timedelta(minutes=1)).isoformat())) == []
         # naive datetimes are taken as UTC
         assert (
-            len(status.query(until=datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=1)))
+            len(
+                plain(
+                    status.query(
+                        until=datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=1)
+                    )
+                )
+            )
             == 3
         )
 
     def test_unknown_run(self, status: WorkflowStatusLogger) -> None:
-        assert status.get_run("nope") is None
-        assert status.get_node_runs("nope") == []
+        assert plain(status.get_run("nope")) is None
+        assert plain(status.get_node_runs("nope")) == []
 
     def test_file_store_keeps_history(self, tmp_path: Path) -> None:
         path = str(tmp_path / "status.json")
@@ -370,8 +377,8 @@ class TestQuery:
         with TinyDBEngine(path) as store:
             run = WorkflowStatusLogger(store=store).get_run(result.metadata["run_id"])
         assert run is not None
-        assert run["status"] == "succeeded"
-        assert len(run["nodes"]) == 2
+        assert run.status == "succeeded"
+        assert len(run.nodes) == 2
 
 
 class TestRobustness:
@@ -393,7 +400,7 @@ class TestRobustness:
         node_run_id = status.node_started("run", "wf", {"node_id": "n", "node_type": "task"})
         wrapped = NodeExecutionError("n", "task", ValueError("boom"))
         status.node_finished(node_run_id, error=wrapped)
-        node = status.get_node_runs("run")[0]
+        node = plain(status.get_node_runs("run"))[0]
         assert (node["status"], node["error_type"], node["error_cause"]) == (
             "failed",
             "NodeExecutionError",
@@ -406,7 +413,7 @@ class TestRobustness:
         status.node_finished(
             node_run_id, result=NodeExecutionResult("n", "task", success=False, error="bad")
         )
-        node = status.get_node_runs("run")[0]
+        node = plain(status.get_node_runs("run"))[0]
         assert (node["status"], node["error"], node["node_type"]) == ("failed", "bad", "task")
 
 
@@ -437,15 +444,15 @@ class TestPayloadCapture:
         run_id = self._run(status, {"ticket": "T-1"})
 
         assert status.capture_payloads is False
-        assert status.get_payloads(run_id) == []
+        assert plain(status.get_payloads(run_id)) == []
         assert status.store.count(status.payloads_collection) == 0
 
     def test_records_workflow_and_node_inputs_and_outputs(self) -> None:
         status = WorkflowStatusLogger(capture_payloads=True)
         run_id = self._run(status, {"ticket": "T-1"})
 
-        nodes = {n["node_id"]: n["node_run_id"] for n in status.get_node_runs(run_id)}
-        payloads = {(p["node_id"], p["kind"]): p for p in status.get_payloads(run_id)}
+        nodes = {n["node_id"]: n["node_run_id"] for n in plain(status.get_node_runs(run_id))}
+        payloads = {(p["node_id"], p["kind"]): p for p in plain(status.get_payloads(run_id))}
         assert set(payloads) == {
             (None, "input"),
             (None, "output"),
@@ -461,7 +468,7 @@ class TestPayloadCapture:
         assert payloads[("second", "output")]["data"] == {"answer": "ok"}
         assert payloads[(None, "output")]["data"] == {"answer": "ok"}
         assert payloads[("second", "input")]["node_run_id"] == nodes["second"]
-        assert status.get_payloads(run_id, node_run_id=nodes["first"]) == [
+        assert plain(status.get_payloads(run_id, node_run_id=nodes["first"])) == [
             payloads[("first", "input")],
             payloads[("first", "output")],
         ]
@@ -479,14 +486,18 @@ class TestPayloadCapture:
         assert result.success, result.error
         run_id = result.metadata["run_id"]
 
-        runs = status.get_node_runs(run_id)
+        runs = plain(status.get_node_runs(run_id))
         iterations = [n for n in runs if n["node_id"] == "summarize_message"]
         assert len(iterations) == 2
-        inputs = [status.get_payloads(run_id, node_run_id=n["node_run_id"]) for n in iterations]
+        inputs = [
+            plain(status.get_payloads(run_id, node_run_id=n["node_run_id"])) for n in iterations
+        ]
         assert all({p["kind"] for p in node} == {"input", "output"} for node in inputs)
         assert inputs[0][0]["data"] != inputs[1][0]["data"]  # each iteration's own message
         group_child = next(n for n in runs if n["node_id"] == "find_articles")
-        assert {p["kind"] for p in status.get_payloads(run_id, group_child["node_run_id"])} == {
+        assert {
+            p["kind"] for p in plain(status.get_payloads(run_id, group_child["node_run_id"]))
+        } == {
             "input",
             "output",
         }
@@ -501,7 +512,7 @@ class TestPayloadCapture:
 
         status.record_payload("run", "input", data)
 
-        [payload] = status.get_payloads("run")
+        [payload] = plain(status.get_payloads("run"))
         assert payload["data"] == {
             "user": "ada",
             "Password": "[redacted]",
@@ -518,7 +529,10 @@ class TestPayloadCapture:
 
         status.record_payload("run", "input", {"Email": "a@b.c", "password": "p"})
 
-        assert status.get_payloads("run")[0]["data"] == {"Email": "[redacted]", "password": "p"}
+        assert plain(status.get_payloads("run"))[0]["data"] == {
+            "Email": "[redacted]",
+            "password": "p",
+        }
 
     def test_truncates_large_payloads(self) -> None:
         status = WorkflowStatusLogger(capture_payloads=True, max_payload_bytes=100)
@@ -526,7 +540,7 @@ class TestPayloadCapture:
 
         status.record_payload("run", "output", data)
 
-        [payload] = status.get_payloads("run")
+        [payload] = plain(status.get_payloads("run"))
         assert payload["truncated"] is True
         assert payload["data"] is None
         assert payload["size_bytes"] == len(json.dumps(data, ensure_ascii=False).encode())
@@ -542,7 +556,7 @@ class TestPayloadCapture:
         status.record_payload("run", "input", {"attempt": 1}, node_run_id="n1", node_id="a")
         status.record_payload("run", "input", {"attempt": 2}, node_run_id="n1", node_id="a")
 
-        assert [p["data"] for p in status.get_payloads("run")] == [{"attempt": 2}]
+        assert [p["data"] for p in plain(status.get_payloads("run"))] == [{"attempt": 2}]
 
     def test_purge_by_run_and_by_date(self) -> None:
         status = WorkflowStatusLogger(capture_payloads=True)
@@ -555,11 +569,11 @@ class TestPayloadCapture:
             )
 
         assert status.purge_payloads(before=datetime(2021, 1, 1, tzinfo=UTC)) == 6
-        assert status.get_payloads(old_run) == []
-        assert len(status.get_payloads(new_run)) == 6
-        assert status.get_run(old_run) is not None  # the run's metadata stays
+        assert plain(status.get_payloads(old_run)) == []
+        assert len(plain(status.get_payloads(new_run))) == 6
+        assert plain(status.get_run(old_run)) is not None  # the run's metadata stays
         assert status.purge_payloads(run_id=new_run) == 6
-        assert status.get_payloads(new_run) == []
+        assert plain(status.get_payloads(new_run)) == []
         with pytest.raises(ValueError, match="before or run_id"):
             status.purge_payloads()
 
@@ -598,7 +612,7 @@ def _invalid_first(invalid: int) -> Mock:
 
 
 def _first_node(status: WorkflowStatusLogger, run_id: str) -> Dict[str, Any]:
-    return next(n for n in status.get_node_runs(run_id) if n["node_id"] == "first")
+    return next(n for n in plain(status.get_node_runs(run_id)) if n["node_id"] == "first")
 
 
 class TestLastRequest:

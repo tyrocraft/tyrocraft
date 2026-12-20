@@ -46,9 +46,10 @@ def analytics_overview(ctx: AppContext) -> AnalyticsOverview:
     """
     with ctx.status() as logger:
         rows = core.analytics_overview(logger, **ctx.analytics_options())
-        items = {i["workflow_id"]: i for i in recs.recommendation_items(logger)}
+        items = {i.workflow_id: i for i in recs.recommendation_items(logger)}
     for row in rows:
-        row["recommendations"] = len(items.get(row["workflow_id"], {}).get("recommendations") or [])
+        item = items.get(row["workflow_id"])
+        row["recommendations"] = len(item.recommendations) if item else 0
     return AnalyticsOverview(workflows=[OverviewRow.model_validate(row) for row in rows])
 
 
@@ -84,7 +85,7 @@ def workflow_recommendations(
         item = recs.recommendation_item(logger, workflow_id)
     shown = recs.without_dismissed(
         found,
-        (item or {}).get("dismissed") or {},
+        item.dismissed if item else {},
         **({"delta": options["delta"]} if "delta" in options else {}),
     )
     return WorkflowRecommendations(
@@ -92,7 +93,7 @@ def workflow_recommendations(
         last=last,
         recommendations=[Recommendation.model_validate(r) for r in shown],
         dismissed=len(found) - len(shown),
-        item=RecommendationItem.model_validate(item) if item else None,
+        item=item,
     )
 
 
@@ -101,9 +102,7 @@ def list_recommendations(ctx: AppContext, status: Optional[str] = None) -> Recom
     with ctx.status() as logger:
         items = recs.recommendation_items(logger, status)
         open_count = len(recs.recommendation_items(logger, recs.OPEN))
-    return RecommendationList(
-        items=[RecommendationItem.model_validate(i) for i in items], open_count=open_count
-    )
+    return RecommendationList(items=items, open_count=open_count)
 
 
 def responder_name(responder: Any) -> str:
@@ -132,7 +131,7 @@ def acknowledge(ctx: AppContext, workflow_id: str, responder: Any) -> Recommenda
             )
         except KeyError:
             raise NotFound(f"No such recommendation of '{workflow_id}'") from None
-    return RecommendationItem.model_validate(item)
+    return item
 
 
 def dismiss(
@@ -160,4 +159,4 @@ def dismiss(
             )
         except KeyError:
             raise NotFound(f"No such recommendation of '{workflow_id}'") from None
-    return RecommendationItem.model_validate(item)
+    return item

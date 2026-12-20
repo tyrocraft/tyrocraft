@@ -55,7 +55,7 @@ from .result_aggregator import ResultAggregator
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
-from .status_logger import WorkflowStatusLogger, current_run_id, report_status
+from .status_logger import WorkflowStatusLogger, current_run_id, report_status_async
 from .workflow_exceptions import (
     TokenBudgetExhaustedError,
     WorkflowCancelledError,
@@ -752,17 +752,17 @@ class WorkflowEngine:
         status = self._status_logger
         capture = bool(status and status.capture_payloads)
         if status:
-            report_status(status.workflow_started, run_id, workflow_definition)
+            await report_status_async(status.workflow_started, run_id, workflow_definition)
             if status.record_assets:
-                report_status(self._record_assets, status, run_id, workflow_definition)
+                await report_status_async(self._record_assets, status, run_id, workflow_definition)
             if capture:
-                report_status(status.record_payload, run_id, "input", workflow_input)
+                await report_status_async(status.record_payload, run_id, "input", workflow_input)
         try:
             result = await self._execute(workflow_definition, workflow_input, timeout_seconds)
         except BaseException as e:
             if status:
                 cancelled = isinstance(e, asyncio.CancelledError)
-                report_status(
+                await report_status_async(
                     status.workflow_finished,
                     run_id,
                     success=False,
@@ -773,14 +773,14 @@ class WorkflowEngine:
                 )
             if not isinstance(e, asyncio.CancelledError):
                 # A cancelled task (e.g. its worker lost the job) may resume elsewhere
-                self._clear_checkpoints(run_id)
+                await self._clear_checkpoints(run_id)
             raise
         result.metadata["run_id"] = run_id
-        self._clear_checkpoints(run_id)
+        await self._clear_checkpoints(run_id)
         if status:
             if capture:
-                report_status(status.record_payload, run_id, "output", result.output)
-            report_status(
+                await report_status_async(status.record_payload, run_id, "output", result.output)
+            await report_status_async(
                 status.workflow_finished,
                 run_id,
                 success=result.success,
@@ -799,7 +799,7 @@ class WorkflowEngine:
                     if isinstance(self._recommendations, Mapping)
                     else {}
                 )
-                report_status(
+                await report_status_async(
                     refresh_recommendations,
                     status,
                     workflow_definition.get("workflow_id", "unknown"),
@@ -847,7 +847,7 @@ class WorkflowEngine:
             self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
             self._initialize_execution(workflow_definition, workflow_input)
-            resumes = self._restore_checkpoints()
+            resumes = await self._restore_checkpoints()
             self._executor.set_workflow_deadline(timeout, start_time)
 
             # Call on_start hook (once per run: not again when it resumes)
@@ -860,7 +860,7 @@ class WorkflowEngine:
                         "timestamp": time.time(),
                     },
                 )
-                self._mark_started()
+                await self._mark_started()
 
             # Step 4: Execute nodes based on strategy
             strategy = workflow_definition.get("execution_strategy", "sequential")
@@ -1463,20 +1463,21 @@ class WorkflowEngine:
             result = await execute(node_id)
         finally:
             current_path.reset(token)
-        self._save_checkpoint(result, key)
+        await self._save_checkpoint(result, key)
         return result
 
     # ------------------------------------------------------------ checkpoints
 
-    def _restore_checkpoints(self) -> bool:
+    async def _restore_checkpoints(self) -> bool:
         """Load the run's checkpoints (none unless it is executing again) and count
         on from their token count; whether the run resumes (it had started)."""
         checkpoints = self._checkpoints
         if checkpoints is None:
             return False
-        self._restored = report_status(checkpoints.load, self._run_id) or {}
-        self._executor.count_tokens(report_status(checkpoints.tokens_used, self._run_id) or 0)
-        resumes = bool(report_status(checkpoints.started, self._run_id))
+        self._restored = await report_status_async(checkpoints.load, self._run_id) or {}
+        tokens = await report_status_async(checkpoints.tokens_used, self._run_id)
+        self._executor.count_tokens(tokens or 0)
+        resumes = bool(await report_status_async(checkpoints.started, self._run_id))
         if resumes:
             logger.info(
                 "Run %s resumes: %d finished node(s) restored from checkpoints",
@@ -1485,12 +1486,12 @@ class WorkflowEngine:
             )
         return resumes
 
-    def _mark_started(self) -> None:
+    async def _mark_started(self) -> None:
         """Checkpoint that the run started (its on_start hooks ran)."""
         if self._checkpoints is not None:
-            report_status(self._checkpoints.mark_started, self._run_id)
+            await report_status_async(self._checkpoints.mark_started, self._run_id)
 
-    def _save_checkpoint(self, result: NodeExecutionResult, path: str) -> None:
+    async def _save_checkpoint(self, result: NodeExecutionResult, path: str) -> None:
         """Checkpoint a finished node under its path: its result and the outputs it
         stored in the data router (its own and its child nodes')."""
         if self._checkpoints is None:
@@ -1503,17 +1504,17 @@ class WorkflowEngine:
         }
         if result.success:
             outputs[result.node_id] = result.output
-        report_status(
+        await report_status_async(
             self._checkpoints.save, self._run_id, result, outputs, self._executor.tokens_used, path
         )
 
-    def _clear_checkpoints(self, run_id: str) -> None:
+    async def _clear_checkpoints(self, run_id: str) -> None:
         """Delete the checkpoints of a finished run, and cancel the escalations kept
         for its resumed nodes that they didn't ask again."""
         if self._checkpoints is not None:
-            report_status(self._checkpoints.clear, run_id)
+            await report_status_async(self._checkpoints.clear, run_id)
             if self._escalations is not None:
-                report_status(self._escalations.drop_resumable, run_id)
+                await report_status_async(self._escalations.drop_resumable, run_id)
 
     async def _execute_top_level_node_async(self, node_id: str) -> NodeExecutionResult:
         """Run _execute_top_level_node (in this task).
@@ -1539,9 +1540,7 @@ class WorkflowEngine:
         async def watch() -> None:
             while executor.cancelled_by is None:
                 await asyncio.sleep(CANCEL_POLL_SECONDS)
-                cancelled_by = await asyncio.to_thread(
-                    report_status, escalations.cancel_requested, run_id
-                )
+                cancelled_by = await report_status_async(escalations.cancel_requested, run_id)
                 if cancelled_by is not None:
                     executor.cancel(cancelled_by)
 

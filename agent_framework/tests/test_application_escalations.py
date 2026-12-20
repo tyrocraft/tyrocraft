@@ -21,7 +21,7 @@ def ctx(tmp_path: Path) -> Iterator[AppContext]:
 def _open(ctx: AppContext, run_id: str = "run1") -> str:
     with ctx.escalations() as store:
         escalation = store.create("human_task", "Approve the reply", ACTIONS, run_id=run_id)
-    return str(escalation["escalation_id"])
+    return escalation.escalation_id
 
 
 def test_list_filters_and_counts_open(ctx: AppContext) -> None:

@@ -904,8 +904,8 @@ result = engine.execute(workflow, workflow_input)   # blocks while the person de
 
 # Elsewhere (another thread, process or application sharing the store):
 for escalation in escalations.query(status="open"):
-    escalations.claim(escalation["escalation_id"], "alex")         # optional: nobody else answers meanwhile
-    escalations.resolve(escalation["escalation_id"], "edit", {"reply": "..."}, responder="alex")
+    escalations.claim(escalation.escalation_id, "alex")         # optional: nobody else answers meanwhile
+    escalations.resolve(escalation.escalation_id, "edit", {"reply": "..."}, responder="alex")
 ```
 
 [`examples/approval_offline.py`](./examples/approval_offline.py) runs this end to end without a model.
@@ -958,8 +958,8 @@ engine = WorkflowEngine(llm_client=llm_client, status_logger=status)
 
 result = engine.execute(workflow, workflow_input)
 run = status.get_run(result.metadata["run_id"])   # the run plus its node executions
-for node in run["nodes"]:
-    print(node["node_id"], node["status"], node["duration_ms"], node.get("model"))
+for node in run.nodes:
+    print(node.node_id, node.status, node.duration_ms, node.model)
 
 # Run history, most recent first
 failed = status.query(workflow_id="feedback_pipeline", status="failed", since="2026-01-01")
@@ -990,6 +990,7 @@ handler = StoreLogHandler(store, level=logging.INFO)    # the status store: one 
 logging.getLogger("agent_framework").addHandler(handler)  # and/or your own loggers
 handler.records(run_id=result.metadata["run_id"], level="warning")
 ```
+- **Records are models.** The stores read and write the Pydantic models of `agent_framework.core.records` (`RunRecord`, `RunNode`, `Payload`, `ToolCall`, `Escalation`, `Schedule`, `Event`, ...). There is no ORM: a document validates into its model when read (keys the model doesn't list included), and `dump(model)` gives back the stored document.
 - **Never breaks a workflow.** A failing store or logger is reported as a warning; the workflow still runs. `result.metadata["run_id"]` is set for every run, with or without a status logger.
 
 ### Workflow Analytics

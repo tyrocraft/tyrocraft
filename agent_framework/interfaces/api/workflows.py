@@ -11,9 +11,10 @@ from ...application.models import (
     SchemaList,
     WorkflowDescription,
     WorkflowDetail,
+    WorkflowDocument,
     WorkflowList,
 )
-from .base import Ctx, json_body, object_body, raw_body, returns
+from .base import Ctx, body, raw_body, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["workflows"])
 
@@ -42,13 +43,11 @@ async def get_schema(name: str, ctx: Ctx) -> SchemaDetail:
     return await run_in_threadpool(workflows_uc.get_schema, ctx, name)
 
 
-@router.post(
-    "/validate", **returns(WorkflowDescription), openapi_extra=object_body("A workflow definition")
-)
+@router.post("/validate", **returns(WorkflowDescription), openapi_extra=body(WorkflowDocument))
 async def validate_workflow(request: Request, ctx: Ctx) -> WorkflowDescription:
     """Validate a workflow definition, as ``/api/workflows/{file}`` shows one; stores nothing."""
-    document = await json_body(request)
-    return await run_in_threadpool(workflows_uc.validate_workflow, ctx, document)
+    document = await request_model(request, WorkflowDocument)
+    return await run_in_threadpool(workflows_uc.validate_workflow, ctx, document.root)
 
 
 @router.get("/workflows/{file:path}", **returns(WorkflowDetail))
@@ -61,7 +60,7 @@ async def get_workflow(file: str, ctx: Ctx) -> WorkflowDetail:
     "/workflows/{file:path}",
     **returns(SavedWorkflow),
     status_code=201,
-    openapi_extra=object_body("A valid workflow definition, saved as sent"),
+    openapi_extra=body(WorkflowDocument, "A valid workflow definition, saved as sent"),
 )
 async def save_workflow(file: str, request: Request, ctx: Ctx) -> SavedWorkflow:
     """Save a valid workflow: a new file, or a new revision in the store."""

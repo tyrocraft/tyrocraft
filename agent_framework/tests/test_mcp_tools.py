@@ -40,6 +40,7 @@ from agent_framework.core.mcp_tools import (
 )
 from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.tests.mcp_test_server import build_server
+from agent_framework.tests.records import plain
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_SERVER = [sys.executable, "-m", "agent_framework.tests.mcp_test_server"]
@@ -711,15 +712,15 @@ class TestEngine:
         assert result.node_results["research"].metadata["tool_calls"] == 2
 
         run_id = result.metadata["run_id"]
-        [node_run] = status.get_node_runs(run_id)
+        [node_run] = plain(status.get_node_runs(run_id))
         assert node_run["tool_calls"] == 2
-        calls = status.get_tool_calls(run_id)
+        calls = plain(status.get_tool_calls(run_id))
         assert [(c["tool"], c["status"]) for c in calls] == [
             ("lookup", "succeeded"),
             ("write_note", "succeeded"),
         ]
         assert {c["node_run_id"] for c in calls} == {node_run["node_run_id"]}
-        assert status.get_tool_calls(run_id, node_run_id=node_run["node_run_id"]) == calls
+        assert plain(status.get_tool_calls(run_id, node_run_id=node_run["node_run_id"])) == calls
         assert "call ACME" not in json.dumps(calls)  # metadata only
         # The run's connections are closed
         assert engine._mcp_tools is None
@@ -740,7 +741,7 @@ class TestEngine:
         result = engine.execute(_workflow(_task("research", [ADD, LOOKUP])), {})
         assert result.success, result.error
 
-        [node_run] = status.get_node_runs(result.metadata["run_id"])
+        [node_run] = plain(status.get_node_runs(result.metadata["run_id"]))
         offered = {t["function"]["name"]: t for t in llm.requests[0]["tools"]}
         recorded = {(t["server"], t["tool"]): t["hash"] for t in node_run["tools"]}
         assert set(recorded) == {("calc", "add"), ("calc", "lookup")}
@@ -850,11 +851,13 @@ class TestEngine:
         seen: List[Dict[str, Any]] = []
 
         def person() -> None:
-            while not escalations.query(status="open"):
+            while not plain(escalations.query(status="open")):
                 time.sleep(0.01)
-            escalation = escalations.query(status="open")[0]
+            escalation = plain(escalations.query(status="open"))[0]
             seen.append(escalation)
-            escalations.resolve(escalation["escalation_id"], action, response, responder="alex")
+            plain(
+                escalations.resolve(escalation["escalation_id"], action, response, responder="alex")
+            )
 
         threading.Thread(target=person, daemon=True).start()
         result = engine.execute(_workflow(_task("writer", [WRITE_NOTE])), {})

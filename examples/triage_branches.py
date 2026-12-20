@@ -76,14 +76,14 @@ def main() -> None:
         print(f"Ticket {number}: {workflow_input['ticket']}")
         print(f"  classified as {json.dumps(classification)}")
         branches = {
-            node["parent_node_id"]: node["node_id"]
-            for node in run["nodes"]
-            if node["parent_node_id"] in ("route_by_category", "check_urgency")
+            node.parent_node_id: node.node_id
+            for node in run.nodes
+            if node.parent_node_id in ("route_by_category", "check_urgency")
         }
         print(f"  route_by_category ran {branches['route_by_category']}")
         print(f"  check_urgency ran {branches['check_urgency']}")
         print("  trace:")
-        print_trace(run["nodes"], indent="    ", order=[n["node_id"] for n in workflow["nodes"]])
+        print_trace(run.nodes, indent="    ", order=[n["node_id"] for n in workflow["nodes"]])
         print(f"  success: {result.success}\n")
         if not result.success:
             raise SystemExit(f"Workflow failed: {result.error}")

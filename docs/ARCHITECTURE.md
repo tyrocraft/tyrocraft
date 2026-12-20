@@ -31,6 +31,16 @@ flowchart TB
   `AsyncHttpClient`, one contract test suite for all four), the CLI on
   `Client` and the MCP server on `AsyncClient`, so all three expose the same
   operations.
+- **Adding an operation** (#305): each operation is declared once, as an
+  `@operation` in `interfaces/client/protocol.Operations` that returns its
+  `Call`: the use case to run in-process (`local`) and the REST request that does
+  the same (`method`, `path`, `params`, `body`). All four clients get it as a
+  method (`Client.send` / `AsyncClient.send` perform the call; mypy types it as
+  sync on a `Client` and as a coroutine on an `AsyncClient`). So a new operation
+  takes three edits: (1) the use case in `application/`, (2) its `@operation`,
+  (3) its route in `interfaces/api/` (with a request model if it takes a body),
+  plus a `commands.COMMANDS` row to put it on the CLI. The client contract test
+  `test_a_new_operation_is_declared_once` shows it.
 - **`runtime/worker.py`**: runs are durable jobs in the store; workers (in the
   Studio process or `agent-framework worker`) claim them under a lease
   (`core/leases.py`, the one lease implementation).

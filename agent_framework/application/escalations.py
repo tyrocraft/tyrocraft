@@ -20,7 +20,7 @@ from ..core.escalations import (
 from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from .errors import Conflict, Invalid, NotFound
-from .models import Escalation, EscalationDetail, EscalationList
+from .models import Escalation, EscalationDetail, EscalationList, RunSummary, dump
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -52,9 +52,7 @@ def list_escalations(
             status=status, run_id=run_id, claimed_by=claimed_by, unclaimed=unclaimed, limit=limit
         )
         open_count = len(store.query(status=ACTIVE))
-    return EscalationList(
-        escalations=[Escalation.model_validate(e) for e in found], open_count=open_count
-    )
+    return EscalationList(escalations=found, open_count=open_count)
 
 
 def get_escalation(ctx: "AppContext", escalation_id: str) -> EscalationDetail:
@@ -70,20 +68,28 @@ def get_escalation(ctx: "AppContext", escalation_id: str) -> EscalationDetail:
         escalation = store.get(escalation_id)
         if escalation is None:
             raise NotFound(f"No escalation '{escalation_id}'")
-        escalation["events"] = store.events(escalation_id)
-        run = logger.get_run(escalation["run_id"])
-    escalation["run"] = run and {k: v for k, v in run.items() if k != "nodes"}
+        events = store.events(escalation_id)
+        run = logger.get_run(escalation.run_id)
+    summary = run and RunSummary.model_validate(
+        {k: v for k, v in dump(run).items() if k != "nodes"}
+    )
     entry = (
-        by_id_and_version(ctx.workflow_files()).get((run["workflow_id"], str(run.get("version"))))
+        by_id_and_version(ctx.workflow_files()).get((run.workflow_id, str(run.version)))
         if run
         else None
     )
-    escalation["workflow_file"] = entry["file"] if entry else None
-    statuses = node_status(run["nodes"]) if run else {}
-    rejected = input_rejected(run["nodes"]) if run else set()
-    escalation["graph"] = graph(entry["definition"], statuses, rejected) if entry else None
-    escalation["diagram"] = diagram(entry["definition"], statuses, rejected) if entry else None
-    return EscalationDetail.model_validate(escalation)
+    statuses = node_status(run.nodes) if run else {}
+    rejected = input_rejected(run.nodes) if run else set()
+    return EscalationDetail.model_validate(
+        {
+            **dump(escalation),
+            "events": events,
+            "run": summary,
+            "workflow_file": entry["file"] if entry else None,
+            "graph": graph(entry["definition"], statuses, rejected) if entry else None,
+            "diagram": diagram(entry["definition"], statuses, rejected) if entry else None,
+        }
+    )
 
 
 def act_on_escalation(
@@ -122,4 +128,4 @@ def act_on_escalation(
         raise Conflict(str(e)) from e
     except EscalationValidationError as e:
         raise Invalid(str(e), e.errors) from e
-    return Escalation.model_validate(changed)
+    return changed

@@ -38,6 +38,7 @@ import pytest
 from anyio.from_thread import BlockingPortal, start_blocking_portal
 
 from agent_framework.application import AppContext
+from agent_framework.application import schedules as schedules_uc
 from agent_framework.application.errors import (
     ApplicationError,
     BadRequest,
@@ -47,13 +48,14 @@ from agent_framework.application.errors import (
     NotFound,
     Unavailable,
 )
-from agent_framework.application.models import Run, dump
+from agent_framework.application.models import Run, ScheduleList, dump
 from agent_framework.application.project_settings import StudioSettings, save_settings
 from agent_framework.core import PREBUILT_WORKFLOWS_DIR
 from agent_framework.core.nosql_engine import open_store
 from agent_framework.core.recommendations import refresh_recommendations
 from agent_framework.interfaces.client import AsyncClient, Client
-from agent_framework.interfaces.client.protocol import Operations
+from agent_framework.interfaces.client.protocol import Call, Operations, operation
+from agent_framework.tests.records import plain
 from agent_framework.tests.test_analytics import Recorder, _task
 from agent_framework.tests.test_escalations import ACTIONS
 
@@ -89,12 +91,14 @@ def _seed(project: Project) -> None:
             recorder.run([_task(llm_parameters={"model": "m2", "temperature": 0.2})])
         for _ in range(10):
             recorder.run([_task(llm_attempts=2)])
-        refresh_recommendations(recorder.status, "flow")
+        plain(refresh_recommendations(recorder.status, "flow"))
         recorder.status.workflow_started(RUNNING, {"workflow_id": "other"})
     ctx = AppContext.from_settings(settings_path=project.settings_path)
     try:
         with ctx.escalations() as escalations:
-            created = escalations.create("human_task", "Approve the reply", ACTIONS, run_id="r1")
+            created = plain(
+                escalations.create("human_task", "Approve the reply", ACTIONS, run_id="r1")
+            )
         project.escalation_id = str(created["escalation_id"])
     finally:
         ctx.close()
@@ -164,7 +168,8 @@ class ClientContract:
     def _returns_models(self, client: Client, monkeypatch: Any) -> None:
         """Every operation returns the model its protocol method declares."""
         for name in OPERATIONS:
-            model = typing.get_type_hints(getattr(Operations, name))["return"]
+            hint = typing.get_type_hints(getattr(Operations, name))["return"]
+            model = typing.get_args(hint)[0]  # Call[model]
             monkeypatch.setattr(client, name, _checked(getattr(client, name), model, name))
 
     def raises(self, error: Type[ApplicationError], match: str = "") -> Any:
@@ -186,7 +191,24 @@ class ClientContract:
         return example
 
     def test_is_a_client(self, client: Client) -> None:
-        assert isinstance(client, Client)
+        if isinstance(client, Synced):
+            assert isinstance(client.wrapped, AsyncClient)
+        else:
+            assert isinstance(client, Client)
+
+    def test_a_new_operation_is_declared_once(self, client: Client, monkeypatch: Any) -> None:
+        """#305: one ``@operation`` (with its use case and route) reaches all four clients."""
+
+        def schedules_again() -> Call[ScheduleList]:
+            """``GET /api/schedules`` under a second name."""
+            return Call(schedules_uc.list_schedules, ScheduleList, "GET", "/api/schedules")
+
+        monkeypatch.setattr(
+            Operations, "schedules_again", operation(schedules_again), raising=False
+        )
+        again = client.schedules_again()  # type: ignore[attr-defined]
+        assert type(again) is ScheduleList
+        assert again == client.list_schedules()
 
     # Workflows and schemas
 

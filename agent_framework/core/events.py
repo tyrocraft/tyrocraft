@@ -26,12 +26,11 @@ from datetime import UTC, datetime
 from typing import Any, Callable, Dict, List, Optional
 
 from .nosql_engine import NoSQLEngine
+from .records import Event
 
 #: Where events live (both in nosql_engine.NOT_COPIED)
 EVENTS_COLLECTION = "events"
 SEQ_COLLECTION = "events_seq"
-
-Event = Dict[str, Any]
 
 
 def record_event(
@@ -54,7 +53,7 @@ def record_event(
             **fields,
         }
         store.insert(EVENTS_COLLECTION, event)
-    return event
+    return Event.model_validate(event)
 
 
 def last_seq(store: NoSQLEngine) -> int:
@@ -73,10 +72,10 @@ def events_after(
     if run_id is not None:
         query = {"run_id": run_id, **query}
     found = store.find(EVENTS_COLLECTION, query, limit=limit)
-    return sorted(
-        ({k: v for k, v in e.items() if not k.startswith("_")} for e in found),
-        key=lambda e: int(e["seq"]),
-    )
+    events = [
+        Event.model_validate({k: v for k, v in e.items() if not k.startswith("_")}) for e in found
+    ]
+    return sorted(events, key=lambda e: e.seq)
 
 
 def prune_events(

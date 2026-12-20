@@ -1,6 +1,6 @@
 """Settings, the folder picker, and copying assets or the store."""
 
-from typing import Any, Dict, Optional
+from typing import Optional, Type
 
 from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
@@ -14,10 +14,11 @@ from ...application.models import (
     Browse,
     CopyAssetsRequest,
     CopyStoreRequest,
+    SettingsDocument,
     SettingsView,
     StoreCopied,
 )
-from .base import Ctx, body, json_body, object_body, returns
+from .base import Ctx, M, body, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -38,38 +39,35 @@ async def browse(
     return await run_in_threadpool(settings_uc.browse, ctx, path, files=files == "1")
 
 
-@router.put(
-    "/settings", **returns(SettingsView), openapi_extra=object_body("The whole settings object")
-)
+@router.put("/settings", **returns(SettingsView), openapi_extra=body(SettingsDocument))
 async def save_settings(request: Request, ctx: Ctx) -> SettingsView:
     """PUT the whole settings object: checked, written to the file, applied at once."""
     settings_uc.check_editable(ctx)
-    document = await json_body(request)
-    return await run_in_threadpool(settings_uc.save_settings, ctx, document)
+    document = await request_model(request, SettingsDocument)
+    return await run_in_threadpool(settings_uc.save_settings, ctx, document.root)
 
 
-async def _settings_document(request: Request, ctx: AppContext) -> Dict[str, Any]:
-    """The JSON body as a dict ({} if not an object); 409 without a settings file."""
+async def _settings_request(request: Request, ctx: AppContext, model: Type[M]) -> M:
+    """The JSON body as ``model``; 409 without a settings file (checked first)."""
     if ctx.settings_path is None:
         raise Conflict("The studio was started without a settings file")
-    document = await json_body(request)
-    return document if isinstance(document, dict) else {}
+    return await request_model(request, model)
 
 
 @router.post("/assets/copy", **returns(AssetsCopied), openapi_extra=body(CopyAssetsRequest))
 async def copy_assets(request: Request, ctx: Ctx) -> AssetsCopied:
     """Copy the latest assets between the store and folders, for the Settings page."""
-    doc = await _settings_document(request, ctx)
+    copy = await _settings_request(request, ctx, CopyAssetsRequest)
     return await run_in_threadpool(
         lambda: assets_uc.copy_assets(
             ctx,
-            doc.get("direction"),
-            doc.get("workflows"),
-            doc.get("schemas"),
-            doc.get("prompts"),
-            dry_run=bool(doc.get("dry_run")),
-            author=doc.get("author"),
-            kinds=doc.get("kinds"),
+            copy.direction,
+            copy.workflows,
+            copy.schemas,
+            copy.prompts,
+            dry_run=copy.dry_run,
+            author=copy.author,
+            kinds=copy.kinds,
         )
     )
 
@@ -77,7 +75,7 @@ async def copy_assets(request: Request, ctx: Ctx) -> AssetsCopied:
 @router.post("/store/copy", **returns(StoreCopied), openapi_extra=body(CopyStoreRequest))
 async def copy_store(request: Request, ctx: Ctx) -> StoreCopied:
     """Copy everything in the status store to an empty or new store."""
-    doc = await _settings_document(request, ctx)
+    copy = await _settings_request(request, ctx, CopyStoreRequest)
     return await run_in_threadpool(
-        lambda: assets_uc.copy_store(ctx, doc.get("target"), dry_run=bool(doc.get("dry_run")))
+        lambda: assets_uc.copy_store(ctx, copy.target, dry_run=copy.dry_run)
     )

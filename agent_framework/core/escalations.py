@@ -16,7 +16,7 @@ any other application sharing the store use the same records::
                             escalations=escalations)
     # elsewhere, e.g. another thread or process sharing the store:
     for escalation in escalations.query(status="open"):
-        escalations.resolve(escalation["escalation_id"], "approve", responder="alex")
+        escalations.resolve(escalation.escalation_id, "approve", responder="alex")
 
 Every change is also appended to an event history that is never modified.
 Resolution is idempotent: repeating it with the same ``idempotency_key``
@@ -49,6 +49,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Un
 
 from .events import record_event
 from .nosql_engine import NoSQLEngine
+from .records import Escalation, EscalationEvent, Resolution
 from .schema_validator import SchemaValidator
 from .status_logger import ABANDONED, DEFAULT_REDACT_KEYS, SUSPENDED, _public, _redact
 from .workflow_exceptions import WorkflowCancelledError
@@ -202,7 +203,7 @@ class EscalationStore:
         context: Any = None,
         timeout_seconds: Optional[float] = None,
         on_timeout: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> Escalation:
         """Open an escalation.
 
         Args:
@@ -254,12 +255,16 @@ class EscalationStore:
         with self.store.transaction():
             self.store.insert(self.escalations_collection, escalation)
             self._event(escalation["escalation_id"], "created", None, run_id=run_id)
-        return escalation
+        return Escalation.model_validate(escalation)
 
     # ------------------------------------------------------------------ read
 
-    def get(self, escalation_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, escalation_id: str) -> Optional[Escalation]:
         """The escalation, or None."""
+        document = self._find(escalation_id)
+        return Escalation.model_validate(document) if document else None
+
+    def _find(self, escalation_id: str) -> Optional[Dict[str, Any]]:
         document = self.store.find_one(
             self.escalations_collection, {"escalation_id": escalation_id}
         )
@@ -272,7 +277,7 @@ class EscalationStore:
         claimed_by: Optional[str] = None,
         unclaimed: bool = False,
         limit: Optional[int] = None,
-    ) -> List[Dict[str, Any]]:
+    ) -> List[Escalation]:
         """Escalations, most recent first.
 
         Args:
@@ -288,24 +293,27 @@ class EscalationStore:
             filters["run_id"] = run_id
         if claimed_by is not None:
             filters["claimed_by"] = claimed_by
-        found = [_public(e) for e in self.store.find(self.escalations_collection, filters or None)]
+        found = [
+            Escalation.model_validate(_public(e))
+            for e in self.store.find(self.escalations_collection, filters or None)
+        ]
         if unclaimed:
-            found = [e for e in found if e.get("claimed_by") is None]
-        found.sort(key=lambda e: e["created_at"], reverse=True)
+            found = [e for e in found if e.claimed_by is None]
+        found.sort(key=lambda e: e.created_at or "", reverse=True)
         return found[:limit] if limit else found
 
-    def events(self, escalation_id: str) -> List[Dict[str, Any]]:
+    def events(self, escalation_id: str) -> List[EscalationEvent]:
         """The escalation's history, oldest first."""
         found = [
-            _public(e)
+            EscalationEvent.model_validate(_public(e))
             for e in self.store.find(self.events_collection, {"escalation_id": escalation_id})
         ]
-        found.sort(key=lambda e: e["at"])
+        found.sort(key=lambda e: e.at)
         return found
 
     # ------------------------------------------------------------------ act
 
-    def claim(self, escalation_id: str, responder: str) -> Dict[str, Any]:
+    def claim(self, escalation_id: str, responder: str) -> Escalation:
         """Take an open escalation, so nobody else resolves it meanwhile.
 
         Claiming one you already hold changes nothing.
@@ -317,16 +325,16 @@ class EscalationStore:
         with self.store.transaction():
             escalation = self._get(escalation_id)
             if escalation["status"] == CLAIMED and escalation["claimed_by"] == responder:
-                return escalation
+                return Escalation.model_validate(escalation)
             if escalation["status"] != OPEN:
                 raise EscalationConflict(_state(escalation))
             update = {"status": CLAIMED, "claimed_by": responder, "claimed_at": _now().isoformat()}
             self._update(
                 escalation_id, update, "claimed", responder, None, escalation.get("run_id")
             )
-        return {**escalation, **update}
+        return Escalation.model_validate({**escalation, **update})
 
-    def release(self, escalation_id: str, responder: str) -> Dict[str, Any]:
+    def release(self, escalation_id: str, responder: str) -> Escalation:
         """Give back an escalation you claimed (an open one stays as it is).
 
         Raises:
@@ -336,14 +344,14 @@ class EscalationStore:
         with self.store.transaction():
             escalation = self._get(escalation_id)
             if escalation["status"] == OPEN:
-                return escalation
+                return Escalation.model_validate(escalation)
             if escalation["status"] != CLAIMED or escalation["claimed_by"] != responder:
                 raise EscalationConflict(_state(escalation))
             update = {"status": OPEN, "claimed_by": None, "claimed_at": None}
             self._update(
                 escalation_id, update, "released", responder, None, escalation.get("run_id")
             )
-        return {**escalation, **update}
+        return Escalation.model_validate({**escalation, **update})
 
     def resolve(
         self,
@@ -352,7 +360,7 @@ class EscalationStore:
         response: Any = None,
         responder: str = "",
         idempotency_key: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    ) -> Escalation:
         """Take one of the escalation's actions; the waiting run continues.
 
         Args:
@@ -370,7 +378,9 @@ class EscalationStore:
             EscalationConflict: Already resolved (with another key), cancelled,
                 expired, or claimed by someone else
         """
-        return self._resolve(escalation_id, action, response, responder, idempotency_key)
+        return Escalation.model_validate(
+            self._resolve(escalation_id, action, response, responder, idempotency_key)
+        )
 
     def _resolve(
         self,
@@ -486,7 +496,7 @@ class EscalationStore:
 
     def resume(
         self, run_id: str, node_id: str, kind: str, title: str, node_run_id: Optional[str]
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional[Escalation]:
         """Take over the oldest escalation kept for the run (:meth:`keep_for_resume`)
         that the same node asked with the same kind and title; None if there is none.
 
@@ -508,7 +518,7 @@ class EscalationStore:
             self._event(
                 escalation["escalation_id"], "resumed", None, None, run_id, escalation["status"]
             )
-        return _public({**escalation, **update})
+        return Escalation.model_validate(_public({**escalation, **update}))
 
     def drop_resumable(self, run_id: str) -> int:
         """Cancel the active escalations still kept for a finished run (its resumed
@@ -588,7 +598,7 @@ class EscalationStore:
         heartbeat_seconds: Optional[float] = None,
         on_heartbeat: Optional[Callable[[], None]] = None,
         cancelled: Optional[Callable[[], Optional[str]]] = None,
-    ) -> Dict[str, Any]:
+    ) -> Resolution:
         """Block until the escalation is resolved; return its resolution.
 
         A timeout that passes resolves it with its ``on_timeout`` action
@@ -612,7 +622,7 @@ class EscalationStore:
                     escalation_id, beats, heartbeat_seconds, on_heartbeat, cancelled
                 )
                 if resolution is not None:
-                    return resolution
+                    return Resolution.model_validate(resolution)
                 wakeup.wait(pause)
         finally:
             with _wakeups_lock:
@@ -624,7 +634,7 @@ class EscalationStore:
         heartbeat_seconds: Optional[float] = None,
         on_heartbeat: Optional[Callable[[], None]] = None,
         cancelled: Optional[Callable[[], Optional[str]]] = None,
-    ) -> Dict[str, Any]:
+    ) -> Resolution:
         """:meth:`wait`, awaited: the store is read in a thread, and no thread is held
         while it waits. Cancelling the awaiting task stops the wait."""
         wakeup = _wakeup(escalation_id)
@@ -636,7 +646,7 @@ class EscalationStore:
                     self._poll, escalation_id, beats, heartbeat_seconds, on_heartbeat, cancelled
                 )
                 if resolution is not None:
-                    return resolution
+                    return Resolution.model_validate(resolution)
                 await wakeup.wait_async(pause)
         finally:
             with _wakeups_lock:
@@ -695,7 +705,7 @@ class EscalationStore:
             return None, pause
 
     def _get(self, escalation_id: str) -> Dict[str, Any]:
-        escalation = self.get(escalation_id)
+        escalation = self._find(escalation_id)
         if escalation is None:
             raise EscalationNotFound(f"No escalation '{escalation_id}'")
         return escalation
@@ -746,15 +756,10 @@ class EscalationStore:
         if keep_resumable:
             kept = self.store.find(self.escalations_collection, {"run_id": run_id, RESUMABLE: True})
             kept_ids = {e["escalation_id"] for e in kept}
-            active = [e for e in active if e["escalation_id"] not in kept_ids]
+            active = [e for e in active if e.escalation_id not in kept_ids]
         for escalation in active:
             self._update(
-                escalation["escalation_id"],
-                {"status": CANCELLED},
-                "cancelled",
-                by,
-                None,
-                escalation.get("run_id"),
+                escalation.escalation_id, {"status": CANCELLED}, "cancelled", by, None, run_id
             )
         return len(active)
 

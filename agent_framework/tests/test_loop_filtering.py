@@ -8,6 +8,7 @@ import pytest
 from openai import OpenAI
 
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from agent_framework.tests.records import plain
 
 SUBTASKS = [
     {"id": "a", "method": "RICE", "score": 0.9, "tags": ["urgent"]},
@@ -152,7 +153,7 @@ class TestFiltering:
     def test_status_logger_iterations_count_processed_items(self) -> None:
         result, _, status = _run(_workflow("item.method == 'RICE'"))
         assert result.success, result.error
-        runs = status.get_node_runs(result.metadata["run_id"])
+        runs = plain(status.get_node_runs(result.metadata["run_id"]))
         assert [n["loop_iteration"] for n in runs if n["node_id"] == "handle"] == [0, 1, 2]
 
     def test_failing_condition_fails_the_loop(self) -> None:

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from ...application import analytics as analytics_uc
-from ...application.errors import BadRequest, NotFound
+from ...application.errors import BadRequest, Invalid, NotFound
 from ...application.models import (
     AcknowledgeRequest,
     AnalyticsOverview,
@@ -18,7 +18,7 @@ from ...application.models import (
     WorkflowHistory,
     WorkflowRecommendations,
 )
-from .base import Ctx, json_body, returns
+from .base import Ctx, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -114,26 +114,17 @@ async def recommendation_action(
 ) -> RecommendationItem:
     """``acknowledge`` ``{"responder"}`` closes the Inbox item until a new recommendation
     comes; ``dismiss`` ``{"responder", "id"}`` hides one until its evidence moves."""
-    document = await json_body(request)
-    responder = analytics_uc.responder_name(
-        document.get("responder") if isinstance(document, dict) else None
-    )
-    if verb not in ("acknowledge", "dismiss"):
-        raise NotFound(f"Unknown action '{verb}'")
-
-    def act() -> RecommendationItem:
-        if verb == "acknowledge":
-            return analytics_uc.acknowledge(ctx, workflow_id, responder)
-        value = document.get("value")
-        return analytics_uc.dismiss(
-            ctx,
-            workflow_id,
-            str(document.get("id")),
-            responder,
-            value if isinstance(value, (int, float)) else None,
+    if verb == "acknowledge":
+        ack = await request_model(
+            request, AcknowledgeRequest, Invalid("A responder name is required")
         )
-
-    return await run_in_threadpool(act)
+        return await run_in_threadpool(analytics_uc.acknowledge, ctx, workflow_id, ack.responder)
+    if verb == "dismiss":
+        dismiss = await request_model(request, DismissRequest)
+        return await run_in_threadpool(
+            analytics_uc.dismiss, ctx, workflow_id, dismiss.id, dismiss.responder, dismiss.value
+        )
+    raise NotFound(f"Unknown action '{verb}'")
 
 
 @router.get("/analytics/workflows/{workflow_id}/nodes/{node_id}", **returns(NodeAnalysis))

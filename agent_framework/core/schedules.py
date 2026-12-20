@@ -47,6 +47,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from .leases import Lease, LeaseLost, default_holder
 from .nosql_engine import NoSQLEngine
+from .records import Schedule
 
 __all__ = [
     "OVERLAP_POLICIES",
@@ -239,7 +240,7 @@ class ScheduleStore:
         overlap: str = "skip",
         enabled: bool = True,
         now: Optional[datetime] = None,
-    ) -> Dict[str, Any]:
+    ) -> Schedule:
         """Add a schedule; ``timezone`` defaults to :func:`local_timezone`.
 
         Raises:
@@ -265,20 +266,24 @@ class ScheduleStore:
         schedule.update(self._checked(schedule, moment))
         with self.store.transaction():
             self.store.insert(self.collection, schedule)
-        return schedule
+        return Schedule.model_validate(schedule)
 
-    def get(self, schedule_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, schedule_id: str) -> Optional[Schedule]:
+        found = self._get(schedule_id)
+        return Schedule.model_validate(found) if found else None
+
+    def list(self) -> List[Schedule]:
+        """Every schedule, by workflow file and creation time."""
+        found = [Schedule.model_validate(_public(s)) for s in self.store.find(self.collection, {})]
+        return sorted(found, key=lambda s: (s.workflow_file, s.created_at or ""))
+
+    def _get(self, schedule_id: str) -> Optional[Dict[str, Any]]:
         found = self.store.find_one(self.collection, {"schedule_id": schedule_id})
         return _public(found) if found else None
 
-    def list(self) -> List[Dict[str, Any]]:
-        """Every schedule, by workflow file and creation time."""
-        found = [_public(s) for s in self.store.find(self.collection, {})]
-        return sorted(found, key=lambda s: (s["workflow_file"], s["created_at"]))
-
     def update(
         self, schedule_id: str, changes: Dict[str, Any], now: Optional[datetime] = None
-    ) -> Dict[str, Any]:
+    ) -> Schedule:
         """Change a schedule's ``cron``, ``timezone``, ``input``, ``overlap``, ``enabled``,
         ``workflow_file`` or ``workflow_id``; its next run is worked out again.
 
@@ -292,13 +297,13 @@ class ScheduleStore:
             raise ScheduleError(f"Can't change {', '.join(sorted(unknown))}")
         moment = now or _now()
         with self.store.transaction():
-            schedule = self.get(schedule_id)
+            schedule = self._get(schedule_id)
             if schedule is None:
                 raise ScheduleNotFound(schedule_id)
             schedule.update(changes, updated_at=moment.isoformat())
             schedule.update(self._checked(schedule, moment))
             self.store.update(self.collection, {"schedule_id": schedule_id}, schedule)
-        return schedule
+        return Schedule.model_validate(schedule)
 
     def delete(self, schedule_id: str) -> bool:
         return self.store.delete(self.collection, {"schedule_id": schedule_id}) > 0
@@ -339,7 +344,7 @@ def _public(document: Dict[str, Any]) -> Dict[str, Any]:
 
 
 #: Starts a run of a schedule and returns its run ID; raises if it can't start
-Launch = Callable[[Dict[str, Any]], str]
+Launch = Callable[[Schedule], str]
 
 
 class Scheduler:
@@ -389,8 +394,8 @@ class Scheduler:
         moment = now or _now()
         with self.schedules.store.transaction():
             for schedule in self.schedules.list():
-                if schedule["enabled"]:
-                    self.schedules.record(schedule["schedule_id"], self._next(schedule, moment))
+                if schedule.enabled:
+                    self.schedules.record(schedule.schedule_id, self._next(schedule, moment))
 
     def tick(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         """Fire the enabled schedules due at ``now``; returns what each one did.
@@ -403,16 +408,16 @@ class Scheduler:
             return fired
         self.schedules.store.refresh()  # see schedules other processes changed
         for schedule in self.schedules.list():
-            due = schedule.get("next_run_at")
-            if not schedule["enabled"] or due is None or datetime.fromisoformat(due) > moment:
+            due = schedule.next_run_at
+            if not schedule.enabled or due is None or datetime.fromisoformat(due) > moment:
                 continue
             outcome: Dict[str, Any] = {"last_run_at": moment.isoformat(), "last_error": None}
-            previous = schedule.get("last_run_id")
+            previous = schedule.last_run_id
             try:
                 # Launch and record under the fencing token, in one transaction: a
                 # leader that lost the lease (e.g. stalled) starts nothing
                 with self.lease.fenced():
-                    if schedule["overlap"] == "skip" and previous and self.is_active(previous):
+                    if schedule.overlap == "skip" and previous and self.is_active(previous):
                         outcome["last_outcome"] = "skipped"
                         outcome["last_error"] = f"The previous run {previous} was still active"
                     else:
@@ -422,10 +427,10 @@ class Scheduler:
                         except Exception as e:  # recorded on the schedule, shown in the studio
                             outcome.update(last_outcome="failed", last_error=str(e))
                     outcome.update(self._next(schedule, moment))
-                    self.schedules.record(schedule["schedule_id"], outcome)
+                    self.schedules.record(schedule.schedule_id, outcome)
             except LeaseLost:  # no longer the leader: no maintenance either
                 return fired
-            fired.append({"schedule_id": schedule["schedule_id"], **outcome})
+            fired.append({"schedule_id": schedule.schedule_id, **outcome})
         self._maintain()
         return fired
 
@@ -442,8 +447,8 @@ class Scheduler:
             logger.exception("Scheduler maintenance failed")
 
     @staticmethod
-    def _next(schedule: Dict[str, Any], now: datetime) -> Dict[str, Any]:
-        next_run = Cron(schedule["cron"]).next_after(now, ZoneInfo(schedule["timezone"]))
+    def _next(schedule: Schedule, now: datetime) -> Dict[str, Any]:
+        next_run = Cron(schedule.cron).next_after(now, ZoneInfo(schedule.timezone))
         return {"next_run_at": _iso(next_run)}
 
     def start(self) -> None:

@@ -22,7 +22,7 @@ from agent_framework.interfaces.client import (  # noqa: E402
     Client,
     HttpClient,
 )
-from agent_framework.interfaces.client.http import _segment  # noqa: E402
+from agent_framework.interfaces.client.protocol import _segment  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.client_contract import (  # noqa: E402
     ClientContract,

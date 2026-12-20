@@ -3,11 +3,10 @@
 from typing import Optional
 
 from fastapi import APIRouter, Request
-from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from ...application import runs as runs_uc
-from ...application.errors import BadRequest
+from ...application.errors import BadRequest, Invalid
 from ...application.models import (
     CancelRequest,
     NodeRun,
@@ -18,7 +17,7 @@ from ...application.models import (
     StartBuildRequest,
     StartRunRequest,
 )
-from .base import Ctx, body, json_body, returns
+from .base import Ctx, body, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
@@ -43,12 +42,11 @@ async def list_runs(
 @router.post("/runs", status_code=202, **returns(RunAccepted), openapi_extra=body(StartRunRequest))
 async def start_run(request: Request, ctx: Ctx) -> RunAccepted:
     """Start a run of a listed workflow file in the background."""
-    try:
-        start = StartRunRequest.model_validate(await json_body(request))
-    except ValidationError:
-        raise BadRequest(
-            'Send {"file": "<workflow file>", "input": {...}, "dry_run": false}'
-        ) from None
+    start = await request_model(
+        request,
+        StartRunRequest,
+        BadRequest('Send {"file": "<workflow file>", "input": {...}, "dry_run": false}'),
+    )
     run_id = await run_in_threadpool(runs_uc.start_run, ctx, start.file, start.input, start.dry_run)
     return RunAccepted(run_id=run_id)
 
@@ -58,10 +56,11 @@ async def start_run(request: Request, ctx: Ctx) -> RunAccepted:
 )
 async def start_build(request: Request, ctx: Ctx) -> RunAccepted:
     """Build a workflow from a clarified task, as a recorded run of the workflow builder."""
-    try:
-        build = StartBuildRequest.model_validate(await json_body(request))
-    except ValidationError:
-        raise BadRequest('Send {"task": {<task clarifier output>}, "dry_run": false}') from None
+    build = await request_model(
+        request,
+        StartBuildRequest,
+        BadRequest('Send {"task": {<task clarifier output>}, "dry_run": false}'),
+    )
     run_id = await run_in_threadpool(runs_uc.start_build, ctx, build.task, build.dry_run)
     return RunAccepted(run_id=run_id)
 
@@ -86,6 +85,5 @@ async def get_node_run(run_id: str, node_run_id: str, ctx: Ctx) -> NodeRun:
 )
 async def cancel_run(run_id: str, request: Request, ctx: Ctx) -> RunCancelled:
     """Cancel a running or suspended run and its open escalations."""
-    document = await json_body(request)
-    responder = document.get("responder") if isinstance(document, dict) else None
-    return await run_in_threadpool(runs_uc.cancel_run, ctx, run_id, responder)
+    cancel = await request_model(request, CancelRequest, Invalid("A responder name is required"))
+    return await run_in_threadpool(runs_uc.cancel_run, ctx, run_id, cancel.responder)

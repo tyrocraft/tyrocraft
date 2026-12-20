@@ -47,6 +47,7 @@ from .analytics import (
     _segments,
     _settings,
 )
+from .records import RecommendationItem
 from .status_logger import WorkflowStatusLogger
 
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
@@ -412,15 +413,17 @@ def without_dismissed(
     return shown
 
 
-def recommendation_item(status: WorkflowStatusLogger, workflow_id: str) -> Optional[Record]:
+def recommendation_item(
+    status: WorkflowStatusLogger, workflow_id: str
+) -> Optional[RecommendationItem]:
     """The workflow's recommendations Inbox item, or None."""
     item = _item(status, workflow_id)
-    return _public(item) if item else None
+    return RecommendationItem.model_validate(_public(item)) if item else None
 
 
 def refresh_recommendations(
     status: WorkflowStatusLogger, workflow_id: str, **options: Any
-) -> Optional[Record]:
+) -> Optional[RecommendationItem]:
     """Recompute the workflow's recommendations into its Inbox item.
 
     Dismissed ones are left out while their value is within ``delta`` of the
@@ -463,12 +466,12 @@ def refresh_recommendations(
         else:
             status.store.update(RECOMMENDATIONS_COLLECTION, {"workflow_id": workflow_id}, update)
         result = _item(status, workflow_id)
-    return _public(result) if result else None
+    return RecommendationItem.model_validate(_public(result)) if result else None
 
 
 def acknowledge_recommendations(
     status: WorkflowStatusLogger, workflow_id: str, responder: str
-) -> Record:
+) -> RecommendationItem:
     """Mark the workflow's recommendations as seen: the item closes until a new one comes.
 
     Raises:
@@ -488,7 +491,7 @@ def acknowledge_recommendations(
                 "acknowledged_at": _now(),
             },
         )
-        return _public(_item(status, workflow_id) or {})
+        return RecommendationItem.model_validate(_public(_item(status, workflow_id) or {}))
 
 
 def dismiss_recommendation(
@@ -497,7 +500,7 @@ def dismiss_recommendation(
     recommendation_id: str,
     responder: str,
     value: Optional[float] = None,
-) -> Record:
+) -> RecommendationItem:
     """Hide a recommendation until its evidence moves by the threshold.
 
     ``value``: the recommendation's value, for one that is not in the workflow's
@@ -542,12 +545,12 @@ def dismiss_recommendation(
             {"workflow_id": workflow_id},
             {"recommendations": remaining, "dismissed": dismissed, "status": state},
         )
-        return _public(_item(status, workflow_id) or {})
+        return RecommendationItem.model_validate(_public(_item(status, workflow_id) or {}))
 
 
 def recommendation_items(
     logger: WorkflowStatusLogger, status: Optional[str] = None
-) -> List[Record]:
+) -> List[RecommendationItem]:
     """The workflows' recommendations items, most recently updated first.
 
     Args:
@@ -558,7 +561,8 @@ def recommendation_items(
     if status:
         allowed = set(status.split(","))
         items = [i for i in items if i.get("status") in allowed]
-    return sorted((_public(i) for i in items), key=lambda i: i["updated_at"], reverse=True)
+    found = [RecommendationItem.model_validate(_public(i)) for i in items]
+    return sorted(found, key=lambda i: i.updated_at or "", reverse=True)
 
 
 __all__ = [

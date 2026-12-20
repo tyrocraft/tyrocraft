@@ -6,12 +6,9 @@ first. Update it in your PR before you finish.**
 
 ## Rules
 
-- **Branches.** The integration branch is `claude/refactor-221-round3` (follow-ups #284–#289;
-  earlier rounds used `claude/refactor-221-integration` and `claude/refactor-221-followups`, both merged).
-- **ADR.** `docs/adr/0001-layered-architecture.md` was revised on 2026-12-20 (see its *Revisions*):
-  Pydantic models everywhere (no dicts across layers), sync core behind async edges with fully async
-  node execution as a goal, SQLite as the multi-process store with no ORM, the event log for
-  notifications only (outbox kept). Follow it.
+- **Branches.** The integration branch is `claude/refactor-221-round4` (follow-ups #301–#307;
+  earlier rounds used `claude/refactor-221-integration`, `claude/refactor-221-followups` and
+  `claude/refactor-221-round3`, all merged).
   Work on your own branch, `claude/refactor-<issue>`, created from the latest
   integration branch. Open a PR **into the integration branch**, never into
   `main`.
@@ -82,6 +79,22 @@ Second round, strictly in this order. Each PR still says "Closes #<n>".
 
 When you finish one, remove its entry from *Open ends*.
 
+## Round 4 status
+
+Fourth round, strictly in this order. Each PR still says "Closes #<n>".
+
+| Order | Issue | Title | Status | PR |
+|---|---|---|---|---|
+| 1 | #301 | Root-cause the flaky cross-process worker test | done: the run's status is written inside the job, `JobQueue.finish` marks the job done afterwards; the tests now wait for `done` (`_finished_job`) | #308 |
+| 2 | #302 | Stores read and write Pydantic models | done: record models live in `core/records.py` (re-exported by `application/models.py`); stores return/take them, old documents load unchanged (`tests/fixtures/store_documents.json`) | #309 |
+| 3 | #303 | No blocking store work on the run's event loop | done: all engine store work awaits `report_status_async` (a thread), in order; a slow-store test checks the loop never stalls | #309 |
+| 4 | #304 | Validated request models for every operation | done: every body route reads its model via `api.base.request_model` (after its own checks), a refused body raises the route's old error; OpenAPI names a model per body (`WorkflowDocument`, `SettingsDocument` free-form) | #310 |
+| 5 | #305 | Declare each operation once | done: one `@operation` in `protocol.Operations` returns a `Call` (use case + request); the four clients only implement `send` | #310 |
+| 6 | #306 | Resume polish: chosen branches and escalation matching | open | |
+| 7 | #307 | Restore help text for the analytics CLI options | open | |
+
+When you finish one, update its row and remove its entry from *Open ends*.
+
 ## Round 3 status
 
 Third round, strictly in this order. Each PR still says "Closes #<n>".
@@ -111,7 +124,8 @@ outside in; dependencies point inwards only.
     UI's `StaticFiles` at `/`. Routes are `async def` and call use cases via
     `run_in_threadpool`; `Ctx` dependency = `app.state.ctx`. `base.py`:
     `json_body`/`raw_body` (415/413/400), `error_response` + `ERROR_STATUS`,
-    `validation_error` (→ 400 `{"error","errors"}`), `body(Model)` OpenAPI
+    `validation_error` (→ 400 `{"error","errors"}`), `request_model(request,
+    Model, refused)` (#304: the body as its request model), `body(Model)` OpenAPI
     helpers. Query params are `Optional[str]` parsed by hand (no 422s).
     `/openapi.json` on, `/docs` off. Pydantic request and response models in
     `application/models.py`. Since #288 every JSON route has
@@ -140,26 +154,26 @@ outside in; dependencies point inwards only.
     and `HttpClient(base_url | http=httpx.Client)`; since #263 also
     `AsyncClient` with `AsyncLocalClient(ctx)` (use cases via
     `anyio.to_thread`) and `AsyncHttpClient(base_url | http=httpx.AsyncClient)`.
-    Since #288 each operation returns its model (`models.Run`, ...). Python can't
-    derive an async protocol from a sync one, so the operations are declared twice:
-    `protocol.Operations` (sync, with docstrings) and `protocol.AsyncOperations`
-    (`async def`; `test_client_local.py` checks same names, signatures and hints);
-    `Client`/`AsyncClient` add `close`. Implementations: `LocalClient` methods call
-    the use cases directly; `AsyncLocalClient.x = _threaded(LocalClient.x)` (runs it
-    in a thread); `http._Requests.x(...)` (staticmethods) builds a `Call(model,
-    method, path, ...)`, and `HttpClient.x = _sent(_Requests.x)`,
-    `AsyncHttpClient.x = _sent_async(_Requests.x)` send it and parse the body into
-    the model (`Call.result`). The wrappers use `ParamSpec`/`Concatenate`, so mypy
-    checks every client against its protocol (`client/__init__._implements`). A new
-    operation = use case + `Operations` + `AsyncOperations` + `LocalClient` method +
-    one `AsyncLocalClient` line + `_Requests` method + one line in each HTTP
-    client. Method name/arguments = the use case's minus `ctx`, defaults = the
+    Since #288 each operation returns its model (`models.Run`, ...). Since #305
+    each operation is declared once: `protocol.Operations` holds one
+    `@operation @staticmethod def x(args) -> Call[Model]` per operation (with the
+    docstring) returning `Call(local, model, method, path, params, body|content)`;
+    `local` is the use case on a ctx. `Operation.__get__` makes it a method of
+    every client that calls `client.send(call)`: `LocalClient.send` runs `local`,
+    `AsyncLocalClient.send` does so in a thread, `HttpClient`/`AsyncHttpClient`
+    send the request and parse the body (`http._result`). `Client` and
+    `AsyncClient` are base classes (`send`, `close`); the `__get__` overloads type
+    `client.x` as `Callable[P, M]` on a `Client` and as a coroutine function on
+    an `AsyncClient`, so mypy checks every call. On the class, `Client.x` is the
+    declaration (signature, hints, docstring; the CLI derives its commands from
+    it). A new operation = use case + `@operation` + route (+ `COMMANDS` row). Method name/arguments = the use case's minus `ctx`, defaults = the
     REST API's, results = the use case's models, errors = `application.errors` classes rebuilt from the error body
     (409 → `Conflict`). `tests/client_contract.py` runs one suite on all four (async clients
     through `client_contract.synced`, an anyio blocking portal; its autouse
     `_returns_models` checks each result's type against the protocol's hint);
     `tests/test_client_local.py::test_every_use_case_is_on_the_protocol`
-    (with `HELPERS`, over `vars(Operations)`) keeps the protocol complete. Event
+    (with `HELPERS`, over `vars(Operations)`) keeps the protocol complete; the
+    contract's `test_a_new_operation_is_declared_once` adds one at test time. Event
     log (#265): `events(after=0, limit=100)` → `{"events", "next_after"}`,
     `run_events(run_id, after=0)` → `{"run_id", "events", "next_after",
     "finished"}` (`finished` read before the events, so none is missed; since
@@ -210,7 +224,12 @@ outside in; dependencies point inwards only.
   `RunNode`, `Escalation`, `Schedule`, `Event`, `BuildRecord`, analytics rows,
   ...) subclass `Record` (`extra="allow"`); keys not always present are optional
   with defaults; numbers that may be whole are `Number` (`int | float`, so `1`
-  stays `1`). Use cases build records with `Model.model_validate(store_dict)`
+  stays `1`). Since #302 the store records and `Model`/`Record`/`dump` live in
+  `core/records.py` (application re-exports them): the core stores
+  (`WorkflowStatusLogger`, `EscalationStore`, `ScheduleStore`, `events_after`/
+  `record_event`, recommendation items, `log_records`) validate documents when
+  reading and return models (`RunRecord` = run plus `nodes`, `NodeMemory`, ...);
+  use cases compose views from them (`View.model_validate({**dump(record), ...})`)
   (no ORM; the store stays a document store). Workflow definitions, JSON
   Schemas, run inputs and payload data stay `Object` (documents with JSON Schemas
   of their own). `SettingsView.settings` is the `StudioSettings` dataclass.
@@ -565,23 +584,35 @@ useful commands.
   *its* outcome: an inner task that turns the cancellation into another error
   passes that error up (hence `stop_nodes=False` when the run's own task is
   cancelled).
+- #301: a run reaching its terminal status does *not* mean its job is done:
+  `Worker._work` calls `JobQueue.finish` after `execute` returns. Tests that
+  check the job after the run must wait for it (`_finished_job` in
+  `test_worker.py`). To prove such a race, widen the window (e.g. a short sleep
+  before `finish`) but keep it under the lease, or the job is claimed again.
+- #302: a test whose helper thread answers escalations (`test_human_in_the_loop`)
+  hangs, not fails, when that thread raises (e.g. a record used as a dict): the
+  run waits forever. After changing store types run the test files one by one
+  under `timeout`. Tests that compare whole documents use `tests/records.plain`
+  (dumps record models), the rest read attributes.
+- #303: to prove async code doesn't block its loop, run a ticker task next to it
+  and assert the largest gap between ticks stays below a slow store's delay
+  (`test_a_slow_store_does_not_block_other_runs_on_the_loop`); wall-clock
+  speedups are noisy because a shared TinyDB store serializes transactions.
 
 ## Open ends
 
 What remains after the refactoring, deduplicated, with the issue that left it.
 
-**Not done (follow-up work)** — triaged after round 2 into #284–#289.
+**Not done (follow-up work)** — triaged after round 3 into #301–#307; items without an issue stay here by decision.
 
-- **Checkpoint limits** (#261/#284/#294): children of groups and loop bodies are
+- **Checkpoint limits** (#261/#284/#294, → #306): children of groups and loop bodies are
   checkpointed, not the branch a conditional/switch chose (it restarts with its
-  conditional). Each child checkpoint is one more store write on the run's loop
-  (`report_status`, as for top-level ones). A kept escalation is matched by node, kind and title: a title
+  conditional). Each child checkpoint is one more store write (in a thread, #303). A kept escalation is matched by node, kind and title: a title
   built from LLM output that differs on the rerun opens a new escalation (the
   kept one is cancelled when the run finishes).
-- **Async node execution** (#289, done; not filed): engine-level store work
-  (run start/finish records, payloads, checkpoints save/load/clear,
-  recommendations) still runs on the loop via `report_status`, as since #236;
-  only node-level writes go through `asyncio.to_thread`. Synchronous LLM
+- **Async node execution** (#289/#303 done; the rest not filed): all store work of the
+  async engine (run and node records, payloads, checkpoints, recommendations)
+  awaits `report_status_async` (`asyncio.to_thread`). Synchronous LLM
   clients, hooks and handlers run in threads that can't be aborted: on cancel
   the node no longer waits for them, they finish on their own and their result
   is discarded (`asyncio.run`, i.e. the sync `execute()`, still waits for them
@@ -593,14 +624,17 @@ What remains after the refactoring, deduplicated, with the issue that left it.
 - **Async client** (#263, by design, not filed): the CLI commands keep the sync `Client` (no
   `asyncio.run` wrapping). `AsyncLocalClient` still runs each use case in a
   worker thread (the use cases and store are synchronous).
-- **Models** (#288, not filed): use case *inputs* that are documents
-  (schedule, settings, escalation responses, workflow definitions, copy
-  requests) are still taken as raw JSON and checked by hand (their error
-  messages and exit codes are part of the CLI/API contract); only `start_run`/
-  `start_build` bodies are validated with request models. Workflow definitions,
-  JSON Schemas, run inputs and payload data are `Object` by design. Core stores
-  (`WorkflowStatusLogger`, `EscalationStore`, `ScheduleStore`, ...) still return
-  dicts; the use cases validate them into models at the application boundary.
+- **Models** (#288/#302/#304/#305): request bodies are validated with request
+  models at the API (`api.base.request_model`); use cases and clients keep
+  taking the models' fields as arguments (the `Client` signature is the
+  operation's, shared with the CLI and MCP), not the request models. Changed by
+  #304 (same status codes): a non-object escalation action body says "The request
+  is not valid" (was "Send a JSON object"); a wrongly typed field of a schedule,
+  dismiss or copy body is refused with a 400 before the use case (a schedule's
+  `workflow_file`/`input` type was a 422); an unknown recommendation verb is a
+  404 before the responder check; `dismiss` needs `id`. Workflow definitions,
+  JSON Schemas, run inputs and payload data are `Object` by design. Build
+  records (`studio_builds`), jobs and leases have no model and stay documents.
   Some nested parts stay `Object` (recommendation `evidence`/`action`, run
   marks, node lessons, escalation `context`).
 - **Event log** (#239/#265/#266/#286; push notifications and more streaming pages not filed, by
@@ -611,7 +645,7 @@ What remains after the refactoring, deduplicated, with the issue that left it.
   notification; the UI does not stream on the escalation detail, workflow or
   analytics pages. A worker's maintenance runs between claims, so a long prune
   delays its next claim (not its running jobs).
-- **CLI store commands** (#287): `assets`/`store copy` take only `--store`/`--settings`
+- **CLI store commands** (#287; analytics help text → #307): `assets`/`store copy` take only `--store`/`--settings`
   of the studio options (not `--assets`, `--base-url`, ...: irrelevant to them).
   `analytics` now goes through the common options: without `--store` it uses the
   default project (cwd or home `studio.json`) instead of failing, a missing

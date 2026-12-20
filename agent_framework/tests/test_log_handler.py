@@ -17,6 +17,7 @@ from agent_framework.core import (
 from agent_framework.core.nosql_engine import NoSQLEngine
 from agent_framework.core.status_logger import current_node_run_id, current_run_id
 from agent_framework.dry_run import DryRunClient
+from agent_framework.tests.records import plain
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "workflows"
 
@@ -50,13 +51,13 @@ def test_records_are_stored_with_their_run_and_node(
         current_node_run_id.reset(node_token)
         current_run_id.reset(run_token)
 
-    outside, inside = handler.records()
+    outside, inside = plain(handler.records())
     assert outside["message"] == "outside a run" and outside["run_id"] is None
     assert outside["level"] == "INFO" and outside["logger"] == log.name
     assert (inside["run_id"], inside["node_run_id"]) == ("run-1", "node-run-1")
-    assert handler.records(run_id="run-1") == [inside]
-    assert handler.records(level="warning") == [inside]
-    assert log_records(store, level=logging.ERROR) == []
+    assert plain(handler.records(run_id="run-1")) == [inside]
+    assert plain(handler.records(level="warning")) == [inside]
+    assert plain(log_records(store, level=logging.ERROR)) == []
 
 
 def test_exceptions_and_levels(store: NoSQLEngine, log: logging.Logger) -> None:
@@ -131,7 +132,7 @@ def test_a_runs_records_are_linked_to_it(store: NoSQLEngine) -> None:
         status_log.removeHandler(handler)
         status_log.setLevel(level)
 
-    records = handler.records(run_id=run_id)
+    records = plain(handler.records(run_id=run_id))
     messages = [r["message"] for r in records]
     assert messages[0].endswith("started") and messages[-1].endswith("succeeded"), messages
     assert any(r["node_run_id"] for r in records)  # node records are linked to the node run

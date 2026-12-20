@@ -54,6 +54,7 @@ from .mcp_tools import (
     NodeToolbox,
 )
 from .model_registry import ModelRegistry
+from .records import Escalation, Resolution
 from .result_aggregator import ResultAggregator
 from .schema_resolver import SchemaResolver
 from .status_logger import (
@@ -64,6 +65,7 @@ from .status_logger import (
     current_path,
     report_status,
 )
+from .status_logger import report_status_async as _status
 from .workflow_exceptions import (
     ConditionEvaluationError,
     DataRoutingError,
@@ -226,11 +228,6 @@ def resolve_function(
 async def _awaited(result: Any) -> Any:
     """``result``, awaited if it is awaitable (callbacks may be sync or async)."""
     return await result if inspect.isawaitable(result) else result
-
-
-async def _status(method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """A status write (``report_status``), run in a thread."""
-    return await asyncio.to_thread(report_status, method, *args, **kwargs)
 
 
 async def _execute_component(component: AgentComponent, input_data: Dict[str, Any]) -> Any:
@@ -870,17 +867,17 @@ class NodeExecutor:
                 timeout_seconds=config.get("timeout_seconds"),
                 on_timeout=config.get("on_timeout"),
             )
-            outcome = resolution.get("outcome")
+            outcome = resolution.outcome
             metadata = {
                 "error_handling_strategy": "escalate",
                 "escalation_id": escalation_id,
-                "action": resolution.get("action"),
-                "responder": resolution.get("responder"),
+                "action": resolution.action,
+                "responder": resolution.responder,
                 "human_retries": human_retries,
             }
             if outcome == "retry":
                 human_retries += 1
-                note = (resolution.get("response") or {}).get("note")
+                note = (resolution.response or {}).get("note")
                 token = _reviewer_note.set(note)
                 try:
                     result = await self._execute_with_retries(node, 0)
@@ -899,9 +896,9 @@ class NodeExecutor:
                     node_id=node_id,
                     node_type=node_type,
                     success=True,
-                    output=resolution.get("response") or {},
+                    output=resolution.response or {},
                     attempts=attempts + human_retries,
-                    metadata={**metadata, "output_provided_by": resolution.get("responder")},
+                    metadata={**metadata, "output_provided_by": resolution.responder},
                 )
                 await self._complete(node, result, start_time)
                 return result
@@ -2365,12 +2362,12 @@ class NodeExecutor:
         if isinstance(self._llm_client, DryRunClient):
             first = actions[0]
             schema = first["response_schema"]
-            resolution: Dict[str, Any] = {
-                "action": first["id"],
-                "outcome": first.get("outcome"),
-                "response": full_instance(schema) if schema else None,
-                "responder": "dry-run",
-            }
+            resolution = Resolution(
+                action=first["id"],
+                outcome=first.get("outcome"),
+                response=full_instance(schema) if schema else None,
+                responder="dry-run",
+            )
         elif self._escalations is None:
             raise ValueError(
                 f"Human node '{node_id}' needs an escalation store "
@@ -2388,8 +2385,7 @@ class NodeExecutor:
                 timeout_seconds=config.get("timeout_seconds"),
                 on_timeout=config.get("on_timeout"),
             )
-        action, outcome = resolution["action"], resolution.get("outcome")
-        responder = resolution.get("responder")
+        action, outcome, responder = resolution.action, resolution.outcome, resolution.responder
         metadata = {"escalation_id": escalation_id, "action": action, "responder": responder}
         if outcome == "fail":
             raise ValueError(f"{responder} chose '{action}', which fails the node")
@@ -2407,7 +2403,7 @@ class NodeExecutor:
             success=True,
             output={
                 "action": action,
-                "response": resolution.get("response"),
+                "response": resolution.response,
                 "responder": responder,
             },
             metadata=metadata,
@@ -2425,7 +2421,7 @@ class NodeExecutor:
         context: Any = None,
         timeout_seconds: Optional[float] = None,
         on_timeout: Optional[str] = None,
-    ) -> Tuple[Dict[str, Any], str]:
+    ) -> Tuple[Resolution, str]:
         """Open an escalation and wait for its resolution; the run's clock stops.
 
         While it waits, the run is ``suspended`` and the node execution ``waiting``.
@@ -2441,7 +2437,7 @@ class NodeExecutor:
         store = cast(EscalationStore, self._escalations)
         node_run_id = current_node_run_id.get()
 
-        def take_over_or_open() -> Dict[str, Any]:
+        def take_over_or_open() -> Escalation:
             return store.resume(self._run_id, node_id, kind, title, node_run_id) or store.create(
                 kind,
                 title,
@@ -2459,8 +2455,8 @@ class NodeExecutor:
             )
 
         escalation = await asyncio.to_thread(take_over_or_open)
-        escalation_id = escalation["escalation_id"]
-        status = self._status_logger if escalation["status"] in ACTIVE else None
+        escalation_id = escalation.escalation_id
+        status = self._status_logger if escalation.status in ACTIVE else None
         if status is not None:
             await _status(status.run_suspended, self._run_id)
             if node_run_id:
@@ -2510,8 +2506,8 @@ class NodeExecutor:
                 "arguments": call["arguments"],
             },
         )
-        reason = (resolution.get("response") or {}).get("reason")
-        return resolution.get("action") == "approve", reason
+        reason = (resolution.response or {}).get("reason")
+        return resolution.action == "approve", reason
 
     def _can_ask_people(self) -> bool:
         """Whether nodes can wait for people: an escalation store, and not a dry run."""

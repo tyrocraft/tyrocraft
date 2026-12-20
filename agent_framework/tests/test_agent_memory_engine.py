@@ -9,6 +9,7 @@ from openai import OpenAI
 
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.agent_memory import NodeMemory
+from agent_framework.tests.records import plain
 from agent_framework.tests.test_status_logger import _two_step_workflow
 
 LESSON = (
@@ -131,7 +132,7 @@ class TestAgentMemoryInRuns:
     def test_node_run_id_with_status_logger(self) -> None:
         llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()
         result = _run(llm, memory, _two_step_workflow(), status_logger=status)
-        run = status.get_run(result.metadata["run_id"])
+        run = plain(status.get_run(result.metadata["run_id"]))
         assert run is not None
         first_node_run = next(n for n in run["nodes"] if n["node_id"] == "first")
         lesson = memory.recall("two_steps", "1.0.0", "first")[0]
@@ -153,10 +154,10 @@ def _node_memory(
     status: WorkflowStatusLogger, run_id: str, node_id: str
 ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
     """A node's execution record in a run and its recorded memory."""
-    run = status.get_run(run_id)
+    run = plain(status.get_run(run_id))
     assert run is not None
     node = next(n for n in run["nodes"] if n["node_id"] == node_id)
-    return node, status.get_node_memory(run_id, node["node_run_id"])
+    return node, plain(status.get_node_memory(run_id, node["node_run_id"]))
 
 
 class TestNodeExecutionMemory:

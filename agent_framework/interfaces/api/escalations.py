@@ -6,14 +6,13 @@ from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from ...application import escalations as escalations_uc
-from ...application.errors import BadRequest
 from ...application.models import (
     Escalation,
     EscalationActionRequest,
     EscalationDetail,
     EscalationList,
 )
-from .base import Ctx, body, json_body, returns
+from .base import Ctx, body, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["escalations"])
 
@@ -55,16 +54,14 @@ async def act_on_escalation(
     escalation_id: str, verb: str, request: Request, ctx: Ctx
 ) -> Escalation:
     """``claim``, ``release`` or ``resolve`` an escalation."""
-    document = await json_body(request)
-    if not isinstance(document, dict):
-        raise BadRequest("Send a JSON object")
+    act = await request_model(request, EscalationActionRequest)
     return await run_in_threadpool(
         escalations_uc.act_on_escalation,
         ctx,
         escalation_id,
         verb,
-        document.get("responder", ""),
-        document.get("action", ""),
-        document.get("response"),
-        document.get("idempotency_key"),
+        act.responder,
+        act.action,
+        act.response,
+        act.idempotency_key,
     )

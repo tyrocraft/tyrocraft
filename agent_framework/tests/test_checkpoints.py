@@ -15,6 +15,7 @@ from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.core.workflow_engine import WorkflowEngine
 from agent_framework.dry_run import DryRunClient
+from agent_framework.tests.records import plain
 
 EXAMPLES = Path(__file__).parents[1] / "examples" / "workflows"
 
@@ -123,7 +124,7 @@ def test_a_run_executed_again_skips_its_checkpointed_nodes(
     assert client.requests == [first_client.requests[-1]]
     assert again.output == first.output
     assert set(again.node_results) == set(first.node_results)
-    new_nodes = status.get_node_runs("r1")[nodes_before:]
+    new_nodes = plain(status.get_node_runs("r1"))[nodes_before:]
     assert [n["node_id"] for n in new_nodes] == [unfinished]
     assert store.find(CHECKPOINTS_COLLECTION) == []  # gone once the run finished
 
@@ -253,18 +254,22 @@ def _loop_workflow(loop: Dict[str, Any]) -> Dict[str, Any]:
 
 class NodeClient:
     """An async LLM double answering ``{"node": <id>, "call": <n-th call of it>}``;
-    with ``lose_at``, that call never answers (its worker is lost there)."""
+    with ``lose_at``, that call never answers (its worker is lost there); with
+    ``lose_node``, that node's first call (whatever the order of parallel members)."""
 
-    def __init__(self, lose_at: Optional[int] = None) -> None:
+    def __init__(self, lose_at: Optional[int] = None, lose_node: Optional[str] = None) -> None:
         self.calls: List[str] = []
         self.lose_at = lose_at
+        self.lose_node = lose_node
         self.lost = threading.Event()
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     async def create(self, **request: Any) -> Any:
         node = request["messages"][0]["content"].split("Node ", 1)[1].split()[0]
         self.calls.append(node)
-        if len(self.calls) == self.lose_at:
+        if len(self.calls) == self.lose_at or (
+            node == self.lose_node and node not in self.calls[:-1]
+        ):
             self.lost.set()
             await asyncio.sleep(60)
         content = json.dumps({"node": node, "call": self.calls.count(node)})
@@ -359,9 +364,9 @@ def test_a_run_lost_inside_a_nested_parallel_group_reruns_only_unfinished_member
     workflow = _loop_workflow({"condition_type": "count", "count": 1})
     workflow["nodes"][2]["group_execution"] = "parallel"
     store = TinyDBEngine(str(tmp_path / "status.json"))
-    lost = NodeClient(lose_at=3)  # a and b answered (b's checkpoint saved); c hangs
+    lost = NodeClient(lose_node="c")  # a and b answered (b's checkpoint saved); c hangs
     _lose_worker(_engine(tmp_path, lost, store), lost, workflow, saved="l/0/g/b")
-    assert lost.calls == ["a", "b", "c"]
+    assert lost.calls[0] == "a" and sorted(lost.calls[1:]) == ["b", "c"]  # b, c in parallel
 
     resumed = NodeClient()
     result = asyncio.run(_engine(tmp_path, resumed, store).execute_async(workflow, {}, run_id="r1"))
