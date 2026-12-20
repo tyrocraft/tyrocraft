@@ -172,7 +172,8 @@ def to_graph(
         listed in drawing order, each box before its contents. Each edge has a
         ``source`` and ``target`` (element IDs), a ``kind`` (``sequence``,
         ``branch`` for a gateway's case, ``fallback``), a ``label`` (the
-        case, ``fallback``, or None) and a ``status``: ``succeeded`` when both
+        case, ``fallback``, or None; the nodes that depend on a conditional
+        without ``if_false`` are its ``false`` branch) and a ``status``: ``succeeded`` when both
         ends succeeded (the start event counts as succeeded), ``rejected``
         when the source succeeded and the target failed or was skipped
         because it rejected its input, otherwise (and without
@@ -270,7 +271,11 @@ def to_graph(
         if not dependencies and node_id not in child_ids and node_id not in contained:
             edge(START, node_id)
         for dependency in dependencies:
-            edge(exit_(dependency), node_id)
+            if _continues_when_false(nodes[dependency]):
+                # The engine goes on after a false condition: draw that as its false branch
+                edge(dependency, node_id, "branch", "false")
+            else:
+                edge(exit_(dependency), node_id)
         for label, target in _branches(node):
             if target in nodes:
                 edge(node_id, target, "branch", label)
@@ -438,6 +443,13 @@ def _branches(node: Dict[str, Any]) -> List[tuple[str, Any]]:
         branches = [(str(case), target) for case, target in config.get("cases", {}).items()]
         return branches + [("default", config.get("default"))]
     return []
+
+
+def _continues_when_false(node: Dict[str, Any]) -> bool:
+    """Whether a node is a conditional without ``if_false`` (its dependents follow a false condition)."""
+    return node.get("node_type") == "conditional" and not node.get("conditional_config", {}).get(
+        "if_false"
+    )
 
 
 def _mid(node_id: str) -> str:

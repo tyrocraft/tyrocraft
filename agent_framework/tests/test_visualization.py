@@ -8,7 +8,11 @@ from typing import Any, Dict, List
 import pytest
 from jsonschema import Draft7Validator
 
-from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core import (
+    WorkflowEngine,
+    WorkflowStatusLogger,
+    get_workflow_builder_definition,
+)
 from agent_framework.tests.test_example_workflows import (
     ALL_WORKFLOWS,
     EXAMPLES_DIR,
@@ -397,6 +401,37 @@ def test_graph_of_a_loop_without_a_body_is_a_task_with_a_loop_marker() -> None:
     assert (element["kind"], element["marker"]) == ("task", "↻")
     assert ("recommend_methods", "method_recommender_parallel") in _edges(graph)
     assert ("method_recommender_parallel", "JOIN_recommend_methods") in _edges(graph)
+
+
+def test_graph_draws_a_conditional_without_if_false_continuing_as_its_false_branch() -> None:
+    workflow = {
+        "nodes": [
+            {
+                "node_id": "gate",
+                "node_type": "conditional",
+                "conditional_config": {"condition": "workflow_input.x", "if_true": "maybe"},
+            },
+            _task("maybe"),
+            _task("after", dependencies=["gate"]),
+        ]
+    }
+    graph = _graph(workflow)
+    branches = {
+        (e["source"], e["target"], e["label"]) for e in graph["edges"] if e["kind"] == "branch"
+    }
+
+    assert branches == {("gate", "maybe", "true"), ("gate", "after", "false")}
+    assert ("gate", "after") not in _edges(graph)
+
+
+def test_graph_of_the_workflow_builder_skips_the_tool_selector_on_false() -> None:
+    graph = _graph(get_workflow_builder_definition())
+    branches = {
+        (e["source"], e["target"], e["label"]) for e in graph["edges"] if e["kind"] == "branch"
+    }
+
+    assert ("select_tools_if_available", "tool_selector", "true") in branches
+    assert ("select_tools_if_available", "route_to_prompt_builder", "false") in branches
 
 
 def test_graph_of_a_parallel_group_as_output_ends_after_its_join() -> None:

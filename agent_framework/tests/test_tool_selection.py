@@ -1,6 +1,5 @@
 """WorkflowEngine.build() with MCP tools: the tool selector chooses each subtask's tools."""
 
-import json
 from typing import Any, Callable, Dict, Iterator, List, Optional
 from unittest.mock import Mock
 
@@ -206,17 +205,29 @@ class TestWithoutTools:
         assert _prompts(client, SELECTOR_PROMPT) == []
         assert all("tools" not in n["agent_component"] for n in _nodes(result).values())
 
-    def test_definition_without_selector_is_valid(self) -> None:
-        engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
-        definition = engine._builder_definition(MODELS, [])
-        assert "tool_selector" not in {n["node_id"] for n in definition["nodes"]}
-        assert "tool_selector" not in json.dumps(definition)
-        is_valid, errors = engine.validate(definition)
-        assert is_valid, errors
+    def test_bundled_definition_runs_without_tools(self) -> None:
+        """#275: the bundled builder, executed directly with no tools, skips the selector."""
+        definition = get_workflow_builder_definition()
+        client = scripted_llm(definition, _responder([]))
+        result = WorkflowEngine(default_model="gpt-4", llm_client=client).execute(
+            definition,
+            {
+                "task_clarifier_output": CLARIFIER_OUTPUT,
+                "available_models": MODELS,
+                "available_tools": [],
+            },
+        )
+        assert result.success, result.error
+        assert _prompts(client, SELECTOR_PROMPT) == []
 
     def test_bundled_definition_has_the_selector(self) -> None:
         definition = get_workflow_builder_definition()
         loop = next(n for n in definition["nodes"] if n["node_id"] == "subtask_processing")
         body = loop["loop_config"]["loop_body"]
-        assert body.index("method_recommender") < body.index("tool_selector")
-        assert body.index("tool_selector") < body.index("route_to_prompt_builder")
+        assert body.index("method_recommender") < body.index("select_tools_if_available")
+        assert body.index("select_tools_if_available") < body.index("route_to_prompt_builder")
+        gate = next(n for n in definition["nodes"] if n["node_id"] == "select_tools_if_available")
+        assert gate["conditional_config"] == {
+            "condition": "workflow_input.available_tools",
+            "if_true": "tool_selector",
+        }

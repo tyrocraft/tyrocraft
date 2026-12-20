@@ -166,7 +166,9 @@ def _build_task_node(
     if not model_requirements.get("required_capabilities"):
         model_requirements["required_capabilities"] = ["json_output"]
 
-    tools, max_tool_calls = _selected_tools(result.get("tool_selector") or {}, node_id)
+    # The tool selector runs as the branch of select_tools_if_available (only with tools)
+    tool_selection = (result.get("select_tools_if_available") or {}).get("branch_output") or {}
+    tools, max_tool_calls = _selected_tools(tool_selection, node_id)
     if tools:
         capabilities = list(model_requirements["required_capabilities"])
         if "function_calling" not in capabilities:

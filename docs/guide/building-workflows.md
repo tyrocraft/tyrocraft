@@ -109,7 +109,7 @@ if result.success:
 The builder runs one `subtask_processing` loop over the subtasks enriched by the data contract designer. Each iteration runs, in order:
 
 1. the method recommender;
-2. the tool selector (only when the engine has [MCP servers](mcp.md#mcp-tools));
+2. the tool selector, through the conditional node `select_tools_if_available`: only when `available_tools` is not empty, i.e. the engine has [MCP servers](mcp.md#mcp-tools) with tools;
 3. a switch that runs only the selected prompt builder;
 4. the model recommender.
 
@@ -124,7 +124,7 @@ The model recommender only chooses from real, available models: the `available_m
 - **Later steps.** The chosen tools go to the prompt builder, which writes the prompt around them, and to the model recommender, which must pick a model with `function_calling`.
 - **Built workflow.** The node gets `agent_component.tools`, the selector's `max_tool_calls` and the `function_calling` requirement.
 - **Checks.** The build is invalid if a node with tools got a model without `function_calling`, or a side-effecting tool while the engine has no `tool_approval_handler`. If a server can't be reached, `build()` raises `WorkflowError`.
-- **Without MCP servers** the tool selector is skipped, and the built workflow uses no tools.
+- **Without MCP servers** (`available_tools: []`) the tool selector is skipped, the later steps get `selected_tools: []`, and the built workflow uses no tools. This also holds when the bundled builder runs directly, e.g. as `prebuilt:workflow_builder.json`.
 
 `build()` then assembles the workflow deterministically (`agent_framework/core/workflow_assembly.py`) instead of with another LLM call:
 

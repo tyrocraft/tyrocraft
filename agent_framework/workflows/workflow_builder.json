@@ -229,6 +229,7 @@
         "iterate_over": "design_contracts.output.enriched_subtasks",
         "loop_body": [
           "method_recommender",
+          "select_tools_if_available",
           "tool_selector",
           "route_to_prompt_builder",
           "rice_prompt_builder",
@@ -308,6 +309,23 @@
       }
     },
     {
+      "node_id": "select_tools_if_available",
+      "node_type": "conditional",
+      "name": "Select Tools If Available",
+      "description": "Run the tool selector only when the engine has MCP tools.",
+      "dependencies": [
+        "method_recommender"
+      ],
+      "conditional_config": {
+        "condition": "workflow_input.available_tools",
+        "if_true": "tool_selector"
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": false
+      }
+    },
+    {
       "node_id": "tool_selector",
       "node_type": "task",
       "name": "Tool Selection",
@@ -380,7 +398,7 @@
       "name": "Route to Prompt Builder",
       "description": "Route to the appropriate prompt builder based on recommended method.",
       "dependencies": [
-        "method_recommender"
+        "select_tools_if_available"
       ],
       "switch_config": {
         "switch_field": "method_recommender.output.recommendation.primary_method",
@@ -417,7 +435,8 @@
           "from": "method_recommender.output"
         },
         "selected_tools": {
-          "from": "tool_selector.output.selected_tools"
+          "from": "tool_selector.output.selected_tools",
+          "default": []
         }
       },
       "output_mapping": {
@@ -482,7 +501,8 @@
           "from": "method_recommender.output"
         },
         "selected_tools": {
-          "from": "tool_selector.output.selected_tools"
+          "from": "tool_selector.output.selected_tools",
+          "default": []
         }
       },
       "output_mapping": {
@@ -547,7 +567,8 @@
           "from": "method_recommender.output"
         },
         "selected_tools": {
-          "from": "tool_selector.output.selected_tools"
+          "from": "tool_selector.output.selected_tools",
+          "default": []
         }
       },
       "output_mapping": {
@@ -612,7 +633,8 @@
           "from": "method_recommender.output"
         },
         "selected_tools": {
-          "from": "tool_selector.output.selected_tools"
+          "from": "tool_selector.output.selected_tools",
+          "default": []
         }
       },
       "output_mapping": {
@@ -677,7 +699,8 @@
           "from": "method_recommender.output"
         },
         "selected_tools": {
-          "from": "tool_selector.output.selected_tools"
+          "from": "tool_selector.output.selected_tools",
+          "default": []
         }
       },
       "output_mapping": {
@@ -742,7 +765,8 @@
           "from": "method_recommender.output"
         },
         "selected_tools": {
-          "from": "tool_selector.output.selected_tools"
+          "from": "tool_selector.output.selected_tools",
+          "default": []
         }
       },
       "output_mapping": {
@@ -807,7 +831,8 @@
           "from": "method_recommender.output"
         },
         "selected_tools": {
-          "from": "tool_selector.output.selected_tools"
+          "from": "tool_selector.output.selected_tools",
+          "default": []
         }
       },
       "output_mapping": {
@@ -875,7 +900,8 @@
           "from": "workflow_input.available_models"
         },
         "selected_tools": {
-          "from": "tool_selector.output.selected_tools"
+          "from": "tool_selector.output.selected_tools",
+          "default": []
         }
       },
       "output_mapping": {
@@ -966,7 +992,7 @@
     "workflow_name": "Workflow Builder",
     "version": "3.2.0",
     "environment": "production",
-    "generated_at": "2026-12-14T08:56:13.155664+00:00",
+    "generated_at": "2026-12-20T20:00:53.665003+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

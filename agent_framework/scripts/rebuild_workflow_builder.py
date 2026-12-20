@@ -11,7 +11,7 @@ The workflow structure implements:
   tool selector may choose from)
 - decompose_task → design_contracts
 - subtask_processing (loop for_each)
-  - loop_body: method_recommender → tool_selector → switch (runs only the selected
+  - loop_body: method_recommender → tool_selector (only with tools) → switch (runs only the selected
     prompt builder) → model_recommender
 
 The meta-workflow outputs the decomposition, the data contracts and the
@@ -315,7 +315,7 @@ class WorkflowBuilder:
             input_mapping={
                 "subtask": {"from": "subtask_processing_current_item.output"},
                 "method_recommendation": {"from": "method_recommender.output"},
-                "selected_tools": {"from": "tool_selector.output.selected_tools"},
+                "selected_tools": {"from": "tool_selector.output.selected_tools", "default": []},
             },
             consumed_by=["model_recommender"],
             model_requirements={
@@ -347,7 +347,7 @@ class WorkflowBuilder:
                     "from": "route_to_prompt_builder.output.branch_output.orchestration"
                 },
                 "available_models": {"from": "workflow_input.available_models"},
-                "selected_tools": {"from": "tool_selector.output.selected_tools"},
+                "selected_tools": {"from": "tool_selector.output.selected_tools", "default": []},
             },
             consumed_by=[],
             model_requirements={
@@ -365,11 +365,7 @@ class WorkflowBuilder:
         )
 
     def build_tool_selector_node(self) -> Dict[str, Any]:
-        """Build the tool_selector node (inside loop).
-
-        WorkflowEngine.build() leaves it out (with the selected_tools mappings)
-        when the engine has no MCP tools.
-        """
+        """Build the tool_selector node (inside loop, run by select_tools_if_available)."""
         return self.build_prebuilt_component_node(
             node_id="tool_selector",
             component_name="tool_selector",
@@ -396,6 +392,24 @@ class WorkflowBuilder:
             timeout={"value": 60, "unit": "seconds"},
         )
 
+    def build_select_tools_if_available_node(self) -> Dict[str, Any]:
+        """Build the conditional node that runs tool_selector only when there are tools.
+
+        Without tools, the nodes after it map ``selected_tools`` to their default ``[]`` (#275).
+        """
+        return {
+            "node_id": "select_tools_if_available",
+            "node_type": "conditional",
+            "name": "Select Tools If Available",
+            "description": "Run the tool selector only when the engine has MCP tools.",
+            "dependencies": ["method_recommender"],
+            "conditional_config": {
+                "condition": "workflow_input.available_tools",
+                "if_true": "tool_selector",
+            },
+            "output_mapping": {"consumed_by": [], "is_workflow_output": False},
+        }
+
     def build_route_to_prompt_builder_node(self) -> Dict[str, Any]:
         """Build the switch node that routes to appropriate prompt builder."""
         return {
@@ -403,7 +417,8 @@ class WorkflowBuilder:
             "node_type": "switch",
             "name": "Route to Prompt Builder",
             "description": "Route to the appropriate prompt builder based on recommended method.",
-            "dependencies": ["method_recommender"],
+            # After the tool selection gate: the false path when there are no tools
+            "dependencies": ["select_tools_if_available"],
             "switch_config": {
                 "switch_field": "method_recommender.output.recommendation.primary_method",
                 "cases": {
@@ -440,6 +455,7 @@ class WorkflowBuilder:
                 "iterate_over": "design_contracts.output.enriched_subtasks",
                 "loop_body": [
                     "method_recommender",
+                    "select_tools_if_available",
                     "tool_selector",
                     "route_to_prompt_builder",
                     "rice_prompt_builder",
@@ -479,6 +495,7 @@ class WorkflowBuilder:
             self.build_subtask_processing_loop(),
             # Nodes inside the loop body
             self.build_method_recommender_node(),
+            self.build_select_tools_if_available_node(),
             self.build_tool_selector_node(),
             self.build_route_to_prompt_builder_node(),
             # Prompt builder nodes (all 7 methods)

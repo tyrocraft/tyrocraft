@@ -630,8 +630,8 @@ class WorkflowEngine:
         The model recommender's output schema is inlined with
         ``selected_model.model_id`` (and the ids of ``alternative_models``)
         restricted to the available ids; the tool selector's likewise with the
-        available tool ids. Without tools the tool selector is left out, with
-        the ``selected_tools`` mappings of the nodes after it.
+        available tool ids. Without tools the definition skips the tool
+        selector itself (``select_tools_if_available``).
         """
         from . import get_workflow_builder_definition
 
@@ -659,19 +659,6 @@ class WorkflowEngine:
                 tool_ids
             )
             nodes["tool_selector"]["agent_component"]["output_schema"] = _inline_schema(schema)
-            return definition
-
-        definition["nodes"] = [n for n in definition["nodes"] if n["node_id"] != "tool_selector"]
-        for node in definition["nodes"]:
-            node.get("input_mapping", {}).pop("selected_tools", None)
-            loop_body = node.get("loop_config", {}).get("loop_body")
-            if loop_body is not None:
-                node["loop_config"]["loop_body"] = [n for n in loop_body if n != "tool_selector"]
-            consumers = node.get("output_mapping", {}).get("consumed_by")
-            if consumers is not None:
-                node["output_mapping"]["consumed_by"] = [
-                    c for c in consumers if c != "tool_selector"
-                ]
         return definition
 
     def execute(
