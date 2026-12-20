@@ -2853,9 +2853,13 @@ const [url, runId, file, definition] = process.argv.slice(1);
   out.copied = await clipboard();
   out.output = await download(button(output, "Download"));
   out.outputPaste = await button(output, "Paste").count();
+  const workflowDownloads = page.getByRole("group", { name: "Download the workflow" });
+  out.runStored = await download(button(workflowDownloads, "Download"));
 
   // A workflow's run input: Paste, Open file, drop, Download
   await page.goto(`${url}/#/workflows/${file}`);
+  out.stored = await download(button(workflowDownloads, "Download"));
+  out.selfContained = await download(button(workflowDownloads, "Self-contained"));
   const form = page.locator(".run-form");
   const input = page.getByLabel("Workflow input (JSON)");
   const valueIs = (text) => page.waitForFunction((t) => document.querySelector(".run-input").value === t, text);
@@ -2900,7 +2904,10 @@ def _has_playwright() -> bool:
 
 @pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
 def test_json_actions_copy_paste_open_and_download(store_path: Path) -> None:
-    """Run outputs copy and download; the run input and the Create draft also paste and open files."""
+    """Run outputs copy and download; the run input and the Create draft also paste and open files.
+
+    A workflow downloads from its page and its runs' pages, as stored and self-contained.
+    """
     import socket
     import subprocess
 
@@ -2951,8 +2958,111 @@ def test_json_actions_copy_paste_open_and_download(store_path: Path) -> None:
         "name": f"{definition['workflow_id']}_input.json",
         "text": '{"text": "dropped"}',
     }
+    stored = (EXAMPLES_DIR / "single_task_summary.json").read_text(encoding="utf-8")
+    assert out["stored"] == out["runStored"] == {"name": "single_task_summary.json", "text": stored}
+    assert out["selfContained"]["name"] == "single_task_summary_self_contained.json"
+    assert json.loads(out["selfContained"]["text"])["metadata"]["exported"]["inlined"] == []
     assert out["draftValue"] == json.dumps(definition)
     assert out["draft"] == {
         "name": f"{definition['workflow_id']}.json",
         "text": json.dumps(definition),
     }
+
+
+def _export_project(tmp_path: Path) -> Tuple[Path, Path, Path]:
+    """A workflows directory with export.json, which uses your schema and prompt files."""
+    from agent_framework.tests.test_workflow_export import _project, _workflow
+
+    schemas, prompts = _project(tmp_path)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    workflow = _workflow()
+    workflow["hooks"] = {"on_start": "audit"}
+    (workflows / "export.json").write_text(json.dumps(workflow, indent=4) + "\n\n")
+    return workflows, schemas, prompts
+
+
+def test_export_as_stored_is_the_file_byte_for_byte(store_path: Path, tmp_path: Path) -> None:
+    workflows, schemas, prompts = _export_project(tmp_path)
+    with TestClient(create_app(store_path, workflows, [schemas], [prompts])) as client:
+        response = client.get("/api/workflows/export.json/export")
+        prebuilt = client.get("/api/workflows/prebuilt:build_a_workflow.json/export?mode=stored")
+
+    assert response.status_code == 200
+    assert response.content == (workflows / "export.json").read_bytes()
+    assert response.headers["content-disposition"] == "attachment; filename*=UTF-8''export.json"
+    assert prebuilt.content == (PREBUILT_WORKFLOWS_DIR / "build_a_workflow.json").read_bytes()
+
+
+def test_export_self_contained_runs_without_your_directories(
+    store_path: Path, tmp_path: Path
+) -> None:
+    from agent_framework.dry_run import DryRunClient
+    from agent_framework.tests.test_workflow_export import PROMPT
+
+    workflows, schemas, prompts = _export_project(tmp_path)
+    (schemas / "summary_output.json").write_text(  # yours wins over the first version
+        json.dumps({"type": "object", "title": "edited", "required": ["headline"]})
+    )
+    with TestClient(create_app(store_path, workflows, [schemas], [prompts])) as client:
+        response = client.get("/api/workflows/export.json/export?mode=self_contained")
+
+    assert response.status_code == 200, response.text
+    assert "export_self_contained.json" in response.headers["content-disposition"]
+    exported = response.json()
+    assert '"file"' not in json.dumps({k: v for k, v in exported.items() if k != "metadata"})
+    node = exported["nodes"][0]["agent_component"]
+    assert node["system_prompt"]["inline"] == PROMPT
+    assert node["output_schema"]["inline"]["title"] == "edited"
+    record = exported["metadata"]["exported"]
+    assert {e["origin"] for e in record["inlined"]} == {"yours", "bundled"}
+    assert record["unchecked_references"] == [{"where": "hooks.on_start", "name": "audit"}]
+    assert WorkflowValidator().validate(exported) == (True, [])
+    del exported["hooks"]  # code: an engine elsewhere registers its own
+    engine = WorkflowEngine(llm_client=DryRunClient(), default_model="dry-run")
+    result = engine.execute(exported, exported["workflow_input"]["examples"][0])
+    assert result.success, result.error
+
+
+def test_export_of_unresolvable_references_is_422_with_the_names(
+    store_path: Path, tmp_path: Path
+) -> None:
+    workflows, _, _ = _export_project(tmp_path)  # without your schema and prompt directories
+    with TestClient(create_app(store_path, workflows)) as client:
+        response = client.get("/api/workflows/export.json/export?mode=self_contained")
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"] == "Some references can't be resolved"
+    assert len(body["errors"]) == 3
+    assert any(
+        e.startswith("summarize.agent_component.system_prompt: summarizer/system.md")
+        for e in body["errors"]
+    )
+
+
+def test_a_prebuilt_workflow_exports_self_contained(store_path: Path) -> None:
+    with TestClient(create_app(store_path)) as client:
+        response = client.get(
+            "/api/workflows/prebuilt:build_a_workflow.json/export?mode=self_contained"
+        )
+
+    assert response.status_code == 200
+    exported = response.json()
+    assert WorkflowValidator().validate(exported) == (True, [])
+    assert "build_a_workflow_self_contained.json" in response.headers["content-disposition"]
+
+
+@pytest.mark.parametrize(
+    "file",
+    ["../status.json", "%2e%2e/status.json", "prebuilt:../workflows/export.json", "/etc/passwd"],
+)
+def test_export_reads_only_listed_workflow_files(
+    store_path: Path, tmp_path: Path, file: str
+) -> None:
+    workflows, _, _ = _export_project(tmp_path)
+    (tmp_path / "status.json").write_text("{}")
+    with TestClient(create_app(store_path, workflows)) as client:
+        assert client.get(f"/api/workflows/{file}/export").status_code == 404
+        bad = client.get("/api/workflows/export.json/export?mode=zip")
+    assert bad.status_code == 400

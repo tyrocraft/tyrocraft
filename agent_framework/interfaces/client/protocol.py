@@ -73,7 +73,8 @@ P = ParamSpec("P")
 class Call(Generic[M]):
     """One operation with its arguments: ``local`` runs it on an :class:`AppContext`;
     over HTTP it is ``method`` ``path`` with ``params`` (None ones left out), ``body``
-    sent as JSON or ``content`` as JSON text verbatim, answered by a ``model``."""
+    sent as JSON or ``content`` as JSON text verbatim, answered by a ``model``; for a
+    ``download``, the response is a file, its name and text the model's ``name`` and ``content``."""
 
     local: Callable[[AppContext], M]
     model: Type[M]
@@ -82,6 +83,7 @@ class Call(Generic[M]):
     params: Optional[Params] = None
     body: Any = None
     content: Optional[str] = None
+    download: bool = False
 
 
 class Operation(Generic[P, M]):
@@ -204,6 +206,21 @@ class Operations:
             "POST",
             f"/api/workflows/{_segment(file, path=True)}",
             content=text,
+        )
+
+    @operation
+    @staticmethod
+    def export_workflow(file: str, mode: str = "stored") -> Call[models.WorkflowExport]:
+        """``GET /api/workflows/{file}/export``: a workflow file to download, as stored or
+        self-contained (schema and prompt references inlined). Raises ``NotFound``,
+        ``BadRequest``, ``Invalid`` (references that resolve to nothing)."""
+        return Call(
+            lambda ctx: workflows_uc.export_workflow(ctx, file, mode),
+            models.WorkflowExport,
+            "GET",
+            f"/api/workflows/{_segment(file, path=True)}/export",
+            params={"mode": mode},
+            download=True,
         )
 
     @operation

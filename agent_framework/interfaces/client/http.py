@@ -4,7 +4,9 @@
 the Studio REST API, on :mod:`httpx`."""
 
 import json
+import re
 from typing import Any, Dict, Optional, Type, TypeVar
+from urllib.parse import unquote
 
 import httpx
 from pydantic import BaseModel
@@ -48,6 +50,12 @@ def _result(call: Call[M], response: httpx.Response) -> M:
         data = response.json()
     except ValueError:
         data = None
+    if response.is_success and call.download:  # the file itself, named in Content-Disposition
+        found = re.search(
+            r"filename\*=UTF-8''([^;]+)", response.headers.get("content-disposition", "")
+        )
+        name = unquote(found.group(1)) if found else ""
+        return call.model.model_validate({"name": name, "content": response.text})
     if response.is_success:
         return call.model.model_validate(data if isinstance(data, dict) else {})
     if not isinstance(data, dict):

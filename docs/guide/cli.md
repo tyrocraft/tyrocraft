@@ -37,6 +37,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework workflows validate` | `JSON` | all | POST /api/validate: {"valid", "errors", ...} of a workflow definition. |
 | `agent-framework workflows save` | `file` `FILE` | all | POST /api/workflows/{file}: save a valid workflow (JSON text kept verbatim, or an object). Raises BadRequest, NotFound, Invalid, Conflict. |
 | `agent-framework workflows history` | `kind` `path` | all | GET /api/assets/{kind}/history/{path}: every stored version. Raises NotFound, BadRequest. |
+| `agent-framework workflows export` | `file` `--mode MODE` | all | GET /api/workflows/{file}/export: a workflow file to download, as stored or self-contained (schema and prompt references inlined). Raises NotFound, BadRequest, Invalid (references that resolve to nothing). |
 | `agent-framework schemas list` |  | all | GET /api/schemas: every schema, and where it's used. |
 | `agent-framework schemas get` | `name` | all | GET /api/schemas/{name}: one schema. Raises NotFound. |
 | `agent-framework runs list` | `--workflow-id WORKFLOW_ID` `--status STATUS` `--limit LIMIT` | all | GET /api/runs: {"runs", "workflow_ids"}, most recent first. |

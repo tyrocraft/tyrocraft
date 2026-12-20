@@ -46,7 +46,7 @@ from agent_framework.application.errors import (
     NotFound,
     Unavailable,
 )
-from agent_framework.application.models import Run, dump
+from agent_framework.application.models import Run, WorkflowExport, dump
 from agent_framework.interfaces.client import Client
 
 #: Exit code per error type (the first match in the error's MRO); 1 otherwise.
@@ -68,6 +68,7 @@ PARAM_HELP = {
     "workflow_id": "the workflow's id (where optional, left out means every workflow)",
     "node": "one node of the workflow: segments and top errors (needs workflow_id)",
     "last": "runs for the history, node analysis and recommendations: a number or all",
+    "mode": "stored (the file as saved) or self_contained (schema and prompt files inlined)",
 }
 #: Run statuses that mean the run is still going (``--wait`` polls past them).
 ACTIVE = ("queued", "running")
@@ -150,6 +151,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("workflows", "validate", "validate_workflow"),
     Command("workflows", "save", "save_workflow", text=("document",)),
     Command("workflows", "history", "asset_history"),
+    Command("workflows", "export", "export_workflow"),
     Command("schemas", "list", "list_schemas"),
     Command("schemas", "get", "get_schema"),
     Command("runs", "list", "list_runs"),
@@ -307,6 +309,9 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
             result = _wait(client, result.run_id)
     except ApplicationError as e:
         fail(e)
+    if isinstance(result, WorkflowExport) and not args.json:
+        sys.stdout.write(result.content)  # the file itself, e.g. to redirect into one
+        return
     data = dump(result)
     print(json.dumps(data, indent=2, default=str) if args.json else render(data))
     if command.method in STARTS and data.get("status") == "failed":

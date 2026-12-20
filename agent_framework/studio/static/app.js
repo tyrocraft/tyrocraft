@@ -147,15 +147,41 @@ function copyButton(label, text, title) {
   return button;
 }
 
+// Saves a Blob as a download named name
+function saveFile(blob, name) {
+  const link = el("a", { href: URL.createObjectURL(blob), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+
+// Downloads of a listed workflow file (GET api/workflows/{file}/export): as stored, or
+// self-contained (schema and prompt references inlined); a refusal is shown in message
+function workflowDownloads(file, message) {
+  const download = async (mode) => {
+    fill(message);
+    const response = await fetch(`api/workflows/${workflowPath(file)}/export?mode=${mode}`);
+    if (!response.ok) {
+      fill(message, problems(await response.json()));
+      return;
+    }
+    const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") || "")?.[1];
+    saveFile(await response.blob(), name ? decodeURIComponent(name) : "workflow.json");
+  };
+  return group("Download the workflow",
+    el("button", { type: "button", title: "Download the file as saved", onclick: () => download("stored") },
+      icon("download"), "Download"),
+    el("button", {
+      type: "button",
+      title: "Download with every schema and prompt file inlined, so it validates and runs without them",
+      onclick: () => download("self_contained"),
+    }, icon("download"), "Self-contained"));
+}
+
 // A JSON text's actions: Copy and Download (as filename, or what it returns) of text(); with
 // set(text), also Paste and Open file, which replace it, and a .json file dropped on box (its textarea)
 function jsonActions(label, { text, filename, set, box }) {
   const name = () => (typeof filename === "function" ? filename() : filename);
-  const download = () => {
-    const link = el("a", { href: URL.createObjectURL(new Blob([text()], { type: "application/json" })), download: name() });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 0);
-  };
+  const download = () => saveFile(new Blob([text()], { type: "application/json" }), name());
   const open = (file) => { if (file) file.text().then(set); };
   const pasteLabel = el("span", {}, "Paste");
   const paste = async () => {
@@ -668,6 +694,7 @@ async function renderRun(run) {
   const analytics = run.analytics;
   const baselineColumn = Boolean(analytics?.runs); // other runs to compare with
   const sum = (key) => withMemory.reduce((total, node) => total + node.memory[key], 0);
+  const downloadMessage = el("div", {});
   const summary = facts(
     [
       ["Workflow", run.workflow_file
@@ -848,6 +875,9 @@ async function renderRun(run) {
     el("p", {}, el("a", { href: "#/" }, "← All runs")),
     el("h2", {}, run.workflow_name || run.workflow_id),
     summary,
+    // the workflow file with the run's ID and version
+    run.workflow_file ? el("div", { class: "create-actions" }, workflowDownloads(run.workflow_file, downloadMessage)) : null,
+    downloadMessage,
     run.error ? el("p", { class: "error" }, run.error) : null,
     runEscalations(run),
     answerPanel(run),
@@ -970,15 +1000,19 @@ function requirements(node, key) {
 }
 
 async function renderWorkflow(detail) {
+  const downloadMessage = el("div", {});
   show(
     el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
     el("h2", {}, (detail.definition || {}).workflow_name || detail.file),
     detail.definition?.workflow_id ? workflowTabs(detail.definition.workflow_id, detail.file, "definition") : null,
-    detail.definition && typeof detail.definition === "object"
-      ? el("div", { class: "create-actions" }, group("Change this workflow",
-        el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
-        el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate")))
-      : null,
+    el("div", { class: "create-actions" },
+      detail.definition && typeof detail.definition === "object"
+        ? group("Change this workflow",
+          el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
+          el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
+        : null,
+      workflowDownloads(detail.file, downloadMessage)),
+    downloadMessage,
     detail.valid ? runForm(detail) : null,
     await workflowSections(detail));
 }

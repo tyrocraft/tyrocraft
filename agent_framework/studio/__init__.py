@@ -50,6 +50,10 @@ JSON API (``GET`` unless noted):
   input) or why it can't be built (``error``)
   and, for a valid definition, its ``input_schema`` and ``output_schema``
   with ``$ref`` resolved
+- ``/api/workflows/{file}/export?mode=stored|self_contained``: one of those
+  files as an attachment, as saved or with its schema and prompt references
+  inlined (:func:`~agent_framework.core.workflow_export.inline_references`);
+  422 with the ``errors`` if some resolve to nothing
 - ``/api/schemas``: every schema the schema loader can load (your schema
   directories first, then the bundled ones; the first with a name wins), each
   with its ``name``, ``source`` (``yours`` or ``bundled``), ``path``,

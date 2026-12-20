@@ -618,6 +618,14 @@ class WorkflowDetail(WorkflowDescription):
     run: RunForm = Field(description="available, model and an example input")
 
 
+class WorkflowExport(Model):
+    """``GET /api/workflows/{file}/export``: a workflow file to download (the API sends
+    ``content`` as an attachment named ``name``)."""
+
+    name: str = Field(description="The file name to save it as")
+    content: str = Field(description="The JSON text: the file as saved, or self-contained")
+
+
 class SavedWorkflow(WorkflowDescription):
     """``POST /api/workflows/{file}`` (201): the saved file described."""
 

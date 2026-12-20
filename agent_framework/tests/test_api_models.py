@@ -19,7 +19,8 @@ from agent_framework.interfaces.client import Client, HttpClient  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.client_contract import ClientContract, Project  # noqa: E402
 
-STREAMS = {"/api/events", "/api/runs/{run_id}/events"}
+#: Routes that answer with something else than a JSON model: event streams and a download
+STREAMS = {"/api/events", "/api/runs/{run_id}/events", "/api/workflows/{file:path}/export"}
 
 
 #: The JSON routes the client contract reached over HTTP

@@ -228,6 +228,26 @@ class ClientContract:
         with self.raises(BadRequest):
             client.save_workflow("../outside.json", definition)
 
+    def test_export_workflow(self, client: Client, project: Project) -> None:
+        stored = client.export_workflow(FILE)
+        assert stored.name == FILE
+        assert stored.content == (project.root / "workflows" / FILE).read_text(encoding="utf-8")
+        exported = client.export_workflow("prebuilt:build_a_workflow.json", "self_contained")
+        assert exported.name == "build_a_workflow_self_contained.json"
+        assert json.loads(exported.content)["metadata"]["exported"]["inlined"]
+        with self.raises(NotFound):
+            client.export_workflow("missing.json")
+        with self.raises(BadRequest):
+            client.export_workflow(FILE, "zip")
+        missing = {**json.loads(stored.content), "workflow_id": "missing_schema"}
+        component = missing["nodes"][0]["agent_component"]
+        component["output_schema"] = {"source_type": "file", "file_path": "nowhere.json"}
+        (project.root / "workflows" / "missing.json").write_text(json.dumps(missing))
+        with self.raises(Invalid) as invalid:
+            client.export_workflow("missing.json", "self_contained")
+        [error] = invalid.value.errors or []
+        assert error.startswith("summarize.agent_component.output_schema: nowhere.json")
+
     def test_schemas_and_asset_history(self, client: Client) -> None:
         name = client.list_schemas().schemas[0].name
         assert client.get_schema(name).name == name

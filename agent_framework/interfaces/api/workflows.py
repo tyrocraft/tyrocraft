@@ -1,6 +1,9 @@
 """Workflow definitions, schemas, validation and asset history."""
 
-from fastapi import APIRouter, Request
+from typing import Literal
+from urllib.parse import quote
+
+from fastapi import APIRouter, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from ...application import workflows as workflows_uc
@@ -48,6 +51,24 @@ async def validate_workflow(request: Request, ctx: Ctx) -> WorkflowDescription:
     """Validate a workflow definition, as ``/api/workflows/{file}`` shows one; stores nothing."""
     document = await request_model(request, WorkflowDocument)
     return await run_in_threadpool(workflows_uc.validate_workflow, ctx, document.root)
+
+
+@router.get(
+    "/workflows/{file:path}/export",
+    response_class=Response,
+    responses={200: {"content": {"application/json": {}}}, 422: {"description": "Unresolvable"}},
+)
+async def export_workflow(
+    file: str, ctx: Ctx, mode: Literal["stored", "self_contained"] = "stored"
+) -> Response:
+    """Download a workflow file as stored, or self-contained with its schemas and prompts inlined."""
+    export = await run_in_threadpool(workflows_uc.export_workflow, ctx, file, mode)
+    disposition = f"attachment; filename*=UTF-8''{quote(export.name)}"
+    return Response(
+        export.content.encode("utf-8"),
+        media_type="application/json",
+        headers={"Content-Disposition": disposition},
+    )
 
 
 @router.get("/workflows/{file:path}", **returns(WorkflowDetail))

@@ -96,6 +96,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `workflow_assembly.py`: Deterministic assembly of a workflow definition from the workflow builder's outputs.
   - `workflow_engine.py`: WorkflowEngine: validates, builds and executes workflows.
   - `workflow_exceptions.py`: Exceptions of the workflow engine.
+  - `workflow_export.py`: Self-contained workflow definitions: schema and prompt references replaced by their content.
   - `workflow_validator.py`: WorkflowValidator: every check of a workflow definition before it runs.
 - `dry_run.py`: Run a workflow without a model, to check its control flow.
 - `interfaces/`: Interfaces: the ways in to the application layer (the client, the REST API and the CLI commands).

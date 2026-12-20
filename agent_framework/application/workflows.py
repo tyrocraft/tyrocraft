@@ -10,7 +10,7 @@ Saves never overwrite a file; in the store they add a revision.
 """
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
 from ..core import PREBUILT_WORKFLOWS_DIR
@@ -19,6 +19,7 @@ from ..core.dependency_graph import execution_plan
 from ..core.node_executor import task_prompt_template
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
+from ..core.workflow_export import UnresolvedReferences, inline_references
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import full_instance
 from ..visualization import to_graph, to_mermaid
@@ -31,6 +32,7 @@ from .models import (
     SchemaList,
     WorkflowDescription,
     WorkflowDetail,
+    WorkflowExport,
     WorkflowList,
     WorkflowSummary,
 )
@@ -438,6 +440,62 @@ def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
             "run": run,
         }
     )
+
+
+def export_workflow(ctx: "AppContext", file: str, mode: str = "stored") -> WorkflowExport:
+    """A listed workflow file to download: its ``name`` and ``content``.
+
+    ``stored``: the file as saved, byte for byte. ``self_contained``: its
+    definition with every schema and prompt reference inlined
+    (:func:`~agent_framework.core.workflow_export.inline_references`, with the
+    studio's loaders), as ``<name>_self_contained.json``; ``metadata.exported``
+    also lists the hook and escalation handler names left as names
+    (``unchecked_references``: they name code).
+
+    Raises:
+        NotFound: No such listed file
+        BadRequest: An unknown mode
+        Invalid: Not a workflow definition, or references that resolve to
+            nothing (``errors``: ``where: name (why)``)
+    """
+    entry = ctx.workflow_files().get(file)  # only listed files: nothing outside the folders
+    if entry is None:
+        raise NotFound(f"No workflow file '{file}'")
+    name = PurePosixPath(file.removeprefix(PREBUILT_PREFIX)).name
+    if mode == "stored":
+        return WorkflowExport(name=name, content=_stored_content(ctx, entry))
+    if mode != "self_contained":
+        raise BadRequest(f"Unknown mode '{mode}': use stored or self_contained")
+    if entry["error"] is not None:
+        raise Invalid(f"'{file}' is not a workflow definition", errors=[entry["error"]])
+    assets = ctx.catalog()
+    try:
+        exported = inline_references(
+            entry["definition"], ctx.schema_loader(assets), ctx.prompt_loader(assets)
+        )
+    except UnresolvedReferences as e:
+        raise Invalid("Some references can't be resolved", errors=e.missing) from e
+    metadata = exported.get("metadata")
+    if isinstance(metadata, dict):
+        metadata["exported"]["unchecked_references"] = unchecked_references(exported)
+    return WorkflowExport(
+        name=f"{name.removesuffix('.json')}_self_contained.json",
+        content=json.dumps(exported, indent=2, ensure_ascii=False) + "\n",
+    )
+
+
+def _stored_content(ctx: "AppContext", entry: Record) -> str:
+    """A listed workflow file's text, as saved: from the package, the store or the directory."""
+    file = entry["file"]
+    if entry.get("prebuilt"):
+        path = PREBUILT_WORKFLOWS_DIR / file.removeprefix(PREBUILT_PREFIX)
+    elif (assets := ctx.catalog()) is not None:
+        return assets.get("workflow", file).content
+    else:
+        assert ctx.workflows_dir is not None  # listed, so there is a directory
+        path = Path(ctx.workflows_dir) / file
+    content: str = path.read_bytes().decode("utf-8")  # no newline translation: byte for byte
+    return content
 
 
 def validate_workflow(ctx: "AppContext", document: Any) -> WorkflowDescription:
