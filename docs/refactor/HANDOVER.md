@@ -90,7 +90,7 @@ Fourth round, strictly in this order. Each PR still says "Closes #<n>".
 | 3 | #303 | No blocking store work on the run's event loop | done: all engine store work awaits `report_status_async` (a thread), in order; a slow-store test checks the loop never stalls | #309 |
 | 4 | #304 | Validated request models for every operation | done: every body route reads its model via `api.base.request_model` (after its own checks), a refused body raises the route's old error; OpenAPI names a model per body (`WorkflowDocument`, `SettingsDocument` free-form) | #310 |
 | 5 | #305 | Declare each operation once | done: one `@operation` in `protocol.Operations` returns a `Call` (use case + request); the four clients only implement `send` | #310 |
-| 6 | #306 | Resume polish: chosen branches and escalation matching | open | |
+| 6 | #306 | Resume polish: chosen branches and escalation matching | done | #313 |
 | 7 | #307 | Restore help text for the analytics CLI options | done | direct PR to main; `PARAM_HELP` table in `interfaces/commands.py` |
 
 When you finish one, update its row and remove its entry from *Open ends*.
@@ -323,9 +323,12 @@ outside in; dependencies point inwards only.
     `NodeExecutor._run_loop_body`. A resumed container replays: restored children
     put their outputs back in order, so a loop rebuilds `iteration_results` and
     re-evaluates `while`/`for_each` from them, and the first unfinished child
-    runs. Conditional/switch branches add no path segment (node IDs are unique;
-    only iterations repeat) and are not checkpointed on their own: a
-    conditional in a loop body restarts with its branch.
+    runs. Since #306 the branch a conditional/switch chose is checkpointed too,
+    under the container's path plus its ID (`k/g/b`): `NodeExecutor._choose_branch`
+    hands its `decide` to the engine's branch runner (`_run_branch`), which keeps
+    the decision before the branch runs (`CheckpointStore.save_choice`, a
+    `{run_id, choice_path, choice}` document) and takes a kept one instead of
+    deciding again on resume.
     Cleared when the run finishes, not when its task is cancelled (a worker
     that lost its job). All in the engine's `# checkpoints` section plus the
     `_run_top_level_node` wrapper (node execution itself is
@@ -336,7 +339,8 @@ outside in; dependencies point inwards only.
     their escalations (`EscalationStore.keep_for_resume`, internal flag
     `_resumable`, hidden by `_public`), cancelling the run's other active ones;
     `NodeExecutor._ask_person` first takes over the oldest kept escalation of
-    the same node, kind and title (`EscalationStore.resume`: new
+    the same checkpoint path and kind (internal field `_path`, #306: not the
+    title, which may come from LLM output) (`EscalationStore.resume`: new
     `node_run_id`, history `resumed`; an answered one is used at once, no
     suspension), else opens one; `_clear_checkpoints` also cancels kept ones
     nobody asked again (`drop_resumable`). Each checkpoint stores the run's
@@ -605,11 +609,9 @@ What remains after the refactoring, deduplicated, with the issue that left it.
 
 **Not done (follow-up work)** — triaged after round 3 into #301–#307; items without an issue stay here by decision.
 
-- **Checkpoint limits** (#261/#284/#294, → #306): children of groups and loop bodies are
-  checkpointed, not the branch a conditional/switch chose (it restarts with its
-  conditional). Each child checkpoint is one more store write (in a thread, #303). A kept escalation is matched by node, kind and title: a title
-  built from LLM output that differs on the rerun opens a new escalation (the
-  kept one is cancelled when the run finishes).
+- **Checkpoint limits** (#261/#284/#294/#306, by decision): each child checkpoint, and
+  each conditional/switch decision, is one more store write (in a thread, #303).
+  Escalations kept from before #306 have no `_path` and are not taken over.
 - **Async node execution** (#289/#303 done; the rest not filed): all store work of the
   async engine (run and node records, payloads, checkpoints, recommendations)
   awaits `report_status_async` (`asyncio.to_thread`). Synchronous LLM

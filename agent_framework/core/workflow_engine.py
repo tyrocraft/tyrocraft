@@ -14,7 +14,19 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, TypeVar, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
 from ..dry_run import DryRunClient
 from .agent_component import ChatCompletionsClient, validate_llm_client
@@ -294,6 +306,8 @@ class WorkflowEngine:
         self._recommendations = recommendations
         self._checkpoints = checkpoints
         self._restored: Dict[str, Restored] = {}
+        # Kept branch decisions of conditionals/switches by path (#306)
+        self._choices: Dict[str, Dict[str, Any]] = {}
 
         self._llm_client = llm_client
         self._status_logger = status_logger
@@ -1180,6 +1194,7 @@ class WorkflowEngine:
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
         self._executor.set_node_executor_callback(self._execute_single_node)
+        self._executor.set_branch_runner(self._run_branch)
         self._executor.set_upstream_resolver(self._upstream_nodes)
         # The run's LLM requests and tool calls wait in the executor's scope
         self._scope_token = request_scope.set(self._executor.requests)
@@ -1206,6 +1221,7 @@ class WorkflowEngine:
         self._hooks = {}
         self._child_node_ids = set()
         self._restored = {}
+        self._choices = {}
 
     def _get_descendant_node_ids(self, node_id: str) -> Set[str]:
         """Get all nodes (transitively) executed by a container node.
@@ -1445,6 +1461,27 @@ class WorkflowEngine:
         (keyed by its path: a container's children are checkpointed too, #294)."""
         return await self._checkpointed(node_id, self._execute_single_node_by_id)
 
+    async def _run_branch(
+        self, decide: Callable[[], Dict[str, Any]]
+    ) -> Tuple[Dict[str, Any], Optional[NodeExecutionResult]]:
+        """Choose the branch of the conditional or switch now running (``decide``)
+        and run it, checkpointed under the container's path plus its node ID.
+
+        The decision is kept before the branch runs: a resumed container takes it
+        instead of deciding again (#306).
+        """
+        key = path_key(current_path.get())
+        decision = self._choices.pop(key, None)
+        if decision is None:
+            decision = decide()
+            if decision["branch"] and self._checkpoints is not None:
+                await report_status_async(
+                    self._checkpoints.save_choice, self._run_id, key, decision
+                )
+        if not decision["branch"]:
+            return decision, None
+        return decision, await self._run_child_node(decision["branch"])
+
     async def _checkpointed(
         self, node_id: str, execute: Callable[[str], Awaitable[NodeExecutionResult]]
     ) -> NodeExecutionResult:
@@ -1475,6 +1512,7 @@ class WorkflowEngine:
         if checkpoints is None:
             return False
         self._restored = await report_status_async(checkpoints.load, self._run_id) or {}
+        self._choices = await report_status_async(checkpoints.choices, self._run_id) or {}
         tokens = await report_status_async(checkpoints.tokens_used, self._run_id)
         self._executor.count_tokens(tokens or 0)
         resumes = bool(await report_status_async(checkpoints.started, self._run_id))

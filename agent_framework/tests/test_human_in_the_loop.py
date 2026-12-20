@@ -571,3 +571,28 @@ def test_wait_for_human_needs_a_store_to_run() -> None:
         "Node 'first_task' error_handling waits for a person (wait_for_human) and needs an "
         "escalation store: WorkflowEngine(..., escalations=EscalationStore(store))"
     ]
+
+
+def test_a_resumed_run_reuses_its_kept_escalation_whatever_its_title() -> None:
+    """A kept escalation is matched by the node's checkpoint path and kind (#306):
+    a title built from LLM output may differ on the rerun."""
+    harness = Harness(_workflow(timeout_seconds=5, on_timeout="no"))  # no hang if not reused
+    lost = harness.escalations.create(
+        "human_task",
+        "Approve yesterday's result",  # the lost attempt's title
+        APPROVE["human_config"]["actions"],
+        run_id="r1",
+        node_id="approve",
+        node_run_id="lost",
+    ).escalation_id
+    plain(harness.escalations.resolve(lost, "ok", responder="alex"))
+    harness.escalations.keep_for_resume("r1", ["lost"], "worker")
+
+    example = harness.workflow["workflow_input"]["examples"][0]
+    result = harness.engine.execute(harness.workflow, example, run_id="r1")
+
+    assert result.success, result.error
+    assert result.output == {"action": "ok", "response": None, "responder": "alex"}
+    escalations = plain(harness.escalations.query())
+    assert [e["escalation_id"] for e in escalations] == [lost]
+    assert plain(harness.escalations.events(lost))[-1]["event"] == "resumed"

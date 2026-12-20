@@ -335,20 +335,34 @@ def test_escalations_kept_for_a_resumed_run_are_taken_over_once(
     assert escalations.keep_for_resume("run1", ["lost", "lost-m"], "worker") == 1
     assert plain(escalations.get(elsewhere))["status"] == CANCELLED  # type: ignore[index]
 
-    resumed = plain(escalations.resume("run1", "n", "human_task", "Approve the reply", "new"))
+    resumed = plain(escalations.resume("run1", "n", "human_task", "new"))
     assert resumed is not None and resumed["escalation_id"] == lost
     assert resumed["status"] == OPEN and resumed["node_run_id"] == "new"
     assert "_resumable" not in resumed
     assert plain(escalations.events(lost))[-1]["event"] == "resumed"
-    assert (
-        plain(escalations.resume("run1", "n", "human_task", "Approve the reply", "again")) is None
-    )
-    assert plain(escalations.resume("run1", "n", "human_task", "Another title", "new")) is None
+    assert plain(escalations.resume("run1", "n", "human_task", "again")) is None
+    assert plain(escalations.resume("run1", "n", "failure", "new")) is None
 
     # The run finished without asking "m" again: nothing left kept
     assert escalations.drop_resumable("run1") == 0
-    assert plain(escalations.resume("run1", "m", "human_task", "Approve the reply", "new")) is None
+    assert plain(escalations.resume("run1", "m", "human_task", "new")) is None
     assert plain(escalations.get(lost))["status"] == OPEN  # type: ignore[index]
+
+
+def test_a_kept_escalation_is_taken_over_by_path_and_kind_not_title(
+    escalations: EscalationStore,
+) -> None:
+    first = _open(escalations, node_id="n", node_run_id="l0", path="loop/0/n")
+    second = _open(escalations, node_id="n", node_run_id="l1", path="loop/1/n")
+    escalations.keep_for_resume("run1", ["l0", "l1"], "worker")
+
+    # The same node in another iteration: its own escalation, not the oldest of the node
+    resumed = plain(escalations.resume("run1", "loop/1/n", "human_task", "new"))
+    assert resumed is not None and resumed["escalation_id"] == second
+    assert "_path" not in resumed
+    assert plain(escalations.resume("run1", "loop/0/n", "node_failure", "new")) is None
+    resumed = plain(escalations.resume("run1", "loop/0/n", "human_task", "new"))
+    assert resumed is not None and resumed["escalation_id"] == first
 
 
 def test_a_finished_run_cancels_the_kept_escalations_it_did_not_ask_again(

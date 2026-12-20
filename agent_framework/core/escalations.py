@@ -56,6 +56,8 @@ from .workflow_exceptions import WorkflowCancelledError
 
 #: Internal flag of an escalation kept for a resumed run (hidden by ``_public``)
 RESUMABLE = "_resumable"
+#: Internal field: the checkpoint path of the node that asked (matches kept ones, #306)
+PATH = "_path"
 
 __all__ = [
     "ACTIVE",
@@ -198,6 +200,7 @@ class EscalationStore:
         version: Optional[str] = None,
         node_id: Optional[str] = None,
         node_run_id: Optional[str] = None,
+        path: Optional[str] = None,
         message: str = "",
         severity: str = "medium",
         context: Any = None,
@@ -212,6 +215,8 @@ class EscalationStore:
             actions: ``{id, label, outcome, response_schema?, description?}``
                 each; ``response_schema`` is a resolved JSON Schema (or None)
             run_id: The run that waits for it
+            path: The asking node's checkpoint path (default: ``node_id``); a
+                resumed run takes it over by path and kind (:meth:`resume`)
             context: JSON shown to the person (redacted with ``redact_keys``)
             timeout_seconds: Resolve with ``on_timeout`` after this long
             on_timeout: The action taken when the timeout passes
@@ -238,6 +243,7 @@ class EscalationStore:
             "run_id": run_id,
             "node_id": node_id,
             "node_run_id": node_run_id,
+            PATH: path or node_id,
             "context": _redact(context, self.redact_keys),
             "actions": actions,
             "status": OPEN,
@@ -495,15 +501,17 @@ class EscalationStore:
             return self._cancel_escalations(run_id, _responder(by), keep_resumable=True)
 
     def resume(
-        self, run_id: str, node_id: str, kind: str, title: str, node_run_id: Optional[str]
+        self, run_id: str, path: str, kind: str, node_run_id: Optional[str]
     ) -> Optional[Escalation]:
         """Take over the oldest escalation kept for the run (:meth:`keep_for_resume`)
-        that the same node asked with the same kind and title; None if there is none.
+        that the node at the same checkpoint path asked with the same kind; None if
+        there is none. Not matched by title: one built from LLM output may differ
+        on the rerun.
 
         It now belongs to ``node_run_id`` and is no longer kept; its history
         gets ``resumed``.
         """
-        query = {"run_id": run_id, "node_id": node_id, "kind": kind, "title": title}
+        query = {"run_id": run_id, PATH: path, "kind": kind}
         with self.store.transaction():
             kept = self.store.find(self.escalations_collection, {**query, RESUMABLE: True})
             if not kept:

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from agent_framework.core.checkpoints import CHECKPOINTS_COLLECTION, CheckpointStore
-from agent_framework.core.node_executor import NodeExecutionResult
+from agent_framework.core.node_executor import NodeExecutionResult, NodeExecutor
 from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.core.workflow_engine import WorkflowEngine
@@ -373,3 +373,71 @@ def test_a_run_lost_inside_a_nested_parallel_group_reruns_only_unfinished_member
 
     assert result.success, result.error
     assert resumed.calls == ["c", "z"]
+
+
+# ------------------------------------------- the branch a conditional chose (#306)
+
+
+def _branch_workflow(container: str) -> Dict[str, Any]:
+    """Task ``a``, then conditional/switch ``k`` choosing sequential group ``g`` (``b``,
+    ``c``) over task ``x``, then task ``z``."""
+    workflow = _loop_workflow({})
+    if container == "conditional":
+        k = _node(
+            "k",
+            ("a",),
+            node_type="conditional",
+            conditional_config={"condition": "a.output.call == 1", "if_true": "g", "if_false": "x"},
+        )
+    else:
+        k = _node(
+            "k",
+            ("a",),
+            node_type="switch",
+            switch_config={"switch_field": "a.output.node", "cases": {"a": "g"}, "default": "x"},
+        )
+    workflow["nodes"] = [
+        _node("a"),
+        k,
+        _node("g", node_type="group", group_nodes=["b", "c"], group_execution="sequential"),
+        _node("b"),
+        _node("c"),
+        _node("x"),
+        _node("z", ("k",)),
+    ]
+    return workflow
+
+
+@pytest.mark.parametrize("container", ["conditional", "switch"])
+def test_a_run_lost_inside_a_chosen_branch_resumes_without_deciding_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, container: str
+) -> None:
+    workflow = _branch_workflow(container)
+    full = NodeClient()
+    uninterrupted = _engine(tmp_path / "1", full, TinyDBEngine(str(tmp_path / "1.json")))
+    expected = asyncio.run(uninterrupted.execute_async(workflow, {}, run_id="r0"))
+    assert expected.success, expected.error
+    assert full.calls == ["a", "b", "c", "z"]
+
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    lost = NodeClient(lose_at=3)  # c, the branch's second member
+    _lose_worker(_engine(tmp_path, lost, store), lost, workflow)
+    documents = store.find(CHECKPOINTS_COLLECTION)
+    assert {d["path"] for d in documents if "path" in d} == {"a", "k/g/b"}
+    assert [d["choice"]["branch"] for d in documents if "choice_path" in d] == ["g"]
+
+    # Another worker: the choice is kept, not decided again; only c (and z) run
+    def decided_again(*args: Any) -> Any:
+        raise AssertionError("the branch was chosen again")
+
+    monkeypatch.setattr(NodeExecutor, "_evaluate_condition", decided_again)
+    monkeypatch.setattr(NodeExecutor, "_evaluate_switch_field", decided_again)
+    resumed = NodeClient()
+    resumed.calls = lost.calls[:2]
+    result = asyncio.run(_engine(tmp_path, resumed, store).execute_async(workflow, {}, run_id="r1"))
+
+    assert result.success, result.error
+    assert resumed.calls == full.calls
+    assert result.output == expected.output
+    assert result.node_results["k"].output == expected.node_results["k"].output
+    assert store.find(CHECKPOINTS_COLLECTION) == []

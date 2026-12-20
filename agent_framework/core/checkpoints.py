@@ -20,6 +20,12 @@ counts on from the highest, so its token budget includes the restored nodes and
 the tokens its lost attempt spent before them). One more document per run,
 ``{"run_id", "started": true}``, records that the run's ``on_start`` hooks ran:
 a resumed run doesn't run them again.
+
+The branch a conditional or switch chose is kept too (#306), before the branch
+runs: ``{"run_id", "choice_path" (the container's path), "choice" (the decision,
+``{"branch", ...}``), "saved_at"}``. A resumed container takes that decision
+instead of evaluating its condition again; the branch itself is checkpointed
+under the container's path plus its node ID (e.g. ``"route/escalate"``).
 """
 
 import json
@@ -99,6 +105,27 @@ class CheckpointStore:
         """Record that the run's ``on_start`` hooks ran."""
         document = {"run_id": run_id, "started": True, "saved_at": datetime.now(UTC).isoformat()}
         self.store.insert(self.collection, document)
+
+    def save_choice(self, run_id: str, path: str, choice: Dict[str, Any]) -> None:
+        """Keep the decision of the conditional or switch at ``path``."""
+        document = {
+            "run_id": run_id,
+            "choice_path": path,
+            "choice": json.loads(json.dumps(choice, default=str)),
+            "saved_at": datetime.now(UTC).isoformat(),
+        }
+        key = {"run_id": run_id, "choice_path": path}
+        with self.store.transaction():
+            if not self.store.update(self.collection, key, document):
+                self.store.insert(self.collection, document)
+
+    def choices(self, run_id: str) -> Dict[str, Dict[str, Any]]:
+        """The run's kept branch decisions by their container's path."""
+        return {
+            doc["choice_path"]: doc["choice"]
+            for doc in self.store.find(self.collection, {"run_id": run_id})
+            if "choice_path" in doc
+        }
 
     def _checkpoints(self, run_id: str) -> List[Dict[str, Any]]:
         return [d for d in self.store.find(self.collection, {"run_id": run_id}) if "node_id" in d]

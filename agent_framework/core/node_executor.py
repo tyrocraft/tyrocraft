@@ -313,6 +313,13 @@ class NodeExecutionResult:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+#: Chooses and runs a conditional's or switch's branch (``NodeExecutor.set_branch_runner``)
+BranchRunner = Callable[
+    [Callable[[], Dict[str, Any]]],
+    Awaitable[Tuple[Dict[str, Any], Optional[NodeExecutionResult]]],
+]
+
+
 class NodeExecutor:
     """Executes individual workflow nodes.
 
@@ -452,6 +459,7 @@ class NodeExecutor:
         # Callbacks for group node execution
         self._group_executor: Optional[Callable] = None
         self._node_executor_callback: Optional[Callable] = None
+        self._branch_runner: Optional[BranchRunner] = None
         self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
 
     def set_workflow_deadline(self, timeout: float, start_time: float) -> None:
@@ -537,6 +545,18 @@ class NodeExecutor:
             callback: Callback function (node_definition) -> result (or an awaitable of it)
         """
         self._node_executor_callback = callback
+
+    def set_branch_runner(self, runner: BranchRunner) -> None:
+        """Set the callback that chooses and runs the branch of a conditional or switch.
+
+        It gets a ``decide`` function returning the decision (``{"branch": node ID
+        or None, ...}``) and returns the decision and the branch's result (None
+        without a branch). The engine's keeps the decision and the branch's result
+        as checkpoints, so a resumed run doesn't decide a finished choice again
+        (#306). Without one, ``decide`` is called and the branch runs through the
+        node executor callback.
+        """
+        self._branch_runner = runner
 
     def set_upstream_resolver(self, resolver: Callable[[str], List[str]]) -> None:
         """Set the callback that lists a node's upstream nodes, nearest first.
@@ -1952,14 +1972,15 @@ class NodeExecutor:
         node_id = node.get("node_id", "unknown")
         conditional_config = node.get("conditional_config", {})
         condition = conditional_config.get("condition", "")
-        # Evaluate condition
-        condition_result = self._evaluate_condition(condition, node_id)
-        # Determine which branch to execute
-        if condition_result:
-            branch_id = conditional_config.get("if_true")
-        else:
-            branch_id = conditional_config.get("if_false")
-        if not branch_id:
+
+        def decide() -> Dict[str, Any]:
+            condition_result = self._evaluate_condition(condition, node_id)
+            branch = conditional_config.get("if_true" if condition_result else "if_false")
+            return {"branch": branch, "condition_result": condition_result}
+
+        decision, branch_result = await self._choose_branch(node_id, "conditional", decide)
+        condition_result, branch_id = decision["condition_result"], decision["branch"]
+        if branch_result is None:
             # No branch to execute
             return NodeExecutionResult(
                 node_id=node_id,
@@ -1967,15 +1988,6 @@ class NodeExecutor:
                 output={"condition_result": condition_result, "branch_executed": None},
                 success=True,
             )
-        # Execute the branch
-        if not self._node_executor_callback:
-            raise NodeExecutionError(
-                node_id=node_id,
-                node_type="conditional",
-                original_error=ValueError("Node executor callback not configured"),
-                workflow_id=self._workflow_id,
-            )
-        branch_result = await self._run_branch(branch_id)
         return NodeExecutionResult(
             node_id=node_id,
             node_type="conditional",
@@ -2297,21 +2309,34 @@ class NodeExecutor:
                 workflow_id=self._workflow_id,
             ) from e
 
-    async def _run_branch(self, branch_id: str) -> NodeExecutionResult:
-        """Run the branch a conditional or switch chose.
+    async def _choose_branch(
+        self, node_id: str, node_type: str, decide: Callable[[], Dict[str, Any]]
+    ) -> Tuple[Dict[str, Any], Optional[NodeExecutionResult]]:
+        """Choose the branch of a conditional or switch with ``decide`` and run it
+        (through the branch runner, if set: see :meth:`set_branch_runner`).
 
-        A successful branch's output is also stored under its own node ID, so
-        later nodes can map ``<branch>.output`` as well as the container's
+        Returns the decision and the branch's result (None without a branch). A
+        successful branch's output is also stored under its own node ID, so later
+        nodes can map ``<branch>.output`` as well as the container's
         ``branch_output`` (which the next loop iteration replaces).
         """
-        assert self._node_executor_callback is not None
-        result = cast(
-            NodeExecutionResult,
-            await _awaited(self._node_executor_callback({"node_id": branch_id})),
-        )
-        if result.success:
-            self._data_router.store_output(branch_id, result.output)
-        return result
+        callback = self._node_executor_callback
+        if self._branch_runner is not None:
+            decision, result = await self._branch_runner(decide)
+        else:
+            decision, result = decide(), None
+            if decision["branch"]:
+                if callback is None:
+                    raise NodeExecutionError(
+                        node_id=node_id,
+                        node_type=node_type,
+                        original_error=ValueError("Node executor callback not configured"),
+                        workflow_id=self._workflow_id,
+                    )
+                result = await _awaited(callback({"node_id": decision["branch"]}))
+        if result is not None and result.success:
+            self._data_router.store_output(decision["branch"], result.output)
+        return decision, result
 
     async def _run_loop_body(
         self, node_id: str, loop_body: List[str], iteration: int
@@ -2425,8 +2450,8 @@ class NodeExecutor:
         """Open an escalation and wait for its resolution; the run's clock stops.
 
         While it waits, the run is ``suspended`` and the node execution ``waiting``.
-        A resumed run takes over the escalation its lost attempt asked
-        (``EscalationStore.resume``): still open, it waits for it; already
+        A resumed run takes over the escalation its lost attempt asked at the
+        node's checkpoint path (``EscalationStore.resume``): still open, it waits for it; already
         answered, it uses the answer.
 
         Returns:
@@ -2436,9 +2461,11 @@ class NodeExecutor:
         """
         store = cast(EscalationStore, self._escalations)
         node_run_id = current_node_run_id.get()
+        # The node's checkpoint path (#306): the same node on a rerun, whatever its title
+        path = "/".join(current_path.get()) or node_id
 
         def take_over_or_open() -> Escalation:
-            return store.resume(self._run_id, node_id, kind, title, node_run_id) or store.create(
+            return store.resume(self._run_id, path, kind, node_run_id) or store.create(
                 kind,
                 title,
                 actions,
@@ -2447,6 +2474,7 @@ class NodeExecutor:
                 version=self._workflow_version,
                 node_id=node_id,
                 node_run_id=node_run_id,
+                path=path,
                 message=message,
                 severity=severity,
                 context=context,
@@ -2576,24 +2604,22 @@ class NodeExecutor:
         cases = switch_config.get("cases", {})
         default_case = switch_config.get("default")
 
-        # Evaluate the switch field to get the value
-        switch_value = self._evaluate_switch_field(switch_field, node_id)
+        def decide() -> Dict[str, Any]:
+            switch_value = self._evaluate_switch_field(switch_field, node_id)
+            # Case values match as strings; else the default case, if any
+            switch_value_str = str(switch_value) if switch_value is not None else None
+            if switch_value_str is not None and switch_value_str in cases:
+                branch, matched_case = cases[switch_value_str], switch_value_str
+            elif default_case:
+                branch, matched_case = default_case, "default"
+            else:
+                branch, matched_case = None, None
+            return {"branch": branch, "switch_value": switch_value, "matched_case": matched_case}
 
-        # Convert switch value to string for case matching
-        switch_value_str = str(switch_value) if switch_value is not None else None
-
-        # Find matching case
-        target_node_id = None
-        matched_case = None
-
-        if switch_value_str is not None and switch_value_str in cases:
-            target_node_id = cases[switch_value_str]
-            matched_case = switch_value_str
-        elif default_case:
-            target_node_id = default_case
-            matched_case = "default"
-
-        if not target_node_id:
+        decision, branch_result = await self._choose_branch(node_id, "switch", decide)
+        switch_value, matched_case = decision["switch_value"], decision["matched_case"]
+        target_node_id = decision["branch"]
+        if branch_result is None:
             # No matching case and no default
             return NodeExecutionResult(
                 node_id=node_id,
@@ -2610,17 +2636,6 @@ class NodeExecutor:
                     "has_default": default_case is not None,
                 },
             )
-
-        # Execute the target branch
-        if not self._node_executor_callback:
-            raise NodeExecutionError(
-                node_id=node_id,
-                node_type="switch",
-                original_error=ValueError("Node executor callback not configured"),
-                workflow_id=self._workflow_id,
-            )
-
-        branch_result = await self._run_branch(target_node_id)
 
         return NodeExecutionResult(
             node_id=node_id,
