@@ -1,4 +1,4 @@
-"""Prebuilt LLM Component for Agent Framework.
+"""PrebuiltAgentComponent: an AgentComponent that loads its schemas and prompts by name.
 
 This module provides a wrapper for AgentComponent that loads schemas and prompts
 from pre-built files. It follows a convention-based approach for loading

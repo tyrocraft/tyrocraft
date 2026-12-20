@@ -1,5 +1,5 @@
 """
-Generic NoSQL Engine for Agent Framework
+Document stores: the NoSQLEngine interface, TinyDBEngine, SQLiteEngine and open_store.
 
 This module provides a generic interface for NoSQL database operations,
 enabling storage and retrieval of JSON data for model registries, agent

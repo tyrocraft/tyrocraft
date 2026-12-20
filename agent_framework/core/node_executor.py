@@ -1,4 +1,4 @@
-"""Node Executor for Workflow Engine.
+"""NodeExecutor: runs one node by its type and applies its error handling.
 
 This module provides node execution functionality for workflow nodes.
 """

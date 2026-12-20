@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-This document establishes the authoritative schema architecture for the Agent Framework. It defines strict dependency rules, composition patterns, and migration guidelines to ensure a maintainable, scalable, and circular-dependency-free schema ecosystem.
+This document establishes the authoritative schema architecture for the Agent Framework. It defines strict dependency rules, composition patterns and evolution guidelines to ensure a maintainable, scalable, and circular-dependency-free schema ecosystem.
 
 **Core Principle**: Schemas reference DOWNWARD only. Higher-level components reference lower-level components, never vice versa.
 
@@ -509,6 +509,8 @@ npm run schema:check-duplicates
 3. Use enums from enums.json when possible
 4. Add to $defs with clear documentation
 
+Where a new definition goes: an atomic field in `fields.json`, an enum in `enums.json`, a structure shared by subtask and workflow schemas in `decomposition_context.json`, a workflow-only structure in `workflow.json`, a composite subtask in `subtask.json`. Its `description` appears in the [generated definitions table](../agent_framework/schemas/common/README.md#definitions). A reference may add a context-specific `description` beside its `$ref`, but never redefine the definition.
+
 **To a Component Schema:**
 1. Check if it could be reusable → add to common instead
 2. If specific to component, add inline
@@ -537,138 +539,9 @@ npm run schema:check-duplicates
 
 ---
 
-## 9. Implementation Status
+## 9. Reference Architecture
 
-### 9.1 Compliance Status
-
-| Rule | Status | Notes |
-|------|--------|-------|
-| Common schemas use only allowed references | ✅ COMPLIANT | Resolved via `decomposition_context.json` extraction |
-| Component schemas follow pipeline flow | ✅ COMPLIANT | Task decomposer outputs only decomposition; workflow context added by data_contract_designer |
-| No circular dependencies | ✅ COMPLIANT | All bidirectional references resolved |
-| All enums in enums.json | ✅ COMPLIANT | |
-| All atomic fields in fields.json | ✅ COMPLIANT | |
-| task_clarifier exists | ❌ MISSING | Not yet implemented (see §10.1) |
-
-### 9.2 Outstanding Items
-
-#### Missing Task Clarifier Component
-
-**Status**: Not yet implemented
-
-**Description**: `task_clarifier` component is not implemented but is part of the canonical pipeline flow.
-
-**Impact**: User inputs currently go directly to task_decomposer without an explicit clarification step.
-
-**Resolution**: See Migration Path §10.1
-
----
-
-## 10. Migration Path
-
-### 10.1 Implement Task Clarifier
-
-**Phase 1: Create Schema Files**
-
-```json
-// task_clarifier_input_schema.json
-{
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Task Clarifier Input",
-  "type": "object",
-  "required": ["user_request"],
-  "properties": {
-    "user_request": {
-      "type": "string",
-      "description": "Raw user request/task description"
-    },
-    "context": {
-      "type": "object",
-      "properties": {
-        "domain": { "type": "string" },
-        "previous_interactions": { "type": "array", "items": { "type": "string" } },
-        "user_expertise": { "$ref": "common/enums.json#/$defs/expertise_level" }
-      }
-    }
-  }
-}
-```
-
-```json
-// task_clarifier_output_schema.json
-{
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Task Clarifier Output",
-  "type": "object",
-  "required": ["clarified_task", "requirements"],
-  "properties": {
-    "clarified_task": {
-      "type": "string",
-      "description": "Clarified, unambiguous task description"
-    },
-    "requirements": {
-      "type": "array",
-      "items": { "type": "string" },
-      "description": "Explicit requirements extracted from request"
-    },
-    "constraints": {
-      "type": "array",
-      "items": { "type": "string" },
-      "description": "Identified constraints on the solution"
-    },
-    "ambiguities": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "aspect": { "type": "string" },
-          "options": { "type": "array", "items": { "type": "string" } },
-          "assumption": { "type": "string" }
-        }
-      },
-      "description": "Ambiguities found and assumptions made"
-    },
-    "scope": {
-      "type": "object",
-      "properties": {
-        "included": { "type": "array", "items": { "type": "string" } },
-        "excluded": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "clarification_needed": {
-      "type": "boolean",
-      "description": "Whether user clarification is recommended"
-    },
-    "clarification_questions": {
-      "type": "array",
-      "items": { "type": "string" },
-      "description": "Questions to ask user if clarification needed"
-    }
-  }
-}
-```
-
-**Phase 2: Update Task Decomposer Input**
-
-```json
-// task_decomposer_input_schema.json (updated)
-{
-  "properties": {
-    "task_description": {
-      "oneOf": [
-        { "type": "string", "description": "Direct task description" },
-        { "$ref": "task_clarifier_output_schema.json", "description": "Clarified task from clarifier" }
-      ]
-    }
-  }
-}
-```
-
----
-
-## 11. Reference Architecture
-
-### 11.1 Complete Dependency Graph
+### 9.1 Complete Dependency Graph
 
 ```
                                 ┌─────────────────────────────────────────────┐
@@ -759,9 +632,9 @@ npm run schema:check-duplicates
 
 ---
 
-## 12. Appendix
+## 10. Appendix
 
-### 12.1 Quick Reference Card
+### 10.1 Quick Reference Card
 
 ```
 ╔═══════════════════════════════════════════════════════════════════════════════╗
@@ -791,59 +664,3 @@ npm run schema:check-duplicates
 ║                                                                               ║
 ╚═══════════════════════════════════════════════════════════════════════════════╝
 ```
-
-### 12.2 Version History
-
-| Version | Date | Changes |
-|---------|------|---------|
-| 1.5.0 | 2026-12-13 | Added tool_selector and common/tools.json; corrected common schema references and task_clarifier contract |
-| 1.4.0 | 2026-01-04 | Added workflow_assembler component; updated pipeline to show loop over subtasks with switch node for prompt builders; updated all dependency diagrams |
-| 1.3.0 | 2025-12-31 | Verified migrations 10.1 and 10.2 complete; updated guide to reflect implementation status; moved completed migrations to appendix |
-| 1.2.0 | 2025-12-31 | Completed migration: refactored task_decomposer to focus on decomposition only; workflow context moved to data_contract_designer via `enriched_subtasks` |
-| 1.1.0 | 2025-12-31 | Completed migration: resolved bidirectional schema references via `decomposition_context.json` |
-| 1.0.0 | 2025-12-31 | Initial schema design guide |
-
-### 12.3 Completed Migrations (Historical Reference)
-
-#### Migration A: Resolve Bidirectional Common Schema References
-
-**Completed**: 2025-12-31
-
-**Problem**: `subtask.json` and `workflow.json` had bidirectional references creating a circular dependency.
-
-**Solution Implemented**:
-1. Created `common/decomposition_context.json` with shared primitives:
-   - `execution_dependencies`
-   - `position_in_workflow`
-   - `data_flow_dependencies`
-   - `orchestration_hints`
-   - `inherited_constraints`
-
-2. Updated references:
-   - `subtask.json` now references `decomposition_context.json` (not `workflow.json`)
-   - `workflow.json` references both `decomposition_context.json` and `subtask.json` (one-way, allowed)
-
-**Result**: Clean unidirectional reference hierarchy with no circular dependencies.
-
-#### Migration B: Refactor Task Decomposer Output
-
-**Completed**: 2025-12-31
-
-**Problem**: `task_decomposer_output_schema.json` included workflow orchestration context that should be added downstream.
-
-**Solution Implemented**:
-1. Simplified task_decomposer output:
-   - `execution_plan.subtasks` uses simple `subtask_decomposition` (id, description, operation_type, estimated_complexity)
-   - `dependency_graph` contains only `edges` and `parallel_groups`
-   - Removed all workflow context fields
-
-2. Enhanced data_contract_designer output:
-   - Added `enriched_subtasks` array using `allOf` composition
-   - Enriches subtasks with: `position_in_workflow`, `data_flow`, `orchestration_hints`, `inherited_constraints`
-   - Includes `input_contract` and `output_contract` per subtask
-
-**Result**: Clean separation of concerns - decomposer focuses on analysis and subtask identification; data_contract_designer adds workflow context and contracts.
-
----
-
-*This document is the authoritative source for schema architecture decisions in the Agent Framework.*

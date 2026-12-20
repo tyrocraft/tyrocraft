@@ -1,0 +1,248 @@
+# Stores
+
+Everything that keeps documents (the status logger, escalations, node memory, the model registry, the studio) does so through a `NoSQLEngine`. Where the framework opens a store from a location (`--store`, the studio's `store` and `model_registry` settings, `model_registry_path`, `ModelRegistry(db_path=...)`), `open_store()` chooses the engine.
+
+## Choosing a store
+
+| Location | Engine |
+|---|---|
+| `sqlite:///path` (`sqlite:////abs/path`, `sqlite:///:memory:`) | `SQLiteEngine` |
+| an existing file | by its content: SQLite's header means `SQLiteEngine`, anything else `TinyDBEngine` |
+| a new or empty file ending in `.sqlite` or `.sqlite3` | `SQLiteEngine` |
+| anything else, and `":memory:"` | `TinyDBEngine` |
+
+So existing `.json` and `.db` TinyDB files keep working, and a `.db` file made by SQLite opens as SQLite.
+
+```python
+from agent_framework.core import WorkflowStatusLogger, open_store
+
+store = open_store("./data/status.sqlite")  # or "sqlite:///data/status.db"
+status = WorkflowStatusLogger(store=store)
+```
+
+- **`TinyDBEngine`** (the default): one JSON file, readable by hand. Each write rewrites the whole file and each query reads every document, so it slows down as the history grows. Atomic within one process only.
+- **`SQLiteEngine`**: SQLite from Python's standard library, in WAL mode. Documents are stored as JSON, and a field you look up by equality (or `$in`), such as `run_id`, gets an index with the next write. Several processes can share the file: readers never wait, and `store.transaction()` (which escalation claims use) is atomic across processes. Keep the file on a local disk, as WAL doesn't work on network file systems. Queries return what TinyDB returns, except that comparing values of different types (a string with a number) matches nothing instead of raising, and `$contains` matches array elements only.
+
+For example, recording 2,000 runs with five status updates each took 36 s with a TinyDB file and 0.5 s with SQLite. Changing engines doesn't move existing data; [copy it](#moving-to-another-store).
+
+## The NoSQLEngine interface
+
+`NoSQLEngine` (`agent_framework.core.nosql_engine`) is the abstract document store; `TinyDBEngine` and `SQLiteEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). Both are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
+
+**Methods**:
+- `insert(collection, document)`: Insert a single document, returns document ID
+- `insert_many(collection, documents)`: Insert multiple documents, returns list of IDs
+- `find(collection, query, limit, skip)`: Find documents matching a query
+- `find_one(collection, query)`: Find first matching document
+- `update(collection, query, update_data)`: Update all matching documents
+- `update_one(collection, query, update_data)`: Update first matching document
+- `delete(collection, query)`: Delete all matching documents
+- `delete_one(collection, query)`: Delete first matching document
+- `count(collection, query)`: Count matching documents
+- `drop_collection(collection)`: Remove an entire collection
+- `list_collections()`: List all collection names
+- `close()`: Close database connection
+- `transaction()`: Re-entrant context manager for check-then-write sequences (atomic within the process by default; across processes for SQLite)
+- `refresh()`: Drop cached data so the next read sees other processes' writes (TinyDB clears its query caches; SQLite needs nothing)
+
+**Query Operators** (TinyDB and SQLite implementations):
+- `$eq`: Equal (default if no operator specified)
+- `$gt`: Greater than
+- `$gte`: Greater than or equal
+- `$lt`: Less than
+- `$lte`: Less than or equal
+- `$ne`: Not equal
+- `$in`: Value in array
+- `$contains`: Array contains value
+- `$exists`: Field exists (true/false)
+
+```python
+from agent_framework.core import TinyDBEngine
+# Create file-based engine
+engine = TinyDBEngine(db_path="./data/agent.db")
+
+# Or use in-memory for testing
+engine = TinyDBEngine(db_path=":memory:")
+
+# Insert documents
+model_id = engine.insert("model_registry", {
+    "model_name": "gpt-4",
+    "capabilities": ["reasoning", "code_generation"],
+    "max_tokens": 8192
+})
+
+# Query with filters
+reasoning_models = engine.find("model_registry", {
+    "capabilities": {"$contains": "reasoning"}
+})
+
+# Complex queries with multiple conditions
+fast_models = engine.find("model_registry", {
+    "max_tokens": {"$gte": 8000},
+    "capabilities": {"$contains": "reasoning"}
+})
+
+# Update documents
+engine.update_one(
+    "model_registry",
+    {"model_name": "gpt-4"},
+    {"max_tokens": 128000}
+)
+
+# Pagination
+page_1 = engine.find("workflows", limit=10, skip=0)
+page_2 = engine.find("workflows", limit=10, skip=10)
+
+# Count documents
+total_models = engine.count("model_registry")
+reasoning_count = engine.count("model_registry", {
+    "capabilities": {"$contains": "reasoning"}
+})
+
+# Use as context manager
+with TinyDBEngine(db_path="./data/agent.db") as engine:
+    engine.insert("workflows", {"name": "test"})
+    workflows = engine.find("workflows")
+# Automatically closed
+
+# Close connection
+engine.close()
+```
+
+```python
+from agent_framework.core import SQLiteEngine, open_store
+
+engine = SQLiteEngine(db_path="./data/agent.sqlite")
+engine = open_store("./data/agent.sqlite")  # the same, chosen by location
+
+with engine.transaction():  # check-then-write, atomic across processes
+    if not engine.find_one("locks", {"name": "job"}):
+        engine.insert("locks", {"name": "job"})
+```
+
+**Other backends.** The interface makes it simple to add another backend, e.g. MongoDB:
+
+The abstract `NoSQLEngine` interface makes it simple to add MongoDB support:
+
+```python
+from agent_framework.core.nosql_engine import NoSQLEngine
+from pymongo import MongoClient
+
+class MongoDBEngine(NoSQLEngine):
+    def __init__(self, connection_string: str, database: str):
+        self.client = MongoClient(connection_string)
+        self.db = self.client[database]
+
+    def insert(self, collection: str, document: dict) -> str:
+        result = self.db[collection].insert_one(document)
+        return str(result.inserted_id)
+
+    # Implement other methods...
+```
+
+Then use it identically:
+
+```python
+# Swap from TinyDB to MongoDB - no code changes!
+# engine = TinyDBEngine(db_path="./data/agent.db")
+engine = MongoDBEngine(
+    connection_string="mongodb://localhost:27017",
+    database="agent_framework"
+)
+
+# Same API works with both backends
+engine.insert("model_registry", {...})
+models = engine.find("model_registry", {...})
+```
+
+## Moving to another store
+
+`copy_store(source, target)` copies every document of every collection (runs and node executions, payloads, Inbox items and their events, log records, assets with all their revisions, node memory, ...) to another store, for example from TinyDB to SQLite. Documents keep all their fields, `_created_at` and `_updated_at` included; the source is left as it is. The target must hold no documents, so two histories never mix: else `StoreNotEmpty` names the collections that do.
+
+```bash
+agent-framework store copy ./data/status.json sqlite:///data/status.sqlite
+# Copied 238 documents to sqlite:///data/status.sqlite: 48 asset_snapshots, 69 workflow_node_runs, ...
+```
+
+`--dry-run` counts the documents and checks the target without copying. With `--server URL` instead of the source, a running Studio copies its own store: `agent-framework store copy sqlite:///data/new.sqlite --server http://127.0.0.1:8765` (the target is a path on the server, relative to its project). Without a source store, it copies the store of the project selected by `--settings`/`--store`, as the other commands: `agent-framework store copy sqlite:///data/new.sqlite --settings ./studio.json`.
+
+In the studio, change the status store in Settings and click **Copy all data to the new store** (`POST /api/store/copy`, with `dry_run` to count first), then save and restart.
+
+## Storing Workflow Definitions with NoSQLEngine
+
+For versioned workflow definitions in a store, prefer [project assets](project-assets.md).
+
+To store whole definitions with your own fields (tags, status) for querying:
+
+```python
+from datetime import datetime, timezone
+
+from agent_framework.core import TinyDBEngine
+
+# Initialize NoSQL engine
+engine = TinyDBEngine(db_path="./data/workflows.db")
+
+# Store workflow definition
+workflow_id = engine.insert("workflows", {
+    "workflow_id": workflow["workflow_id"],
+    "version": workflow["version"],
+    "definition": workflow,
+    "created_at": "2024-01-15T10:00:00Z",
+    "tags": workflow.get("tags", []),
+    "status": "active"
+})
+
+# Query workflows by tag
+feedback_workflows = engine.find("workflows", {
+    "tags": {"$contains": "feedback-analysis"}
+})
+
+# Query by version
+latest = engine.find("workflows", {
+    "workflow_id": "customer_feedback_pipeline",
+    "status": "active"
+})
+
+# Update workflow status
+engine.update(
+    "workflows",
+    {"workflow_id": "old_workflow", "version": "1.0.0"},
+    {"status": "deprecated"}
+)
+
+# Versioning pattern
+def save_workflow_version(engine, workflow):
+    """Save a new version, deprecating the old one."""
+    # Deprecate previous versions
+    engine.update(
+        "workflows",
+        {"workflow_id": workflow["workflow_id"], "status": "active"},
+        {"status": "superseded"}
+    )
+    # Insert new version
+    return engine.insert("workflows", {
+        "workflow_id": workflow["workflow_id"],
+        "version": workflow["version"],
+        "definition": workflow,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "status": "active"
+    })
+```
+
+**Recommended schema for workflow storage:**
+
+```python
+workflow_document = {
+    "workflow_id": str,           # Unique identifier
+    "version": str,               # Semantic version
+    "definition": dict,           # Full workflow JSON
+    "created_at": str,            # ISO timestamp
+    "updated_at": str,            # ISO timestamp
+    "created_by": str,            # User/system identifier
+    "status": str,                # active | deprecated | draft | superseded
+    "tags": list[str],            # Searchable tags
+    "execution_count": int,       # Usage tracking
+    "last_executed": str,         # Last execution timestamp
+    "avg_execution_time_ms": float  # Performance tracking
+}
+```

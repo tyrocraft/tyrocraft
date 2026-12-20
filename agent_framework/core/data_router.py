@@ -1,4 +1,4 @@
-"""Data Router for Workflow Engine.
+"""DataRouter: node outputs, input mappings, ``${...}`` templates and model recommender injection.
 
 This module provides data routing functionality for workflow node inputs and outputs.
 """

@@ -33,6 +33,12 @@ from typing import Any, Callable, List, Optional
 
 def main(argv: Optional[List[str]] = None) -> None:
     """Parse the command line and run the chosen command."""
+    parser = build_parser()
+    _run(parser, parser.parse_args(argv))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The ``agent-framework`` parser with every command (the CLI reference is generated from it)."""
     parser = argparse.ArgumentParser(prog="agent-framework")
     commands = parser.add_subparsers(dest="command", required=True)
     studio = commands.add_parser(
@@ -123,7 +129,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     _add_server_option(common)
     common.add_argument("--json", action="store_true", help="Print the API's JSON body")
     add_commands(commands, common)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Run the command ``args`` chose."""
     if getattr(args, "client_command", None):
         _client_command(parser, args)
         return

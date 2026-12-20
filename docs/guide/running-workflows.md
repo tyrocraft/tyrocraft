@@ -1,0 +1,104 @@
+# Running Workflows
+
+`engine.execute()` validates a workflow definition, runs it and returns its result; this page covers the run itself, its execution plan, failures, intermediate outputs and agent memory.
+
+```python
+import json
+from openai import OpenAI
+from agent_framework.core import WorkflowEngine
+
+# Initialize
+llm_client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
+engine = WorkflowEngine(
+    llm_client=llm_client,
+    model_registry_path="./data/model_registry.db",
+    max_parallel=10,  # Max concurrent node executions
+    default_timeout_seconds=300
+)
+
+# Load workflow
+with open("./workflows/customer_feedback_pipeline.json") as f:
+    workflow = json.load(f)
+
+# Validate before execution
+is_valid, errors = engine.validate(workflow)
+if not is_valid:
+    print(f"Validation errors: {errors}")
+    exit(1)
+# Or check everything execute() checks before the first node runs, the input included
+problems = engine.preflight(workflow, {"feedback_items": [...]})  # [] if the run can start
+
+# Execute with timeout
+result = engine.execute(
+    workflow_definition=workflow,
+    workflow_input={
+        "feedback_items": [...],
+        "analysis_focus": ["quality", "support"]
+    },
+    timeout_seconds=600.0
+)
+# In async code: result = await engine.execute_async(workflow, workflow_input)
+# (cancelling the task cancels the run; nodes run as tasks on its loop). llm_client
+# may also be an async client such as openai.AsyncOpenAI: its requests then share
+# one event loop thread (and connection pool), awaited from the run's loop.
+
+# Check results
+print(f"Success: {result.success}")
+print(f"Execution time: {result.execution_time_ms:.2f}ms")
+print(f"Nodes executed: {result.nodes_executed}")
+print(f"Nodes failed: {result.nodes_failed}")
+
+# Access individual node results
+for node_id, node_result in result.node_results.items():
+    print(f"  {node_id}: {'OK' if node_result.success else 'FAILED: ' + str(node_result.error)}")
+    if node_result.metadata.get("requires_human_review"):
+        print(f"    -> Flagged for review (confidence: {node_result.confidence:.2f})")
+
+# Get the final output
+if result.success:
+    print(json.dumps(result.output, indent=2))
+```
+
+`engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything. Like the scheduler, it covers only top-level nodes: the children of group, loop, conditional and switch nodes and fallback nodes run inside their container, so they are listed under `contained_nodes` (`{container_id: [direct child ids]}`, in definition order) instead, and a dependency on such a child counts as one on its top-level container. The plan's keys are `valid`, `workflow_id`, `execution_strategy`, `execution_order`, `parallel_groups`, `root_nodes`, `leaf_nodes`, `output_nodes`, `critical_path`, `contained_nodes` and `total_nodes` (all nodes, contained ones included); an invalid workflow returns `{"valid": false, "errors": [...]}`. Without an engine, `execution_plan(workflow)` from `agent_framework.core.dependency_graph` returns the same plan (without `valid`) for a valid definition.
+
+## Failure Semantics
+
+- A node failure is recorded in `result.node_results[node_id]` (with `error`), never raised out of `execute()`.
+- If a failed node has `orchestration_hints.can_fail_gracefully: true` (and not `critical_for_success: true`, which overrides it; validation rejects setting both), the workflow continues and `result.success` stays `true` as long as no other node failed. Its dependents still run but get no output from it, so map such inputs with `"optional": true` (and a `default`) or the dependent fails as well.
+- Any other failure stops scheduling new nodes and sets `result.success` to `false`; results of nodes that already ran are kept.
+- An integer `inherited_constraints.token_budget` caps each task node's `max_tokens` at the tokens left. Once it is used up, no further node starts (no retry or error handling applies) and the run ends like a failure: results of nodes that already ran are kept, `result.success` is `false`, `result.error` says the token budget was exhausted (also in the status log) and `result.metadata["token_budget_exhausted"]` is `true`. See [Inherited Constraints](../../agent_framework/docs/workflow_definition_schema.md#inherited-constraints).
+- A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` (and not `critical_for_success`) lets the next members run after it fails; the outer group still fails.
+- Timeouts bound running nodes:
+  - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked before every node attempt, including each group member and loop iteration; once it is used up, the workflow fails with a timeout error and no error handling applies.
+  - A node's `timeout` (`{"value": 30, "unit": "seconds"}`) and `inherited_constraints.max_node_execution_time_seconds` limit each attempt of a node (the smaller one applies). An attempt that runs past it fails with an error naming the node and goes through the node's `error_handling` like any other failure; a retry gets the full limit again. The free-text form `"max_node_execution_time_seconds: 30"` in `other_constraints` still works but logs a deprecation warning.
+  - Every LLM request gets the time left (the earliest of the workflow deadline and the limits of the node and the nodes around it) as its `timeout`, so a hanging call is cut off. A task node with tools passes the time left to each request of its tool-calling loop; MCP tool calls keep their own `timeout_seconds`. Other work (e.g. a slow hook or tool call) is not interrupted: it is caught by the next check. The OpenAI client retries a timed-out request (`max_retries`, default 2), so for a hard bound create it with `OpenAI(max_retries=0)`.
+
+## Intermediate Outputs
+
+With `global_config.preserve_intermediate_outputs` (default `true`), `result.metadata["intermediate_outputs"]` holds the output of every node that ran, including nodes inside groups, loops and branches. With `false`, only nodes that feed the workflow output keep their output in `node_results`, which keeps large results small. Outputs are always kept in memory while the workflow runs, because conditions, templates and parameter injection may read them.
+
+## Agent Memory
+
+Pass a `NodeMemory` so task nodes learn from their earlier runs. After each run of a task node, lessons about the execution process are recorded, for example an output rejected by validation (even when a retry fixed it) or an output flagged for human review. On the node's next run, its most relevant lessons are appended to its system prompt under "Lessons from previous runs".
+
+```python
+from agent_framework.core import NodeMemory, TinyDBEngine, WorkflowEngine
+
+memory = NodeMemory(store=TinyDBEngine("./data/agent_memory.json"))
+engine = WorkflowEngine(llm_client=llm_client, memory=memory)
+
+memory.recall("feedback_pipeline", "1.0.0", "summarize")   # a node's top lessons
+memory.clear("feedback_pipeline", node_id="summarize")     # forget them
+```
+
+```json
+"global_config": {"memory": {"enabled": true, "max_injected": 5, "workflow_scope": false}}
+```
+
+- **Process only.** Lessons come from execution metadata, never from workflow input, node inputs or node outputs.
+- **Isolated.** Lessons are kept per `workflow_id`, `version` and `node_id`: a node never sees another node's or workflow's lessons, and a new `version` starts with none. With `workflow_scope: true` a node also gets the lessons of the other nodes of the same workflow version, marked `[node_id]`.
+- **Relevance.** A lesson counts at most once per workflow run (`run_id`), so a loop repeating an error does not inflate it. A node gets up to `max_injected` lessons, most frequent first, then most recent.
+- **Traceable.** Each lesson keeps `count`, `first_seen`, `last_seen`, `last_run_id` and, with a status logger, `node_run_id`. With a status logger, each node execution also keeps the lessons its prompt got (`used`, as they were then, with the `attempt` that first got each) and those it learned, in the `workflow_node_memory` collection (`status.get_node_memory(run_id, node_run_id)`), and its record has the counts (`"memory": {"used": 1, "learned": 0}`; no `memory` when memory was off for the node).
+- **Opt out** per node with `"agent_component": {"memory": false}`, or for the workflow with `"enabled": false`.
+- **Storage.** In-memory TinyDB by default; pass any `NoSQLEngine` (`open_store(path)` or your own backend). Recording is thread-safe within a process. A file-backed TinyDB is rewritten on every write, so for large histories or several processes use a SQLite store (see [Choosing a store](stores.md)).
+- **Never breaks a workflow.** A failing memory store is logged as a warning; the node still runs.

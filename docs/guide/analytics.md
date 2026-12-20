@@ -1,0 +1,68 @@
+# Workflow Analytics
+
+`workflow_analytics` turns the status records into KPIs of a workflow and its nodes over its last finished runs, all versions, to see whether executions degrade and why:
+
+```python
+from agent_framework.core import workflow_analytics
+
+kpis = workflow_analytics(status, "feedback_pipeline", last=50)
+kpis["workflow"]["success_rate"], kpis["workflow"]["duration_ms"]["p95"]
+node = kpis["nodes"]["classify"]
+node["first_pass_rate"], node["trend"]   # e.g. [{"metric": "first_pass_rate", "recent": 0.7, "earlier": 0.95, "direction": "worse"}]
+kpis = workflow_analytics(status, "feedback_pipeline", run_id=run_id)   # kpis["run"]: what of this run is above p95
+```
+
+- **Runs counted.** Succeeded and failed runs, the last `last` of them (default 50); dry runs (tagged `dry-run`), cancelled, suspended and running runs are not counted, abandoned ones are counted apart (`abandoned`), and a run given as `run_id` is left out of its own baseline. `versions` lists the versions of the runs counted, newest first, with their `runs` and since when (`since`).
+- **Workflow.** `success_rate`, `duration_ms` and `tokens` per run (summed over its node executions), each as `p50` and `p95`.
+- **Nodes.** Every node execution counts, each loop iteration too (a retried node once): `executions`, `failure_rate`, `skip_rate`, `escalation_rate`, `first_pass_rate` (succeeded with one LLM attempt in one node attempt), `mean_llm_attempts` and `llm_attempts` (p50, p95), `correction_rate` (4+ LLM attempts: correction prompts), `cap_rate` (`max_tokens` lowered by the token budget), `human_review_rate`, `mean_confidence`, `duration_ms` and `tokens` (p50, p95), `tool_calls` and `tool_error_rate`. LLM KPIs need the [last LLM request](status-logging.md) fields, so records from before they were recorded don't count for them.
+- **Small samples.** Below `min_sample` executions (default 5) a rate, mean or percentile is `None` rather than, say, 50% from one failure in two.
+- **Trends.** The newest `recent` runs (default 10) against the older ones: a node's failure or first-pass rate, or the workflow's success rate, that moved by `delta` (default 0.10, i.e. 10 percentage points) or more, with `min_executions` (default 10) in both parts, is listed in `trend` as `better` or `worse`.
+- **A run.** With `run_id`, `run` lists its `marks` (`duration_ms`, `tokens` above the workflow's p95) and, in `nodes`, those of its node executions (`duration_ms`, `tokens`, `llm_attempts` above the node's p95).
+
+Over a longer history, and for one node in depth:
+
+```python
+from agent_framework.core.analytics import analytics_overview, node_analysis, workflow_history
+
+analytics_overview(status)                     # one row per workflow, degrading ones first
+history = workflow_history(status, "feedback_pipeline", last=200)   # last=None: all runs
+history["nodes"][0]["points"][-1]["first_pass_rate"]
+node = node_analysis(status, "feedback_pipeline", "classify")
+node["segments"]["model"]["comparisons"]       # models compared, the other settings equal
+node["errors"][0]                              # {"source": "response", "field": "answer", "rule": "required", ...}
+```
+
+- **History.** Over the last `last` counted runs (default 200), one point per run from the `window`-th (default 10) on, over that window: the workflow's `success_rate`, `first_pass_rate` (runs whose task nodes all passed first time), `duration_p95` and `tokens` per run, and each node's `failure_rate`, `first_pass_rate`, `mean_llm_attempts` and `mean_lessons_used`. `versions` gives the run `index` where each version starts.
+- **Segments.** A node's executions compared by `model` and `system_prompt` among those whose other recorded settings (model, system prompt, LLM parameters but `max_tokens`, tool definitions) are equal, and by `capped` (`max_tokens` lowered by the token budget) and `lessons` (lessons in the prompt: `off`, `0`, `1–2`, `3–5`, `6+`) among those whose settings are all equal. Each comparison lists what it `held` equal and its segments' executions, failure and first-pass rate, mean LLM attempts, duration and tokens; `not_comparable` counts executions without another value to be compared with.
+- **Top errors.** Grouped by `source` (`response`: the last response's validation errors, `correction`: those a correction prompt quoted, `failure`: the error type a failed execution ended with), `field` and `rule` (`error_group`: array indices become `*`, quoted values are left out), most executions first, with `share`, `last_seen` and an `example`. Errors of attempts that a later attempt (2 or 3) fixed are not recorded.
+
+The [Workflow Studio](studio.md) shows them on each run's page (`GET /api/analytics/workflows/{workflow_id}?last=&run_id=`), with the project settings `analytics_last_runs`, `degradation_delta` (percentage points) and `degradation_min_executions`, and in its **Analytics** section.
+
+## Recommendations
+
+`recommendations` turns the analytics into what to change, each with its `evidence`, the `value` it rests on and, where the change is clear, an `action` (changes to a copy of the workflow definition):
+
+```python
+from agent_framework.core.recommendations import recommendations
+
+for found in recommendations(status, "feedback_pipeline"):   # over the last 200 runs
+    print(found["kind"], found["title"])   # e.g. model  Switch classify from gpt-4 to gpt-4o
+```
+
+| Kind | When | Recommends | Action |
+|---|---|---|---|
+| `error` | The same validation error (field and rule) in ≥ 20% (`error_share`) and ≥ 10 of a node's executions | Tighten the system prompt or schema for that field | – |
+| `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use | Switch | `selected_model` set |
+| `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others | Raise the budget | `token_budget` × 1.5 |
+| `lessons` | Executions with more lessons in their prompt do worse than with fewer | Fewer lessons, or none for the node | `max_injected` lowered, or the node's `memory` off |
+| `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
+
+A comparison needs `min_executions` (default 10) on both sides and a difference of `delta` (default 10 percentage points) in first-pass or failure rate: the [trend thresholds](#workflow-analytics).
+
+- **Inbox item.** With a status logger and an escalation store (`escalations`), the engine refreshes the workflow's recommendations after each run (`WorkflowEngine(recommendations=...)`: `False` to switch it off, or a mapping of options; dry runs never). They are one item per workflow in the store's `workflow_recommendations` collection (`refresh_recommendations`, `recommendation_items`): `open` while it holds a recommendation not yet acknowledged, `acknowledged` after `acknowledge_recommendations(status, workflow_id, responder)`, `closed` when none are left; no item while there is nothing to recommend. `dismiss_recommendation(status, workflow_id, id, responder)` hides one until its value moves by `delta` from the dismissed one.
+- **Command line.** `agent-framework analytics` (on the project of `--settings`/`--store`, as every command) prints every workflow's KPIs and recommendation count as JSON; with a `WORKFLOW_ID`, its KPIs, history and recommendations; with `--node NODE` too, the node's segments, top errors, trend and recommendations. `--last N` or `all` sets the runs of history, node analysis and recommendations (default 200). The numbers are the Studio API's: the overview counts each workflow's Inbox item, and the project's analytics settings apply (`--settings FILE`, default: the `studio.json` next to `--store`, as for the other commands). With `--server URL` the numbers come from a running Studio instead. The exit code is 1 when a workflow (or the node) degrades or has recommendations, for a cron job or CI step; an error prints `error: ...` and exits with the other commands' error codes:
+
+```bash
+agent-framework analytics feedback_pipeline --store sqlite:///data/status.sqlite > analytics.json \
+  || echo "feedback_pipeline needs attention"
+```

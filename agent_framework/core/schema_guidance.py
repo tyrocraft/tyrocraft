@@ -1,5 +1,5 @@
 """
-Schema Guidance Generator
+SchemaGuidance: a schema as text guidance for LLM prompts, at three levels of detail.
 
 Provides different levels of schema guidance for LLM consumption:
 - Simple: Basic constraints (enums, min/max, patterns)

@@ -10,7 +10,7 @@ The schema management classes in `agent_framework/core` load, validate, compare 
 Handles loading and resolving JSON schemas from disk.
 
 **Responsibilities:**
-- Loading JSON schema files (by name without `.json`, from `agent_framework/schemas` unless another directory is given)
+- Loading JSON schema files (by name without `.json`, from `agent_framework/schemas` unless another directory is given; a relative directory is resolved against the current working directory)
 - Resolving `$ref` pointers within schemas (relative to the referencing file; `SchemaReferenceError` if one can't be resolved) and merging object `allOf`
 - Caching loaded and resolved schemas
 - Thread-safe operations
@@ -21,6 +21,8 @@ Handles loading and resolving JSON schemas from disk.
 - `preload_schemas(schema_names)` - Preload multiple schemas for performance
 - `clear_cache()` - Clear schema caches
 
+**Errors:** `FileNotFoundError` (no such schema file), `json.JSONDecodeError` (invalid JSON), `SchemaReferenceError` (a `$ref` whose file or JSON pointer doesn't exist; make `$ref` paths relative to the file that contains them, e.g. `"fields.json"` from a schema in `common/`, never `/common/...`) and `SchemaError` (the schema itself is invalid).
+
 #### SchemaValidator (`schema_validator.py`)
 Provides schema validation and information extraction.
 
@@ -30,6 +32,8 @@ Provides schema validation and information extraction.
 - Extracting required fields
 - Extracting data types
 - Providing human-readable validation error messages
+
+All methods are static.
 
 **Key Methods:**
 - `validate(data, schema)` - Validate data against schema
@@ -56,7 +60,148 @@ Compares schemas to identify relationships and transformations.
 - `compare_required_fields(input_schema, output_schema)` - Compare required fields
 
 #### SchemaGuidance (`schema_guidance.py`)
-Turns a schema into text guidance for LLM prompts at three levels: `generate_simple_guide()`, `generate_enhanced_guide()` and `generate_full_guide()`. `AgentComponent` uses them for its first three attempts. See the [Infrastructure Guide](../../docs/INFRASTRUCTURE_GUIDE.md#schemaguidance).
+
+`SchemaGuidance` transforms JSON schemas into formatted guidance strings that can be included in LLM prompts. It provides three levels of detail to match different use cases, from simple constraint lists to comprehensive field documentation. `AgentComponent` uses them for its first three attempts.
+
+**Key Features**:
+- Three granularity levels: Simple, Enhanced, Full
+- Automatic constraint extraction and formatting
+- Support for all JSON Schema validation rules
+- Sorted, consistent output
+- Built on schema utility functions
+
+**Usage Example**:
+
+```python
+from agent_framework.core.schema_guidance import SchemaGuidance
+
+# Create guidance generator with your schema
+schema = {
+    "type": "object",
+    "required": ["priority", "subtask_id"],
+    "properties": {
+        "priority": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "critical"],
+            "description": "Priority level for execution"
+        },
+        "estimated_complexity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Estimated complexity level"
+        },
+        "execution_description": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 1000,
+            "description": "Detailed description of the execution"
+        },
+        "subtask_id": {
+            "type": "string",
+            "pattern": "^ST[0-9]{3}$",
+            "description": "Unique identifier"
+        }
+    }
+}
+
+guidance = SchemaGuidance(schema)
+```
+
+**Three Levels of Guidance**:
+
+**1. Simple Guide** - Basic constraints only:
+```python
+simple = guidance.generate_simple_guide()
+print(simple)
+# Output:
+# - estimated_complexity: must be between 1 and 10
+# - execution_description: must have a length between 2 and 1000 characters
+# - priority: must be one of ['low', 'medium', 'high', 'critical']
+# - subtask_id: must match pattern ^ST[0-9]{3}$
+```
+
+Use when: You need a concise constraint reference for prompts with tight token budgets.
+
+**2. Enhanced Guide** - Adds types and mandatory/optional flags:
+```python
+enhanced = guidance.generate_enhanced_guide()
+print(enhanced)
+# Output:
+# Mandatory elements:
+# - priority (type: string): must be one of ['low', 'medium', 'high', 'critical']
+# - subtask_id (type: string): must match pattern ^ST[0-9]{3}$
+# Optional elements:
+# - estimated_complexity (type: integer): must be between 1 and 10
+# - execution_description (type: string): must have a length between 2 and 1000 characters
+```
+
+Use when: You need to distinguish required vs optional fields and show data types.
+
+**3. Full Guide** - Complete with paths, types, constraints, and descriptions:
+```python
+full = guidance.generate_full_guide()
+print(full)
+# Output:
+# Mandatory elements:
+# - priority (type: string): must be one of ['low', 'medium', 'high', 'critical'] // Priority level for execution
+# - subtask_id (type: string): must match pattern ^ST[0-9]{3}$ // Unique identifier
+# Optional elements:
+# - estimated_complexity (type: integer): must be between 1 and 10 // Estimated complexity level
+# - execution_description (type: string): must have a length between 2 and 1000 characters // Detailed description of the execution
+```
+
+Use when: You need comprehensive field documentation for complex schemas or correction prompts.
+
+**Supported Constraints**:
+
+The SchemaGuidance class formats all standard JSON Schema validation rules:
+
+| Constraint Type | Schema Keywords | Output Format |
+|----------------|-----------------|---------------|
+| **Enumerations** | `enum` | `must be one of ['val1', 'val2']` |
+| **Numeric ranges** | `minimum`, `maximum` | `must be between X and Y` |
+| **Exclusive bounds** | `exclusiveMinimum`, `exclusiveMaximum` | `must be between X and Y` |
+| **String length** | `minLength`, `maxLength` | `must have a length between X and Y characters` |
+| **Array items** | `minItems`, `maxItems` | `must have between X and Y items` |
+| **Patterns** | `pattern` | `must match pattern <regex>` |
+| **Formats** | `format` | `must be valid <format> format` |
+| **Uniqueness** | `uniqueItems` | `must have unique items` |
+
+**In prompts.** `AgentComponent` adds this guidance to its requests itself, so system prompts should not repeat the schema (see the [Prompt Design Guide](../../docs/PROMPT_DESIGN_GUIDE.md)).
+
+**Nested Schema Support**:
+
+For nested schemas, the full guide includes complete JSON paths:
+
+```python
+nested_schema = {
+    "type": "object",
+    "required": ["subtask"],
+    "properties": {
+        "subtask": {
+            "type": "object",
+            "required": ["priority", "metadata"],
+            "properties": {
+                "priority": {"type": "string", "enum": ["low", "high"]},
+                "metadata": {
+                    "type": "object",
+                    "required": ["subtask_id"],
+                    "properties": {
+                        "subtask_id": {"type": "string", "pattern": "^ST[0-9]{3}$"}
+                    }
+                }
+            }
+        }
+    }
+}
+
+guidance = SchemaGuidance(nested_schema)
+full = guidance.generate_full_guide()
+# Output includes paths like:
+# - subtask.priority (type: string): must be one of ['low', 'high']
+# - subtask.metadata.subtask_id (type: string): must match pattern ^ST[0-9]{3}$
+```
 
 
 ### Utilities
@@ -145,11 +290,20 @@ constraints = SchemaValidator.extract_constraints(schema)
 # Extract required fields
 required = SchemaValidator.extract_required_fields(schema)
 # Returns: {'name', 'age', 'address.street'}
+
+# Extract data types
+types = SchemaValidator.extract_data_types(schema)
+# Returns: {'name': 'string', 'age': 'number', ...}
 ```
 
 ### Schema Comparison
 ```python
 from agent_framework.core import SchemaComparator
+
+identical = SchemaComparator.find_identical_fields(input_schema, output_schema)
+# Returns: {'task_id', 'user_context', 'timestamp'}
+derived = SchemaComparator.find_derived_fields(input_schema, output_schema)
+# Returns: {'analysis': {'type': 'string'}, 'confidence': {...}}
 
 # Find transformation requirements
 summary = SchemaComparator.get_transformation_summary(

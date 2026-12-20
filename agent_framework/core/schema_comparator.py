@@ -1,4 +1,4 @@
-"""Schema Comparator for Agent Framework.
+"""SchemaComparator: fields an input and an output schema share, and those to derive.
 
 This module provides schema comparison functionality for identifying shared elements
 between input and output schemas.

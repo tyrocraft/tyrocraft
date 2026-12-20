@@ -1,4 +1,4 @@
-"""Workflow Validator for Agent Framework.
+"""WorkflowValidator: every check of a workflow definition before it runs.
 
 This module provides validation functionality for workflow definitions.
 """

@@ -1,4 +1,4 @@
-"""Exceptions for LLM Component for agent-builder framework.
+"""Exceptions of AgentComponent: invalid input, invalid output and LLM errors.
 
 This module provides the exceptions for LLM Components.
 """

@@ -29,6 +29,8 @@ run() {  # run <name> <cmd...>
 }
 
 fails=""
+# Prepare: regenerate the generated documentation sections (CI only checks them)
+run "docs"        python -m agent_framework.scripts.generate_docs
 run "ruff check"  ruff check agent_framework examples
 run "ruff format" ruff format --check agent_framework examples
 run "mypy"        mypy agent_framework

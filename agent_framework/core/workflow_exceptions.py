@@ -1,4 +1,4 @@
-"""Workflow Engine Exceptions.
+"""Exceptions of the workflow engine.
 
 This module provides custom exceptions for workflow execution errors.
 """

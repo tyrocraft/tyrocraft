@@ -1,1 +1,1 @@
-"""Interfaces: the ways in to the application layer (client, and later API, MCP, CLI)."""
+"""Interfaces: the ways in to the application layer (the client, the REST API and the CLI commands)."""

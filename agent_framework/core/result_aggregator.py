@@ -1,4 +1,4 @@
-"""Result Aggregator for Workflow Engine.
+"""ResultAggregator: the strategies of aggregator nodes.
 
 This module provides result aggregation functionality for workflow nodes.
 """

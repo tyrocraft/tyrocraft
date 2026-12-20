@@ -1,4 +1,4 @@
-"""Dependency Graph for Workflow Engine.
+"""DependencyGraph: execution order, parallel groups and critical path of a workflow.
 
 This module provides dependency graph construction and traversal for workflow nodes.
 """

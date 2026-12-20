@@ -1,4 +1,4 @@
-"""Schema and Prompt Resolver for Workflow Engine.
+"""SchemaResolver: turns a workflow's schema and prompt sources into schemas and prompt text.
 
 This module provides resolution of schema and prompt sources for workflow nodes.
 """

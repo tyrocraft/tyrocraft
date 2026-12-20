@@ -1,4 +1,4 @@
-"""Schema Loader for Agent Framework.
+"""SchemaLoader: cached schema files, with ``$ref`` resolved and object ``allOf`` merged.
 
 This module provides schema loading and reference resolution functionality.
 """

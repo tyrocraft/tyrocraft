@@ -1,5 +1,5 @@
 """
-Model Registry for Agent Framework
+ModelRegistry: model metadata and capability-based model selection.
 
 This module provides a registry for storing and querying model metadata,
 enabling intelligent model selection based on capabilities and requirements.

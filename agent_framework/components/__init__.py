@@ -1,4 +1,4 @@
-"""Concrete component implementations for agent-builder framework.
+"""The bundled components: PrebuiltAgentComponent subclasses the workflow builder chains.
 
 This package contains implementations of specific agent components that
 extend the PrebuiltAgentComponent class.

@@ -1,4 +1,4 @@
-"""Schema Validator for Agent Framework.
+"""SchemaValidator: validation, and extraction of constraints, required fields and types.
 
 This module provides schema validation and constraint extraction functionality.
 """

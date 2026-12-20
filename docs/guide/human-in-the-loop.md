@@ -1,0 +1,62 @@
+# Human-in-the-Loop
+
+A `human` node asks a person and the run waits, `suspended`, until they answer. Example: a task drafts a reply, then a person approves, edits or rejects it before it is sent (the bundled [`reply_approval`](../../agent_framework/examples/workflows/reply_approval.json) workflow).
+
+The node's fields (`human_config`: title, message, severity, timeout, actions and their outcomes) are in the [Human Node](../../agent_framework/docs/workflow_definition_schema.md#human-node) reference.
+
+The engine needs an **escalation store**, where the question waits and anyone sharing the store can answer it:
+
+```python
+from agent_framework.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core.escalations import EscalationStore
+
+store = TinyDBEngine("./data/workflow_status.json")
+escalations = EscalationStore(store)
+engine = WorkflowEngine(llm_client=llm_client, default_model="...",
+                        status_logger=WorkflowStatusLogger(store=store), escalations=escalations)
+result = engine.execute(workflow, workflow_input)   # blocks while the person decides
+
+# Elsewhere (another thread, process or application sharing the store):
+for escalation in escalations.query(status="open"):
+    escalations.claim(escalation.escalation_id, "alex")         # optional: nobody else answers meanwhile
+    escalations.resolve(escalation.escalation_id, "edit", {"reply": "..."}, responder="alex")
+```
+
+[`examples/approval_offline.py`](../../examples/approval_offline.py) runs this end to end without a model.
+
+- **What the person sees.** An escalation has a `title`, `message`, `severity`, the `context` (the node's mapped input, redacted like captured payloads), the workflow, run and node, and the `actions`.
+- **Actions and outcomes.** `resolve` checks the response against the action's `response_schema`, then the action's outcome applies (see [Human Node](../../agent_framework/docs/workflow_definition_schema.md#human-node)). A person's decision is never retried.
+- **Lifecycle.** An escalation is `open`, then optionally `claimed` (by one responder; `release` gives it back), then `resolved`, `expired` (its `timeout_seconds` passed and `on_timeout` was taken, with responder `"timeout"`) or `cancelled`. Every change is appended to an event history (`escalations.events(id)`) that is never modified. Resolving is idempotent with an `idempotency_key`; any other second resolution raises `EscalationConflict`.
+- **Statuses.** While a node waits, the run is `suspended` and the node `waiting`; both go back to `running` once it is answered.
+- **Timeouts.** Waiting doesn't count against the workflow's or a node's timeout: the run's clock stops while it waits for a person. Without `timeout_seconds`, the node waits until it is answered or the run is cancelled.
+- **Cancelling.** `escalations.cancel_run(run_id, by)` cancels the run's open escalations, and the run stops at once if it is waiting, or before its next node starts. Within about a second (`workflow_engine.CANCEL_POLL_SECONDS`) a running engine also cancels the tasks running its nodes: in-flight LLM requests (async clients such as `openai.AsyncOpenAI`), MCP tool calls, hooks, waits and retry backoffs end, so a running node stops too (requests of synchronous LLM clients and synchronous hooks run in threads that can't be aborted: they finish on their own, and their result is discarded). The run ends `cancelled`, with `result.metadata["cancelled"]`.
+- **Runs live in their process.** The run waits in the process that executes it, refreshing its `heartbeat_at`. If that process stops, `escalations.mark_abandoned()` turns suspended runs without a recent heartbeat into `abandoned` ones and cancels their escalations, unless a worker will resume them (`resumable`; the Studio passes "the run's job is not done"). A run a worker resumes from its checkpoints takes over the escalations its lost attempt asked, so an answer given meanwhile is used.
+- **Without a store.** A workflow with human nodes (or `wait_for_human`) is still valid, but `engine.preflight()` and `execute()` refuse to run it. A dry run (`DryRunClient`) needs no store: each human node takes its first action, with a placeholder response, and failures escalate without waiting.
+- **Several processes.** Claims and resolutions are atomic within one process, and across processes on a SQLite store (`open_store("./data/status.sqlite")`, see [Choosing a store](stores.md)). Processes sharing a TinyDB file check separately, so with TinyDB let one process answer if two people might answer at the same instant.
+
+## When a node fails
+
+With the error handling strategy `escalate` and `"wait_for_human": true`, a node whose retries are used up waits for a person instead of failing (the `escalation_handler`, if any, is still called first, e.g. to notify someone):
+
+```json
+"error_handling": {
+  "strategy": "escalate",
+  "max_retries": 1,
+  "wait_for_human": true,
+  "escalation": {"title": "Ticket classification failed", "severity": "high",
+                 "actions": ["retry", "provide_output", "fail"], "timeout_seconds": 3600, "on_timeout": "fail"}
+}
+```
+
+The escalation (kind `node_failure`) shows the error, the error type and the attempts so far. The person chooses one of these actions (`escalation.actions` offers a subset; the default is all four):
+
+- `retry`: the node runs once more. An optional `{"note": "..."}` is added to a task node's system prompt as "Reviewer Note". If the node fails again, the person is asked again.
+- `provide_output`: the response, checked against the node's output schema, becomes the node's output.
+- `skip`: the node is skipped.
+- `fail`: the node fails.
+
+The node's metadata records the `action`, the `responder` and `human_retries`.
+
+## Approving tool calls
+
+An engine with an escalation store and no `tool_approval_handler` asks a person before every call to a side-effecting [MCP tool](mcp.md#mcp-tools). The escalation (kind `tool_approval`, severity `high`) shows the server, the tool and the arguments, and offers `approve` and `reject` (with an optional `{"reason": "..."}`). A rejection, with its reason, goes back to the model as the tool's result. The run's clock stops while the call waits, including the model's request deadline.

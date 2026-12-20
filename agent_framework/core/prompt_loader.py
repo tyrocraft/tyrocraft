@@ -1,4 +1,4 @@
-"""Prompt Loader for Agent Framework.
+"""PromptLoader: cached prompt files and template rendering.
 
 This module provides prompt loading and rendering functionality.
 """

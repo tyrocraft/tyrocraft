@@ -33,6 +33,9 @@ jobs:
         run: ruff format --check agent_framework examples
       - name: mypy
         run: mypy agent_framework
+      - name: docs
+        # Generated sections current and relative links valid (docs/DEVELOPMENT.md)
+        run: python -m agent_framework.scripts.generate_docs --check
 
   test:
     name: Tests (Python ${{ matrix.python-version }})

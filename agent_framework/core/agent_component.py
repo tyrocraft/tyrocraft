@@ -1,4 +1,4 @@
-"""LLM Component for Agent Framework.
+"""AgentComponent: one validated LLM call, with correction retries and optional tool calls.
 
 This module provides a runtime-configurable LLM component for sending data to
 an LLM and receiving validated responses. Unlike PrebuiltAgentComponent, this

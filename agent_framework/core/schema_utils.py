@@ -1,4 +1,4 @@
-"""Schema Utilities for Agent Framework.
+"""Schema utilities shared by the schema classes: field paths, types and traversal.
 
 This module provides common utility functions used across schema management classes
 to eliminate code duplication.

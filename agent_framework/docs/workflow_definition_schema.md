@@ -8,18 +8,46 @@ The Workflow Definition Schema provides a comprehensive specification for defini
 
 **Version:** 1.0.0
 
-## Key Features
+This page is the field reference, and says how the engine treats each field. How to run a definition and read its result is in [Running Workflows](../../docs/guide/running-workflows.md).
 
-- **Multiple Execution Strategies**: Sequential, parallel, DAG, and single-task modes
-- **Rich Node Types**: Task, group, aggregator, conditional, loop, switch, and human nodes
-- **Dependency Resolution**: Explicit execution dependencies between nodes
-- **Data Flow Management**: Input/output mappings with transformation support
-- **Result Aggregation**: Multiple strategies for combining parallel outputs
-- **AgentComponent Integration**: Full configuration for runtime component instantiation
-- **Schema Reuse**: Extensive use of `$ref` to existing common definitions
-- **MCP Tools**: Task nodes can list tools from MCP servers configured on the engine
-
-The [README](../../README.md#workflow-building) describes how the engine runs these definitions (error handling, failure semantics, intermediate outputs, MCP tools); this page is the field reference.
+<!-- BEGIN GENERATED: toc -->
+- [Overview](#overview)
+- [Schema Structure](#schema-structure)
+  - [Root Properties](#root-properties)
+  - [Workflow Input/Output](#workflow-inputoutput)
+- [Node Types](#node-types)
+  - [Task Node](#task-node)
+  - [Group Node](#group-node)
+  - [Aggregator Node](#aggregator-node)
+  - [Loop Node](#loop-node)
+  - [Conditional Node](#conditional-node)
+  - [Switch Node](#switch-node)
+  - [Human Node](#human-node)
+- [Data Flow](#data-flow)
+  - [Input Mapping](#input-mapping)
+  - [Output Mapping](#output-mapping)
+- [AgentComponent Configuration](#agentcomponent-configuration)
+  - [Prompt Source Types](#prompt-source-types)
+- [Global Configuration](#global-configuration)
+- [Error Handling](#error-handling)
+- [Inherited Constraints](#inherited-constraints)
+- [Execution Strategies](#execution-strategies)
+  - [Sequential](#sequential)
+  - [Parallel](#parallel)
+  - [DAG (Directed Acyclic Graph)](#dag-directed-acyclic-graph)
+  - [Single Task](#single-task)
+- [Schema References](#schema-references)
+- [Example Workflows](#example-workflows)
+- [Validation](#validation)
+- [Lifecycle Hooks](#lifecycle-hooks)
+- [Best Practices](#best-practices)
+  - [1. Schema Reuse](#1-schema-reuse)
+  - [2. Clear Node Dependencies](#2-clear-node-dependencies)
+  - [3. Orchestration Hints](#3-orchestration-hints)
+- [Generating Workflows from a Task](#generating-workflows-from-a-task)
+- [Runtime Execution](#runtime-execution)
+- [Related Schemas](#related-schemas)
+<!-- END GENERATED: toc -->
 
 ## Schema Structure
 
@@ -67,14 +95,14 @@ Both `workflow_input` and `workflow_output` follow the same pattern with a `sche
 
 **Schema Source Types:**
 - `inline`: Embed JSON Schema directly
-- `file`: Reference external schema file (path relative to the engine's schema directories: your `schema_dirs` in order, then the bundled schemas; e.g. `"file_path": "my_schema.json"`). Schema and prompt files, and the `$ref`s in schema files, must stay inside the schema or prompt directory: `..`, absolute paths and symlinks out of it are refused.
+- `file`: Reference external schema file, e.g. `"file_path": "my_schema.json"` (looked up as described in [Your own schemas and prompts](../../README.md#quick-start))
 - `reference`: Use JSON Schema `$ref` (e.g., `"reference": "common/subtask.json#/$defs/subtask_package"`)
 
 ## Node Types
 
 ### Task Node
 
-Represents a single AgentComponent execution. Every node type also accepts `dependencies`, `error_handling` (see [Error Handling](#4-error-handling)) and `orchestration_hints`, and a `timeout` (`{"value": 30, "unit": "seconds"}`; units `milliseconds`, `seconds`, `minutes`, `hours`) that limits each attempt of the node: LLM requests get the time left as their request timeout, and an attempt that runs past it fails and goes through `error_handling` (see [Failure Semantics](../../README.md#failure-semantics)).
+Represents a single AgentComponent execution. Every node type also accepts `dependencies`, `error_handling` (see [Error Handling](#error-handling)) and `orchestration_hints`, and a `timeout` (`{"value": 30, "unit": "seconds"}`; units `milliseconds`, `seconds`, `minutes`, `hours`) that limits each attempt of the node: LLM requests get the time left as their request timeout, and an attempt that runs past it fails and goes through `error_handling` (see [Failure Semantics](../../docs/guide/running-workflows.md#failure-semantics)).
 
 ```json
 {
@@ -127,7 +155,7 @@ Groups multiple nodes with a shared execution strategy.
 }
 ```
 
-Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully` (and not `critical_for_success`).
+The group's output maps each member's node ID to its output. Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully` (and not `critical_for_success`).
 
 ### Aggregator Node
 
@@ -148,7 +176,7 @@ Combines outputs from multiple source nodes.
 ```
 
 **Aggregation Strategies:**
-- `merge`: Deep merge of all outputs (lists are concatenated); `merge_fields` limits it to those top-level fields
+- `merge`: Deep merge of all outputs (lists are concatenated, so give sources distinct keys); `merge_fields` limits it to those top-level fields
 - `first_success`: Use the first successful result
 - `all_required`: Require all sources to succeed
 - `best_score`: Select result with highest `score_field`
@@ -179,9 +207,27 @@ Iterates over items or repeats until a condition is met.
 - `count`: Run the body `count` times (at most `max_iterations`)
 - `until_success`: Repeat until every body node succeeds in an iteration
 - `until_condition`: Repeat until `success_condition` is true (checked before each iteration)
-- `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see the [README](../../README.md#node-types))
+- `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see [Filtering items](#filtering-items))
 
 `max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output.
+
+#### Filtering items
+
+A `for_each` loop can skip items with a `filter_condition`, evaluated for each item with the item available as `item`. It uses the same expressions as [conditional nodes](#conditional-node):
+
+```json
+"loop_config": {
+  "condition_type": "for_each",
+  "iterate_over": "method_recommendations.output.items",
+  "filter_condition": "item.method == 'RICE'",
+  "loop_body": ["build_rice_prompt"]
+}
+```
+
+- **Forms.** Comparisons such as `item.score >= workflow_input.min_score`, JSONPath such as `$.item.tags[0] == 'urgent'`, and truthy checks such as `item.method`. A missing field counts as `null`.
+- **Limit.** `max_iterations` counts the processed items, not the skipped ones. The loop's metadata reports `items_total` and `items_filtered_out`.
+- **Errors.** A condition that can't be evaluated for an item fails the loop.
+- **Scope.** `filter_condition` is only valid with `for_each`.
 
 **Loop Context and Data Flow:**
 
@@ -254,6 +300,8 @@ Branches execution based on a condition.
   }
 }
 ```
+
+Conditions are either simple paths (`node_id.output.field`, `workflow_input.field`) or JSONPath (`$.workflow_input.items[0].price > 100`), optionally compared with `==`, `!=`, `>`, `>=`, `<`, `<=`.
 
 The output is `{condition_result, branch_executed, branch_output}`. The branch's output can also be mapped by its own ID, e.g. `contract_analysis.output`, which keeps the last output of a branch inside a loop when a later iteration doesn't take it. The same holds for a switch's cases.
 
@@ -345,7 +393,7 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 - `skip`: the node is skipped (status `skipped`)
 - `fail`: the node fails; its `error_handling` applies (e.g. a fallback), without retries
 
-To let a person decide when a node of any type *fails*, use the error handling strategy `escalate` with `"wait_for_human": true` and an optional `escalation` (`title`, `message`, `severity`, `timeout_seconds` with `on_timeout`, and `actions`, a subset of `retry`, `provide_output`, `skip`, `fail`). `retry` runs the node once more, with an optional note added to a task node's prompt; `provide_output` takes a response checked against the node's output schema as its output.
+To let a person decide when a node of any type *fails*, use the error handling strategy `escalate` with `"wait_for_human": true` and an optional `escalation` (`title`, `message`, `severity`, `timeout_seconds` with `on_timeout`, and `actions`, a subset of `retry`, `provide_output`, `skip`, `fail`). What each action does is in [Human-in-the-Loop](../../docs/guide/human-in-the-loop.md#when-a-node-fails).
 
 The node's mapped input (`input_mapping`) is shown to the person as the escalation's context. Validation checks that only human nodes have a `human_config`, that action IDs are unique, that `on_timeout` names an action and comes with `timeout_seconds`, and that inline response schemas are valid JSON Schemas. A dry run takes the first action with a placeholder response.
 
@@ -445,11 +493,11 @@ Each task node contains an `agent_component` configuration:
 }
 ```
 
-- `model_requirements.selected_model`: the model to call (a model id or a `${...}` template). Without it, the engine selects one from the model registry if it has one: `suggested_model` when that model meets the requirements, else the best-scoring registry model. Without a registry, the node's `suggested_model` (else the global one) is used as is, unchecked against the requirements. Otherwise the engine's `default_model` is used; with none of these the node fails with an error naming it. See the [Model Recommender Integration Guide](../../docs/model_recommender_integration_guide.md) for injection, templates and precedence.
+- `model_requirements.selected_model`: the model to call (a model id or a `${...}` template). Without it, the engine selects one from the model registry if it has one: `suggested_model` when that model meets the requirements, else the best-scoring registry model. Without a registry, the node's `suggested_model` (else the global one) is used as is, unchecked against the requirements. Otherwise the engine's `default_model` is used (also by the builder's own nodes in `engine.build()`); with none of these the node fails with an error naming it: there is no implicit default model. See the [Model Recommender Integration Guide](../../docs/model_recommender_integration_guide.md) for injection, templates and precedence.
 - `execution_config`: `temperature`, `max_tokens`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences` (sent as `stop`), `seed` (integer, for best-effort reproducible sampling); each may be a `${...}` template. Server-specific parameters such as vLLM's `top_k`, `repetition_penalty` and `min_p` are not supported yet.
 - `inject_recommendation`: whether the model and execution parameters of an upstream model recommender are injected for keys the node doesn't set (default `true`, or `global_config.default_inject_recommendation`). With `false`, nothing is injected; `${...}` templates still resolve.
 - `max_retries`: total LLM attempts per execution, with escalating schema guidance and correction (default 3). Separate from `error_handling.max_retries`, which re-runs the whole node.
-- `tools` / `max_tool_calls`: MCP tools the node may call and its call budget; see [MCP Tools](../../README.md#mcp-tools).
+- `tools` / `max_tool_calls`: MCP tools the node may call and its call budget; see [MCP Tools](../../docs/guide/mcp.md#mcp-tools).
 
 ### Prompt Source Types
 
@@ -492,7 +540,31 @@ Set defaults for all nodes:
 - `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked before every node attempt (also inside groups and loops), and each LLM request gets the time left as its timeout.
 - `default_model_requirements.suggested_model` is used when a node has no `suggested_model` of its own: with a model registry only if it meets the requirements, without one as is (it takes precedence over the engine's `default_model`).
 - `default_inject_recommendation`: default for `agent_component.inject_recommendation` (default `true`); a node's own value overrides it.
-- `preserve_intermediate_outputs`: see [Intermediate Outputs](../../README.md#intermediate-outputs).
+- `preserve_intermediate_outputs`: see [Intermediate Outputs](../../docs/guide/running-workflows.md#intermediate-outputs).
+
+## Error Handling
+
+A node's `error_handling` (or `global_config.default_error_handling` for nodes without one) decides what happens when it fails:
+
+```json
+"error_handling": {
+  "strategy": "fallback",
+  "max_retries": 2,
+  "fallback_node": "summarize_simple"
+}
+```
+
+`max_retries` (0-5, default 2) counts the retries after the first attempt, so the default is three attempts. Every strategy except `fail` retries first and only then acts:
+
+| Strategy | After the retries are used up |
+|----------|-------------------------------|
+| `retry` (default) | The node fails |
+| `skip` | The node succeeds with an empty output; `metadata.skipped_due_to_error` holds the error |
+| `fallback` | `fallback_node` runs in its place (required; it must be another node in the workflow and only runs as a fallback) |
+| `escalate` | `escalation_handler` (a registered name, see [Lifecycle Hooks](#lifecycle-hooks)) is called with the error context, then the node fails; with `"wait_for_human": true` a person decides instead ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) |
+| `fail` | Never retries: the first error fails the node |
+
+Unknown keys, unknown strategies and fallback references to missing nodes are rejected when the workflow is validated.
 
 ## Inherited Constraints
 
@@ -517,6 +589,15 @@ Set defaults for all nodes:
 - `other_constraints`: descriptive only.
 
 ## Execution Strategies
+
+| Strategy | Description | Use Case |
+|----------|-------------|----------|
+| `sequential` | Nodes execute one at a time in dependency order | Simple pipelines, ordered processing |
+| `parallel` | Independent nodes execute concurrently (up to `max_parallel`) | Fan-out processing, multi-perspective analysis |
+| `dag` | Respects full dependency graph | Complex workflows with mixed dependencies |
+| `single_task` | Executes the only top-level node (validation rejects more) | Testing, simple transformations |
+
+Nodes listed as children of a container (`group_nodes`, `loop_config.loop_body`, conditional branches, switch cases) are executed by that container only, never on their own, so only the selected branch of a conditional or switch runs.
 
 ### Sequential
 
@@ -575,55 +656,11 @@ The workflow schema extensively references existing common definitions:
 
 ## Example Workflows
 
-All in [`agent_framework/examples/workflows/`](../examples/workflows/); the README has the [full list](../../README.md#quick-start).
-
-### 1. Sequential Pipeline (Inline Mode)
-
-**File:** `simple_sequential_workflow.json`
-
-A 3-step customer feedback analysis pipeline demonstrating:
-- Sequential execution strategy
-- Inline schema definitions
-- Simple data flow between nodes
-- Progressive analysis (extract → analyze → report)
-
-### 2. Parallel Analysis (DAG Mode)
-
-**File:** `parallel_analysis_workflow.json`
-
-A multi-perspective document analysis demonstrating:
-- DAG execution with parallel branches
-- Multiple independent analysis nodes
-- Result aggregation from parallel sources
-- Complex input/output mappings
-
-### 3. Every Node Type
-
-**File:** `support_ticket_triage.json`
-
-Switch, conditional, group, loop and aggregator nodes in one workflow.
-
-### 4. Meta-Workflow Builder (File-Based Mode)
-
-**File:** `workflow_builder_template.json`
-
-An example of an LLM-assembled builder layout, ending in an LLM `assemble_workflow` node (the role of the standalone `WorkflowAssembler` component), demonstrating:
-- File-based schema references
-- Component prompt sources
-- Group and loop nodes
-- Complex dependency graphs
-
-It validates but is not the builder that `engine.build()` runs; that one is `agent_framework/workflows/workflow_builder.json`.
-
-### 5. Human-in-the-Loop
-
-**File**: `examples/workflows/reply_approval.json`
-
-A task drafts a reply; a human node asks a person to approve, edit or reject it, and the run waits until they answer.
+The example workflows, one per feature, are listed in the [Quick Start](../../README.md#quick-start).
 
 ## Validation
 
-`engine.validate(definition)` (also run by `execute()`) returns `(is_valid, errors)`. The definition checks are `WorkflowValidator.validate()`, the single place `validate()`, `execute()`, `get_execution_plan()` and the [Workflow Studio](../../README.md#workflow-studio) all use; the engine adds only the hook and escalation handler names it has registered. It checks:
+`engine.validate(definition)` (also run by `execute()`) returns `(is_valid, errors)`. The definition checks are `WorkflowValidator.validate()`, the single place `validate()`, `execute()`, `get_execution_plan()` and the [Workflow Studio](../../docs/guide/studio.md) all use; the engine adds only the hook and escalation handler names it has registered. It checks:
 
 - **Schema**: the definition against `workflow_definition_schema.json` (unknown keys, types, ranges, `error_handling` and template syntax)
 - **References**: dependencies, `consumed_by`, group members, conditional and switch branches and fallback nodes name existing nodes
@@ -692,7 +729,9 @@ The hooks are `on_start`, `on_node_start`, `on_node_complete`, `on_node_error`, 
 | `on_node_complete` | `node_id`, `node_type`, `workflow_id`, `output`, `execution_time_ms`, `success`, `timestamp` |
 | `on_node_error` | `node_id`, `node_type`, `workflow_id`, `error`, `error_type`, `execution_time_ms`, `timestamp` |
 
-A hook that fails doesn't fail the workflow; a warning is logged. A hook (or `escalation_handler`) name that isn't registered is not called: it is skipped with a warning, and `engine.validate()` reports it. Only an engine created with `allow_import_hooks=True` imports unregistered names as `module.function` paths (validation then accepts any dotted path without importing it); use it only for definitions you trust, never for ones from users or `build()`. For run history without code, use a [`WorkflowStatusLogger`](../../README.md#workflow-status-logging).
+Escalation handlers are registered the same way (`engine.register_escalation_handler("page_on_call", page_on_call)`, called with the error context). Handlers, hooks and tool approval handlers may be `async def` functions: the engine awaits them on the run's event loop. Synchronous ones run in a thread, so they never block other nodes.
+
+A hook that fails doesn't fail the workflow; a warning is logged. A definition cannot import code: a name that isn't registered is not called (a hook is skipped with a warning; an escalation handler is logged as failed and the node fails as usual), and `engine.validate()` reports it. Only an engine created with `allow_import_hooks=True` imports unregistered names as `module.function` paths (validation then accepts any dotted path without importing it); use it only for definitions you trust, never for ones from users or `build()`. For run history without code, use a [`WorkflowStatusLogger`](../../docs/guide/status-logging.md).
 
 ## Best Practices
 
@@ -725,40 +764,7 @@ Explicitly declare all dependencies:
 }
 ```
 
-### 3. Appropriate Execution Strategy
-
-- **Sequential**: When order matters and tasks are dependent
-- **Parallel**: When tasks are independent and can run concurrently
-- **DAG**: For complex workflows with mixed dependencies
-
-### 4. Error Handling
-
-Define error handling at both node and global levels:
-
-```json
-{
-  "global_config": {
-    "default_error_handling": {
-      "strategy": "retry",
-      "max_retries": 3
-    }
-  },
-  "nodes": [
-    {
-      "node_id": "critical_task",
-      "error_handling": {
-        "strategy": "escalate",
-        "max_retries": 5,
-        "escalation_handler": "page_on_call"
-      }
-    }
-  ]
-}
-```
-
-Strategies: `retry` (default), `skip`, `fallback` (with `fallback_node`), `escalate` (with `escalation_handler`, a function registered with `engine.register_escalation_handler(name, fn)`; see [Lifecycle Hooks](#lifecycle-hooks) for unregistered names; with `wait_for_human` a person decides instead of failing the node, see [Human Node](#human-node)) and `fail`. `max_retries` (0-5, default 2) counts re-runs after the first attempt; every strategy except `fail` retries first. See [Error Handling](../../README.md#error-handling).
-
-### 5. Orchestration Hints
+### 3. Orchestration Hints
 
 Provide hints for runtime optimization:
 
@@ -772,13 +778,13 @@ Provide hints for runtime optimization:
 }
 ```
 
-- `can_fail_gracefully: true`: the node may fail without failing the workflow (see [Failure Semantics](../../README.md#failure-semantics)).
+- `can_fail_gracefully: true`: the node may fail without failing the workflow (see [Failure Semantics](../../docs/guide/running-workflows.md#failure-semantics)).
 - `critical_for_success: true`: a failure of the node always fails the workflow. It overrides `can_fail_gracefully`, so validation rejects a node that sets both to `true`. With neither set, a failure fails the workflow as well.
 - `parallel_candidate: true`: with the `parallel` strategy, such nodes are started first.
 
 ## Generating Workflows from a Task
 
-`WorkflowEngine.build()` turns task clarifier output into a workflow definition: one task node per decomposed subtask (`node_id` = `subtask_id`, with its dependencies, data contracts, generated prompt, model and tools). See [Using the Workflow Builder](../../README.md#using-the-workflow-builder).
+`WorkflowEngine.build()` turns task clarifier output into a workflow definition: one task node per decomposed subtask (`node_id` = `subtask_id`, with its dependencies, data contracts, generated prompt, model and tools). See [Using the Workflow Builder](../../docs/guide/building-workflows.md#using-the-workflow-builder).
 
 ## Runtime Execution
 

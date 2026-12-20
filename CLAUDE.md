@@ -23,13 +23,17 @@ docs: `README.md`, `docs/`. Read only what the task touches.
 4. **Unit tests** — add/adjust pytest tests in `agent_framework/tests/test_<module>.py`
    covering the acceptance criteria and edge cases.
 5. **Implementation** — finish the code until tests pass.
-6. **Documentation** — update docstrings, `README.md` / `docs/` only where behavior changed.
+6. **Documentation** — update docstrings and the one page of the topic where behavior
+   changed (rules: `docs/DEVELOPMENT.md#documentation`); regenerate generated sections with
+   `.venv/bin/python -m agent_framework.scripts.generate_docs`. Docs describe the code as it
+   is and change in the same PR; each fact lives on one page (others link to it); never edit
+   between `BEGIN/END GENERATED` markers by hand — change the code or the generator.
 
 ## Checks
 
-`scripts/ci_local.sh` mirrors `.github/workflows/ci.yml` (ruff check, ruff format,
-mypy, pytest) in an isolated Python 3.11 `.venv` and writes a Markdown summary to
-`.ci_local.md`. Exit code ≠ 0 means a check failed.
+`scripts/ci_local.sh` mirrors `.github/workflows/ci.yml` (docs, ruff check, ruff format,
+mypy, pytest; it regenerates the docs first) in an isolated Python 3.11 `.venv` and writes
+a Markdown summary to `.ci_local.md`. Exit code ≠ 0 means a check failed.
 
 While iterating, run only the relevant tests: `.venv/bin/pytest -q --no-cov agent_framework/tests/test_x.py`.
 Fix formatting with `.venv/bin/ruff format agent_framework examples`.

@@ -53,6 +53,59 @@ flowchart TB
   as `events` / `run_events`, hence the CLI and MCP; workers and the scheduler leader
   prune it after `event_retention_days`).
 
+## Package layout
+
+The packages and modules of `agent_framework/`, by the first line of their docstrings (the `core` modules indented). Data directories: `schemas/` (JSON schemas, [common ones](../agent_framework/schemas/common/README.md)), `prompts/{component}/` (prompts of the bundled components), `workflows/` (prebuilt workflows, the builder's `workflow_builder.json` included), `examples/workflows/` and `tests/`.
+
+<!-- BEGIN GENERATED: package-layout -->
+- `application/`: Use cases shared by the Studio API, the MCP server and the CLI.
+- `cli.py`: The `agent-framework` command.
+- `components/`: The bundled components: PrebuiltAgentComponent subclasses the workflow builder chains.
+- `core/`: Core: the workflow engine, LLM components, schema and prompt loaders, stores and run records.
+  - `agent_component.py`: AgentComponent: one validated LLM call, with correction retries and optional tool calls.
+  - `agent_memory.py`: Agent memory: lessons from earlier node runs, injected into the next run.
+  - `analytics.py`: Workflow analytics: KPIs per workflow and node, their trends, and how a run compares.
+  - `assets.py`: User assets: workflows, schemas, prompts and MCP configurations, by path.
+  - `checkpoints.py`: Per-node checkpoints: a re-claimed run resumes instead of starting over.
+  - `core_exceptions.py`: Exceptions of AgentComponent: invalid input, invalid output and LLM errors.
+  - `data_router.py`: DataRouter: node outputs, input mappings, `${...}` templates and model recommender injection.
+  - `dependency_graph.py`: DependencyGraph: execution order, parallel groups and critical path of a workflow.
+  - `effects.py`: Logic written once, run synchronously or awaited.
+  - `escalations.py`: Escalations: a workflow run waits for a person's decision (human-in-the-loop).
+  - `events.py`: The event log: one document per run, node and escalation state change.
+  - `leases.py`: Leases in a store: one holder at a time, passed on when it stops or dies.
+  - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
+  - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.
+  - `mcp_tools.py`: MCP tool support: server configuration, per-run connections and tool calls.
+  - `model_registry.py`: ModelRegistry: model metadata and capability-based model selection.
+  - `node_executor.py`: NodeExecutor: runs one node by its type and applies its error handling.
+  - `nosql_engine.py`: Document stores: the NoSQLEngine interface, TinyDBEngine, SQLiteEngine and open_store.
+  - `prebuilt_agent_component.py`: PrebuiltAgentComponent: an AgentComponent that loads its schemas and prompts by name.
+  - `prompt_loader.py`: PromptLoader: cached prompt files and template rendering.
+  - `recommendations.py`: Recommendations: what to change in a workflow, from its recorded runs.
+  - `records.py`: The store's records as Pydantic models (ADR 0001, decision 5).
+  - `result_aggregator.py`: ResultAggregator: the strategies of aggregator nodes.
+  - `schedules.py`: Scheduled workflow runs: cron expressions, a schedule store and a scheduler.
+  - `schema_comparator.py`: SchemaComparator: fields an input and an output schema share, and those to derive.
+  - `schema_guidance.py`: SchemaGuidance: a schema as text guidance for LLM prompts, at three levels of detail.
+  - `schema_loader.py`: SchemaLoader: cached schema files, with `$ref` resolved and object `allOf` merged.
+  - `schema_resolver.py`: SchemaResolver: turns a workflow's schema and prompt sources into schemas and prompt text.
+  - `schema_utils.py`: Schema utilities shared by the schema classes: field paths, types and traversal.
+  - `schema_validator.py`: SchemaValidator: validation, and extraction of constraints, required fields and types.
+  - `status_logger.py`: Workflow status logging.
+  - `workflow_assembly.py`: Deterministic assembly of a workflow definition from the workflow builder's outputs.
+  - `workflow_engine.py`: WorkflowEngine: validates, builds and executes workflows.
+  - `workflow_exceptions.py`: Exceptions of the workflow engine.
+  - `workflow_validator.py`: WorkflowValidator: every check of a workflow definition before it runs.
+- `dry_run.py`: Run a workflow without a model, to check its control flow.
+- `interfaces/`: Interfaces: the ways in to the application layer (the client, the REST API and the CLI commands).
+- `mcp_server.py`: The agent framework as an MCP server: build, store, run and follow workflows.
+- `runtime/`: Runtime: the processes that execute work (workers).
+- `scripts/`: Scripts for agent framework utilities and maintenance.
+- `studio/`: Workflow Studio: a local web view of workflow runs and definitions, and an Inbox.
+- `visualization.py`: Describe workflow definitions as BPMN-style graphs and Mermaid flowcharts.
+<!-- END GENERATED: package-layout -->
+
 ## Components
 
 ```mermaid
@@ -99,7 +152,7 @@ flowchart TB
 | `WorkflowValidator` | JSON Schema validation of the definition plus reference, cycle, data-flow, aggregation, task-node and switch checks. |
 | `DependencyGraph` | Nodes and dependencies: execution order, ready nodes, parallel groups, output nodes, critical path. |
 | `DataRouter` | Stores node outputs, resolves `input_mapping` (`workflow_input...`, `node_id.output...`, loop items), resolves `${...}` templates and injects model recommender parameters. |
-| `NodeExecutor` | Executes one node by type (task, group, loop, conditional, switch, aggregator); applies error handling (retry, then skip, fallback, escalate or fail). |
+| `NodeExecutor` | Executes one node by type (task, group, loop, conditional, switch, aggregator, human); applies error handling (retry, then skip, fallback, escalate or fail). |
 | `SchemaResolver` | Turns schema/prompt sources (`inline`, `file`, `reference`, `component`) into concrete schemas and prompt text. |
 | `SchemaLoader` / `PromptLoader` | Load and cache schemas (resolving `$ref` and merging object `allOf`) and prompt files; default to the bundled directories. |
 | `AgentComponent` | One LLM call with input validation, output validation and correction retries; reports confidence and whether human review is needed. With a toolbox, lets the model call tools (native `tools` API) within a budget before it answers. |
@@ -178,20 +231,4 @@ Parameter precedence per key: explicit node value (including templates) > inject
 
 ## Node types
 
-```mermaid
-flowchart LR
-    task["task<br/>one AgentComponent call"]
-    group["group<br/>children sequential or parallel"]
-    loop["loop<br/>loop_body per iteration:<br/>for_each, count,<br/>until_success, until_condition"]
-    cond["conditional<br/>if_true / if_false"]
-    switch["switch<br/>cases / default"]
-    agg["aggregator<br/>combine source_nodes"]
-
-    group -->|runs| task
-    loop -->|runs| task
-    cond -->|runs one| task
-    switch -->|runs one| task
-    task -->|outputs| agg
-```
-
-The [support ticket triage example](../agent_framework/examples/workflows/support_ticket_triage.json) uses every node type in one workflow.
+What each node type does, and how containers run their children, is in the [Node Types](../agent_framework/docs/workflow_definition_schema.md#node-types) reference.

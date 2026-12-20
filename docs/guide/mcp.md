@@ -1,0 +1,80 @@
+# MCP
+
+The framework uses the [Model Context Protocol](https://modelcontextprotocol.io) both ways: task nodes call tools of MCP servers, and `agent-framework mcp` serves the framework to MCP clients.
+
+## MCP Tools
+
+Task nodes can call tools from [MCP](https://modelcontextprotocol.io) servers before they answer. This is how a node can retrieve data or run code. It needs the optional MCP SDK (`pip install agent-framework[mcp]`).
+
+**1. Configure the servers on the engine**, as a mapping or an `mcp.json`-style file:
+
+```python
+engine = WorkflowEngine(
+    llm_client=llm_client,
+    mcp_servers={
+        "mcpServers": {
+            "files": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"]},
+            "crm": {"url": "https://tools.example.com/mcp",
+                    "headers": {"Authorization": "Bearer ${CRM_TOKEN}"}},
+            "python": {"command": "my-python-sandbox-mcp", "side_effects": True},
+        }
+    },
+    tool_approval_handler="my_app.approvals.approve_tool_call",  # or a callable
+)
+```
+
+- **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
+- **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
+- **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
+- **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run, or `(approved, reason)` to tell the model why a call was rejected. Without a handler, an engine with an escalation store asks a person ([Human-in-the-Loop](human-in-the-loop.md)). A node with such tools fails if the engine has neither.
+
+**2. List the tools a node may call** in its `agent_component`, or let `build()` choose them (see [Using the Workflow Builder](building-workflows.md#using-the-workflow-builder)). Workflows name servers only, never commands or URLs:
+
+```json
+"agent_component": {
+  "input_schema": {...}, "output_schema": {...}, "system_prompt": {...},
+  "model_requirements": {"required_capabilities": ["json_output"], "reasoning_depth": "intermediate"},
+  "tools": [
+    {"server": "crm", "tool": "lookup_customer"},
+    {"server": "python", "tool": "run_python"}
+  ],
+  "max_tool_calls": 10
+}
+```
+
+**How a node with tools runs:**
+
+- **Allowlist.** A node can only call the tools listed for it. Tool calls use the native OpenAI-compatible `tools` API, which vLLM and SGLang support, so the node gets `function_calling` added to its required capabilities for model selection.
+- **The loop.** The model may call tools, and see their results, until it answers. While it can still call tools, no structured output format is enforced, because that would block tool calls. Its final JSON answer is validated and corrected like any other answer.
+- **Errors go back to the model.** A failing call (a tool error, invalid arguments, an unknown tool, a call that was not approved or that timed out) is returned to the model as the tool result. This works like the correction of an invalid answer: the model can fix the arguments or try another way. Only a lost or failed server connection fails the node, and then its `error_handling` applies.
+- **Tool authors: raise `ToolError` for errors the model should read.** MCP servers built with the Python SDK send the model only the message of a `ToolError` (`from mcp.server.mcpserver.exceptions import ToolError`). Any other exception is treated as a crash: its text stays in the server's log and the model sees only `Error executing tool <name>`, which gives it nothing to correct. Say what was wrong and what would work, e.g. `raise ToolError(f"no order '{order_id}'; order ids look like A-100")`.
+- **Budget.** `max_tool_calls` (1–100, default 10) limits a node execution. When the budget is used up, the model is asked once more for its final answer, with tools disabled and the output schema enforced.
+- **Connections per run.** A server is started or connected when a node of the run first uses it, and closed when the run ends. A workflow that names a server the engine doesn't have fails validation before any LLM call.
+- **Logging.** With a status logger, every call is recorded as metadata only (see [Workflow Status Logging](status-logging.md)).
+
+## MCP Server
+
+`agent-framework mcp` serves the framework itself to MCP clients (`pip install agent-framework[mcp]`). It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
+
+```bash
+agent-framework mcp --settings ./studio.json                    # stdio
+agent-framework mcp --store ./data/status.json --http --port 8766  # streamable HTTP at http://127.0.0.1:8766/mcp
+claude mcp add agent-framework -- agent-framework mcp --settings /path/to/studio.json
+agent-framework mcp --server http://127.0.0.1:8765              # call a running Studio instead
+```
+
+<!-- BEGIN GENERATED: mcp-tools -->
+| Tool | Does |
+|---|---|
+| `get_workflows()` | List the stored workflows, then the prebuilt ones, by file. |
+| `get_workflow_definition(file, type)` | A workflow's definition (`full`), or its input or output JSON Schema. |
+| `validate_workflow(workflow)` | Validate a workflow definition without storing or running it. |
+| `save_workflow(file, workflow)` | Store a valid workflow definition as `file` (a relative path ending in .json). |
+| `build_workflow(task_name, task_description, clarifications, dry_run)` | Start building a workflow for a task with the prebuilt workflow builder. |
+| `execute_workflow(file, workflow_input, dry_run)` | Start a run of a workflow; returns its `run_id` at once. |
+| `get_execution_status(run_id)` | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
+| `get_execution_events(run_id, after)` | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. Pass `next_after` as `after` to get only newer ones; `finished`: no more will come. |
+| `cancel_execution(run_id)` | Cancel a running or suspended run, and its open escalations. |
+<!-- END GENERATED: mcp-tools -->
+
+A typical flow is `get_workflows` > `get_workflow_definition(file, type="input")` > `execute_workflow(file, workflow_input)` > `get_execution_status(run_id)`, and for a new workflow `build_workflow` > `get_execution_status` > `save_workflow`. A real run or build needs a model (`--base-url` and `--model`, or the settings); without one the tool fails with *No model configured*. `execute_workflow` and `build_workflow` take `dry_run: true`, which answers every task node with the smallest valid output for its schema: no LLM, placeholder results. Over HTTP the server listens on localhost (`--host` to change) and has no authentication. By default the tools run in-process; with `--server URL` they call a running Studio's REST API instead (the other flags are then ignored). In Python, `build_server(client)` from `agent_framework.mcp_server` returns the server for an `AsyncClient` from `agent_framework.interfaces.client`: `AsyncLocalClient(AppContext.from_settings(...))` or `AsyncHttpClient(url)`; you close the client (`await client.close()`, or `async with`). The sync `Client` (`LocalClient`, `HttpClient`) has the same operations for scripts and the CLI. Operations return the Pydantic models of `agent_framework.application.models` (the REST API's response bodies; `models.dump(result)` gives the JSON data). [`examples/agent_framework_mcp_server.py`](../../examples/agent_framework_mcp_server.py) serves the bundled example workflows; `--demo` calls the tools in-process.

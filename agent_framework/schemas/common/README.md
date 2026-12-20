@@ -37,15 +37,6 @@ The common schemas follow a **composition-based architecture** where complex sch
 
 #### `fields.json`
 **Purpose**: Single source of truth for atomic field definitions
-**Contents**:
-- `identifier`: Unique and descriptive identifier pattern `^[a-z][a-z0-9_]*$` for workflow_id, node_id, task_id, and subtask_id
-- `description`: Standard description field (10-2000 chars)
-- `short_description`: Compact description (10-1000 chars)
-- `operation_type`: Reference to operation type enum
-- `estimated_complexity`: Reference to complexity enum
-- `inputs_description`: Input format description
-- `outputs_description`: Output format description
-
 **Usage**: Reference individual fields when building schemas
 ```json
 {
@@ -57,7 +48,6 @@ The common schemas follow a **composition-based architecture** where complex sch
 
 #### `enums.json`
 **Purpose**: All enumeration definitions
-**Contents**: All enum types (complexity, priority, operation types, etc.)
 **Usage**: Reference from fields.json or directly in schemas
 
 #### `metadata.json`
@@ -68,13 +58,6 @@ The common schemas follow a **composition-based architecture** where complex sch
 
 #### `decomposition_context.json`
 **Purpose**: Shared structures used by both subtask and workflow schemas to eliminate bidirectional references
-**Contents**:
-- `execution_dependencies`: Array of subtask IDs defining execution order
-- `position_in_workflow`: Step number, total steps, is_final_step metadata
-- `data_flow_dependencies`: Input/output data flow specification between subtasks
-- `orchestration_hints`: Failure handling, criticality, parallelization hints
-- `inherited_constraints`: Domain, tone, audience, token budget constraints
-
 **Usage**: Reference these structures from both subtask.json and workflow.json
 ```json
 {
@@ -93,13 +76,6 @@ The common schemas follow a **composition-based architecture** where complex sch
 
 #### `workflow.json`
 **Purpose**: Workflow-specific reusable structures
-**Contents**:
-- `execution_dependencies`: Array of subtask IDs for execution order
-- `position_in_workflow`: Step number, total steps, is_final_step
-- `data_flow_dependencies`: Input/output data flow specification
-- `orchestration_hints`: Failure handling, criticality, parallelization
-- `inherited_constraints`: Domain, tone, audience, budgets
-
 **Usage**: Reference complete structures for workflow orchestration
 ```json
 {
@@ -111,13 +87,6 @@ The common schemas follow a **composition-based architecture** where complex sch
 
 #### `subtask.json`
 **Purpose**: Compose subtask schemas from atomic fields
-**Contents**:
-- `subtask_core`: Basic subtask (description + operation_type)
-- `subtask_specification`: For planning/recommendation phase
-- `subtask_decomposition`: For decomposition phase (with ID)
-- `subtask_designer_input`: For data contract designer input
-- `subtask_package`: Detailed execution specification
-
 **Composition Pattern**: Uses `allOf` to compose from smaller pieces
 ```json
 {
@@ -147,7 +116,6 @@ The common schemas follow a **composition-based architecture** where complex sch
 
 #### `orchestration.json`
 **Purpose**: Runtime orchestration configuration
-**Contents**: Model requirements, execution config, quality requirements
 
 #### `data_contract.json`
 **Purpose**: Data contract definitions for workflow data flow
@@ -165,231 +133,117 @@ The common schemas follow a **composition-based architecture** where complex sch
 
 **Used by**: `workflow_builder_input_schema.json`, `tool_selector_*`, `universal_prompt_builder_input_schema.json`, `model_recommender_input_schema.json`
 
-## Key Design Principles
+## Definitions
 
-### 1. **No Duplication**
-Each field, pattern, or structure is defined **exactly once** in the most atomic file possible.
+Every definition of the common schemas, with its `description`:
 
-❌ **Before**: Same ID pattern defined in multiple files
-```json
-// In subtask.json
-"id_field": { "pattern": "^[a-z][a-z0-9_]*$" }
-"subtask_id_field": { "pattern": "^[a-z][a-z0-9_]*$" }
+<!-- BEGIN GENERATED: common-schemas -->
+| File | Definition | Description | Used by |
+|---|---|---|---|
+| `confidence.json` | `confidence_with_reasoning` | Confidence level with detailed reasoning |  |
+| `confidence.json` | `confidence_score_with_reasoning` | Numerical confidence score with reasoning |  |
+| `confidence.json` | `simple_confidence` | See `enums.json#/$defs/confidence_level` |  |
+| `confidence.json` | `simple_confidence_score` | See `enums.json#/$defs/confidence_score` |  |
+| `data_contract.json` | `data_source` | Source of data in the workflow | `common/data_contract.json` |
+| `data_contract.json` | `input_contract` | Contract defining the inputs for a subtask | `common/data_contract.json`, `common/subtask.json` |
+| `data_contract.json` | `output_contract` | Contract defining the outputs from a subtask | `common/data_contract.json`, `common/subtask.json` |
+| `data_contract.json` | `data_contract` | Formal data contract specifying input/output schemas and data sources | `universal_prompt_builder_input_schema.json` |
+| `decomposition_context.json` | `execution_dependencies` | IDs of tasks, subtasks, or nodes this depends on (empty for first task or parallel starts) | `common/subtask.json`, `common/workflow.json` |
+| `decomposition_context.json` | `position_in_workflow` | Position metadata within the workflow | `common/subtask.json`, `common/workflow.json` |
+| `decomposition_context.json` | `data_flow_dependencies` | Data flow dependencies and format requirements | `common/subtask.json`, `common/workflow.json` |
+| `decomposition_context.json` | `orchestration_hints` | Hints for workflow orchestration | `common/subtask.json`, `common/workflow.json` |
+| `decomposition_context.json` | `inherited_constraints` | Constraints inherited from the original task. domain, tone and audience are added to the system prompt of every task node (a 'Constraints' section, only the fields that are set); an integer token_budget and max_node_execution_time_seconds are enforced; other_constraints is descriptive | `common/subtask.json`, `common/workflow.json` |
+| `enums.json` | `complexity_level` | Task complexity level | `common/metadata.json`, `common/method_recommendation.json`, `common/orchestration.json`, `method_recommender_output_schema.json` |
+| `enums.json` | `task_complexity` | Task-specific complexity level for subtask estimation | `common/fields.json`, `task_clarifier_output_schema.json` |
+| `enums.json` | `priority_level` | Task priority level | `common/subtask.json` |
+| `enums.json` | `task_category` | Primary category of the task | `method_recommender_output_schema.json` |
+| `enums.json` | `operation_type` | Type of operation for subtask execution | `common/fields.json`, `task_decomposer_output_schema.json` |
+| `enums.json` | `prompt_method` | Prompt engineering method | `common/method_recommendation.json`, `method_recommender_input_schema.json`, `method_recommender_output_schema.json`, `workflow_assembler_input_schema.json` |
+| `enums.json` | `prompt_method_extended` | Extended prompt engineering methods | `common/method_recommendation.json` |
+| `enums.json` | `capability_dimension` | Model capability dimensions that can be scored (0-1 scale) |  |
+| `enums.json` | `model_capability` | AI model capabilities for requirements and filtering | `common/orchestration.json`, `model_recommender_input_schema.json` |
+| `enums.json` | `domain_tag` | Domain expertise tags for model filtering and matching | `common/orchestration.json`, `model_metadata_curator_output_schema.json` |
+| `enums.json` | `reasoning_depth` | Required reasoning capability level | `common/orchestration.json` |
+| `enums.json` | `confidence_level` | Confidence level in a recommendation or result | `common/confidence.json`, `method_recommender_output_schema.json`, `task_clarifier_output_schema.json` |
+| `enums.json` | `confidence_score` | Numerical confidence score (0.0 to 1.0) | `common/confidence.json`, `common/method_recommendation.json`, `model_metadata_curator_output_schema.json`, `model_recommender_output_schema.json`, `workflow_assembler_input_schema.json`, `workflow_assembler_output_schema.json` |
+| `enums.json` | `error_handling_strategy` | What to do when a node still fails after its retries: retry (fail the node), skip (continue with an empty output), fallback (run fallback_node instead), escalate (call escalation_handler, then fail the node); fail fails the node on the first error, without retries | `common/orchestration.json`, `workflow_assembler_input_schema.json` |
+| `enums.json` | `environment` | Deployment environment | `common/metadata.json` |
+| `enums.json` | `data_sensitivity` | Data classification level | `universal_prompt_builder_input_schema.json` |
+| `enums.json` | `formality_level` | Communication formality level | `universal_prompt_builder_input_schema.json` |
+| `enums.json` | `expertise_level` | User expertise level | `task_clarifier_input_schema.json`, `universal_prompt_builder_input_schema.json` |
+| `enums.json` | `structured_output_type` | Type of structured output support | `common/orchestration.json` |
+| `enums.json` | `performance_speed` | Performance speed classification | `model_recommender_input_schema.json` |
+| `enums.json` | `quality_level` | Quality level classification | `model_recommender_input_schema.json` |
+| `enums.json` | `time_unit` | Time measurement unit | `common/subtask.json`, `common/workflow.json`, `task_clarifier_output_schema.json`, `universal_prompt_builder_input_schema.json` |
+| `enums.json` | `organization_size` | Organization size category | `universal_prompt_builder_input_schema.json` |
+| `enums.json` | `execution_strategy` | Workflow execution strategy determining how subtasks are orchestrated | `common/workflow.json`, `task_decomposer_output_schema.json`, `workflow_assembler_input_schema.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `enums.json` | `aggregation_strategy` | Strategy for combining results from parallel subtasks | `common/workflow.json` |
+| `enums.json` | `node_type` | Type of node in a workflow graph | `common/workflow.json` |
+| `enums.json` | `prompt_source_type` | Source type for system prompts: inline text, file path, or prebuilt component reference | `common/workflow.json` |
+| `enums.json` | `schema_source_type` | Source type for JSON schemas: inline definition, file path, or $ref to existing schema | `common/workflow.json` |
+| `enums.json` | `loop_condition_type` | Type of loop termination condition | `common/workflow.json` |
+| `fields.json` | `identifier` | Unique and descriptive identifier for workflow_id, node_id, task_id, or subtask_id. Must start with a lowercase letter, followed by lowercase letters, digits, or underscores. Examples: 'extract_topics', 'task_1', 'sentiment_analysis', 'subtask_2' | `common/decomposition_context.json`, `common/orchestration.json`, `common/subtask.json`, `common/workflow.json`, `data_contract_designer_output_schema.json`, `task_decomposer_output_schema.json`, `workflow_assembler_input_schema.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `fields.json` | `description` | Detailed description of what should be accomplished | `common/subtask.json`, `common/workflow.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `fields.json` | `short_description` | Self-contained description |  |
+| `fields.json` | `operation_type` | Primary type of operation performed | `common/subtask.json` |
+| `fields.json` | `estimated_complexity` | Estimated complexity level | `common/subtask.json` |
+| `fields.json` | `inputs_description` | Human-readable description of expected input data format and structure | `common/subtask.json` |
+| `fields.json` | `outputs_description` | Human-readable description of expected output data format and structure | `common/subtask.json` |
+| `metadata.json` | `timestamp` | ISO 8601 timestamp | `common/metadata.json`, `method_recommender_input_schema.json`, `model_recommender_output_schema.json`, `task_clarifier_output_schema.json`, `task_decomposer_output_schema.json`, `workflow_assembler_output_schema.json` |
+| `metadata.json` | `semantic_version` | Semantic version (e.g., 1.0.0 or 1.0) | `common/metadata.json`, `task_clarifier_output_schema.json`, `task_decomposer_output_schema.json` |
+| `metadata.json` | `semantic_version_strict` | Strict semantic version (e.g., 1.0.0) | `common/metadata.json`, `workflow_assembler_input_schema.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `metadata.json` | `tags` | Categorization tags | `common/metadata.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `metadata.json` | `analysis_metadata` | Metadata about analysis or recommendation process | `method_recommender_output_schema.json` |
+| `metadata.json` | `prompt_metadata` | Metadata for generated prompts | `common/orchestration.json` |
+| `metadata.json` | `workflow_metadata` | Workflow tracking metadata | `universal_prompt_builder_input_schema.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `method_recommendation.json` | `alternative_method` | Alternative method recommendation | `method_recommender_output_schema.json` |
+| `method_recommendation.json` | `alternative_method_extended` | Extended alternative method with confidence | `common/method_recommendation.json` |
+| `method_recommendation.json` | `tool_requirement` | Tool or capability required for task execution | `common/method_recommendation.json` |
+| `method_recommendation.json` | `reasoning_requirements` | Specific reasoning characteristics needed for a task | `common/method_recommendation.json` |
+| `method_recommendation.json` | `model_requirements` | See `orchestration.json#/$defs/model_requirements` | `common/method_recommendation.json` |
+| `method_recommendation.json` | `execution_parameters` | Recommended execution parameters for model invocation | `common/method_recommendation.json` |
+| `method_recommendation.json` | `method_recommendation` | Complete method recommendation with reasoning and configuration |  |
+| `orchestration.json` | `model_requirements` | Unified requirements for model selection and execution | `common/method_recommendation.json`, `common/orchestration.json`, `common/workflow.json` |
+| `orchestration.json` | `execution_config` | Execution parameters for model invocation | `common/orchestration.json`, `common/workflow.json` |
+| `orchestration.json` | `validation_rule` | Runtime validation rule | `common/orchestration.json` |
+| `orchestration.json` | `error_handling_config` | Error handling strategy configuration | `common/orchestration.json`, `common/workflow.json` |
+| `orchestration.json` | `quality_requirements` | Quality and error handling configuration | `common/orchestration.json` |
+| `orchestration.json` | `orchestration` | Complete runtime orchestration configuration | `chain_of_thought_prompt_builder_output_schema.json`, `create_prompt_builder_output_schema.json`, `few_shot_prompt_builder_output_schema.json`, `model_recommender_input_schema.json`, `react_prompt_builder_output_schema.json`, `rice_prompt_builder_output_schema.json`, `rtf_prompt_builder_output_schema.json`, `zero_shot_prompt_builder_output_schema.json` |
+| `subtask.json` | `subtask_core` | Core subtask fields: description and operation type | `common/subtask.json` |
+| `subtask.json` | `subtask_specification` | Lightweight subtask specification for planning and recommendation phase | `common/workflow.json` |
+| `subtask.json` | `subtask_decomposition` | Subtask as emitted by the task decomposer: core fields plus subtask_id, complexity and dependencies | `common/subtask.json`, `task_decomposer_output_schema.json` |
+| `subtask.json` | `subtask_designer_input` | Subtask as received by the data contract designer: exactly what the task decomposer emits | `data_contract_designer_input_schema.json` |
+| `subtask.json` | `error_condition` | Error scenario and handling specification | `common/subtask.json` |
+| `subtask.json` | `expected_duration` | Estimated time for task completion | `common/subtask.json` |
+| `subtask.json` | `subtask_package` | Detailed specification of a subtask to be executed by an agent |  |
+| `subtask.json` | `enriched_subtask` | Subtask as emitted by the data contract designer (decomposer subtask plus workflow context and data contracts); consumed per subtask by the method recommender and the prompt builders | `data_contract_designer_output_schema.json`, `method_recommender_input_schema.json`, `tool_selector_input_schema.json`, `universal_prompt_builder_input_schema.json` |
+| `tools.json` | `tool_id` | Tool identifier: '<server>/<tool>' (the engine's server name, then the tool's name on that server) | `common/tools.json` |
+| `tools.json` | `available_tool` | A tool discovered on one of the engine's MCP servers | `common/tools.json`, `tool_selector_input_schema.json` |
+| `tools.json` | `available_tools` | The tools discovered on the engine's MCP servers (empty without MCP servers) | `workflow_builder_input_schema.json` |
+| `tools.json` | `selected_tool` | A tool chosen for a subtask | `common/tools.json` |
+| `tools.json` | `selected_tools` | Tools chosen for a subtask (empty when it needs none) | `model_recommender_input_schema.json`, `tool_selector_output_schema.json`, `universal_prompt_builder_input_schema.json` |
+| `workflow.json` | `execution_dependencies` | See `decomposition_context.json#/$defs/execution_dependencies` | `common/workflow.json` |
+| `workflow.json` | `position_in_workflow` | See `decomposition_context.json#/$defs/position_in_workflow` |  |
+| `workflow.json` | `data_flow_dependencies` | See `decomposition_context.json#/$defs/data_flow_dependencies` |  |
+| `workflow.json` | `orchestration_hints` | See `decomposition_context.json#/$defs/orchestration_hints` | `common/workflow.json` |
+| `workflow.json` | `inherited_constraints` | See `decomposition_context.json#/$defs/inherited_constraints` | `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `workflow.json` | `schema_source` | Reference to a JSON schema, supporting inline, file, or $ref patterns | `common/workflow.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `workflow.json` | `prompt_source` | Reference to a system prompt, supporting inline text, file, or prebuilt component | `common/workflow.json` |
+| `workflow.json` | `tool_reference` | An MCP tool: the configured server's name and the tool's name on that server | `common/workflow.json` |
+| `workflow.json` | `agent_component_config` | Configuration for instantiating an AgentComponent at runtime | `common/workflow.json` |
+| `workflow.json` | `template_string` | Reference resolved at run time, e.g. '${recommend_model.output.recommendation.execution_parameters.temperature}' | `common/workflow.json` |
+| `workflow.json` | `node_model_requirements` | Model requirements of a workflow node: the shared requirements plus an optional fixed or templated model | `common/workflow.json` |
+| `workflow.json` | `node_execution_config` | LLM execution parameters of a workflow node; every value may also be a ${...} template resolved before the node runs | `common/workflow.json` |
+| `workflow.json` | `input_mapping` | Mapping of node input fields to data sources in the workflow | `common/workflow.json` |
+| `workflow.json` | `output_mapping` | Mapping of node output fields to workflow outputs or downstream nodes | `common/workflow.json` |
+| `workflow.json` | `loop_config` | Configuration for loop/iteration nodes | `common/workflow.json` |
+| `workflow.json` | `conditional_config` | Configuration for conditional branching nodes | `common/workflow.json` |
+| `workflow.json` | `switch_config` | Configuration for multi-way switch/case routing nodes | `common/workflow.json` |
+| `workflow.json` | `aggregation_config` | Configuration for aggregating results from multiple nodes | `common/workflow.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `workflow.json` | `workflow_node` | A node in the workflow graph representing a task, group, or control flow element | `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `workflow.json` | `human_config` | A human task: the run waits until a person takes one of the actions (see agent_framework.core.escalations). The node's mapped input is shown to the person as context. | `common/workflow.json` |
+| `workflow.json` | `human_action` | One choice of the person. outcome: continue (the node outputs {action, response, responder}), skip (the node is skipped), fail (the node fails; its error_handling applies, without retries). | `common/workflow.json` |
+| `workflow.json` | `global_workflow_config` | Global configuration defaults for the entire workflow | `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+<!-- END GENERATED: common-schemas -->
 
-// In data_contract_designer_output_schema.json
-"subtask_id": { "pattern": "^[a-z][a-z0-9_]*$" }
-```
-
-✅ **After**: Single definition, multiple references
-```json
-// In fields.json (once)
-"identifier": { "pattern": "^[a-z][a-z0-9_]*$" }
-
-// Referenced everywhere
-{ "$ref": "common/fields.json#/$defs/identifier" }
-```
-
-### 2. **Composition Over Inheritance**
-Build complex schemas by composing simpler ones using `$ref` and `allOf`.
-
-```json
-{
-  "subtask_decomposition": {
-    "allOf": [
-      { "$ref": "#/$defs/subtask_core" },
-      { "properties": { "id": { "$ref": "fields.json#/$defs/identifier" } } }
-    ]
-  }
-}
-```
-
-### 3. **Separation of Concerns**
-- **fields.json**: Atomic fields only
-- **workflow.json**: Workflow orchestration structures
-- **subtask.json**: Subtask composition
-- **Parent schemas**: Domain-specific usage
-
-### 4. **Single Source of Truth**
-Each concept has exactly one canonical definition:
-- Subtask identifiers → `fields.json#/$defs/identifier`
-- Position in workflow → `decomposition_context.json#/$defs/position_in_workflow`
-- Execution dependencies → `decomposition_context.json#/$defs/execution_dependencies`
-- Orchestration hints → `decomposition_context.json#/$defs/orchestration_hints`
-
-## Migration Guide
-
-### How to Use Common Schemas
-
-#### 1. **Reference an Atomic Field**
-```json
-{
-  "properties": {
-    "subtask_id": {
-      "$ref": "common/fields.json#/$defs/identifier"
-    }
-  }
-}
-```
-
-#### 2. **Reference a Composite Structure**
-```json
-{
-  "properties": {
-    "position": {
-      "$ref": "common/workflow.json#/$defs/position_in_workflow"
-    }
-  }
-}
-```
-
-#### 3. **Compose Multiple References**
-```json
-{
-  "allOf": [
-    { "$ref": "common/subtask.json#/$defs/subtask_core" },
-    {
-      "properties": {
-        "extra_field": { "type": "string" }
-      }
-    }
-  ]
-}
-```
-
-#### 4. **Override Descriptions (But Not Definitions)**
-You can add context-specific descriptions while reusing the base definition:
-```json
-{
-  "subtask_id": {
-    "$ref": "common/fields.json#/$defs/identifier",
-    "description": "Reference to the parent subtask in this workflow"
-  }
-}
-```
-
-## Schema Reference Map
-
-| Concept | Definition Location | Used By |
-|---------|-------------------|---------|
-| Subtask ID pattern | `fields.json#/$defs/identifier` | subtask.json, task_decomposer_output_schema.json, data_contract_designer_*.json |
-| Description | `fields.json#/$defs/description` | subtask.json, all builders |
-| Operation Type | `fields.json#/$defs/operation_type` → `enums.json#/$defs/operation_type` | subtask.json, task_decomposer_output_schema.json |
-| Complexity | `fields.json#/$defs/estimated_complexity` → `enums.json#/$defs/task_complexity` | subtask.json |
-| Position in Workflow | `decomposition_context.json#/$defs/position_in_workflow` | subtask.json, workflow.json |
-| Execution Dependencies | `decomposition_context.json#/$defs/execution_dependencies` | subtask.json, workflow.json |
-| Data Flow Dependencies | `decomposition_context.json#/$defs/data_flow_dependencies` | workflow.json |
-| Orchestration Hints | `decomposition_context.json#/$defs/orchestration_hints` | workflow.json |
-| Inherited Constraints | `decomposition_context.json#/$defs/inherited_constraints` | workflow.json |
-
-## Benefits of This Architecture
-
-### 1. **Maintainability**
-- Change a field definition once, effect everywhere
-- No risk of inconsistent definitions
-- Clear dependency chain
-
-### 2. **Reduced Token Count**
-- Smaller schema files through references
-- Less duplication in schema documentation
-
-### 3. **Type Safety**
-- Consistent patterns across all schemas
-- Validation rules defined once, applied everywhere
-
-### 4. **Developer Experience**
-- Clear structure and organization
-- Easy to find canonical definitions
-- Self-documenting through composition
-
-### 5. **Extensibility**
-- Add new atomic fields to fields.json
-- Compose new subtask types from existing pieces
-- Extend without breaking existing schemas
-
-## Examples
-
-### Example 1: Creating a New Subtask Type
-
-```json
-{
-  "my_custom_subtask": {
-    "allOf": [
-      { "$ref": "common/subtask.json#/$defs/subtask_core" },
-      {
-        "type": "object",
-        "required": ["custom_field"],
-        "properties": {
-          "custom_field": { "type": "string" }
-        }
-      }
-    ]
-  }
-}
-```
-
-### Example 2: Reusing Workflow Structures
-
-```json
-{
-  "task_execution_plan": {
-    "type": "object",
-    "properties": {
-      "position": {
-        "$ref": "common/workflow.json#/$defs/position_in_workflow"
-      },
-      "dependencies": {
-        "$ref": "common/workflow.json#/$defs/execution_dependencies"
-      }
-    }
-  }
-}
-```
-
-## Validation
-
-All schemas follow JSON Schema Draft-07 specification. Validate using:
-```bash
-# Using ajv-cli
-ajv validate -s schema.json -d data.json
-
-# Using Python jsonschema
-python -m jsonschema -i data.json schema.json
-```
-
-## Version History
-
-- **v2.1.0** (Current): Resolved bidirectional schema references
-  - Created decomposition_context.json for shared primitives
-  - Extracted execution_dependencies, position_in_workflow, data_flow_dependencies, orchestration_hints, and inherited_constraints
-  - Updated subtask.json to reference decomposition_context.json (no longer references workflow.json)
-  - Updated workflow.json to reference decomposition_context.json for extracted primitives
-  - Eliminated bidirectional references: subtask.json ↔ workflow.json → both reference decomposition_context.json
-
-- **v2.0.0**: Composition-based architecture with atomic fields
-  - Created fields.json for atomic field definitions
-  - Created workflow.json for workflow structures
-  - Refactored subtask.json to use composition
-  - Updated all parent schemas to use references
-  - Eliminated all duplicate definitions
-
-- **v1.0.0**: Original architecture with inline definitions (deprecated)
-
-## Contributing
-
-When adding new fields or structures:
-
-1. **Check if it exists**: Search common schemas first
-2. **Add to the right place**:
-   - Atomic field? → `fields.json`
-   - Enum? → `enums.json`
-   - Shared by subtask AND workflow? → `decomposition_context.json`
-   - Workflow-only structure? → `workflow.json`
-   - Composite subtask? → `subtask.json`
-3. **Use references**: Never duplicate, always reference
-4. **Avoid bidirectional references**: If adding to workflow.json or subtask.json, ensure no circular dependencies
-5. **Document**: Update this README with the new definition location
-6. **Test**: Validate all dependent schemas still work
-
-## Questions?
-
-See the main agent_framework documentation or raise an issue in the repository.
+The rules for using and extending these schemas (reference direction, composition with `allOf`, where a new definition goes, naming and evolution) are in the [Schema Design Guide](../../../docs/SCHEMA_DESIGN_GUIDE.md). All schemas are JSON Schema draft-07.

@@ -1,4 +1,4 @@
-"""Workflow Engine for Agent Framework.
+"""WorkflowEngine: validates, builds and executes workflows.
 
 This module provides the main workflow orchestration engine.
 """

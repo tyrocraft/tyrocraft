@@ -1,4 +1,4 @@
-"""Core infrastructure for agent-builder framework.
+"""Core: the workflow engine, LLM components, schema and prompt loaders, stores and run records.
 
 This package provides the foundational components for building LLM-based agents:
 - SchemaLoader: Load JSON schemas from directory and resolve references
