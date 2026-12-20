@@ -35,6 +35,12 @@ from agent_framework.mcp_server import build_server
 WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
 
 
+def structured(result: Any) -> Any:
+    """A tool result's structured content, unwrapped from ``{"result": ...}`` if mcp wrapped it."""
+    content = result.structured_content or {}
+    return content.get("result", content)
+
+
 async def call(client: Client, tool: str, **arguments: Any) -> Any:
     """Call a tool and print the call and (the start of) its result."""
     result = await client.call_tool(tool, arguments)
@@ -42,19 +48,19 @@ async def call(client: Client, tool: str, **arguments: Any) -> Any:
     if result.is_error:
         print("  error:", result.content[0].text)  # type: ignore[union-attr]
         return None
-    structured = (result.structured_content or {}).get("result")
-    lines = json.dumps(structured, indent=2).splitlines()
+    value = structured(result)
+    lines = json.dumps(value, indent=2).splitlines()
     print("\n".join("  " + line for line in lines[:15]))
     if len(lines) > 15:
         print(f"  ... ({len(lines) - 15} more lines)")
-    return structured
+    return value
 
 
 async def finished(client: Client, run_id: str) -> None:
     """Wait for a run (and its build) to finish, then show its status."""
     while True:
         result = await client.call_tool("get_execution_status", {"run_id": run_id})
-        status = (result.structured_content or {})["result"]
+        status = structured(result)
         build = status["build"] or {}
         if status["status"] not in ("running", "suspended") and build.get("status") != "building":
             break

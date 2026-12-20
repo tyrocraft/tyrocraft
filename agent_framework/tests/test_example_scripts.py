@@ -167,7 +167,8 @@ def test_framework_mcp_server_keeps_stdout_for_the_protocol() -> None:
 
     assert all(m.get("jsonrpc") == "2.0" for m in messages)
     [answer] = [m for m in messages if m.get("id") == 2]
-    listing = answer["result"]["structuredContent"]["result"]
+    content = answer["result"]["structuredContent"]
+    listing = content.get("result", content)  # mcp < 2.4 wraps it in {"result": ...}
     files = [workflow["file"] for workflow in listing["workflows"]]
     assert "parallel_analysis_workflow.json" in files
 
