@@ -20,7 +20,7 @@ import time
 import typing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Type
+from typing import Any, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple, Type
 
 from agent_framework.application.errors import (
     ApplicationError,
@@ -84,6 +84,8 @@ COMMANDS: Tuple[Command, ...] = (
     Command("runs", "node", "get_node_run"),
     Command("runs", "start", "start_run"),
     Command("runs", "cancel", "cancel_run"),
+    Command("runs", "events", "run_events"),
+    Command("events", None, "events"),
     Command("build", None, "start_build"),
     Command("escalations", "list", "list_escalations"),
     Command("escalations", "get", "get_escalation"),
@@ -133,6 +135,12 @@ def add_commands(
                 action="store_true",
                 help="Wait for the run to finish and print it (always so without --server: "
                 "the run lives in this process)",
+            )
+        if command.method == "run_events":
+            parser.add_argument(
+                "--follow",
+                action="store_true",
+                help="Print the events as they come (one per line) until the run has finished",
             )
         parser.set_defaults(client_command=command)
 
@@ -211,15 +219,23 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
             )
             for p in command.params
         }
+        if getattr(args, "follow", False):
+            _follow(client, kwargs["run_id"], kwargs["after"], args.json)
+            return
         result = getattr(client, command.method)(**command.fixed, **kwargs)
         if command.method in STARTS and (local or args.wait):
             result = _wait(client, result["run_id"])
     except ApplicationError as e:
-        print(f"error: {_message(e)}", file=sys.stderr)
-        sys.exit(exit_code(e))
+        fail(e)
     print(json.dumps(result, indent=2, default=str) if args.json else render(result))
     if command.method in STARTS and result.get("status") == "failed":
         sys.exit(1)
+
+
+def fail(error: ApplicationError) -> NoReturn:
+    """Print ``error`` on stderr and exit with its :func:`exit_code`."""
+    print(f"error: {_message(error)}", file=sys.stderr)
+    sys.exit(exit_code(error))
 
 
 def exit_code(error: ApplicationError) -> int:
@@ -238,6 +254,25 @@ def _wait(client: Client, run_id: str, poll: float = 0.2) -> Dict[str, Any]:
     while (run := client.get_run(run_id))["status"] in ACTIVE:
         time.sleep(poll)
     return run
+
+
+def _follow(client: Client, run_id: str, after: int, as_json: bool, poll: float = 0.5) -> None:
+    """Print the run's events after ``after`` as they come, until it has finished."""
+    while True:
+        page = client.run_events(run_id, after)
+        for event in page["events"]:
+            print(json.dumps(event, default=str) if as_json else _event_line(event), flush=True)
+        after = page["next_after"]
+        if page["finished"]:
+            return
+        time.sleep(poll)
+
+
+def _event_line(event: Dict[str, Any]) -> str:
+    """An event as one line: seq, time, kind, what changed and its status."""
+    subject = event.get("node_id") or event.get("escalation_id") or event.get("build_run_id")
+    parts = (event["seq"], event["at"], event["kind"], subject, event.get("event"), event["status"])
+    return "  ".join(str(p) for p in parts if p is not None)
 
 
 def render(result: Any) -> str:

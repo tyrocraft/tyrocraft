@@ -589,8 +589,8 @@ class SQLiteEngine(NoSQLEngine):
 
     Uses only the standard library. All collections share one table of JSON
     documents. A field gets an index once a query has filtered on it by
-    equality or ``$in`` (created with the next write). Queries give the same
-    results as :class:`TinyDBEngine`, except that comparing values of
+    equality, ``$in`` or a comparison (created with the next write). Queries
+    give the same results as :class:`TinyDBEngine`, except that comparing values of
     different types (a string with a number) matches nothing instead of
     raising, and ``$contains`` matches array elements only (TinyDB also
     matches the characters of a string and the keys of an object).
@@ -680,7 +680,7 @@ class SQLiteEngine(NoSQLEngine):
         for field, value in (query or {}).items():
             operators = value if isinstance(value, dict) else {"$eq": value}
             for op, op_value in operators.items():
-                if op in ("$eq", "$in") and field not in self._indexed:
+                if (op in ("$eq", "$in") or op in _COMPARISONS) and field not in self._indexed:
                     self._wanted.add(field)
                 clause, clause_params = _condition(field, op, op_value)
                 clauses.append(clause)

@@ -7,13 +7,18 @@ from starlette.concurrency import run_in_threadpool
 
 from ...application import escalations as escalations_uc
 from ...application.errors import BadRequest
-from ...application.models import EscalationActionRequest
-from .base import Ctx, body, json_body
+from ...application.models import (
+    Escalation,
+    EscalationActionRequest,
+    EscalationDetail,
+    EscalationList,
+)
+from .base import Ctx, body, json_body, returns
 
 router = APIRouter(prefix="/api", tags=["escalations"])
 
 
-@router.get("/escalations")
+@router.get("/escalations", **returns(EscalationList))
 async def list_escalations(
     ctx: Ctx,
     status: Optional[str] = Query(None, description="Comma-separated statuses"),
@@ -35,13 +40,17 @@ async def list_escalations(
     )
 
 
-@router.get("/escalations/{escalation_id}")
+@router.get("/escalations/{escalation_id}", **returns(EscalationDetail))
 async def get_escalation(escalation_id: str, ctx: Ctx) -> Dict[str, Any]:
     """One escalation with its events, run and the run's graph and diagram."""
     return await run_in_threadpool(escalations_uc.get_escalation, ctx, escalation_id)
 
 
-@router.post("/escalations/{escalation_id}/{verb}", openapi_extra=body(EscalationActionRequest))
+@router.post(
+    "/escalations/{escalation_id}/{verb}",
+    **returns(Escalation),
+    openapi_extra=body(EscalationActionRequest),
+)
 async def act_on_escalation(
     escalation_id: str, verb: str, request: Request, ctx: Ctx
 ) -> Dict[str, Any]:

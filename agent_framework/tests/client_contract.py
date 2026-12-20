@@ -11,6 +11,14 @@ up (``Project.options`` are the keyword arguments of
             with LocalClient(AppContext.from_settings(**project.options)) as client:
                 yield client
 
+An :class:`~agent_framework.interfaces.client.AsyncClient` runs the suite
+through :func:`synced`, which calls it on an event loop in another thread::
+
+    @pytest.fixture
+    def client(self, project: Project) -> Iterator[Client]:
+        with synced(lambda: AsyncLocalClient(AppContext.from_settings(**project.options))) as c:
+            yield c
+
 A client that can't tell two error types apart (an HTTP client sees 409 for
 both ``Conflict`` and ``Unavailable``) maps them in ``equivalent_errors``,
 e.g. ``{Unavailable: Conflict}``.
@@ -19,11 +27,14 @@ e.g. ``{Unavailable: Conflict}``.
 import json
 import shutil
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any, Dict, Iterator, Type
+from typing import Any, Callable, Dict, Iterator, Type, cast
 
 import pytest
+from anyio.from_thread import BlockingPortal, start_blocking_portal
 
 from agent_framework.application import AppContext
 from agent_framework.application.errors import (
@@ -38,7 +49,7 @@ from agent_framework.application.errors import (
 from agent_framework.application.project_settings import StudioSettings, save_settings
 from agent_framework.core.nosql_engine import open_store
 from agent_framework.core.recommendations import refresh_recommendations
-from agent_framework.interfaces.client import Client
+from agent_framework.interfaces.client import AsyncClient, Client
 from agent_framework.tests.test_analytics import Recorder, _task
 from agent_framework.tests.test_escalations import ACTIONS
 
@@ -76,6 +87,33 @@ def _seed(project: Project) -> None:
         project.escalation_id = str(created["escalation_id"])
     finally:
         ctx.close()
+
+
+class Synced:
+    """An :class:`AsyncClient` as a :class:`Client`: each call awaited on ``portal``'s loop."""
+
+    def __init__(self, client: AsyncClient, portal: BlockingPortal) -> None:
+        self.wrapped = client
+        self.portal = portal
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        operation = getattr(self.wrapped, name)
+        return lambda *args, **kwargs: self.portal.call(partial(operation, *args, **kwargs))
+
+
+@contextmanager
+def synced(make_client: Callable[[], AsyncClient]) -> Iterator[Client]:
+    """The client ``make_client`` returns, called synchronously; closed on exit."""
+    with start_blocking_portal() as portal:
+        client = Synced(portal.call(_create, make_client), portal)
+        try:
+            yield cast(Client, client)
+        finally:
+            client.close()
+
+
+async def _create(make_client: Callable[[], AsyncClient]) -> AsyncClient:
+    return make_client()  # on the portal's loop, where the client is used
 
 
 class ClientContract:
@@ -175,6 +213,32 @@ class ClientContract:
             client.cancel_run("run0", " ")
         with self.raises(NotFound):
             client.cancel_run("nope", "alex")
+
+    # Event log
+
+    def test_event_log(self, client: Client) -> None:
+        run_id = client.start_run(FILE, self._input(client), dry_run=True)["run_id"]
+        self._finished(client, run_id)
+        page = client.run_events(run_id)
+        assert page["run_id"] == run_id and page["finished"] is True
+        events = page["events"]
+        assert {e["run_id"] for e in events} == {run_id}
+        runs = [e["status"] for e in events if e["kind"] == "run"]
+        assert runs[0] == "queued" and runs[-1] == "succeeded"
+        seqs = [e["seq"] for e in events]
+        assert seqs == sorted(seqs) and page["next_after"] == seqs[-1]
+        newer = client.run_events(run_id, after=seqs[-2])
+        assert newer["events"] == events[-1:] and newer["finished"] is True
+        assert client.run_events(run_id, seqs[-1])["events"] == []
+        assert client.run_events(run_id, seqs[-1])["next_after"] == seqs[-1]
+        with self.raises(NotFound):
+            client.run_events("nope")
+
+        first = client.events(limit=2)
+        assert len(first["events"]) == 2 and first["next_after"] == first["events"][1]["seq"]
+        rest = client.events(after=first["next_after"], limit=1000)["events"]
+        assert [e["seq"] for e in first["events"] + rest] == list(range(1, seqs[-1] + 1))
+        assert client.events(after=seqs[-1]) == {"events": [], "next_after": seqs[-1]}
 
     # Analytics and recommendations
 
@@ -279,6 +343,10 @@ class ClientContract:
             client.copy_assets("sideways")
         with self.raises(Invalid):
             client.copy_assets("import", schemas=["nope"])
+        only = client.copy_assets("import", schemas=["nope"], kinds=["workflow"], dry_run=True)
+        assert list(only["copied"]) == ["workflow"]
+        with self.raises(BadRequest):
+            client.copy_assets("import", kinds=["table"])
 
     def test_copy_store(self, client: Client, project: Project) -> None:
         dry = client.copy_store("new.json", dry_run=True)

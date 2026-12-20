@@ -89,6 +89,45 @@ def test_runs_and_build(run: Cli, project: Project) -> None:
     assert code == 6 and "task_specification" in err
 
 
+def test_run_events(run: Cli, project: Project) -> None:
+    example = run.json("workflows", "get", FILE)["run"]["input"]
+    run_id = run.json("runs", "start", FILE, "--input", json.dumps(example), "--dry-run")["run_id"]
+    page = run.json("runs", "events", run_id)
+    assert page["finished"] is True and page["events"][-1]["status"] == "succeeded"
+    code, out, _ = run("runs", "events", run_id, "--follow", "--json")
+    assert code == 0 and [json.loads(line) for line in out.splitlines()] == page["events"]
+    after = str(page["events"][-2]["seq"])
+    code, out, _ = run("runs", "events", run_id, "--follow", "--after", after)
+    assert code == 0 and out.split()[2:] == ["run", "succeeded"]
+    assert run("runs", "events", "nope", "--follow")[0] == 3
+    assert len(run.json("events", "--after", "0", "--limit", "2")["events"]) == 2
+
+
+def test_follow_prints_events_until_the_run_has_finished(capsys: Any) -> None:
+    def event(seq: int, status: str) -> Any:
+        return {"seq": seq, "at": "t", "kind": "run", "run_id": "r", "status": status}
+
+    pages = [
+        {"events": [event(1, "queued")], "next_after": 1, "finished": False},
+        {"events": [], "next_after": 1, "finished": False},
+        {"events": [event(2, "running"), event(3, "failed")], "next_after": 3, "finished": True},
+    ]
+    calls: List[Tuple[str, int]] = []
+
+    class Client:
+        def run_events(self, run_id: str, after: int = 0) -> Any:
+            calls.append((run_id, after))
+            return pages[len(calls) - 1]
+
+    commands._follow(Client(), "r", 0, as_json=False, poll=0)  # type: ignore[arg-type]
+    assert calls == [("r", 0), ("r", 1), ("r", 1)]
+    assert capsys.readouterr().out.splitlines() == [
+        "1  t  run  queued",
+        "2  t  run  running",
+        "3  t  run  failed",
+    ]
+
+
 def test_escalations(run: Cli, project: Project) -> None:
     escalation_id = project.escalation_id
     listed = run.json("escalations", "list", "--status", "open", "--unclaimed")
@@ -173,3 +212,81 @@ def test_remote_smoke(run: Cli, project: Project, monkeypatch: Any) -> None:
     code, out, _ = run("analytics", remote=True)
     assert code == 1 and json.loads(out)["workflows"][0]["workflow_id"] == "flow"
     assert urls == ["http://studio"] * 3
+
+
+def _serve(project: Project, monkeypatch: Any) -> None:
+    """``--server`` URLs reach a studio on ``project`` (in-process)."""
+    from starlette.testclient import TestClient
+
+    from agent_framework.interfaces import client as client_module
+    from agent_framework.studio import create_app
+
+    app = create_app(**project.options, schedule_interval_seconds=None)
+    real = client_module.HttpClient
+    monkeypatch.setattr(client_module, "HttpClient", lambda url: real(http=TestClient(app)))
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["store", "server"])
+def test_assets_and_store_copy_on_a_store_or_a_server(
+    project: Project, capsys: Any, monkeypatch: Any, remote: bool
+) -> None:
+    def main(*args: str) -> Tuple[int, str, str]:
+        try:
+            cli.main(list(args))
+            code = 0
+        except SystemExit as e:
+            code = int(e.code or 0)
+        out, err = capsys.readouterr()
+        return code, out, err
+
+    if remote:
+        _serve(project, monkeypatch)
+    root, store = project.root, str(project.root / "status.db")
+    where = ["--server", "http://studio"] if remote else [store]
+
+    code, out, err = main("assets", "import", *where, "--workflows", str(root / "workflows"))
+    assert code == 0, err
+    assert out.strip() == "Imported 1 workflows"  # only the kind given
+    code, out, err = main("assets", "export", *where, str(root / "out"))
+    assert code == 0 and out.startswith("Exported 1 workflows"), err
+    assert (root / "out" / "workflows" / FILE).is_file()
+
+    target = str(root / "new.json")
+    code, out, err = main("store", "copy", *where, target, "--dry-run")
+    assert code == 0 and out.startswith("Would copy ") and not Path(target).exists(), err
+    assert main("store", "copy", *where, target)[0] == 0
+    code, _, err = main("store", "copy", *where, target)
+    assert code == commands.EXIT_CODES[Invalid] and "is not empty" in err
+    code, _, err = main("assets", "import", *where, "--schemas", str(root / "missing"))
+    assert code == (commands.EXIT_CODES[Invalid] if remote else 2), err
+
+
+def test_store_commands_take_a_store_or_server(project: Project, capsys: Any) -> None:
+    store = str(project.root / "status.db")
+    for args in (
+        ["assets", "import", "--workflows", str(project.root)],
+        ["assets", "export", store, "out", "--server", "http://studio"],
+        ["store", "copy", "new.json"],
+        ["store", "copy", store, "new.json", "--server", "http://studio"],
+    ):
+        with pytest.raises(SystemExit) as exit_:
+            cli.main(args)
+        assert exit_.value.code == 2
+        assert "--server" in capsys.readouterr().err
+
+
+def test_analytics_reports_an_error_with_its_exit_code(
+    project: Project, capsys: Any, monkeypatch: Any
+) -> None:
+    from agent_framework.application import analytics
+    from agent_framework.application.errors import Unavailable
+
+    def unavailable(ctx: Any) -> Any:
+        raise Unavailable("the store is busy")
+
+    monkeypatch.setattr(analytics, "analytics_overview", unavailable)
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["analytics", "--store", str(project.root / "status.db")])
+    assert exit_.value.code == commands.EXIT_CODES[Unavailable]
+    out, err = capsys.readouterr()
+    assert out == "" and err == "error: the store is busy\n"

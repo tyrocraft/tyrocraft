@@ -1,5 +1,6 @@
 """The event log (core.events) and its Server-Sent Events streams."""
 
+import hashlib
 import json
 import shutil
 import time
@@ -8,8 +9,15 @@ from typing import Any, Dict, Iterator, List
 
 import pytest
 
+from agent_framework.application.runs import BUILDS_COLLECTION, _update_build
 from agent_framework.core.escalations import EscalationStore
-from agent_framework.core.events import events_after, last_seq, record_event
+from agent_framework.core.events import (
+    EVENTS_COLLECTION,
+    events_after,
+    last_seq,
+    prune_events,
+    record_event,
+)
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.tests.test_escalations import ACTIONS
@@ -85,17 +93,61 @@ def test_an_event_is_only_kept_with_its_change(tmp_path: Path) -> None:
     store.close()
 
 
-def test_cancelling_a_run_logs_its_escalations(store: Any) -> None:
+def test_cancelling_a_run_logs_the_request_and_its_escalations(store: Any) -> None:
+    WorkflowStatusLogger(store=store).workflow_started("r1", {"workflow_id": "wf"})
     escalations = EscalationStore(store)
     escalations.create("human_task", "Approve?", ACTIONS, run_id="r1")
     escalations.cancel_run("r1", "kim")
-    assert _changes(events_after(store, 0)) == [
+    events = events_after(store, 0)
+    assert _changes(events) == [
+        "run:running",
         "escalation:created:open",
+        "run:cancel_requested:running",
         "escalation:cancelled:cancelled",
     ]
+    assert events[2]["cancelled_by"] == "kim" and events[2]["run_id"] == "r1"
+
+
+def test_build_record_changes_are_logged(store: Any) -> None:
+    store.insert(BUILDS_COLLECTION, {"run_id": "r1", "status": "waiting"})
+    _update_build(store, "r1", {"status": "building", "task": {}})
+    _update_build(store, "r1", {"build_run_id": "r2"})
+    _update_build(store, "r1", {"status": "succeeded"})
+    events = events_after(store, 0, "r1")
+    assert _changes(events) == ["build:building", "build:building", "build:succeeded"]
+    assert [e.get("build_run_id") for e in events] == [None, "r2", "r2"]
 
 
 # ------------------------------------------------------------------ the API
+
+
+OLD = "2000-01-01T00:00:00+00:00"
+
+
+def test_pruning_keeps_recent_events_and_kept_runs_and_numbering_goes_on(store: Any) -> None:
+    for run_id in ("done", "going", "done", None, "recent"):
+        record_event(store, "run", run_id, "running")
+    store.update(EVENTS_COLLECTION, {"seq": {"$lte": 4}}, {"at": OLD})
+
+    assert prune_events(store, "2001-01-01", keep=lambda run_id: run_id == "going") == 3
+    assert [(e["seq"], e["run_id"]) for e in events_after(store)] == [(2, "going"), (5, "recent")]
+    assert record_event(store, "run", "new", "queued")["seq"] == 6  # numbering goes on
+    assert [e["seq"] for e in events_after(store, 1)] == [2, 5, 6]  # cursors still work
+    assert [e["seq"] for e in events_after(store, 3)] == [5, 6]  # also into the pruned part
+    assert prune_events(store, "2001-01-01", keep=lambda run_id: run_id == "going") == 0
+
+
+def test_the_global_query_uses_an_index_on_sqlite(tmp_path: Path) -> None:
+    with SQLiteEngine(str(tmp_path / "s.sqlite")) as store:
+        events_after(store, 0)  # the first query asks for the index ...
+        record_event(store, "run", "r1", "running")  # ... the next write creates it
+        where, params = store._where(EVENTS_COLLECTION, {"seq": {"$gt": 0}})
+        plan = store._conn.execute(
+            f"EXPLAIN QUERY PLAN SELECT id FROM documents WHERE {where} ORDER BY id", params
+        ).fetchall()
+        index = "documents_" + hashlib.sha1(b"seq").hexdigest()[:16]  # the seq index
+        assert f"USING INDEX {index} (collection=? AND <expr>>?)" in plan[0][-1]
+        assert [e["seq"] for e in events_after(store, 0)] == [1]
 
 
 def _parse(text: str) -> List[Dict[str, Any]]:
@@ -184,3 +236,26 @@ def test_a_missing_run_has_no_stream(client: Any) -> None:
 def test_the_ui_follows_the_streams(client: Any) -> None:
     script = client.get("/app.js").text
     assert "new EventSource(url)" in script and 'events: "api/events"' in script
+
+
+def test_the_scheduler_leader_prunes_old_events_of_finished_runs(client: Any) -> None:
+    ctx = client.app.state.ctx
+    first = _run(client)
+    while client.get(f"/api/runs/{first}").json()["status"] != "succeeded":
+        time.sleep(0.01)
+    store = ctx.run_store()
+    WorkflowStatusLogger(store=store).workflow_started("going", {"workflow_id": "wf"})
+    store.update(EVENTS_COLLECTION, {}, {"at": OLD})
+    latest = last_seq(store)
+
+    client.app.state.scheduler.tick()  # the leader's maintenance prunes
+
+    remaining = client.get("/api/event-log").json()
+    assert {e["run_id"] for e in remaining["events"]} == {"going"}
+    assert remaining["next_after"] == latest
+    second = _run(client)
+    while client.get(f"/api/runs/{second}").json()["status"] != "succeeded":
+        time.sleep(0.01)
+    stream = _parse(client.get(f"/api/runs/{second}/events").text)
+    assert stream[0]["seq"] == latest + 1 and stream[-1]["status"] == "succeeded"
+    assert _parse(client.get(f"/api/runs/{first}/events").text) == []  # pruned, run still there

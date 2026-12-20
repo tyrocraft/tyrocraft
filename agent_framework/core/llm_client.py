@@ -7,13 +7,18 @@ is synchronous, so an async client is used through :class:`SyncLLMClient`, a
 ``ChatCompletionsClient`` that runs every request on one shared event loop in a
 background thread: the requests of all nodes (and runs) of the process are in
 flight together on that one thread and share the async client's connection pool.
+
+A request waits in a :class:`RequestScope` (the run's, see :data:`request_scope`),
+so cancelling the run aborts its in-flight requests.
 """
 
 import asyncio
+import concurrent.futures
 import inspect
 import threading
+from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Coroutine, Optional, Protocol, TypeVar
+from typing import Any, Callable, Coroutine, Optional, Protocol, Set, TypeVar
 
 T = TypeVar("T")
 
@@ -34,6 +39,57 @@ def is_async_client(client: Any) -> bool:
     return callable(create) and inspect.iscoroutinefunction(inspect.unwrap(create))
 
 
+class RequestScope:
+    """The in-flight requests (futures of coroutines on other loops) of one run.
+
+    :meth:`abort` cancels them, which cancels the coroutines and so the requests
+    (e.g. an HTTP request of ``openai.AsyncOpenAI``); the threads waiting for them
+    in :meth:`wait`, and any that wait later, raise the abort's error instead.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._futures: Set[concurrent.futures.Future[Any]] = set()
+        self._error: Optional[Callable[[], BaseException]] = None
+
+    def abort(self, error: Callable[[], BaseException]) -> None:
+        """Cancel every in-flight request; waiters raise ``error()``."""
+        with self._lock:
+            self._error = error
+            futures = list(self._futures)
+        for future in futures:
+            future.cancel()
+
+    def wait(self, future: "concurrent.futures.Future[T]", timeout: Optional[float] = None) -> T:
+        """``future.result(timeout)``, unless the scope is (or gets) aborted."""
+        with self._lock:
+            error = self._error
+            if error is None:
+                self._futures.add(future)
+        if error is not None:
+            future.cancel()
+            raise error()
+        try:
+            return future.result(timeout)
+        except concurrent.futures.CancelledError:
+            if self._error is not None:
+                raise self._error() from None
+            raise
+        finally:
+            with self._lock:
+                self._futures.discard(future)
+
+
+#: The scope of the run whose code is running (set by the engine for its run)
+request_scope: ContextVar[Optional[RequestScope]] = ContextVar("request_scope", default=None)
+
+
+def wait_for(future: "concurrent.futures.Future[T]", timeout: Optional[float] = None) -> T:
+    """Wait for ``future`` in the current :data:`request_scope`, if any."""
+    scope = request_scope.get()
+    return future.result(timeout) if scope is None else scope.wait(future, timeout)
+
+
 class _LoopThread:
     """An event loop running forever in a daemon thread, started on first use."""
 
@@ -51,7 +107,7 @@ class _LoopThread:
             return self._loop
 
     def run(self, coroutine: Coroutine[Any, Any, T]) -> T:
-        """Run ``coroutine`` on the loop and block until it is done."""
+        """Run ``coroutine`` on the loop and block until it is done (see :func:`wait_for`)."""
         loop = self.loop
         try:
             running = asyncio.get_running_loop()
@@ -60,7 +116,7 @@ class _LoopThread:
         if running is loop:
             coroutine.close()
             raise RuntimeError("SyncLLMClient called from its own event loop; await the client")
-        return asyncio.run_coroutine_threadsafe(coroutine, loop).result()
+        return wait_for(asyncio.run_coroutine_threadsafe(coroutine, loop))
 
 
 #: The loop every SyncLLMClient sends its requests on

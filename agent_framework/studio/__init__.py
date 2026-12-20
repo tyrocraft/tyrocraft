@@ -153,6 +153,7 @@ from fastapi import FastAPI
 from starlette.concurrency import run_in_threadpool
 from starlette.staticfiles import StaticFiles
 
+from ..application import events as events_uc
 from ..application import schedules as schedules_uc
 from ..application.context import AppContext
 from ..application.workflows import load_workflows, scan_workflows
@@ -259,6 +260,7 @@ def create_app(
             partial(schedules_uc.launch_scheduled, ctx),
             partial(schedules_uc.run_active, ctx),
             interval_seconds=schedule_interval_seconds or 0,
+            maintenance=partial(events_uc.prune_events, ctx),
         )
         app.state.scheduler = scheduler
         if schedule_interval_seconds is not None:

@@ -3,8 +3,9 @@
 A job is a document in the store's ``jobs`` collection, written in the same
 transaction as the queued run it executes (see
 :func:`agent_framework.application.runs.start_run`). A :class:`Worker` claims
-queued jobs with a lease, renews the lease while it works, and marks the job
-done at the end. A job whose lease expired (its worker died) is claimed again
+queued jobs with a lease (:class:`~agent_framework.core.leases.Lease` on the
+job document's ``holder``/``expires_at``/``token``), renews the lease while it
+works, and marks the job done at the end. A job whose lease expired (its worker died) is claimed again
 by any worker. On SQLite (WAL) several processes can share the queue: a claim
 is one ``BEGIN IMMEDIATE`` transaction. TinyDB is safe within one process only.
 """
@@ -18,6 +19,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Awaitable, Callable, Dict, Optional, Set
 
+from ..core.leases import EXPIRES_AT, HOLDER, TOKEN, Lease, expired
 from ..core.nosql_engine import NoSQLEngine
 
 #: Where jobs live, in the store runs write to
@@ -43,6 +45,10 @@ class JobQueue:
     def __init__(self, store: NoSQLEngine, collection: str = JOBS_COLLECTION):
         self.store, self.collection = store, collection
 
+    def _lease(self, job_id: str, worker: str, lease_seconds: float = LEASE_SECONDS) -> Lease:
+        """``worker``'s lease on a job: the job document's lease fields."""
+        return Lease(self.store, job_id, worker, lease_seconds, self.collection, key="job_id")
+
     def enqueue(self, run_id: str, kind: str, spec: Dict[str, Any]) -> str:
         """Add a job for ``run_id``; its id. Call it in the run's transaction."""
         job_id = uuid.uuid4().hex
@@ -55,50 +61,42 @@ class JobQueue:
                 "spec": spec,
                 "status": QUEUED,
                 "attempts": 0,
-                "worker": None,
-                "lease_expires_at": None,
+                HOLDER: None,
+                EXPIRES_AT: None,
+                TOKEN: 0,
                 "created_at": _now(),
             },
         )
         return job_id
 
     def claim(self, worker: str, lease_seconds: float = LEASE_SECONDS) -> Optional[Job]:
-        """The oldest queued job, or one whose lease expired, now claimed by ``worker``."""
+        """The oldest queued job, or one whose lease expired, now claimed by ``worker``
+        (its ``holder``)."""
         with self.store.transaction():
             self.store.refresh()  # see what other processes wrote
             job = self.store.find_one(self.collection, {"status": QUEUED}) or self.store.find_one(
-                self.collection, {"status": CLAIMED, "lease_expires_at": {"$lt": _now()}}
+                self.collection, {"status": CLAIMED, **expired()}
             )
-            if job is None:
+            if job is None or not self._lease(job["job_id"], worker, lease_seconds).acquire():
                 return None
             claim = {
                 "status": CLAIMED,
-                "worker": worker,
-                "lease_expires_at": _now(lease_seconds),
                 "attempts": int(job.get("attempts") or 0) + 1,
                 "claimed_at": _now(),
             }
             self.store.update(self.collection, {"job_id": job["job_id"]}, claim)
-            return {**job, **claim}
+            return self.store.find_one(self.collection, {"job_id": job["job_id"]})
 
     def renew(self, job_id: str, worker: str, lease_seconds: float = LEASE_SECONDS) -> bool:
         """Extend ``worker``'s lease; False if it lost the job (expired and claimed again)."""
-        with self.store.transaction():
-            self.store.refresh()
-            return bool(
-                self.store.update(
-                    self.collection,
-                    {"job_id": job_id, "worker": worker, "status": CLAIMED},
-                    {"lease_expires_at": _now(lease_seconds)},
-                )
-            )
+        return self._lease(job_id, worker, lease_seconds).renew()
 
     def finish(self, job_id: str, worker: str, error: Optional[str] = None) -> None:
         """Mark ``worker``'s job done (``error``: it raised)."""
         with self.store.transaction():
             self.store.update(
                 self.collection,
-                {"job_id": job_id, "worker": worker},
+                {"job_id": job_id, HOLDER: worker},
                 {"status": DONE, "finished_at": _now(), "error": error},
             )
 
@@ -107,9 +105,10 @@ class JobQueue:
         with self.store.transaction():
             self.store.update(
                 self.collection,
-                {"job_id": job_id, "worker": worker, "status": CLAIMED},
-                {"status": QUEUED, "worker": None, "lease_expires_at": None},
+                {"job_id": job_id, HOLDER: worker, "status": CLAIMED},
+                {"status": QUEUED},
             )
+            self._lease(job_id, worker).release()
 
     def get(self, job_id: str) -> Optional[Job]:
         """A job by its id."""

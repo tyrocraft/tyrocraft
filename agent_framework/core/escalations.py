@@ -392,7 +392,10 @@ class EscalationStore:
         """Ask a run to stop and cancel its active escalations.
 
         The run stops at its next node boundary, or at once if it is waiting
-        here. Returns the number of escalations cancelled.
+        here; a running engine also aborts its in-flight LLM requests and tool
+        calls (``WorkflowEngine.execute_async``). Logs a ``run`` event
+        ``cancel_requested`` (with the run's current status). Returns the number of
+        escalations cancelled.
         """
         by = _responder(by)
         with self.store.transaction():
@@ -400,6 +403,15 @@ class EscalationStore:
                 self.runs_collection,
                 {"run_id": run_id},
                 {"cancel_requested": True, "cancelled_by": by},
+            )
+            run = self.store.find_one(self.runs_collection, {"run_id": run_id}) or {}
+            record_event(
+                self.store,
+                "run",
+                run_id,
+                run.get("status"),
+                event="cancel_requested",
+                cancelled_by=by,
             )
             return self._cancel_escalations(run_id, by)
 

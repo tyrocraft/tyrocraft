@@ -7,8 +7,18 @@ from starlette.concurrency import run_in_threadpool
 
 from ...application import analytics as analytics_uc
 from ...application.errors import BadRequest, NotFound
-from ...application.models import AcknowledgeRequest, DismissRequest
-from .base import Ctx, json_body
+from ...application.models import (
+    AcknowledgeRequest,
+    AnalyticsOverview,
+    DismissRequest,
+    NodeAnalysis,
+    RecommendationItem,
+    RecommendationList,
+    WorkflowAnalytics,
+    WorkflowHistory,
+    WorkflowRecommendations,
+)
+from .base import Ctx, json_body, returns
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -25,14 +35,14 @@ def history_range(last: str) -> Optional[int]:
     raise BadRequest("last must be a whole number from 1, or all")
 
 
-@router.get("/analytics/workflows")
+@router.get("/analytics/workflows", **returns(AnalyticsOverview))
 async def analytics_overview(ctx: Ctx) -> Dict[str, Any]:
     """Every workflow with counted runs and its KPIs, degrading ones first, and how many
     recommendations its Inbox item holds."""
     return await run_in_threadpool(analytics_uc.analytics_overview, ctx)
 
 
-@router.get("/analytics/workflows/{workflow_id}")
+@router.get("/analytics/workflows/{workflow_id}", **returns(WorkflowAnalytics))
 async def workflow_analytics(
     workflow_id: str,
     ctx: Ctx,
@@ -51,7 +61,7 @@ async def workflow_analytics(
     )
 
 
-@router.get("/analytics/workflows/{workflow_id}/history")
+@router.get("/analytics/workflows/{workflow_id}/history", **returns(WorkflowHistory))
 async def workflow_history(workflow_id: str, ctx: Ctx, last: str = Last) -> Dict[str, Any]:
     """A workflow's KPIs over a rolling window of runs."""
     return await run_in_threadpool(
@@ -59,7 +69,9 @@ async def workflow_history(workflow_id: str, ctx: Ctx, last: str = Last) -> Dict
     )
 
 
-@router.get("/analytics/workflows/{workflow_id}/recommendations")
+@router.get(
+    "/analytics/workflows/{workflow_id}/recommendations", **returns(WorkflowRecommendations)
+)
 async def workflow_recommendations(workflow_id: str, ctx: Ctx, last: str = Last) -> Dict[str, Any]:
     """The workflow's recommendations over ``?last=`` runs, without the dismissed ones."""
     return await run_in_threadpool(
@@ -67,7 +79,7 @@ async def workflow_recommendations(workflow_id: str, ctx: Ctx, last: str = Last)
     )
 
 
-@router.get("/recommendations")
+@router.get("/recommendations", **returns(RecommendationList))
 async def list_recommendations(
     ctx: Ctx,
     status: Optional[str] = Query(None, description="open,acknowledged,closed"),
@@ -78,6 +90,7 @@ async def list_recommendations(
 
 @router.post(
     "/recommendations/{workflow_id}/{verb}",
+    **returns(RecommendationItem),
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -121,7 +134,7 @@ async def recommendation_action(
     return await run_in_threadpool(act)
 
 
-@router.get("/analytics/workflows/{workflow_id}/nodes/{node_id}")
+@router.get("/analytics/workflows/{workflow_id}/nodes/{node_id}", **returns(NodeAnalysis))
 async def node_analysis(
     workflow_id: str, node_id: str, ctx: Ctx, last: str = Last
 ) -> Dict[str, Any]:

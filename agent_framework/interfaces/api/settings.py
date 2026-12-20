@@ -9,19 +9,26 @@ from ...application import assets as assets_uc
 from ...application import settings as settings_uc
 from ...application.context import AppContext
 from ...application.errors import Conflict
-from ...application.models import CopyAssetsRequest, CopyStoreRequest
-from .base import Ctx, body, json_body, object_body
+from ...application.models import (
+    AssetsCopied,
+    Browse,
+    CopyAssetsRequest,
+    CopyStoreRequest,
+    SettingsView,
+    StoreCopied,
+)
+from .base import Ctx, body, json_body, object_body, returns
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
 
-@router.get("/settings")
+@router.get("/settings", **returns(SettingsView))
 async def get_settings(ctx: Ctx) -> Dict[str, Any]:
     """The settings, where each comes from, and whether they can be saved."""
     return await run_in_threadpool(settings_uc.get_settings, ctx)
 
 
-@router.get("/browse")
+@router.get("/browse", **returns(Browse))
 async def browse(
     ctx: Ctx,
     path: Optional[str] = None,
@@ -31,7 +38,9 @@ async def browse(
     return await run_in_threadpool(settings_uc.browse, ctx, path, files=files == "1")
 
 
-@router.put("/settings", openapi_extra=object_body("The whole settings object"))
+@router.put(
+    "/settings", **returns(SettingsView), openapi_extra=object_body("The whole settings object")
+)
 async def save_settings(request: Request, ctx: Ctx) -> Dict[str, Any]:
     """PUT the whole settings object: checked, written to the file, applied at once."""
     settings_uc.check_editable(ctx)
@@ -47,7 +56,7 @@ async def _settings_document(request: Request, ctx: AppContext) -> Dict[str, Any
     return document if isinstance(document, dict) else {}
 
 
-@router.post("/assets/copy", openapi_extra=body(CopyAssetsRequest))
+@router.post("/assets/copy", **returns(AssetsCopied), openapi_extra=body(CopyAssetsRequest))
 async def copy_assets(request: Request, ctx: Ctx) -> Dict[str, Any]:
     """Copy the latest assets between the store and folders, for the Settings page."""
     doc = await _settings_document(request, ctx)
@@ -60,11 +69,12 @@ async def copy_assets(request: Request, ctx: Ctx) -> Dict[str, Any]:
             doc.get("prompts"),
             dry_run=bool(doc.get("dry_run")),
             author=doc.get("author"),
+            kinds=doc.get("kinds"),
         )
     )
 
 
-@router.post("/store/copy", openapi_extra=body(CopyStoreRequest))
+@router.post("/store/copy", **returns(StoreCopied), openapi_extra=body(CopyStoreRequest))
 async def copy_store(request: Request, ctx: Ctx) -> Dict[str, Any]:
     """Copy everything in the status store to an empty or new store."""
     doc = await _settings_document(request, ctx)

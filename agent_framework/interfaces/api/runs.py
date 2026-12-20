@@ -10,16 +10,20 @@ from ...application import runs as runs_uc
 from ...application.errors import BadRequest
 from ...application.models import (
     CancelRequest,
+    NodeRun,
+    Run,
     RunAccepted,
+    RunCancelled,
+    RunList,
     StartBuildRequest,
     StartRunRequest,
 )
-from .base import Ctx, body, json_body
+from .base import Ctx, body, json_body, returns
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
 
-@router.get("/runs")
+@router.get("/runs", **returns(RunList))
 async def list_runs(
     ctx: Ctx,
     workflow_id: Optional[str] = None,
@@ -64,19 +68,24 @@ async def start_build(request: Request, ctx: Ctx) -> Dict[str, Any]:
     return {"run_id": run_id}
 
 
-@router.get("/runs/{run_id}")
+@router.get("/runs/{run_id}", **returns(Run))
 async def get_run(run_id: str, ctx: Ctx) -> Dict[str, Any]:
     """One run with its nodes, tool calls, build, escalations, payloads and graph."""
     return await run_in_threadpool(runs_uc.get_run, ctx, run_id)
 
 
-@router.get("/runs/{run_id}/nodes/{node_run_id}")
+@router.get("/runs/{run_id}/nodes/{node_run_id}", **returns(NodeRun))
 async def get_node_run(run_id: str, node_run_id: str, ctx: Ctx) -> Dict[str, Any]:
     """One node execution of the run with its payloads, tool calls and lessons."""
     return await run_in_threadpool(runs_uc.get_node_run, ctx, run_id, node_run_id)
 
 
-@router.post("/runs/{run_id}/cancel", status_code=202, openapi_extra=body(CancelRequest))
+@router.post(
+    "/runs/{run_id}/cancel",
+    **returns(RunCancelled, 202),
+    status_code=202,
+    openapi_extra=body(CancelRequest),
+)
 async def cancel_run(run_id: str, request: Request, ctx: Ctx) -> Dict[str, Any]:
     """Cancel a running or suspended run and its open escalations."""
     document = await json_body(request)

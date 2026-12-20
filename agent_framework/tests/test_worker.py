@@ -70,6 +70,7 @@ def test_an_expired_lease_is_claimed_again_and_the_old_worker_loses_it(queue: Jo
     assert again is not None and again["job_id"] == job_id and again["attempts"] == 2
     assert not queue.renew(job_id, "dead")
     assert queue.renew(job_id, "w2")
+    assert again["holder"] == "w2" and again["token"] == 2  # fenced: one more per claim
 
 
 def test_a_released_job_is_queued_again(queue: JobQueue) -> None:
@@ -203,7 +204,7 @@ def test_a_queued_run_cancelled_before_a_worker_claims_it_never_starts(
     assert run["error"] == "Cancelled by kim" and run["nodes"] == []
 
 
-def test_a_run_whose_worker_was_killed_starts_over_in_another_worker(
+def test_a_run_whose_worker_was_killed_resumes_in_another_worker(
     ctx: AppContext, worker_process: Callable[[], Any]
 ) -> None:
     run_id = runs_uc.start_run(ctx, APPROVAL, _example(ctx, APPROVAL))
@@ -231,11 +232,53 @@ def test_a_run_whose_worker_was_killed_starts_over_in_another_worker(
     with ctx.status() as status:
         assert isinstance(status, WorkflowStatusLogger)
         nodes = status.get_node_runs(run_id)
-    # The lost attempt's human node was closed, then the run started over
+    # The lost attempt's human node was closed, then it ran again
     assert [n["status"] for n in nodes if n["node_type"] == "human"] == ["failed", "succeeded"]
     lost_now = escalations_uc.get_escalation(ctx, lost[0]["escalation_id"])
     assert lost_now["status"] == "cancelled"
     assert run["error"] is None
+
+
+def test_a_resumed_run_does_not_repeat_its_finished_nodes(
+    ctx: AppContext, worker_process: Callable[[], Any], tmp_path: Path
+) -> None:
+    approval = json.loads((tmp_path / "workflows" / APPROVAL).read_text())
+    second = {**approval["nodes"][0], "node_id": "second", "dependencies": ["first"]}
+    first = {**approval["nodes"][0], "node_id": "first"}
+    first.pop("output_mapping", None)
+    approval.update(workflow_id="two_approvals", nodes=[first, second])
+    (tmp_path / "workflows" / "two.json").write_text(json.dumps(approval))
+
+    def approve(escalation: Dict[str, Any]) -> None:
+        escalations_uc.act_on_escalation(
+            ctx, escalation["escalation_id"], "resolve", "alex", "approve", None, None
+        )
+
+    run_id = runs_uc.start_run(ctx, "two.json", _example(ctx, APPROVAL))
+    process = worker_process()
+    approve(_wait_for(lambda: _open_escalations(ctx, run_id))[0])
+    lost = _wait_for(lambda: _open_escalations(ctx, run_id))
+    process.kill()  # mid-run: the first node finished, suspended at the second
+    process.wait()
+
+    ctx.run_worker = True
+    ctx.worker(poll_seconds=0.1)
+    approve(
+        _wait_for(
+            lambda: [
+                e
+                for e in _open_escalations(ctx, run_id)
+                if e["escalation_id"] != lost[0]["escalation_id"]
+            ]
+        )[0]
+    )
+
+    run = _wait_for(lambda: (r := runs_uc.get_run(ctx, run_id))["status"] == "succeeded" and r)
+    assert run["error"] is None
+    # The first node ran once; only the second, running when the worker died, ran again
+    statuses = [(n["node_id"], n["status"]) for n in run["nodes"]]
+    assert statuses == [("first", "succeeded"), ("second", "failed"), ("second", "succeeded")]
+    assert ctx.run_store().find("run_checkpoints") == []
 
 
 @pytest.mark.parametrize("flags, runs_worker", [([], True), (["--no-worker"], False)])

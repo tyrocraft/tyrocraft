@@ -7,9 +7,9 @@ registry and MCP servers. Runs are recorded in the store like runs started in th
 Studio, which shows them; human nodes ask in its Inbox. Schedules are left to
 the Studio.
 
-The tools call a :class:`~agent_framework.interfaces.client.Client`
-(:func:`build_server`): a ``LocalClient`` running the use cases in-process, or
-with ``--server URL`` an ``HttpClient`` calling a running Studio:
+The tools await an :class:`~agent_framework.interfaces.client.AsyncClient`
+(:func:`build_server`): an ``AsyncLocalClient`` running the use cases in-process,
+or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
 
 - ``get_workflows``: the stored and prebuilt workflows (``file``, ``workflow_id``,
   ``valid``, ...)
@@ -24,6 +24,9 @@ with ``--server URL`` an ``HttpClient`` calling a running Studio:
 - ``execute_workflow(file, workflow_input)``: start a run in the background
 - ``get_execution_status(run_id)``: status, output, nodes, open escalations and,
   for a build, the built definition
+- ``get_execution_events(run_id, after)``: the run's events (status changes of
+  the run, its nodes, escalations and build) after the cursor ``after``, and
+  whether it has finished
 - ``cancel_execution(run_id)``: cancel a running or suspended run
 
 A tool whose request the client refuses (an ``ApplicationError``) fails with its
@@ -33,15 +36,13 @@ schema: no LLM, placeholder results.
 """
 
 from datetime import UTC, datetime
-from functools import partial
-from typing import Any, Callable, Dict, List, Literal, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
-import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from agent_framework.application.errors import ApplicationError
-from agent_framework.interfaces.client.protocol import Client
+from agent_framework.interfaces.client.protocol import AsyncClient
 
 #: Who cancels a run through the MCP server, as the run's records say
 RESPONDER = "mcp"
@@ -122,16 +123,15 @@ def tool_error(error: ApplicationError) -> ToolError:
     return ToolError(error.message + (f": {'; '.join(errors)}" if errors else ""))
 
 
-def build_server(client: Client) -> MCPServer:
+def build_server(client: AsyncClient) -> MCPServer:
     """An MCP server whose tools call ``client``; the caller closes the client.
 
-    A ``LocalClient`` never runs schedules: a Studio serving the same store does.
+    An ``AsyncLocalClient`` never runs schedules: a Studio serving the same store does.
     """
 
-    async def call(operation: Callable[..., Any], *args: Any) -> Any:
-        # Clients are synchronous (and start_run waits for the run's record): off the loop
+    async def call(operation: Callable[..., Awaitable[Any]], *args: Any) -> Any:
         try:
-            return await anyio.to_thread.run_sync(partial(operation, *args))
+            return await operation(*args)
         except ApplicationError as e:
             raise tool_error(e) from e
 
@@ -227,6 +227,14 @@ def build_server(client: Client) -> MCPServer:
         ``build``.
         """
         return _status(await call(client.get_run, run_id))
+
+    @server.tool()
+    async def get_execution_events(run_id: str, after: int = 0) -> Dict[str, Any]:
+        """The run's events after ``after`` (an event's ``seq``), oldest first:
+        status changes of the run, its nodes, escalations and build. Pass
+        ``next_after`` as ``after`` to get only newer ones; ``finished``: no more
+        will come."""
+        return await call(client.run_events, run_id, after)  # type: ignore[no-any-return]
 
     @server.tool()
     async def cancel_execution(run_id: str) -> Dict[str, Any]:

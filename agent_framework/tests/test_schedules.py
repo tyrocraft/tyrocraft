@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from agent_framework.core.leases import Lease
+from agent_framework.core.leases import Lease, LeaseLost
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from agent_framework.core.schedules import (
     Cron,
@@ -192,6 +192,30 @@ def test_scheduler_records_launch_failure(schedules: ScheduleStore) -> None:
     assert stored and stored["next_run_at"] == at(10).isoformat()
 
 
+def test_only_the_leader_runs_maintenance_at_most_every_interval(
+    schedules: ScheduleStore,
+) -> None:
+    calls: List[str] = []
+
+    def maintain() -> None:
+        calls.append("pruned")
+        raise RuntimeError("logged, retried next interval")
+
+    leader = Scheduler(
+        schedules, Runs().launch, lambda run_id: False, name="a", maintenance=maintain
+    )
+    other = Scheduler(
+        schedules, Runs().launch, lambda run_id: False, name="b", maintenance=maintain
+    )
+    leader.tick(at(1))
+    other.tick(at(1))  # not the leader
+    leader.tick(at(2))  # within maintenance_seconds
+    assert calls == ["pruned"]
+    leader.maintenance_seconds = 0
+    leader.tick(at(3))
+    assert calls == ["pruned", "pruned"]
+
+
 def test_scheduler_skips_missed_runs(schedules: ScheduleStore) -> None:
     runs = Runs()
     scheduler = Scheduler(schedules, runs.launch, runs.active.__contains__)
@@ -272,3 +296,52 @@ def test_schedulers_in_two_processes_start_each_due_run_once(tmp_path: Path) -> 
     before = len(runs.started)
     assert len(other.tick(at(30))) == 1 and len(runs.started) == before + 1
     assert Lease(stores[0].store, "scheduler", "x", 1).holder_now() == other.lease.holder
+
+
+def test_every_takeover_increases_the_fencing_token() -> None:
+    store = TinyDBEngine()
+    first, second = (Lease(store, "x", name, 0.05) for name in ("first", "second"))
+    assert first.acquire() and first.token == 1
+    assert first.acquire() and first.token == 1  # extended, not taken over
+    assert not second.acquire()
+    time.sleep(0.1)
+    assert second.acquire() and second.token == 2
+    assert not first.renew()  # renewing never takes the lease back
+    with pytest.raises(LeaseLost):
+        with first.fenced():
+            pytest.fail("the fenced block must not run")
+    second.release()
+    assert first.acquire() and first.token == 3
+    with first.fenced():
+        assert first.holder_now() == "first"
+
+
+def test_a_stalled_leader_does_not_start_a_run_the_new_leader_started(
+    schedules: ScheduleStore,
+) -> None:
+    runs = Runs()
+    stalled_store = ScheduleStore(schedules.store)  # the stalled leader's view
+    kw: Dict[str, Any] = {"lease_seconds": 0.05}
+    first = Scheduler(stalled_store, runs.launch, lambda run_id: False, name="first", **kw)
+    second = Scheduler(schedules, runs.launch, lambda run_id: False, name="second", **kw)
+    schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=at(1))
+    listed, resume = threading.Event(), threading.Event()
+    list_schedules = stalled_store.list
+
+    def stall_after_listing() -> List[Dict[str, Any]]:
+        found = list_schedules()
+        listed.set()
+        resume.wait(5)  # the leader stalls after its lease check, before launching
+        return found
+
+    stalled_store.list = stall_after_listing  # type: ignore[method-assign]
+    result: List[Any] = []
+    thread = threading.Thread(target=lambda: result.append(first.tick(at(5))))
+    thread.start()
+    assert listed.wait(5)
+    time.sleep(0.1)  # the stalled leader's lease runs out
+    assert len(second.tick(at(5))) == 1  # the new leader starts the due run
+    second.stop()  # and frees the lease: a plain lease check would pass again
+    resume.set()
+    thread.join(5)
+    assert result == [[]] and len(runs.started) == 1  # started exactly once

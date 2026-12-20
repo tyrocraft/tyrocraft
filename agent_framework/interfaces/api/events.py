@@ -17,8 +17,9 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from ...application import events as events_uc
+from ...application.models import EventPage, RunEventPage
 from ...core.events import Event
-from .base import Ctx
+from .base import Ctx, returns
 
 router = APIRouter(prefix="/api", tags=["events"])
 
@@ -71,6 +72,25 @@ async def all_events(request: Request, ctx: Ctx, after: Optional[str] = None) ->
     if cursor is None:
         cursor = await run_in_threadpool(events_uc.latest_event, ctx)
     return _response(_stream(request, ctx, cursor, None, False))
+
+
+@router.get("/event-log", **returns(EventPage))
+async def event_log(
+    ctx: Ctx, after: Optional[str] = None, limit: Optional[str] = None
+) -> Dict[str, Any]:
+    """Every run's events after ``after`` (default 0), oldest first, at most ``limit``."""
+    count = int(limit) if limit and limit.isdigit() else events_uc.EVENTS_LIMIT
+    return await run_in_threadpool(events_uc.events, ctx, _int(after), count)
+
+
+@router.get("/runs/{run_id}/event-log", **returns(RunEventPage))
+async def run_event_log(run_id: str, ctx: Ctx, after: Optional[str] = None) -> Dict[str, Any]:
+    """The run's events after ``after`` (default 0), and whether it has finished."""
+    return await run_in_threadpool(events_uc.run_events, ctx, run_id, _int(after))
+
+
+def _int(value: Optional[str]) -> int:
+    return int(value) if value and value.isdigit() else 0
 
 
 @router.get("/runs/{run_id}/events", responses=_STREAM)

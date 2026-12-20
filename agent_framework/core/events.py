@@ -8,14 +8,22 @@ streams them as Server-Sent Events. Like leases, the log is process state: a
 store copy leaves it out (``nosql_engine.NOT_COPIED``) and the new store starts
 its own sequence.
 
-An event: ``{"seq", "kind" ("run" | "node" | "escalation"), "run_id", "status",
-"at", ...}``; node events add ``node_run_id`` and ``node_id``, escalation events
-``escalation_id`` and ``event`` (created, claimed, released, resolved, expired,
-cancelled).
+Retention: :func:`prune_events` deletes events older than a moment, except those
+of runs that are kept (still going); the ``seq`` counter is untouched, so
+numbering continues and cursors stay valid (a cursor before the pruned events
+just skips them).
+
+An event: ``{"seq", "kind" ("run" | "node" | "escalation" | "build"), "run_id",
+"status", "at", ...}``; node events add ``node_run_id`` and ``node_id``, escalation
+events ``escalation_id`` and ``event`` (created, claimed, released, resolved,
+expired, cancelled). A cancel request is a run event with ``event``
+``cancel_requested`` and ``cancelled_by`` (``status``: the run's, unchanged); a
+build event (the run's build record changed) has the record's ``status`` and,
+once the build runs, ``build_run_id``.
 """
 
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .nosql_engine import NoSQLEngine
 
@@ -64,4 +72,18 @@ def events_after(store: NoSQLEngine, after: int = 0, run_id: Optional[str] = Non
     return sorted(
         ({k: v for k, v in e.items() if not k.startswith("_")} for e in found),
         key=lambda e: int(e["seq"]),
+    )
+
+
+def prune_events(
+    store: NoSQLEngine, before: str, keep: Callable[[Optional[str]], bool] = lambda run_id: False
+) -> int:
+    """Delete the events recorded before ``before`` (ISO time) of every run (by ID;
+    ``None``: events without a run) for which ``keep`` is false; returns how many."""
+    old = {"at": {"$lt": before}}
+    run_ids = {event.get("run_id") for event in store.find(EVENTS_COLLECTION, old)}
+    return sum(
+        store.delete(EVENTS_COLLECTION, {"run_id": run_id, **old})
+        for run_id in run_ids
+        if not keep(run_id)
     )

@@ -929,7 +929,7 @@ def _start(client: TestClient, file: str, **body: Any) -> Any:
 
 
 def _finished(client: TestClient, run_id: str, timeout: float = 10) -> Dict[str, Any]:
-    """The run once it is no longer running or suspended; every read on the way must succeed.
+    """The run once it is no longer queued, running or suspended; every read on the way must succeed.
 
     A suspended run resumes in its own thread a moment after an escalation is
     resolved, so it is waited for too.
@@ -939,7 +939,7 @@ def _finished(client: TestClient, run_id: str, timeout: float = 10) -> Dict[str,
         response = client.get(f"/api/runs/{run_id}")
         assert response.status_code == 200, response.text
         run: Dict[str, Any] = response.json()
-        if run["status"] not in ("running", "suspended"):
+        if run["status"] not in ("queued", "running", "suspended"):
             return run
         assert time.monotonic() < deadline, "the run did not finish"
         time.sleep(0.01)

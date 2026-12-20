@@ -128,3 +128,12 @@ def object_body(description: str) -> Dict[str, Any]:
             "content": {"application/json": {"schema": {"type": "object"}}},
         }
     }
+
+
+def returns(model: Type[BaseModel], status: int = 200) -> Dict[str, Any]:
+    """Route arguments documenting the JSON response with ``model`` in OpenAPI.
+
+    The handler's dict is still sent as it is (no ``response_model``): the body
+    stays byte-identical, ``None`` values, extra keys and key order included.
+    """
+    return {"response_model": None, "responses": {status: {"model": model}}}

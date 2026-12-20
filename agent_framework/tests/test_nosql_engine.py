@@ -750,7 +750,7 @@ class TestSQLiteStore:
         with open_store(lite) as engine:
             assert isinstance(engine, SQLiteEngine) and engine.count("c") == 1
 
-    def test_equality_fields_get_an_index_with_the_next_write(self, tmp_path):
+    def test_queried_fields_get_an_index_with_the_next_write(self, tmp_path):
         with open_store(tmp_path / "s.sqlite") as engine:
             engine.find("runs", {"run_id": "r1", "n": {"$gt": 1}})
             engine.insert("runs", {"run_id": "r1"})
@@ -760,7 +760,15 @@ class TestSQLiteStore:
             indexes = engine._conn.execute(
                 "SELECT count(*) FROM sqlite_master WHERE name LIKE 'documents_%'"
             ).fetchone()[0]
-            assert indexes == 2  # collection, run_id; not n
+            assert indexes == 3  # collection, run_id, n (comparisons too)
+            engine.find("runs", {"m": {"$contains": 1}, "k": {"$exists": True}})
+            engine.insert("runs", {"run_id": "r2"})
+            assert (
+                engine._conn.execute(
+                    "SELECT count(*) FROM sqlite_master WHERE name LIKE 'documents_%'"
+                ).fetchone()[0]
+                == 3
+            )  # not m, k
 
     def test_transaction_rolls_back_and_nests(self):
         with open_store("sqlite:///:memory:") as engine:

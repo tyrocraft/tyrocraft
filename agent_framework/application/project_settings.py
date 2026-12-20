@@ -26,11 +26,12 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ASSET_MODES = ("files", "store")
 #: The levels ``log_level`` takes: runs started in the studio keep their log from it up
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-#: Integer settings and their largest value (unset: the analytics defaults)
+#: Integer settings and their largest value (unset: their defaults)
 INT_SETTINGS = {
     "analytics_last_runs": None,
     "degradation_delta": 100,  # percentage points
     "degradation_min_executions": None,
+    "event_retention_days": None,
 }
 
 
@@ -62,6 +63,8 @@ class StudioSettings:
     analytics_last_runs: Optional[int] = None  # default 50
     degradation_delta: Optional[int] = None  # percentage points; default 10
     degradation_min_executions: Optional[int] = None  # default 10
+    # Days the event log keeps the events of finished runs (no flag); default 30
+    event_retention_days: Optional[int] = None
 
     @classmethod
     def from_dict(cls, document: Any) -> "StudioSettings":

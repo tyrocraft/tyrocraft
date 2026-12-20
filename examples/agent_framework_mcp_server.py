@@ -29,7 +29,7 @@ from mcp import Client
 
 from agent_framework import cli
 from agent_framework.application.context import AppContext
-from agent_framework.interfaces.client import LocalClient
+from agent_framework.interfaces.client import AsyncLocalClient
 from agent_framework.mcp_server import build_server
 
 WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
@@ -64,7 +64,7 @@ async def finished(client: Client, run_id: str) -> None:
 
 async def demo(store: str) -> None:
     """get_workflows > get_workflow_definition > execute_workflow > get_execution_status, and more."""
-    with LocalClient(AppContext.from_settings(store, WORKFLOWS_DIR)) as local:
+    async with AsyncLocalClient(AppContext.from_settings(store, WORKFLOWS_DIR)) as local:
         async with Client(build_server(local)) as client:
             tools = await client.list_tools()
             print("Tools:", ", ".join(tool.name for tool in tools.tools))

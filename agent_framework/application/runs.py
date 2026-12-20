@@ -22,6 +22,7 @@ from jsonschema import Draft7Validator
 from ..core import get_workflow_builder_definition
 from ..core.agent_component import ChatCompletionsClient
 from ..core.agent_memory import NodeMemory
+from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
 from ..core.events import record_event
 from ..core.log_handler import StoreLogHandler, log_records
@@ -161,6 +162,7 @@ def launch(
         WorkflowStatusLogger(store=store).workflow_queued(run_id, definition)
         if build is not None:
             store.insert(BUILDS_COLLECTION, {"run_id": run_id, **build})
+            record_event(store, "build", run_id, build.get("status"))
         JobQueue(store).enqueue(run_id, kind, spec)
     if ctx.run_worker:
         ctx.worker().wake()
@@ -191,7 +193,7 @@ def _fail_if_queued(store: NoSQLEngine, run_id: str, error: str) -> None:
 
 def _forget_lost_attempt(store: NoSQLEngine, run_id: str) -> None:
     """Close the node records and escalations a lost worker left open; the run
-    starts over."""
+    resumes from its checkpoints (those nodes restart)."""
     EscalationStore(store).cancel_escalations(run_id, "worker")
     with store.transaction():
         for left_open in (RUNNING, WAITING):
@@ -219,8 +221,11 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     """Execute a job :func:`launch` queued (the worker's ``execute``).
 
     A run already finished is left alone; one cancelled while queued is
-    recorded as cancelled. A job claimed again after its worker stopped starts
-    its run over, under the same run ID.
+    recorded as cancelled. A job claimed again after its worker stopped resumes
+    its run under the same run ID: nodes that had finished are restored from
+    their checkpoints, nodes that were running (a suspended human node too, with
+    a new escalation) restart. A ``builds-workflow`` run that had finished while
+    its chained build was in progress only builds again (:func:`_resume_build`).
     """
     run_id, spec = job["run_id"], job["spec"]
     store = ctx.run_store()
@@ -228,6 +233,8 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
         WorkflowStatusLogger(store=store).get_run, run_id, include_nodes=False
     )
     if run is None or run.get("status") not in (QUEUED, RUNNING, SUSPENDED):
+        if run is not None and job["kind"] != "build":
+            await _resume_build(ctx, run_id, spec)
         return
     cancelled_by = await asyncio.to_thread(EscalationStore(store).cancel_requested, run_id)
     if cancelled_by is not None:
@@ -294,16 +301,48 @@ async def _execute_run(
         return
 
     def record(update: Record) -> None:
-        store.update(BUILDS_COLLECTION, {"run_id": run_id}, update)
+        _update_build(store, run_id, update)
 
     if result is None or not result.success:
         reason = error if result is None else result.error
         record({"status": "skipped", "error": f"Nothing was built: the run failed ({reason})"})
         return
-    record({"status": "building", "started_at": _now()})
+    # The clarified task is kept: a worker that re-claims the job builds again
+    record({"status": "building", "started_at": _now(), "task": result.output})
     run_logger.on_start = lambda build_run_id: record({"build_run_id": build_run_id})
     outcome = await asyncio.to_thread(_build, engine, result.output, build_models)
     record({**outcome, "finished_at": _now()})
+
+
+async def _resume_build(ctx: "AppContext", run_id: str, spec: Record) -> None:
+    """Build again for a ``builds-workflow`` run that finished while its chained
+    build was in progress (its worker stopped): from the clarified task in the
+    run's build record; the conversation is not repeated, the build starts over."""
+    store = ctx.run_store()
+    build = await asyncio.to_thread(
+        store.find_one, BUILDS_COLLECTION, {"run_id": run_id, "status": "building"}
+    )
+    if build is None or build.get("task") is None or spec.get("models") is None:
+        return
+    run_logger = RunLogger(store)
+    run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger)
+
+    def record(update: Record) -> None:
+        _update_build(store, run_id, update)
+
+    run_logger.on_start = lambda build_run_id: record({"build_run_id": build_run_id})
+    outcome = await asyncio.to_thread(_build, run_engine, build["task"], spec["models"])
+    await asyncio.to_thread(record, {**outcome, "finished_at": _now()})
+
+
+def _update_build(store: NoSQLEngine, run_id: str, update: Record) -> None:
+    """Change the run's ``BUILDS_COLLECTION`` record and log a ``build`` event
+    (the record's status, and ``build_run_id`` once the build runs)."""
+    with store.transaction():
+        store.update(BUILDS_COLLECTION, {"run_id": run_id}, update)
+        build = store.find_one(BUILDS_COLLECTION, {"run_id": run_id}) or {}
+        extra = {"build_run_id": build["build_run_id"]} if build.get("build_run_id") else {}
+        record_event(store, "build", run_id, build.get("status"), **extra)
 
 
 def _build(
@@ -339,7 +378,7 @@ async def _execute_build(
     """
     outcome = await asyncio.to_thread(_build, engine, task, build_models, run_id)
     store = run_logger.store
-    store.update(BUILDS_COLLECTION, {"run_id": run_id}, {**outcome, "finished_at": _now()})
+    _update_build(store, run_id, {**outcome, "finished_at": _now()})
     _fail_if_queued(store, run_id, outcome.get("error") or "The build did not start")
 
 
@@ -380,6 +419,8 @@ def get_run(ctx: "AppContext", run_id: str) -> Record:
             ]
         run["escalations"] = EscalationStore(status_logger.store).query(run_id=run_id)
         run["build"] = status_logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
+        if run["build"] is not None:
+            run["build"].pop("task", None)  # kept for a re-claimed job only
         run["analytics"] = analytics_uc.kpis(ctx, status_logger, run["workflow_id"], run_id)
     entry = by_id_and_version(ctx.workflow_files()).get(
         (run["workflow_id"], str(run.get("version")))
@@ -445,6 +486,8 @@ def engine(
         # Lessons from real runs only: a dry run's placeholder outputs teach nothing
         memory=None if dry_run or run_logger is None else NodeMemory(store=ctx.run_store()),
         recommendations=ctx.recommendation_options(),
+        # A run re-claimed by a worker resumes from its finished nodes
+        checkpoints=None if run_logger is None else CheckpointStore(ctx.run_store()),
     )
 
 
@@ -476,8 +519,13 @@ def start_run(
     workflow_input: Record,
     dry_run: bool = False,
     tags: Sequence[str] = (),
+    *,
+    wait: bool = True,
 ) -> str:
     """Queue a run of a listed workflow file for a worker; its run ID.
+
+    ``wait``: with this process's worker, return once the run started (off for
+    the scheduler, which launches inside a store transaction).
 
     Raises:
         Unavailable: No model (and not a dry run)
@@ -505,7 +553,8 @@ def start_run(
     }
     waiting = {"status": "waiting", "build_run_id": None}
     launch(ctx, run_id, "run", spec, definition, None if build_models is None else waiting)
-    _wait_until_started(ctx, run_id)
+    if wait:
+        _wait_until_started(ctx, run_id)
     return run_id
 
 

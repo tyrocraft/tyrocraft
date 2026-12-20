@@ -43,7 +43,7 @@ def copy_assets(
     prompts: Any = None,
     dry_run: bool = False,
     author: Optional[str] = None,
-    kinds: Sequence[str] = tuple(KINDS),
+    kinds: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Copy the latest assets between the store and folders.
 
@@ -52,7 +52,8 @@ def copy_assets(
     the store (a revision only where the content changed), by ``author`` if given.
     ``workflows``, ``schemas`` and ``prompts`` are a path or a list of paths,
     relative to ``ctx.root``; empty ones mean ``workflows``, ``schemas`` and
-    ``prompts`` there. Only ``kinds`` are copied. With ``dry_run`` nothing is
+    ``prompts`` there. Only ``kinds`` (``workflow``, ``schema``, ``prompt``; default
+    all) are copied. With ``dry_run`` nothing is
     copied: the counts and the files an export would replace are returned.
 
     Raises:
@@ -61,6 +62,9 @@ def copy_assets(
     """
     if direction not in ("export", "import"):
         raise BadRequest('direction must be "export" or "import"')
+    kinds = list(KINDS) if kinds is None else kinds
+    if not isinstance(kinds, list) or not set(kinds) <= set(KINDS):
+        raise BadRequest(f"kinds must be a list of {', '.join(KINDS)}")
     exporting = direction == "export"
     folders: Dict[str, List[Path]] = {}
     for kind, name in KINDS.items():

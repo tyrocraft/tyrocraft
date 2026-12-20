@@ -1,6 +1,6 @@
 """Tests for the agent framework's MCP server (agent_framework.mcp_server, #211, #232).
 
-Every tool test runs against both clients: ``LocalClient`` and ``HttpClient``.
+Every tool test runs against both clients: ``AsyncLocalClient`` and ``AsyncHttpClient``.
 """
 
 import asyncio
@@ -8,21 +8,21 @@ import json
 import shutil
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 pytest.importorskip("mcp")
 
+import httpx  # noqa: E402
 from mcp import Client  # noqa: E402
-from starlette.testclient import TestClient  # noqa: E402
 
 from agent_framework import cli  # noqa: E402
 from agent_framework.application.context import AppContext  # noqa: E402
 from agent_framework.application.errors import Invalid  # noqa: E402
 from agent_framework.core import WorkflowValidator  # noqa: E402
 from agent_framework.dry_run import DryRunClient  # noqa: E402
-from agent_framework.interfaces.client import HttpClient, LocalClient  # noqa: E402
+from agent_framework.interfaces.client import AsyncHttpClient, AsyncLocalClient  # noqa: E402
 from agent_framework.mcp_server import build_server, tool_error  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
@@ -62,19 +62,19 @@ def session(request: pytest.FixtureRequest, tmp_path: Path, workflows: Path) -> 
     def run(scenario: Callable[[Client], Awaitable[None]], **options: Any) -> None:
         store = tmp_path / "runs.json"
         if request.param == "local":
-            client: Any = LocalClient(AppContext.from_settings(store, workflows, **options))
+            client: Any = AsyncLocalClient(AppContext.from_settings(store, workflows, **options))
         else:
             app = create_app(store, workflows, schedule_interval_seconds=None, **options)
-            client = HttpClient(http=TestClient(app))
+            transport = httpx.ASGITransport(app=app)
+            client = AsyncHttpClient(
+                http=httpx.AsyncClient(transport=transport, base_url="http://t")
+            )
 
         async def main() -> None:
-            async with Client(build_server(client)) as mcp:
+            async with client, Client(build_server(client)) as mcp:
                 await scenario(mcp)
 
-        try:
-            asyncio.run(main())
-        finally:
-            client.close()
+        asyncio.run(main())
 
     return run
 
@@ -122,6 +122,7 @@ def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
             "build_workflow",
             "execute_workflow",
             "get_execution_status",
+            "get_execution_events",
             "cancel_execution",
         }
 
@@ -239,6 +240,16 @@ def test_a_run_waiting_for_a_person_can_be_cancelled(session: Session) -> None:
         assert (await _status(client, run_id, _done))["status"] == "cancelled"
         assert "nothing to cancel" in await _error(client, "cancel_execution", run_id=run_id)
 
+        logged = await _call(client, "get_execution_events", run_id=run_id)
+        assert logged["finished"] is True
+        requested = [e for e in logged["events"] if e.get("event") == "cancel_requested"]
+        assert [e["cancelled_by"] for e in requested] == ["mcp"]
+        newer = await _call(
+            client, "get_execution_events", run_id=run_id, after=requested[0]["seq"]
+        )
+        assert newer["events"] == logged["events"][logged["events"].index(requested[0]) + 1 :]
+        assert "No run" in await _error(client, "get_execution_events", run_id="nope")
+
     session(scenario, llm_client=_RealClient(), default_model="m")
 
 
@@ -277,10 +288,14 @@ def test_a_build_without_a_model_is_refused(session: Session) -> None:
 
 
 @pytest.mark.parametrize(
-    "flags, transport, options",
+    "flags, method, options",
     [
-        ([], "stdio", {}),
-        (["--http", "--port", "9000"], "streamable-http", {"host": "127.0.0.1", "port": 9000}),
+        ([], "run_stdio_async", {}),
+        (
+            ["--http", "--port", "9000"],
+            "run_streamable_http_async",
+            {"host": "127.0.0.1", "port": 9000},
+        ),
     ],
 )
 def test_cli_serves_the_studio_settings_over_a_transport(
@@ -288,27 +303,29 @@ def test_cli_serves_the_studio_settings_over_a_transport(
     workflows: Path,
     monkeypatch: pytest.MonkeyPatch,
     flags: list,
-    transport: str,
+    method: str,
     options: Dict[str, Any],
 ) -> None:
     from_settings = Mock(wraps=AppContext.from_settings)
-    run = Mock()
+    run = AsyncMock()
     monkeypatch.setattr(AppContext, "from_settings", from_settings)
-    monkeypatch.setattr("mcp.server.mcpserver.MCPServer.run", run)
+    monkeypatch.setattr(f"mcp.server.mcpserver.MCPServer.{method}", run)
     store = tmp_path / "runs.json"
 
     cli.main(["mcp", "--store", str(store), "--workflows", str(workflows), *flags])
 
     # In-process: a LocalClient on the studio options, no app (and so no scheduler)
     assert from_settings.call_args.args[:2] == (str(store), workflows)
-    run.assert_called_once_with(transport, **options)
+    run.assert_awaited_once_with(**options)
 
 
 def test_cli_calls_a_running_studio_with_server(monkeypatch: pytest.MonkeyPatch) -> None:
     served = []
-    monkeypatch.setattr(
-        "mcp.server.mcpserver.MCPServer.run", lambda server, *a, **kw: served.append(server)
-    )
+
+    async def serve(server: Any) -> None:
+        served.append(server)
+
+    monkeypatch.setattr("mcp.server.mcpserver.MCPServer.run_stdio_async", serve)
     from_settings = Mock()
     monkeypatch.setattr(AppContext, "from_settings", from_settings)
     clients = []
@@ -320,7 +337,7 @@ def test_cli_calls_a_running_studio_with_server(monkeypatch: pytest.MonkeyPatch)
     cli.main(["mcp", "--server", "http://127.0.0.1:8765"])
 
     assert served and not from_settings.called
-    assert isinstance(clients[0], HttpClient)
+    assert isinstance(clients[0], AsyncHttpClient)
     assert str(clients[0].http.base_url) == "http://127.0.0.1:8765"
 
 

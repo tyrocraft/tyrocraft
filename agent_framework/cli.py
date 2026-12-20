@@ -75,21 +75,27 @@ def main(argv: Optional[List[str]] = None) -> None:
     importing = actions.add_parser(
         "import", help="Save the files of the directories given in the store, as new versions"
     )
-    importing.add_argument("store", help="The store (TinyDB .json, .sqlite or sqlite:///path)")
+    importing.add_argument(
+        "store",
+        nargs="?",
+        help="The store (TinyDB .json, .sqlite or sqlite:///path); not with --server",
+    )
     for kind in ("workflows", "schemas", "prompts"):
         importing.add_argument(f"--{kind}", type=Path, metavar="DIR", help=f"Your {kind}")
     importing.add_argument("--author", help="Record this author on the new versions")
     importing.add_argument("--dry-run", action="store_true", help="Count, but save nothing")
+    _add_server_option(importing, _ON_SERVER)
     exporting = actions.add_parser(
         "export",
         help="Write the latest version of every stored asset to DIR/workflows, DIR/schemas and "
         "DIR/prompts (replacing files of the same path)",
     )
-    exporting.add_argument("store", help="The store to export")
+    exporting.add_argument("store", nargs="?", help="The store to export; not with --server")
     exporting.add_argument("directory", type=Path, help="Where to write the files")
     exporting.add_argument(
         "--dry-run", action="store_true", help="Count and list the files it would replace"
     )
+    _add_server_option(exporting, _ON_SERVER)
     store = commands.add_parser("store", help="Move a project's data to another store")
     store_actions = store.add_subparsers(dest="action", required=True)
     copying = store_actions.add_parser(
@@ -98,10 +104,13 @@ def main(argv: Optional[List[str]] = None) -> None:
         "empty store, e.g. from TinyDB to SQLite; the source is left as it is",
     )
     copying.add_argument(
-        "source", help="The store to copy (TinyDB .json, .sqlite or sqlite:///path)"
+        "source",
+        nargs="?",
+        help="The store to copy (TinyDB .json, .sqlite or sqlite:///path); not with --server",
     )
     copying.add_argument("target", help="The new store: empty or missing (created)")
     copying.add_argument("--dry-run", action="store_true", help="Count, but copy nothing")
+    _add_server_option(copying, _ON_SERVER)
     analytics = commands.add_parser(
         "analytics",
         help="Workflow analytics as JSON: every workflow, one workflow (KPIs, history, "
@@ -224,11 +233,18 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_server_option(parser: argparse.ArgumentParser) -> None:
+_ON_SERVER = (
+    "Call a running studio at URL instead: it copies its own store, and paths are on the "
+    "server, relative to its project"
+)
+
+
+def _add_server_option(parser: argparse.ArgumentParser, helptext: Optional[str] = None) -> None:
     parser.add_argument(
         "--server",
         metavar="URL",
-        help="Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working "
+        help=helptext
+        or "Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working "
         "in-process; the studio options are then ignored",
     )
 
@@ -336,22 +352,35 @@ def _from_studio_options(
 def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """``mcp``: the MCP server over stdio or streamable HTTP.
 
-    Its client is a ``LocalClient`` on the studio options (it runs no schedules: a
-    studio serving the same store does), or with ``--server`` an ``HttpClient``.
+    Its client is an ``AsyncLocalClient`` on the studio options (it runs no schedules:
+    a studio serving the same store does), or with ``--server`` an ``AsyncHttpClient``;
+    it is closed on the server's event loop when the server stops.
     """
     try:
+        import anyio
+
         from .mcp_server import build_server
     except ImportError as e:
         parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[mcp]"\n')
-    client = _client(parser, args)
-    try:
-        server = build_server(client)
-        if args.http:
-            server.run("streamable-http", host=args.host, port=args.port)
-        else:
-            server.run("stdio")
-    finally:
-        client.close()
+    from .interfaces.client import AsyncHttpClient, AsyncLocalClient
+
+    client: Any
+    if args.server:
+        client = AsyncHttpClient(args.server)
+    else:
+        from .application.context import AppContext
+
+        client = AsyncLocalClient(_from_studio_options(parser, args, AppContext.from_settings))
+
+    async def serve() -> None:
+        async with client:
+            server = build_server(client)
+            if args.http:
+                await server.run_streamable_http_async(host=args.host, port=args.port)
+            else:
+                await server.run_stdio_async()
+
+    anyio.run(serve)
 
 
 def _analytics(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -395,6 +424,9 @@ def _analytics(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         except SettingsError as e:
             parser.error(f"settings: {e}")
 
+    from .application.errors import ApplicationError
+    from .interfaces.commands import fail
+
     def degrading(kpis: dict) -> bool:
         trends = kpis["workflow"]["trend"] + [t for n in kpis["nodes"].values() for t in n["trend"]]
         return any(t["direction"] == "worse" for t in trends)
@@ -427,6 +459,8 @@ def _analytics(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
                     "recommendations": found,
                 }
                 alarm = bool(found) or degrading(kpis)
+    except ApplicationError as e:
+        fail(e)
     finally:
         client.close()
     json.dump(result, sys.stdout, indent=2, default=str)
@@ -453,25 +487,44 @@ class _Store:
             self._engine.close()
 
 
+def _store_client(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, location: Optional[str], what: str
+) -> Any:
+    """``store``/``assets`` commands: an ``HttpClient`` for ``--server``, else a
+    ``LocalClient`` on the store at ``location`` alone (no settings)."""
+    from .interfaces.client import HttpClient, LocalClient
+
+    if args.server:
+        if location is not None:
+            parser.error(f"give either {what} or --server")
+        return HttpClient(args.server)
+    if location is None:
+        parser.error(f"give {what} or --server")
+    ctx: Any = _Store(location, auto_create_dir=args.action == "import")
+    return LocalClient(ctx)
+
+
 def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """``store copy``: every collection of one store into another, empty one."""
-    from .application import assets as uc
+    """``store copy``: every collection of one store (or the ``--server``'s) into another,
+    empty one."""
     from .application.errors import ApplicationError
     from .core.nosql_engine import store_file, store_problem
+    from .interfaces.commands import fail
 
-    if problem := store_problem(args.source):
-        parser.error(f"source: {problem}")
-    if problem := store_problem(args.target, creatable=True):
-        parser.error(f"target: {problem}")
-    if Path(store_file(args.source)).resolve() == Path(store_file(args.target)).resolve():
-        parser.error("source and target are the same store")
-    ctx = _Store(args.source)
+    client = _store_client(parser, args, args.source, "the source store")
     try:
-        copied = uc.copy_store(ctx, args.target, dry_run=args.dry_run)["copied"]
+        if not args.server:
+            if problem := store_problem(args.source):
+                parser.error(f"source: {problem}")
+            if problem := store_problem(args.target, creatable=True):
+                parser.error(f"target: {problem}")
+            if Path(store_file(args.source)).resolve() == Path(store_file(args.target)).resolve():
+                parser.error("source and target are the same store")
+        copied = client.copy_store(args.target, dry_run=args.dry_run)["copied"]
     except ApplicationError as e:
-        parser.error(e.message)
+        fail(e)
     finally:
-        ctx.close()
+        client.close()
     total = sum(copied.values())
     detail = ", ".join(f"{n} {c}" for c, n in sorted(copied.items()))
     verb = "Would copy" if args.dry_run else "Copied"
@@ -479,30 +532,30 @@ def _copy_store(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
 
 
 def _assets(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """``assets import`` and ``assets export``."""
-    from .application import assets as uc
+    """``assets import`` and ``assets export``, on a store or the ``--server``'s."""
+    from .application.assets import KINDS
     from .application.errors import ApplicationError
     from .core.nosql_engine import store_problem
+    from .interfaces.commands import fail
 
     importing = args.action == "import"
-    if problem := store_problem(args.store, creatable=importing):
-        parser.error(f"store: {problem}")
-    if importing:
-        directories = {k: getattr(args, d) for k, d in uc.KINDS.items() if getattr(args, d)}
-        if not directories:
-            parser.error("give at least one of --workflows, --schemas, --prompts")
-        for directory in directories.values():
-            if not directory.is_dir():
-                parser.error(f"no directory at {directory}")
-        author = args.author
-    else:
-        directories = {k: args.directory / d for k, d in uc.KINDS.items()}
-        author = None
-    folders = {d: str(directories[k]) for k, d in uc.KINDS.items() if k in directories}
-    ctx = _Store(args.store, auto_create_dir=importing)
+    client = _store_client(parser, args, args.store, "a store")
     try:
-        result = uc.copy_assets(
-            ctx,
+        if not args.server and (problem := store_problem(args.store, creatable=importing)):
+            parser.error(f"store: {problem}")
+        if importing:
+            directories = {k: getattr(args, d) for k, d in KINDS.items() if getattr(args, d)}
+            if not directories:
+                parser.error("give at least one of --workflows, --schemas, --prompts")
+            for directory in directories.values():
+                if not args.server and not directory.is_dir():
+                    parser.error(f"no directory at {directory}")
+            author = args.author
+        else:
+            directories = {k: args.directory / d for k, d in KINDS.items()}
+            author = None
+        folders = {d: str(directories[k]) for k, d in KINDS.items() if k in directories}
+        result = client.copy_assets(
             args.action,
             **folders,
             dry_run=args.dry_run,
@@ -510,11 +563,11 @@ def _assets(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             kinds=list(directories),
         )
     except ApplicationError as e:
-        parser.error(e.message)
+        fail(e)
     finally:
-        ctx.close()
+        client.close()
     verb = f"Would {args.action}" if args.dry_run else ("Imported" if importing else "Exported")
-    print(f"{verb} " + ", ".join(f"{n} {uc.KINDS[k]}" for k, n in result["copied"].items()))
+    print(f"{verb} " + ", ".join(f"{n} {KINDS[k]}" for k, n in result["copied"].items()))
     for path in result["replaced"]:
         print(f"Would replace {path}")
 

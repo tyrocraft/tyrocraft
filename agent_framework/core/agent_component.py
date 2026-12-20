@@ -15,6 +15,7 @@ from .llm_client import as_sync_client
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
 from .schema_validator import SchemaValidator
+from .workflow_exceptions import WorkflowCancelledError
 
 #: Added to the instruction when the component may call tools
 TOOL_INSTRUCTION = (
@@ -410,6 +411,8 @@ class AgentComponent:
 
             return response.choices[0].message
 
+        except WorkflowCancelledError:  # the run was cancelled: the request was aborted
+            raise
         except Exception as e:
             raise LLMError(f"LLM call failed: {e}", original_error=e) from e
 

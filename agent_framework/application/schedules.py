@@ -144,9 +144,15 @@ def delete_schedule(ctx: "AppContext", schedule_id: str) -> Dict[str, Any]:
 
 
 def launch_scheduled(ctx: "AppContext", schedule: Dict[str, Any]) -> str:
-    """Start a due schedule's run (tagged :data:`SCHEDULED_TAG`); its run ID."""
+    """Queue a due schedule's run (tagged :data:`SCHEDULED_TAG`); its run ID.
+
+    Called inside the scheduler's fenced store transaction, so it doesn't wait
+    for a worker to start the run.
+    """
     tags: List[str] = [SCHEDULED_TAG]
-    return runs.start_run(ctx, schedule["workflow_file"], schedule["input"], False, tags)
+    return runs.start_run(
+        ctx, schedule["workflow_file"], schedule["input"], False, tags, wait=False
+    )
 
 
 def run_active(ctx: "AppContext", run_id: str) -> bool:

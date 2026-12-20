@@ -85,6 +85,7 @@ const PROJECT_FIELDS = [
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", hint: "For task nodes that choose none." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Don't store logs"], ...LOG_LEVELS.map((l) => [l, `${l} and above`])], hint: "Runs started here store their log records from this level up; each run's page shows them. Applies to the next run." },
+  { group: "Runs", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
   { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
   { group: "Analytics", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A node's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
   { group: "Analytics", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },

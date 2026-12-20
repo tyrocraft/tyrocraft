@@ -27,7 +27,7 @@ from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons, for
 from .assets import content_hash
 from .data_router import DataRouter
 from .escalations import ACTIVE, EscalationStore
-from .llm_client import SyncLLMClient
+from .llm_client import RequestScope, SyncLLMClient
 from .mcp_tools import (
     DEFAULT_MAX_TOOL_CALLS,
     ApprovalHandler,
@@ -400,6 +400,8 @@ class NodeExecutor:
         self._escalations = escalations
         #: Set by cancel() (the async run's task was cancelled)
         self.cancelled_by: Optional[str] = None
+        #: The run's in-flight LLM requests and tool calls, aborted by cancel()
+        self.requests = RequestScope()
         # Deadlines are on the run's clock, which stops while people are asked
         self.clock = RunClock()
         # Clients derived from llm_client per registry endpoint_url, for this run
@@ -565,8 +567,12 @@ class NodeExecutor:
         return result
 
     def cancel(self, cancelled_by: str) -> None:
-        """Stop the run: every node that starts from now on raises WorkflowCancelledError."""
+        """Stop the run: every node that starts from now on raises WorkflowCancelledError,
+        and so do the run's in-flight LLM requests and tool calls, which are aborted
+        (those waited for in :attr:`requests`)."""
         self.cancelled_by = cancelled_by
+        workflow_id = self._workflow_id
+        self.requests.abort(lambda: WorkflowCancelledError(workflow_id, cancelled_by))
 
     def _check_cancelled(self) -> None:
         """Raise WorkflowCancelledError if someone asked to cancel the run."""

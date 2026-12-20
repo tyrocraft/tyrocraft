@@ -192,6 +192,93 @@ def test_cancelling_the_task_cancels_the_run(make_engine):
     assert client.calls == 1
 
 
+class HangingAsyncClient:
+    """An async LLM double whose requests never answer; records aborted requests."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.aborted = threading.Event()
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **params: Any) -> Any:
+        self.started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            self.aborted.set()
+            raise
+        return _response("{}")
+
+
+def test_cancelling_the_task_aborts_the_in_flight_request(make_engine):
+    client = HangingAsyncClient()
+    engine = make_engine(client)
+
+    async def main():
+        task = asyncio.create_task(engine.execute_async(_workflow("sequential", [_task("a")]), {}))
+        assert await asyncio.to_thread(client.started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+    assert client.aborted.wait(5)
+
+
+def test_a_cancel_request_aborts_the_in_flight_request(make_engine, tmp_path, monkeypatch):
+    from agent_framework.core import workflow_engine
+    from agent_framework.core.escalations import EscalationStore
+    from agent_framework.core.nosql_engine import TinyDBEngine
+
+    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.05)
+    escalations = EscalationStore(TinyDBEngine(str(tmp_path / "status.json")))
+    escalations.store.insert(escalations.runs_collection, {"run_id": "r1"})
+    client = HangingAsyncClient()
+    engine = make_engine(client)
+    engine._escalations = escalations
+    workflow = _workflow("parallel", [_task("a"), _task("b")])
+
+    def cancel_once_started():
+        assert client.started.wait(5)
+        escalations.cancel_run("r1", "alex")
+
+    canceller = threading.Thread(target=cancel_once_started)
+    canceller.start()
+    start = time.monotonic()
+    result = asyncio.run(engine.execute_async(workflow, {}, run_id="r1"))
+    canceller.join()
+
+    assert client.aborted.wait(5)  # set on LLM_LOOP once the abort reaches it
+    assert not result.success
+    assert result.error == "Cancelled by alex"
+    assert result.metadata["cancelled"] is True
+    assert time.monotonic() - start < 5
+
+
+def test_nested_parallel_groups_run_as_tasks_without_a_thread_pool(make_engine, monkeypatch):
+    from agent_framework.core import workflow_engine
+
+    def no_pool(*args, **kwargs):
+        raise AssertionError("the async path uses no thread pool")
+
+    monkeypatch.setattr(workflow_engine, "ThreadPoolExecutor", no_pool)
+    client = SlowAsyncClient(delay=0.3)
+    group = {
+        "node_id": "g",
+        "node_type": "group",
+        "dependencies": [],
+        "group_nodes": ["g1", "g2", "g3"],
+        "group_execution": "parallel",
+    }
+    nodes = [group] + [_task(f"g{i}") for i in (1, 2, 3)]
+
+    result = asyncio.run(make_engine(client).execute_async(_workflow("sequential", nodes), {}))
+
+    assert result.success, result.error
+    assert client.calls == 3
+    assert client.max_active == 3  # the members' requests were in flight together
+
+
 class TestSyncLLMClient:
     def test_wraps_an_async_client(self):
         async_client = SlowAsyncClient(0)

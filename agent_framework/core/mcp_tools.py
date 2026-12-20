@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union
 
+from .llm_client import wait_for
 from .workflow_exceptions import WorkflowCancelledError
 
 logger = logging.getLogger(__name__)
@@ -471,7 +472,7 @@ class MCPToolManager:
             loop = self._loop
         future = asyncio.run_coroutine_threadsafe(coroutine, loop)
         try:
-            return future.result(timeout)
+            return wait_for(future, timeout)
         except TimeoutError:
             future.cancel()
             raise

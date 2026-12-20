@@ -2495,7 +2495,7 @@ function openStream(url, refresh) {
   stream = new EventSource(url);
   stream.onopen = () => { streaming = true; clearTimeout(timer); changed(); };
   stream.onerror = () => { streaming = false; clearTimeout(timer); timer = setTimeout(refresh, RUN_REFRESH_MS); };
-  for (const kind of ["run", "node", "escalation"]) stream.addEventListener(kind, changed);
+  for (const kind of ["run", "node", "escalation", "build"]) stream.addEventListener(kind, changed);
 }
 
 function closeStream() {

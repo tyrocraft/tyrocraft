@@ -27,15 +27,21 @@ flowchart TB
 - **`interfaces/`**: thin adapters. `interfaces/api` (FastAPI routers, async,
   use cases in the threadpool; Pydantic request models; SSE streams of the
   event log), `interfaces/client` (the `Client` protocol with `LocalClient` and
-  `HttpClient`, one contract test suite), the MCP server and the CLI on
-  `Client`, so all three expose the same operations.
+  `HttpClient`, its async twin `AsyncClient` with `AsyncLocalClient` and
+  `AsyncHttpClient`, one contract test suite for all four), the CLI on
+  `Client` and the MCP server on `AsyncClient`, so all three expose the same
+  operations.
 - **`runtime/worker.py`**: runs are durable jobs in the store; workers (in the
-  Studio process or `agent-framework worker`) claim them under a lease.
+  Studio process or `agent-framework worker`) claim them under a lease
+  (`core/leases.py`, the one lease implementation).
 - **`core/`**: the async engine (`execute_async`), the status log, escalations,
-  the scheduler (one leader per store via `core/leases.py`) and the event log
-  (`core/events.py`: each run, node and escalation change is added in the
-  transaction that makes it, streamed at `GET /api/events` and
-  `GET /api/runs/{run_id}/events`).
+  the scheduler (one leader per store via `core/leases.py`; each launch is
+  fenced by the lease's token in the transaction that writes the job) and the event log
+  (`core/events.py`: each run, node, escalation and build change and each
+  cancel request is added in the transaction that makes it, streamed at
+  `GET /api/events` and `GET /api/runs/{run_id}/events`, and on the `Client`
+  as `events` / `run_events`, hence the CLI and MCP; the scheduler leader
+  prunes it after `event_retention_days`).
 
 ## Components
 

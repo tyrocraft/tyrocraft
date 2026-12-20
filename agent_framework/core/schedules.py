@@ -21,6 +21,9 @@ it starts runs, a scheduler takes the store's ``scheduler``
 :class:`~agent_framework.core.leases.Lease`, and only its holder (the leader)
 fires schedules. The leader renews the lease on every tick and releases it on
 :meth:`Scheduler.stop`; if it dies, the lease expires after ``lease_seconds``.
+Each launch (writing the run's job) and its schedule update happen in one store
+transaction that first checks the lease's fencing token: a leader that stalled
+past its lease while another took over starts nothing.
 Either way another scheduler takes over on its next tick and fires the
 schedules that came due meanwhile once (missed runs are skipped only by a
 scheduler that leads when it starts).
@@ -38,10 +41,11 @@ import os
 import threading
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from time import monotonic
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
-from .leases import Lease, default_holder
+from .leases import Lease, LeaseLost, default_holder
 from .nosql_engine import NoSQLEngine
 
 __all__ = [
@@ -349,6 +353,8 @@ class Scheduler:
         name: This scheduler's lease holder name (default: unique per instance)
         lease_seconds: How long leadership lasts without a tick (default:
             three intervals, at least 30 seconds)
+        maintenance: Called by the leader on a tick at most every
+            ``maintenance_seconds`` (e.g. event log retention); errors are logged
     """
 
     def __init__(
@@ -359,6 +365,8 @@ class Scheduler:
         interval_seconds: float = 15,
         name: Optional[str] = None,
         lease_seconds: Optional[float] = None,
+        maintenance: Optional[Callable[[], Any]] = None,
+        maintenance_seconds: float = 3600,
     ):
         self.schedules = schedules
         self.launch = launch
@@ -370,6 +378,9 @@ class Scheduler:
             name or default_holder("scheduler"),
             lease_seconds or max(3 * interval_seconds, 30.0),
         )
+        self.maintenance = maintenance
+        self.maintenance_seconds = maintenance_seconds
+        self._maintained: Optional[float] = None  # monotonic() of the last maintenance
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -397,20 +408,38 @@ class Scheduler:
                 continue
             outcome: Dict[str, Any] = {"last_run_at": moment.isoformat(), "last_error": None}
             previous = schedule.get("last_run_id")
-            if not self.lease.acquire():  # renew; lost it (e.g. slow launches): stop
-                break
-            if schedule["overlap"] == "skip" and previous and self.is_active(previous):
-                outcome["last_outcome"] = "skipped"
-                outcome["last_error"] = f"The previous run {previous} was still active"
-            else:
-                try:
-                    outcome.update(last_outcome="started", last_run_id=self.launch(schedule))
-                except Exception as e:  # recorded on the schedule, shown in the studio
-                    outcome.update(last_outcome="failed", last_error=str(e))
-            outcome.update(self._next(schedule, moment))
-            self.schedules.record(schedule["schedule_id"], outcome)
+            try:
+                # Launch and record under the fencing token, in one transaction: a
+                # leader that lost the lease (e.g. stalled) starts nothing
+                with self.lease.fenced():
+                    if schedule["overlap"] == "skip" and previous and self.is_active(previous):
+                        outcome["last_outcome"] = "skipped"
+                        outcome["last_error"] = f"The previous run {previous} was still active"
+                    else:
+                        try:
+                            run_id = self.launch(schedule)
+                            outcome.update(last_outcome="started", last_run_id=run_id)
+                        except Exception as e:  # recorded on the schedule, shown in the studio
+                            outcome.update(last_outcome="failed", last_error=str(e))
+                    outcome.update(self._next(schedule, moment))
+                    self.schedules.record(schedule["schedule_id"], outcome)
+            except LeaseLost:  # no longer the leader: no maintenance either
+                return fired
             fired.append({"schedule_id": schedule["schedule_id"], **outcome})
+        self._maintain()
         return fired
+
+    def _maintain(self) -> None:
+        now = monotonic()
+        if self.maintenance is None or (
+            self._maintained is not None and now - self._maintained < self.maintenance_seconds
+        ):
+            return
+        self._maintained = now
+        try:
+            self.maintenance()
+        except Exception:  # retried after maintenance_seconds
+            logger.exception("Scheduler maintenance failed")
 
     @staticmethod
     def _next(schedule: Dict[str, Any], now: datetime) -> Dict[str, Any]:

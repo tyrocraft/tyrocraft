@@ -195,8 +195,8 @@ class WorkflowTimeoutError(WorkflowError):
 class WorkflowCancelledError(WorkflowError):
     """Raised when a run is cancelled (see ``EscalationStore.cancel_run``).
 
-    Checked before each node starts and while a node waits for a person; a node
-    that is already running is not interrupted.
+    Checked before each node starts and while a node waits for a person; the
+    run's in-flight LLM requests and tool calls are aborted and raise it.
     """
 
     def __init__(self, workflow_id: Optional[str] = None, cancelled_by: Optional[str] = None):
