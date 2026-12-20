@@ -286,6 +286,8 @@ class AgentComponent:
 
         # Execution metadata
         self._last_execution_metadata: ExecutionMetadata = ExecutionMetadata()
+        # The API rejected the strict response format: requests go without it
+        self._strict_rejected = False
 
     def _validate_input_schema(self) -> None:
         """Validate that input schema is a valid JSON schema.
@@ -410,7 +412,7 @@ class AgentComponent:
             **{k: v for k, v in self.llm_parameters.items() if k != "model"},
             **extra,
         }
-        if use_strict_schema:
+        if use_strict_schema and not self._strict_rejected:
             request_params["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
@@ -422,7 +424,14 @@ class AgentComponent:
 
         def send() -> Any:
             try:
-                response = self.llm_client.chat.completions.create(**request_params)
+                try:
+                    response = self.llm_client.chat.completions.create(**request_params)
+                except Exception as e:
+                    if not self._rejects_schema(e, request_params):
+                        raise
+                    response = self.llm_client.chat.completions.create(
+                        **self._without_schema(request_params)
+                    )
             except WorkflowCancelledError:  # the run was cancelled: the request was aborted
                 raise
             except Exception as e:
@@ -431,7 +440,14 @@ class AgentComponent:
 
         async def send_async() -> Any:
             try:
-                response = await create_async(self.llm_client, **request_params)
+                try:
+                    response = await create_async(self.llm_client, **request_params)
+                except Exception as e:
+                    if not self._rejects_schema(e, request_params):
+                        raise
+                    response = await create_async(
+                        self.llm_client, **self._without_schema(request_params)
+                    )
             except WorkflowCancelledError:
                 raise
             except Exception as e:
@@ -439,6 +455,24 @@ class AgentComponent:
             return self._message(response)
 
         return Effect(send, send_async)
+
+    def _rejects_schema(self, error: Exception, request_params: Dict[str, Any]) -> bool:
+        """Whether the API rejected (HTTP 400) a request with a strict response
+        format: some servers cannot enforce every JSON Schema keyword (e.g.
+        ``uniqueItems``) in their output grammar. The output is validated against
+        the full schema locally either way, so the request is sent again without
+        it, as are this component's later requests (see ``_strict_rejected``)."""
+        if "response_format" not in request_params:
+            return False
+        if isinstance(error, WorkflowCancelledError) or getattr(error, "status_code", None) != 400:
+            return False
+        self._strict_rejected = True
+        return True
+
+    @staticmethod
+    def _without_schema(request_params: Dict[str, Any]) -> Dict[str, Any]:
+        """The request without its strict response format."""
+        return {k: v for k, v in request_params.items() if k != "response_format"}
 
     def _message(self, response: Any) -> Any:
         """The response's message; its tokens are counted."""

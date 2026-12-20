@@ -42,7 +42,7 @@
     },
     "clarification_history": {
       "type": "array",
-      "description": "History of previous questions and answers from earlier conversation turns. Empty on first call, populated with full conversation history on subsequent calls to maintain context.",
+      "description": "History of previous questions and answers from earlier conversation turns. Empty on first call, populated with full conversation history on subsequent calls to maintain context. Its last entry is usually the clarifier's open question, with an empty answer: user is the reply to it.",
       "items": {
         "type": "object",
         "required": ["question", "answer"],

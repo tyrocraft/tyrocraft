@@ -534,6 +534,45 @@ class TestLLMComponent:
         call_args = mock_llm_client.chat.completions.create.call_args
         assert "response_format" not in call_args[1]
 
+    @staticmethod
+    def _rejected(status_code: int = 400) -> Exception:
+        """An API error like openai's BadRequestError for an unsupported schema."""
+        error = Exception("unsupported output schema: uniqueItems is not enforced")
+        error.status_code = status_code  # type: ignore[attr-defined]
+        return error
+
+    def test_rejected_strict_schema_is_retried_without_it(self, component, mock_llm_client):
+        """A server that cannot enforce the schema (HTTP 400) gets the request again
+        without the response format; later requests skip it; output is still validated."""
+        create = mock_llm_client.chat.completions.create
+        answer = create.return_value
+        create.side_effect = [self._rejected(), answer, answer]
+
+        assert component.execute({"task": "t"})["result"] == "Analysis complete"
+        first, retry = create.call_args_list
+        assert "response_format" in first.kwargs
+        assert "response_format" not in retry.kwargs
+        component._call_llm("again", use_strict_schema=True)
+        assert "response_format" not in create.call_args.kwargs
+
+    @pytest.mark.parametrize("status_code", [401, 500, None])
+    def test_other_errors_are_not_retried_without_schema(
+        self, component, mock_llm_client, status_code
+    ):
+        create = mock_llm_client.chat.completions.create
+        create.side_effect = self._rejected(status_code)
+
+        with pytest.raises(LLMError, match="unsupported output schema"):
+            component._call_llm("x", use_strict_schema=True)
+        assert create.call_count == 1
+
+    def test_a_rejection_of_the_retry_is_an_llm_error(self, component, mock_llm_client):
+        create = mock_llm_client.chat.completions.create
+        create.side_effect = [self._rejected(), RuntimeError("still bad")]
+
+        with pytest.raises(LLMError, match="still bad"):
+            component._call_llm("x", use_strict_schema=True)
+
     def test_call_llm_without_model_raises(
         self, simple_input_schema, simple_output_schema, mock_llm_client
     ):
@@ -736,6 +775,23 @@ class TestExecuteAsync:
 
         with pytest.raises(LLMError, match="down"):
             asyncio.run(_async_component(client).execute_async({}))
+
+    def test_a_rejected_strict_schema_is_retried_without_it(self):
+        client = _AsyncClient(json.dumps({"result": "ok"}))
+        answer, requests = client.create, []
+
+        async def create(**params):
+            requests.append(params)
+            if "response_format" in params:
+                error = Exception("unsupported output schema")
+                error.status_code = 400  # type: ignore[attr-defined]
+                raise error
+            return await answer(**params)
+
+        client.chat.completions.create = create
+
+        assert asyncio.run(_async_component(client).execute_async({})) == {"result": "ok"}
+        assert ["response_format" in r for r in requests] == [True, False]
 
     def test_cancelling_the_task_cancels_the_request(self):
         client = _AsyncClient("{}", hang=True)

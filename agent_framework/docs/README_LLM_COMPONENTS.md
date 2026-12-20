@@ -87,7 +87,7 @@ Set `llm_parameters["model"]` to the name your server serves; without it the cal
 
 1. **Schema check**: the input and output schemas must be valid JSON Schemas
 2. **Input data validation**: input is validated against the input schema (fails fast with `InputValidationError`)
-3. **LLM execution**: the instruction (system prompt, input data, schema guidance) is sent with a strict response format
+3. **LLM execution**: the instruction (system prompt, input data, schema guidance) is sent with a strict response format. If the server rejects that format (HTTP 400, e.g. a schema keyword such as `uniqueItems` its output grammar cannot enforce), the request is sent again without it, as are the component's later requests; step 4 still validates against the full schema
 4. **Output validation**:
    - Schema validation
    - Required fields check
@@ -604,7 +604,7 @@ Each component's input is the output of the previous builder step, so the easies
 
 | Component (`agent_framework.components`) | Required input | Produces |
 |---|---|---|
-| `TaskClarifier` | `user` (the request); run interactively with `execute_conversation()` | `task_specification`, `readiness_assessment`, `metadata` |
+| `TaskClarifier` | `user` (the request, then each reply), `clarification_history` (the previous turn's); run interactively with `execute_conversation()` | `task_specification` (its `clarification_history`'s last entry, with an empty `answer`, is the next question or the proposal), `readiness_assessment`, `metadata` |
 | `TaskDecomposer` | `task_description` (optional `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks), `dependency_graph`, `metadata` |
 | `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) | `workflow_id`, `enriched_subtasks`, `data_contracts`, `validation_report` |
 | `MethodRecommender` | `subtask_specification`: an enriched subtask from the designer | `analysis`, `recommendation` (`primary_method`, alternatives), `implementation_guidance`, `metadata` |

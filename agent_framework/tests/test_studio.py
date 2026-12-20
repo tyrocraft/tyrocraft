@@ -1653,9 +1653,9 @@ def _build_a_workflow_llm(questions: List[str]) -> Any:
             return build(node_id, generated)
         spec = generated["task_specification"]
         spec["clarification_history"] = [{"question": "What should it do?", "answer": "Summaries"}]
-        asked = bool(turns)  # a turn that asks is not complete
-        if asked:
-            spec["clarification_history"].append({"question": turns.pop(0), "answer": ""})
+        asked = bool(turns)  # a turn that asks is not complete; one that proposes is
+        question = turns.pop(0) if asked else "Does this capture your task?"
+        spec["clarification_history"].append({"question": question, "answer": ""})
         generated["readiness_assessment"]["is_complete"] = not asked
         return generated
 
@@ -1747,6 +1747,9 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     first, second = llm.clarifier_requests
     assert "Summarize support tickets" in first and "The team lead" in second
     assert "Who reads the summary?" in second  # the clarifier sees its own history
+    # The prompt tells the model how to ask: the last history entry, answer empty (the
+    # only place the chat reads its message from)
+    assert 'append exactly one new entry with `"answer": ""`' in first
     build = run["build"]
     assert build["status"] == "succeeded", build["error"]
     assert build["validation"] == {"is_valid": True, "errors": []}
@@ -1762,6 +1765,36 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     assert proposal["context"]["ready"] is True
     assert proposal["context"]["proposal"]["task_name"]
     assert isinstance(proposal["context"]["progress"], (int, float))
+
+
+def test_build_a_workflow_works_with_a_server_that_rejects_schema_keywords(
+    run_store_path: Path,
+) -> None:
+    """A server whose output grammar cannot enforce uniqueItems answers HTTP 400 to such
+    a strict response format: each request is sent again without it and the build
+    still succeeds (the outputs are validated locally)."""
+    llm = _build_a_workflow_llm([])
+    create = llm.chat.completions.create.side_effect
+    rejected: List[str] = []
+
+    def strict_grammar(**kwargs: Any) -> Any:
+        if "uniqueItems" in json.dumps(kwargs.get("response_format")):
+            rejected.append(kwargs["response_format"]["json_schema"]["name"])
+            error = Exception("unsupported output schema: uniqueItems is not enforced")
+            error.status_code = 400  # type: ignore[attr-defined]
+            raise error
+        return create(**kwargs)
+
+    llm.chat.completions.create.side_effect = strict_grammar
+    app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
+    with TestClient(app) as client:
+        run_id = _start(client, BUILD).json()["run_id"]
+        _say(client, run_id, "answer", "Triage incoming mails and answer them")
+        _say(client, run_id, "build")
+        run = _built(client, run_id)
+
+    assert rejected  # the decomposer's schema has uniqueItems
+    assert run["build"]["status"] == "succeeded", run["build"]["error"]
 
 
 def test_a_dry_run_of_build_a_workflow_builds_end_to_end(run_store_path: Path) -> None:
