@@ -5,7 +5,7 @@ client method. Its arguments come from the method's signature: parameters
 without a default (and those in ``Command.positional``) become positional
 arguments (``responder`` is always the ``--responder`` option), the others ``--options`` typed by their annotation
 (``bool`` a flag, ``int``/``float`` a number, ``List[str]`` repeatable). The
-help text is the method's docstring. Document parameters (:data:`JSON_PARAMS`)
+help text is the method's docstring, an argument's help text its entry in :data:`PARAM_HELP`. Document parameters (:data:`JSON_PARAMS`)
 take a file path, ``-`` for stdin, or JSON text.
 
 A command with ``call`` (``analytics``) runs that function on the client instead:
@@ -63,6 +63,12 @@ EXIT_CODES: Dict[Type[ApplicationError], int] = {
 JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response"})
 #: Option names that differ from the parameter name.
 RENAMED = {"workflow_input": "input"}
+#: Help text of each command argument, by parameter name (one table for every command).
+PARAM_HELP = {
+    "workflow_id": "the workflow's id (where optional, left out means every workflow)",
+    "node": "one node of the workflow: segments and top errors (needs workflow_id)",
+    "last": "runs for the history, node analysis and recommendations: a number or all",
+}
 #: Run statuses that mean the run is still going (``--wait`` polls past them).
 ACTIVE = ("queued", "running")
 
@@ -229,6 +235,8 @@ def _add_arguments(parser: argparse.ArgumentParser, command: Command) -> None:
             kwargs = {"action": "append", "metavar": name.upper()}
         else:
             kwargs = {"type": kind} if kind in (int, float) else {}
+        if param.name in PARAM_HELP:
+            kwargs["help"] = PARAM_HELP[param.name]
         required = param.default is inspect.Parameter.empty
         if param.name in command.positional:
             parser.add_argument(param.name, nargs="?", default=param.default, **kwargs)

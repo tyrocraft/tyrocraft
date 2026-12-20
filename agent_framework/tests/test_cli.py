@@ -327,3 +327,19 @@ def test_analytics_on_the_selected_project(run: Cli) -> None:
     assert code in (0, 1) and json.loads(out)["node_id"] == "a"
     code, _, err = run("analytics", "--node", "a")
     assert code == 2 and err == "error: --node needs a workflow_id\n"
+
+
+def test_analytics_help_describes_each_option(capsys: Any) -> None:
+    import argparse
+
+    from agent_framework.interfaces import commands
+
+    parser = argparse.ArgumentParser(prog="agent-framework")
+    commands.add_commands(
+        parser.add_subparsers(dest="group"), argparse.ArgumentParser(add_help=False)
+    )
+    with pytest.raises(SystemExit):
+        parser.parse_args(["analytics", "--help"])
+    out = capsys.readouterr().out
+    for name in ("workflow_id", "node", "last"):
+        assert commands.PARAM_HELP[name] in " ".join(out.split())

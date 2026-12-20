@@ -91,7 +91,7 @@ Fourth round, strictly in this order. Each PR still says "Closes #<n>".
 | 4 | #304 | Validated request models for every operation | done: every body route reads its model via `api.base.request_model` (after its own checks), a refused body raises the route's old error; OpenAPI names a model per body (`WorkflowDocument`, `SettingsDocument` free-form) | #310 |
 | 5 | #305 | Declare each operation once | done: one `@operation` in `protocol.Operations` returns a `Call` (use case + request); the four clients only implement `send` | #310 |
 | 6 | #306 | Resume polish: chosen branches and escalation matching | open | |
-| 7 | #307 | Restore help text for the analytics CLI options | open | |
+| 7 | #307 | Restore help text for the analytics CLI options | done | direct PR to main; `PARAM_HELP` table in `interfaces/commands.py` |
 
 When you finish one, update its row and remove its entry from *Open ends*.
 
@@ -645,7 +645,7 @@ What remains after the refactoring, deduplicated, with the issue that left it.
   notification; the UI does not stream on the escalation detail, workflow or
   analytics pages. A worker's maintenance runs between claims, so a long prune
   delays its next claim (not its running jobs).
-- **CLI store commands** (#287; analytics help text → #307): `assets`/`store copy` take only `--store`/`--settings`
+- **CLI store commands** (#287; analytics help text done in #307): `assets`/`store copy` take only `--store`/`--settings`
   of the studio options (not `--assets`, `--base-url`, ...: irrelevant to them).
   `analytics` now goes through the common options: without `--store` it uses the
   default project (cwd or home `studio.json`) instead of failing, a missing
