@@ -402,6 +402,9 @@ def test_lists_every_bundled_example_as_valid(client: TestClient) -> None:
         "revision": None,
         "workflow_id": "support_ticket_triage",
         "workflow_name": "Support Ticket Triage",
+        "description": json.loads((EXAMPLES_DIR / "support_ticket_triage.json").read_text())[
+            "description"
+        ],
         "version": "1.0.0",
         "node_count": 15,
         "valid": True,
@@ -529,6 +532,7 @@ def test_prebuilt_workflows_are_listed_and_described(client: TestClient) -> None
         "revision": None,
         "workflow_id": "workflow_builder",
         "workflow_name": "Workflow Builder",
+        "description": get_workflow_builder_definition()["description"],
         "version": get_workflow_builder_definition()["version"],
         "node_count": len(get_workflow_builder_definition()["nodes"]),
         "valid": True,

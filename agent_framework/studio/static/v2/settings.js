@@ -1,0 +1,368 @@
+"use strict";
+// Settings page (#/settings): your preferences, kept in this browser, and the
+// project settings, kept in studio.json on the server (GET/PUT api/settings).
+// Uses el, fill, show and icon from app.js (loaded after this file, called later).
+
+const LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
+const PREFS_KEY = "workflow-studio.prefs";
+const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 0, dryRunFirst: false, inboxFilter: "open", notify: false, logLevel: "DEBUG" };
+
+function prefs() {
+  try {
+    return { ...PREF_DEFAULTS, ...JSON.parse(localStorage.getItem(PREFS_KEY)) };
+  } catch {
+    return { ...PREF_DEFAULTS };
+  }
+}
+
+function setPref(name, value) {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs(), [name]: value })); } catch { /* storage off */ }
+}
+
+// A labelled form row; hint below the control
+function settingRow(label, control, hint) {
+  return el("label", { class: "setting" },
+    el("span", { class: "setting-label" }, label),
+    control,
+    hint ? el("span", { class: "muted setting-hint" }, hint) : null);
+}
+
+function choice(value, options, onchange) {
+  const select = el("select", { onchange: () => onchange(select.value) },
+    options.map(([v, text]) => el("option", { value: String(v), ...(String(v) === String(value) ? { selected: "" } : {}) }, text)));
+  return select;
+}
+
+function preferencesSection() {
+  const p = prefs();
+  const name = el("input", { type: "text", autocomplete: "name", placeholder: "e.g. Ada" });
+  name.value = responder();
+  name.addEventListener("change", () => {
+    localStorage.setItem(RESPONDER_KEY, name.value.trim());
+    showResponder();
+  });
+  const notify = el("input", { type: "checkbox", ...(p.notify ? { checked: "" } : {}) });
+  const notifyHint = el("span", {});
+  notify.addEventListener("change", async () => {
+    if (notify.checked && "Notification" in window && Notification.permission !== "granted") {
+      if ((await Notification.requestPermission()) !== "granted") {
+        notify.checked = false;
+        fill(notifyHint, "The browser refused notifications for this page.");
+      }
+    }
+    setPref("notify", notify.checked);
+  });
+  const dryRunFirst = el("input", { type: "checkbox", ...(p.dryRunFirst ? { checked: "" } : {}),
+    onchange: () => setPref("dryRunFirst", dryRunFirst.checked) });
+  return el("section", { class: "settings-card" },
+    el("h3", {}, "You"),
+    el("p", { class: "muted" }, "Kept in this browser only."),
+    settingRow("Your name", name, "Recorded with what you claim, answer or cancel."),
+    settingRow("Theme",
+      choice(document.documentElement.dataset.themeChoice || "system",
+        [["system", "System"], ["light", "Light"], ["dark", "Dark"]], (v) => window.studioTheme?.set(v))),
+    settingRow("Refresh lists every",
+      choice(p.refreshSeconds, [[2, "2 s"], [5, "5 s"], [10, "10 s"], [30, "30 s"], [60, "1 min"]],
+        (v) => setPref("refreshSeconds", Number(v)))),
+    settingRow("Runs per page",
+      choice(p.runsLimit, [[25, "25"], [50, "50"], [100, "100"], [0, "All"]], (v) => setPref("runsLimit", Number(v)))),
+    settingRow("Inbox opens on",
+      choice(p.inboxFilter, Object.entries(INBOX_FILTERS).map(([k, { label }]) => [k, label]),
+        (v) => setPref("inboxFilter", v))),
+    el("label", { class: "setting check" }, dryRunFirst, "Offer a dry run first on workflow pages"),
+    el("label", { class: "setting check" }, notify, "Notify me of new Inbox items", notifyHint));
+}
+
+const PROJECT_FIELDS = [
+  { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing. Read at start: a new store applies after a restart." },
+  { group: "Storage", name: "assets", label: "Project assets", options: [["", "Files in the directories below"], ["store", "In the status store, versioned"]], hint: "Where your workflows, schemas and prompts live. Copy them between files and a store with agent-framework assets import / export." },
+  { group: "Directories", name: "workflows", browse: "dir", label: "Workflows", hint: "Workflow definitions; new workflows are saved here." },
+  { group: "Directories", name: "prompts", browse: "dir", label: "Prompt directories", list: true, hint: "One per line, searched in order before the bundled prompts." },
+  { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
+  { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use." },
+  { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models Build a workflow chooses from." },
+  { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
+  { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the base URL lists, or type its ID." },
+  { group: "Runs", name: "log_level", label: "Log level", options: [["", "Don't store logs"], ...LOG_LEVELS.map((l) => [l, `${l} and above`])], hint: "Runs started here store their log records from this level up; each run's page shows them. Applies to the next run." },
+  { group: "Runs", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
+  { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
+  { group: "Analytics", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A node's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
+  { group: "Analytics", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },
+  { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
+];
+
+// The fields Project assets "In the status store" leaves unused (kept for switching back)
+const ASSET_DIRECTORY_FIELDS = ["workflows", "prompts", "schemas"];
+
+function projectSection(data) {
+  const editable = data.editable;
+  const inputs = {};
+  const browseButtons = {};
+  const rows = {};
+  const notes = {};  // explanations that follow the choices made on the page
+  const errors = {};
+  const message = el("div", {});
+  const groups = {};
+  for (const field of PROJECT_FIELDS) {
+    const value = data.settings[field.name];
+    const control = field.options
+      ? choice(value === "files" ? "" : value ?? "", field.options, () => {})
+      : field.list
+      ? el("textarea", { rows: "2", spellcheck: "false", class: "mono" })
+      : field.number
+      ? el("input", { type: "number", min: "1", step: "1", placeholder: field.placeholder, class: "mono" })
+      : el("input", { type: "text", spellcheck: "false", class: "mono" });
+    if (!field.options) control.value = field.list ? (value || []).join("\n") : value ?? "";
+    if (!editable) control.setAttribute(field.options ? "disabled" : "readonly", "");
+    inputs[field.name] = control;
+    const pick = (chosen) => {
+      control.value = field.list ? [...control.value.split("\n").filter((s) => s.trim()), chosen].join("\n") : chosen;
+    };
+    const start = () => (field.list ? control.value.split("\n").filter(Boolean).pop() : control.value) || "";
+    const browseButton = editable && field.browse
+      ? el("button", { type: "button", title: field.list ? "Add a folder" : "Choose", onclick: () => openPicker(field, start(), pick) },
+        field.list ? "Add…" : "Browse…")
+      : null;
+    browseButtons[field.name] = browseButton;
+    const picker = field.models ? modelPicker(control, (listed) => el("span", { class: listed.discovery_error ? "error" : "muted" }, " ",
+      listed.discovery_error ?? `${listed.models.length} listed${listed.discovered_from ? ` (server: ${listed.discovered_from})` : ""}.`)) : null;
+    const row = browseButton ? el("div", { class: "path-input" }, control, browseButton)
+      : picker ? el("div", { class: "path-input" }, control, picker.list, editable ? picker.refresh : null)
+      : control;
+    errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
+    let hint = field.hint;
+    if (data.overridden.includes(field.name)) hint += " Set by a command-line flag for this launch; saving here replaces it.";
+    if (picker) hint = [hint, picker.status];
+    if (field.name === "api_key_env") {
+      hint = [hint, " ", data.api_key_set ? badge("succeeded", "set") : badge("unset", "not set"), " ", el("span", {}, "Fine for servers that need no key, such as most local ones.")];
+    }
+    if (field.name === "store" || field.name === "assets" || ASSET_DIRECTORY_FIELDS.includes(field.name)) {
+      notes[field.name] = el("span", { class: "setting-note" });
+      hint = [hint, notes[field.name]];
+    }
+    rows[field.name] = settingRow(field.label, row, hint);
+    (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
+  }
+  const fromStore = data.settings.assets === "store";
+  const postJSON = async (url, body) => {
+    const response = await fetch(url, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    return [response.ok, await response.json()];
+  };
+  const showError = (target, result) => fill(target, el("span", { class: "error" }, " ",
+    [result.error, ...Object.values(result.errors || {})].join(": ")));
+  // Copies everything in the store in use to the new one in the form (POST api/store/copy)
+  const storeResult = el("span", {});
+  const copyStore = async () => {
+    const target = inputs.store.value.trim();
+    const [planned, plan] = await postJSON("../api/store/copy", { target, dry_run: true });
+    if (!planned) return showError(storeResult, plan);
+    const total = Object.values(plan.copied).reduce((a, b) => a + b, 0);
+    if (!total) return fill(storeResult, el("span", { class: "muted" }, " Nothing to copy: the store in use is empty."));
+    const lines = Object.entries(plan.copied).map(([collection, n]) => `${n} ${collection}`).join("\n");
+    if (!confirm(`Copy all ${total} documents from\n${plan.source}\nto\n${plan.target}?\n\n${lines}\n\nThe store in use is left as it is.`)) return;
+    const [done, result] = await postJSON("../api/store/copy", { target });
+    if (!done) return showError(storeResult, result);
+    fill(storeResult, el("span", { class: "muted" }, ` Copied ${total} documents. Save, then restart the studio to use the new store.`));
+  };
+  const storeButton = el("button", { type: "button", onclick: copyStore }, "Copy all data to the new store");
+  inputs.store.addEventListener("input", () => fill(storeResult));
+  // Copies the assets between the store and the folders in the form (POST api/assets/copy):
+  // a dry run first, for the confirmation, then the copy itself
+  const copyResult = el("span", {});
+  const copyAssets = async () => {
+    const direction = inputs.assets.value === "store" ? "import" : "export";
+    const body = { direction, author: responder() || null };
+    for (const name of ASSET_DIRECTORY_FIELDS) {
+      body[name] = inputs[name].value.split("\n").map((s) => s.trim()).filter(Boolean);
+    }
+    const post = (extra) => postJSON("../api/assets/copy", { ...body, ...extra });
+    const failed = (result) => showError(copyResult, result);
+    const [planned, plan] = await post({ dry_run: true });
+    if (!planned) return failed(plan);
+    const total = Object.values(plan.copied).reduce((a, b) => a + b, 0);
+    if (!total) return fill(copyResult, el("span", { class: "muted" }, " Nothing to copy."));
+    const counts = Object.entries(plan.copied).filter(([, n]) => n)
+      .map(([kind, n]) => `${n} ${kind}${n === 1 ? "" : "s"}`).join(", ");
+    let question = direction === "export"
+      ? `Copy ${counts} from the store into:\n${Object.values(plan.folders).map((f) => f[0]).join("\n")}`
+      : `Copy ${counts} from:\n${Object.values(plan.folders).flat().join("\n")}\ninto the store? Changed files add a revision, nothing is lost.`;
+    if (plan.replaced.length) question += `\n\nThese files will be overwritten:\n${plan.replaced.join("\n")}`;
+    if (!confirm(question)) return;
+    const [done, result] = await post({});
+    if (!done) return failed(result);
+    fill(copyResult, el("span", { class: "muted" }, ` Copied ${counts}.`));
+  };
+  const copyButton = el("button", { type: "button", onclick: copyAssets });
+  const explain = () => {
+    const store = inputs.store.value.trim();
+    fill(notes.store, store && store !== (data.settings.store ?? "")
+      ? [" ", el("strong", {}, "Runs, Inbox items, logs and stored assets are not moved by saving."),
+        editable ? [" Copy them first; the new store must be empty or new:",
+          el("span", { class: "setting-copy" }, storeButton, storeResult)] : null]
+      : null);
+    const inStore = inputs.assets.value === "store";
+    for (const name of ASSET_DIRECTORY_FIELDS) {
+      rows[name].classList.toggle("unused", inStore);
+      if (editable) {
+        inputs[name].disabled = inStore;
+        if (browseButtons[name]) browseButtons[name].disabled = inStore;
+      }
+      const empty = !inputs[name].value.trim();
+      fill(notes[name], inStore
+        ? [" ", el("strong", {}, "Not used while assets are in the store;"), " kept for switching back."]
+        : fromStore && empty
+        ? [" Empty: ", el("code", {}, name), " beside the settings file, created when you save."]
+        : null);
+    }
+    const switching = editable && inStore !== fromStore;
+    copyButton.textContent = inStore ? "Copy the folders' files into the store" : "Copy stored assets into these folders";
+    if (!switching) fill(copyResult);
+    const copy = switching ? [" ", el("span", { class: "setting-copy" }, copyButton, copyResult)] : null;
+    fill(notes.assets, inStore
+      ? [" ", el("strong", {}, "Kept in the status store"), ` (${data.store}): every save is a new revision, and earlier ones stay readable. The directories below are not used.`,
+        switching ? " Your files are not in the store yet:" : null, copy]
+      : fromStore
+      ? [" ", el("strong", {}, "Assets saved in the store stay there."), " Copy them into the folders below to keep working with them as files:", copy]
+      : null);
+  };
+  for (const name of ["store", "assets", ...ASSET_DIRECTORY_FIELDS]) {
+    inputs[name].addEventListener(inputs[name].tagName === "SELECT" ? "change" : "input", explain);
+  }
+  explain();
+  const save = async () => {
+    const body = {};
+    for (const field of PROJECT_FIELDS) {
+      const raw = inputs[field.name].value;
+      body[field.name] = field.list ? raw.split("\n").map((s) => s.trim()).filter(Boolean)
+        : field.number ? (raw.trim() ? Number(raw) : null)
+        : raw.trim() || null;
+    }
+    for (const span of Object.values(errors)) fill(span);
+    fill(message, el("p", { class: "muted" }, "Saving…"));
+    const response = await fetch("../api/settings", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      for (const [name, why] of Object.entries(result.errors || {})) if (errors[name]) fill(errors[name], why);
+      fill(message, el("p", { class: "error" }, "Not saved: fix the fields marked above."));
+      return;
+    }
+    forgetModels();  // the base URL may have changed
+    fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
+    setTimeout(() => show(...settingsSections(result)), 1200);
+  };
+  // v2: the Save bar sticks to the bottom of the window and says when there are unsaved changes
+  const dirty = el("span", { class: "muted small" });
+  const section = el("section", { class: "settings-card" },
+    el("h3", {}, "Project"),
+    el("p", { class: "muted" },
+      editable ? ["Shared settings in ", el("code", {}, data.file), ". Relative paths are relative to ",
+        el("code", {}, data.root), "."]
+        : "Read-only: the studio was started without a settings file."),
+    Object.entries(groups).map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
+    editable ? el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, "Save"), dirty, message) : message);
+  for (const kind of ["input", "change"]) {
+    section.addEventListener(kind, (event) => {
+      if (event.target.closest(".settings-group")) dirty.textContent = "Unsaved changes";
+    });
+  }
+  return section;
+}
+
+function serverSection(data) {
+  return el("section", { class: "settings-card" },
+    el("h3", {}, "Server"),
+    el("p", { class: "muted" }, "Set when the studio starts; restart it to change these."),
+    el("dl", { class: "settings-facts" },
+      el("dt", {}, "Status store"), el("dd", { class: "mono" }, data.store,
+        data.store_after_restart !== data.store
+          ? el("div", { class: "muted" }, "After a restart: ", el("code", {}, data.store_after_restart))
+          : null),
+      el("dt", {}, "Settings file"), el("dd", { class: "mono" }, data.file || "none"),
+      el("dt", {}, "Address"), el("dd", { class: "mono" }, location.host)));
+}
+
+// v2: a side nav of the cards and the Project card's groups (buttons that scroll: the hash is the route)
+function settingsSections(data) {
+  const cards = [preferencesSection(), projectSection(data), serverSection(data)];
+  const anchors = [];
+  for (const card of cards) {
+    anchors.push([card, card.querySelector("h3")?.textContent || "", false]);
+    for (const legend of card.querySelectorAll("fieldset.settings-group > legend")) anchors.push([legend.parentElement, legend.textContent, true]);
+  }
+  const nav = el("nav", { class: "settings-nav", "aria-label": "Settings sections" },
+    anchors.map(([target, label, sub]) => el("button", {
+      type: "button", class: sub ? "link sub" : "link",
+      onclick: () => target.scrollIntoView({ behavior: "smooth", block: "start" }),
+    }, label)));
+  return [pageHead("Settings", "Your preferences are kept in this browser; the project's are shared through its settings file."),
+    el("div", { class: "settings-layout" }, nav, el("div", { class: "settings" }, cards))];
+}
+
+function renderSettings(data) {
+  show(...settingsSections(data));
+}
+
+// Folder picker: browses the server's disk (GET api/browse), as the studio reads paths there.
+// A browser's own file dialog can't be used: it never tells a page the real path.
+// Picks a folder (directory fields) or a file (MCP config, model registry); paths inside
+// the settings file's folder are returned relative to it.
+async function openPicker(field, start, onPick) {
+  const wantFile = field.browse === "file";
+  const dialog = el("dialog", { class: "picker" });
+  const close = () => { dialog.close(); dialog.remove(); };
+  const location_ = el("input", { type: "text", class: "mono", spellcheck: "false", "aria-label": "Folder" });
+  const list = el("ul", { class: "picker-list" });
+  const message = el("p", { class: "error" });
+  const choose = el("button", { type: "button", class: "primary" }, wantFile ? "Choose file" : "Choose this folder");
+  let current = null;
+  let selectedFile = null;
+  const pathOf = (name) => (current.relative === null ? `${current.path}/${name}`
+    : current.relative === "." ? name : `${current.relative}/${name}`);
+  const load = async (path) => {
+    const query = new URLSearchParams({ path: path || "", files: wantFile ? "1" : "0" });
+    try {
+      current = await fetchJson(`../api/browse?${query}`);
+    } catch (error) {
+      fill(message, error.message);
+      return;
+    }
+    fill(message);
+    selectedFile = null;
+    location_.value = current.path;
+    choose.disabled = wantFile;
+    const item = (label, cls, onclick, ondblclick) =>
+      el("li", {}, el("button", { type: "button", class: `picker-item ${cls}`, onclick, ...(ondblclick ? { ondblclick } : {}) }, label));
+    fill(list,
+      current.parent ? item("↑ ..", "up", () => load(current.parent)) : null,
+      current.folders.map((name) => item(`📁 ${name}`, "folder", () => load(`${current.path}/${name}`))),
+      current.files.map((name) => item(`📄 ${name}`, "file", (event) => {
+        for (const b of list.querySelectorAll(".picker-item.selected")) b.classList.remove("selected");
+        event.currentTarget.classList.add("selected");
+        selectedFile = name;
+        choose.disabled = false;
+      }, () => { onPick(pathOf(name)); close(); })),
+      current.folders.length || current.files.length ? null : el("li", { class: "muted" }, wantFile ? "Empty folder" : "No subfolders"));
+  };
+  location_.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); load(location_.value); } });
+  choose.addEventListener("click", () => {
+    if (wantFile && !selectedFile) return;
+    onPick(wantFile ? pathOf(selectedFile) : current.relative ?? current.path);
+    close();
+  });
+  dialog.append(
+    el("h3", {}, wantFile ? `Choose ${field.label.toLowerCase()}` : `Choose a folder: ${field.label}`),
+    el("div", { class: "picker-bar" }, location_,
+      el("button", { type: "button", onclick: () => load(location_.value) }, "Go"),
+      el("button", { type: "button", onclick: () => load(current?.home) }, "Home")),
+    list, message,
+    el("div", { class: "create-actions" }, choose, el("button", { type: "button", onclick: close }, "Cancel")));
+  dialog.addEventListener("cancel", close);
+  document.body.append(dialog);
+  dialog.showModal();
+  await load(start);
+  if (!current) await load(""); // the start path is gone: begin at the project folder
+}

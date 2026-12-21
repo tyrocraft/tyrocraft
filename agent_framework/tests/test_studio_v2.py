@@ -1,0 +1,372 @@
+"""Studio v2: a redesigned copy of the studio UI, served at /v2/ beside v1 for A/B tests."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Tuple
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from agent_framework.studio import create_app  # noqa: E402
+
+STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
+V2_DIR = STATIC_DIR / "v2"
+EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples" / "workflows"
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    with TestClient(create_app(tmp_path / "status.json", EXAMPLES_DIR)) as test_client:
+        yield test_client
+
+
+def test_serves_v2_beside_v1(client: TestClient) -> None:
+    assert "<title>Workflow Studio</title>" in client.get("/").text
+    index = client.get("/v2/")
+    assert index.status_code == 200
+    assert "<title>Workflow Studio v2</title>" in index.text
+    for src in re.findall(r'<(?:script src|link rel="stylesheet" href)="([^"]+)"', index.text):
+        assert client.get(f"/v2/{src}").status_code == 200, src
+
+
+def test_v2_calls_the_api_of_the_server_root() -> None:
+    # v2 lives under /v2/, the API under /api/: every API URL in v2 goes up one level
+    for path in V2_DIR.glob("*.js"):
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"[\"'`]api/", text), path.name
+
+
+def test_v2_links_back_to_v1() -> None:
+    assert 'href="../"' in (V2_DIR / "index.html").read_text(encoding="utf-8")
+
+
+def test_v2_loads_nothing_from_elsewhere() -> None:
+    # Like v1: works offline, the only URL is the SVG namespace
+    for path in V2_DIR.glob("*.*"):
+        if path.suffix not in {".html", ".css", ".js"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        urls = set(re.findall(r"https?://[^\s\"'`)]+", text))
+        assert urls <= {"http://www.w3.org/2000/svg"}, (path.name, urls)
+        assert "@import" not in text, path.name
+
+
+# ------------------------------------------------------------ helpers (lib.js), run in Node
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js to run lib.js")
+
+_LIB_SCRIPT = """
+const lib = require(process.argv[1]);
+const calls = JSON.parse(require("fs").readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify(calls.map(([name, args]) => lib[name](...args))));
+"""
+
+
+def _lib(*calls: Tuple[str, List[Any]]) -> List[Any]:
+    """Each (function, arguments) of lib.js called in Node, its results."""
+    done = subprocess.run(
+        ["node", "-e", _LIB_SCRIPT, str(V2_DIR / "lib.js")],
+        input=json.dumps(calls),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)  # type: ignore[no-any-return]
+
+
+NOW = 1_800_000_000_000  # ms
+HOUR = 3600 * 1000
+
+
+def _iso(ms_before_now: float) -> str:
+    return datetime.fromtimestamp((NOW - ms_before_now) / 1000, tz=UTC).isoformat()
+
+
+@needs_node
+def test_ago_says_how_long_ago_in_words() -> None:
+    cases = [0, 59_000, 5 * 60_000, 3 * HOUR, 30 * HOUR, 4 * 24 * HOUR]
+    assert _lib(*[("ago", [_iso(before), NOW]) for before in cases]) == [
+        "just now",
+        "just now",
+        "5 min ago",
+        "3 h ago",
+        "yesterday",
+        "4 d ago",
+    ]
+    assert _lib(("ago", [None, NOW])) == [""]
+
+
+def _run(status: str, before_ms: float = HOUR, tags: Any = (), ms: Any = 1000) -> Dict[str, Any]:
+    return {"status": status, "started_at": _iso(before_ms), "tags": list(tags), "duration_ms": ms}
+
+
+RUNS = [
+    _run("running"),
+    _run("queued"),
+    _run("suspended"),
+    _run("failed", ms=4000),
+    _run("abandoned"),
+    _run("succeeded", ms=1000),
+    _run("succeeded", ms=2000),
+    _run("succeeded", tags=["dry-run"], ms=10),
+    _run("cancelled"),
+    _run("succeeded", before_ms=48 * HOUR, ms=99_000),  # older than a day
+]
+
+
+@needs_node
+def test_status_chips_group_and_count_runs() -> None:
+    counts, failed, dry_hidden = _lib(
+        ("statusCounts", [RUNS]),
+        ("filterRuns", [RUNS, "failed"]),
+        ("filterRuns", [RUNS, "succeeded", True]),
+    )
+    assert counts == {
+        "all": 10,
+        "running": 2,
+        "waiting": 1,
+        "failed": 2,
+        "succeeded": 4,
+        "cancelled": 1,
+    }
+    assert [run["status"] for run in failed] == ["failed", "abandoned"]
+    assert len(dry_hidden) == 3
+
+
+@needs_node
+def test_overview_covers_the_last_day_without_dry_runs() -> None:
+    (summary,) = _lib(("overview", [RUNS, NOW]))
+    # 9 recent runs, one of them a dry run; finished: failed (4 s), succeeded (1 s, 2 s)
+    assert summary == {"runs": 8, "success_rate": 2 / 3, "p95_ms": 4000, "waiting": 1}
+    (empty,) = _lib(("overview", [[], NOW]))
+    assert empty == {"runs": 0, "success_rate": None, "p95_ms": None, "waiting": 0}
+
+
+@needs_node
+def test_trigger_names_how_a_run_started() -> None:
+    runs = [
+        {"tags": []},
+        {"tags": ["scheduled"]},
+        {"tags": ["dry-run"]},
+        {"tags": ["dry-run", "draft"]},
+        {},
+    ]
+    assert _lib(*[("trigger", [run]) for run in runs]) == [
+        "manual",
+        "scheduled",
+        "dry run",
+        "dry run · draft",
+        "manual",
+    ]
+
+
+# ------------------------------------------------------------ app bar
+
+
+def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
+    index = (V2_DIR / "index.html").read_text(encoding="utf-8")
+    nav = re.search(r"<nav[^>]*>(.*?)</nav>", index, re.S)
+    assert nav is not None
+    sections = re.findall(r'data-section="([a-z]+)"', nav.group(1))
+    assert sections == [
+        "runs",
+        "workflows",
+        "inbox",
+        "analytics",
+        "schedules",
+        "schemas",
+        "settings",
+    ]
+    assert re.search(r'<details class="more"', nav.group(1))  # schemas and settings are under More
+    assert re.search(r'<a [^>]*class="new-workflow[^"]*"[^>]*href="#/create"', index)
+    assert '<script src="lib.js" defer>' in index
+
+
+def test_create_start_points_to_the_prebuilt_builders() -> None:
+    # The start chooser links "Describe it" to the builder and leaves both builders out of
+    # the templates, by their prebuilt file names
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    prebuilt = STATIC_DIR.parents[1] / "workflows"
+    named = set(re.findall(r"prebuilt:\(?([a-z_|]+)\)?\\?\.json", app))
+    files = {name for group in named for name in group.split("|")}
+    assert {"build_a_workflow", "workflow_builder"} <= files
+    for name in files:
+        assert (prebuilt / f"{name}.json").is_file(), name
+
+
+# ------------------------------------------------------------ run page helpers
+
+
+def _node(
+    node_id: str, start: float, end: Any, status: str = "succeeded", **extra: Any
+) -> Dict[str, Any]:
+    """A node execution from start to end ms after NOW - 10 s (end None: still running)."""
+    base = NOW - 10_000
+    return {
+        "node_run_id": f"{node_id}-{start}",
+        "node_id": node_id,
+        "status": status,
+        "started_at": _iso(NOW - (base + start)),
+        "finished_at": None if end is None else _iso(NOW - (base + end)),
+        **extra,
+    }
+
+
+@needs_node
+def test_node_tree_lists_children_under_their_container() -> None:
+    nodes = [
+        _node("loop", 0, 300),
+        _node("step", 10, 100, parent_node_id="loop"),
+        _node("step", 110, 200, parent_node_id="loop"),
+        _node("after", 300, 400),
+    ]
+    (tree,) = _lib(("nodeTree", [nodes]))
+    assert [(node["node_id"], level) for node, level in tree] == [
+        ("loop", 0),
+        ("step", 1),
+        ("step", 1),
+        ("after", 0),
+    ]
+
+
+@needs_node
+def test_timeline_places_executions_on_the_run_axis() -> None:
+    run = {
+        "started_at": _iso(10_000),
+        "finished_at": _iso(9_000),
+        "nodes": [_node("a", 0, 250), _node("b", 250, 1000), _node("c", 500, None, "running")],
+    }
+    (placed,) = _lib(("timeline", [run, NOW - 9_000]))
+    assert placed["span_ms"] == 1000
+    rows = {row["node_id"]: row for row in placed["rows"]}
+    assert (rows["a"]["offset"], rows["a"]["width"]) == (0, 0.25)
+    assert (rows["b"]["offset"], rows["b"]["width"]) == (0.25, 0.75)
+    assert rows["c"]["running"] and rows["c"]["offset"] == 0.5 and rows["c"]["width"] == 0.5
+
+
+@needs_node
+def test_headline_names_the_node_a_run_failed_at() -> None:
+    failed = {
+        "status": "failed",
+        "nodes": [
+            _node("group", 0, 100, "failed"),
+            _node("inner", 10, 90, "failed", parent_node_id="group"),
+            _node("other", 0, 50),
+        ],
+    }
+    results = _lib(
+        ("headline", [failed]),
+        ("headline", [{"status": "failed", "nodes": []}]),
+        ("headline", [{"status": "suspended", "nodes": []}]),
+        ("headline", [{"status": "succeeded", "nodes": []}]),
+    )
+    assert results == [
+        {"tone": "failed", "title": "Failed at inner", "node_id": "inner"},
+        {"tone": "failed", "title": "Failed", "node_id": None},
+        {"tone": "suspended", "title": "Waiting for a person", "node_id": None},
+        {"tone": "succeeded", "title": "Succeeded", "node_id": None},
+    ]
+
+
+@needs_node
+def test_tokens_add_up_the_node_executions() -> None:
+    run = {"nodes": [{"total_tokens": 10}, {"total_tokens": 5}, {}]}
+    assert _lib(("tokens", [run]), ("tokens", [{"nodes": [{}]}])) == [15, None]
+
+
+# ------------------------------------------------------------ workflow page helpers
+
+
+@needs_node
+def test_workflow_stats_summarise_the_recent_real_runs() -> None:
+    runs = [
+        _run("succeeded", tags=["dry-run"]),  # newest, but a dry run
+        _run("running"),
+        _run("failed", ms=3000),
+        _run("succeeded", ms=1000),
+        _run("succeeded", ms=2000),
+        _run("cancelled"),
+    ]
+    stats, empty = _lib(("workflowStats", [runs]), ("workflowStats", [[]]))
+    assert stats["last"]["status"] == "running"
+    assert (stats["finished"], stats["success_rate"], stats["p95_ms"]) == (3, 2 / 3, 3000)
+    assert empty == {"last": None, "finished": 0, "success_rate": None, "p95_ms": None}
+
+
+def test_stats_by_workflow_group_runs_by_workflow_id() -> None:
+    runs = [
+        {**_run("failed"), "workflow_id": "a"},
+        {**_run("succeeded"), "workflow_id": "b"},
+        {**_run("succeeded"), "workflow_id": "a"},
+    ]
+    (stats,) = _lib(("statsByWorkflow", [runs]))
+    assert sorted(stats) == ["a", "b"]
+    assert stats["a"]["last"]["status"] == "failed" and stats["a"]["success_rate"] == 0.5
+    assert stats["b"]["finished"] == 1
+
+
+WORKFLOWS = [
+    {
+        "file": "triage.json",
+        "workflow_id": "triage",
+        "workflow_name": "Ticket Triage",
+        "prebuilt": False,
+    },
+    {
+        "file": "notes.json",
+        "workflow_id": "notes",
+        "description": "Summarise meeting notes",
+        "prebuilt": False,
+    },
+    {
+        "file": "prebuilt:build_a_workflow.json",
+        "workflow_id": "build",
+        "workflow_name": "Build a workflow",
+        "prebuilt": True,
+    },
+]
+
+
+def test_filter_workflows_by_kind_and_words() -> None:
+    def files(*args: Any) -> List[str]:
+        (found,) = _lib(("filterWorkflows", [WORKFLOWS, *args]))
+        return [w["file"] for w in found]
+
+    assert len(files()) == 3
+    assert files("", "yours") == ["triage.json", "notes.json"]
+    assert files("", "prebuilt") == ["prebuilt:build_a_workflow.json"]
+    assert files("TRIAGE") == ["triage.json"]  # case ignored
+    assert files("meeting summarise") == ["notes.json"]  # every word, in any field
+    assert files("build", "yours") == []
+
+
+def test_cron_text_puts_common_expressions_in_words() -> None:
+    cases = {
+        "0 9 * * 1-5": "At 09:00 on weekdays",
+        "30 8,17 * * *": "At 08:30, 17:30 every day",
+        "*/15 * * * *": "Every 15 minutes",
+        "* * * * *": "Every minute",
+        "5 * * * *": "Every hour at :05",
+        "0 */6 * * *": "Every 6 hours at :00",
+        "0 7 * * 0,6": "At 07:00 on weekends",
+        "0 7 * * 1,3": "At 07:00 on Mon, Wed",
+        "0 7 * * 2-4": "At 07:00 on Tue–Thu",
+        "0 0 1 * *": "At 00:00 on day 1 of the month",
+        "0 0 1 1,7 *": "At 00:00 on day 1 of the month in Jan, Jul",
+        "0 9 * * MON": None,  # names: left to the cron itself
+        "0 9 * *": None,
+        "61 9 * * *": None,
+        "": None,
+    }
+    got = _lib(*[("cronText", [expression]) for expression in cases])
+    assert dict(zip(cases, got, strict=True)) == cases

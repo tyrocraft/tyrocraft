@@ -1,0 +1,226 @@
+"use strict";
+// Studio v2: helpers without the DOM, loaded before app.js (window.studioLib) and
+// tested with Node (module.exports)
+(function (root) {
+  const MINUTE = 60 * 1000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+
+  // "just now", "5 min ago", "3 h ago", "yesterday", "4 d ago", then the date
+  function ago(iso, now = Date.now()) {
+    if (!iso) return "";
+    const then = new Date(iso).getTime();
+    const elapsed = Math.max(0, now - then);
+    if (elapsed < MINUTE) return "just now";
+    if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)} min ago`;
+    if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)} h ago`;
+    if (elapsed < 2 * DAY) return "yesterday";
+    if (elapsed < 7 * DAY) return `${Math.floor(elapsed / DAY)} d ago`;
+    return new Date(then).toLocaleDateString();
+  }
+
+  // The run list's status chips: each groups the run statuses it shows
+  const STATUS_GROUPS = {
+    running: ["queued", "running"],
+    waiting: ["suspended"],
+    failed: ["failed", "abandoned"],
+    succeeded: ["succeeded"],
+    cancelled: ["cancelled"],
+  };
+
+  function statusGroup(status) {
+    return Object.keys(STATUS_GROUPS).find((group) => STATUS_GROUPS[group].includes(status)) || null;
+  }
+
+  function isDryRun(run) {
+    return (run.tags || []).includes("dry-run");
+  }
+
+  // How a run was started, from its tags
+  function trigger(run) {
+    const tags = run.tags || [];
+    if (tags.includes("dry-run")) return tags.includes("draft") ? "dry run · draft" : "dry run";
+    if (tags.includes("scheduled")) return "scheduled";
+    return "manual";
+  }
+
+  // Runs of a status group ("all": every run), without dry runs if hideDry
+  function filterRuns(runs, group = "all", hideDry = false) {
+    return runs.filter((run) => (!hideDry || !isDryRun(run)) && (group === "all" || statusGroup(run.status) === group));
+  }
+
+  // How many runs each chip shows: {all, running, waiting, failed, succeeded, cancelled}
+  function statusCounts(runs) {
+    const counts = { all: runs.length };
+    for (const group of Object.keys(STATUS_GROUPS)) counts[group] = filterRuns(runs, group).length;
+    return counts;
+  }
+
+  // Nearest-rank percentile of numbers (null for none)
+  function percentile(values, p) {
+    if (!values.length) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
+  }
+
+  // The run list's overview of the last 24 hours, dry runs left out: how many runs started,
+  // the share of finished ones (succeeded or failed) that succeeded, the p95 duration of
+  // finished ones, and how many runs wait for a person (any age)
+  function overview(runs, now = Date.now()) {
+    const real = runs.filter((run) => !isDryRun(run));
+    const recent = real.filter((run) => run.started_at && now - new Date(run.started_at).getTime() < DAY);
+    const finished = recent.filter((run) => ["succeeded", "failed"].includes(run.status));
+    const succeeded = finished.filter((run) => run.status === "succeeded").length;
+    const durations = finished.map((run) => run.duration_ms).filter((ms) => typeof ms === "number");
+    return {
+      runs: recent.length,
+      success_rate: finished.length ? succeeded / finished.length : null,
+      p95_ms: percentile(durations, 95),
+      waiting: real.filter((run) => run.status === "suspended").length,
+    };
+  }
+
+  // Node executions as a tree, each under the container that ran it (in start order): a
+  // container run several times lists its children once. [[node, level], ...]
+  function nodeTree(nodes) {
+    const ids = new Set(nodes.map((node) => node.node_id));
+    const childrenOf = {};
+    for (const node of nodes) (childrenOf[ids.has(node.parent_node_id) ? node.parent_node_id : ""] ||= []).push(node);
+    const ordered = [];
+    const expanded = new Set();
+    const visit = (parent, level) => {
+      for (const node of childrenOf[parent] || []) {
+        ordered.push([node, level]);
+        if (!expanded.has(node.node_id)) {
+          expanded.add(node.node_id);
+          visit(node.node_id, level + 1);
+        }
+      }
+    };
+    visit("", 0);
+    return ordered;
+  }
+
+  // The run's node executions on one time axis (the tree's order): where each starts and
+  // how long it takes, as fractions of the run (unfinished ones end now), and the run's span
+  function timeline(run, now = Date.now()) {
+    const ms = (iso) => (iso ? new Date(iso).getTime() : null);
+    const start = ms(run.started_at) ?? Math.min(...run.nodes.map((node) => ms(node.started_at)).filter((t) => t !== null));
+    const ends = run.nodes.map((node) => ms(node.finished_at) ?? now);
+    const end = Math.max(ms(run.finished_at) ?? now, ...ends, start + 1);
+    const span = end - start;
+    return {
+      span_ms: span,
+      rows: nodeTree(run.nodes).map(([node, level]) => {
+        const from = (ms(node.started_at) ?? start) - start;
+        const to = (ms(node.finished_at) ?? now) - start;
+        return { node_run_id: node.node_run_id, node_id: node.node_id, level, status: node.status,
+          offset: Math.max(0, from / span), width: Math.max(0, (to - from) / span), running: !node.finished_at };
+      }),
+    };
+  }
+
+  // Where a failed run failed: its first failed node execution that no failed one ran under
+  function failedNode(run) {
+    const failed = (run.nodes || []).filter((node) => node.status === "failed");
+    const parents = new Set(failed.map((node) => node.parent_node_id).filter(Boolean));
+    return failed.find((node) => !parents.has(node.node_id)) || null;
+  }
+
+  // The run page's headline: a tone (the status colour) and a title
+  function headline(run) {
+    const titles = { succeeded: "Succeeded", running: "Running", queued: "Queued", suspended: "Waiting for a person",
+      cancelled: "Cancelled", abandoned: "Abandoned" };
+    if (run.status === "failed") {
+      const node = failedNode(run);
+      return { tone: "failed", title: node ? `Failed at ${node.node_id}` : "Failed", node_id: node ? node.node_id : null };
+    }
+    return { tone: run.status, title: titles[run.status] || run.status, node_id: null };
+  }
+
+  // The token total of a run's node executions (null if none reported any)
+  function tokens(run) {
+    const counted = (run.nodes || []).map((node) => node.total_tokens).filter((n) => typeof n === "number");
+    return counted.length ? counted.reduce((a, b) => a + b, 0) : null;
+  }
+
+  // A workflow's recent runs (newest first), dry runs left out: the last one, how many of
+  // them finished (succeeded or failed), the share that succeeded and their p95 duration
+  function workflowStats(runs) {
+    const real = runs.filter((run) => !isDryRun(run));
+    const finished = real.filter((run) => ["succeeded", "failed"].includes(run.status));
+    const durations = finished.map((run) => run.duration_ms).filter((ms) => typeof ms === "number");
+    return {
+      last: real[0] || null,
+      finished: finished.length,
+      success_rate: finished.length ? finished.filter((run) => run.status === "succeeded").length / finished.length : null,
+      p95_ms: percentile(durations, 95),
+    };
+  }
+
+  // The Workflows list: kind "all" | "yours" | "prebuilt", then a search in names, IDs, files
+  // and descriptions (case ignored; every word must match)
+  function filterWorkflows(workflows, query = "", kind = "all") {
+    const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+    return workflows.filter((w) => {
+      if (kind === "yours" && w.prebuilt) return false;
+      if (kind === "prebuilt" && !w.prebuilt) return false;
+      const text = [w.workflow_name, w.workflow_id, w.file, w.description].filter(Boolean).join(" ").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  }
+
+  // workflowStats of each workflow_id among runs (newest first): {workflow_id: stats}
+  function statsByWorkflow(runs) {
+    const groups = new Map();
+    for (const run of runs) {
+      if (!groups.has(run.workflow_id)) groups.set(run.workflow_id, []);
+      groups.get(run.workflow_id).push(run);
+    }
+    return Object.fromEntries([...groups].map(([id, list]) => [id, workflowStats(list)]));
+  }
+
+  // A 5-field cron expression in words ("At 09:00 on weekdays"), for the common shapes;
+  // null for one it can't put in words (or that isn't 5 fields)
+  const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function cronText(expression) {
+    const fields = String(expression ?? "").trim().split(/\s+/);
+    if (fields.length !== 5) return null;
+    const [minute, hour, dom, month, dow] = fields;
+    const num = (text, max) => /^\d+$/.test(text) && Number(text) <= max;
+    const list = (text, max) => text.split(",").every((part) => num(part, max)) ? text.split(",").map(Number) : null;
+    const every = (text) => /^\*\/(\d+)$/.exec(text)?.[1];
+    const pad = (n) => String(n).padStart(2, "0");
+    let time = null;
+    if (minute === "*" && hour === "*") time = "Every minute";
+    else if (every(minute) && hour === "*") time = `Every ${every(minute)} minutes`;
+    else if (num(minute, 59) && hour === "*") time = `Every hour at :${pad(minute)}`;
+    else if (num(minute, 59) && every(hour)) time = `Every ${every(hour)} hours at :${pad(minute)}`;
+    else if (num(minute, 59) && list(hour, 23)) time = `At ${list(hour, 23).map((h) => `${pad(h)}:${pad(minute)}`).join(", ")}`;
+    if (time === null) return null;
+
+    const days = (() => {
+      if (dow === "*") return null;
+      if (dow === "1-5") return "on weekdays";
+      if (["0,6", "6,0", "6,7", "6-7"].includes(dow)) return "on weekends";
+      const range = /^(\d)-(\d)$/.exec(dow);
+      if (range && Number(range[1]) < Number(range[2]) && Number(range[2]) <= 7) {
+        return `${DAYS[Number(range[1]) % 7]}–${DAYS[Number(range[2]) % 7]}`.replace(/^/, "on ");
+      }
+      const each = list(dow, 7);
+      return each ? `on ${each.map((d) => DAYS[d % 7]).join(", ")}` : undefined;
+    })();
+    const dates = dom === "*" ? null : list(dom, 31) ? `on day ${list(dom, 31).join(", ")} of the month` : undefined;
+    const months = month === "*" ? null : list(month, 12)?.every((m) => m >= 1)
+      ? `in ${list(month, 12).map((m) => MONTHS[m - 1]).join(", ")}` : undefined;
+    if ([days, dates, months].includes(undefined)) return null;
+    const when = [dates, days && dates ? days.replace(/^on /, "or on ") : days, months].filter(Boolean);
+    return [time, ...(when.length ? when : time.startsWith("At") ? ["every day"] : [])].join(" ");
+  }
+
+  const api = { cronText, filterWorkflows, statsByWorkflow, ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+    nodeTree, timeline, failedNode, headline, tokens, workflowStats };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.studioLib = api;
+})(this);
