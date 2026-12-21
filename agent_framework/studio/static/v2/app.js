@@ -30,7 +30,7 @@ let selectedNode = null; // the workflow node selected in the graph (see selectN
 let shownGraph = null; // the graph drawing on screen, kept while only statuses change (see graphElement)
 let graphColour = "run"; // what a run's graph colours: this run's statuses, or a KPI (KPI_COLOURS)
 let selectionListener = null; // v2: the current page's reaction to a selected node (the run page's node panel)
-let runTab = "graph"; // v2: the run page's open tab, kept across runs
+let runTab = "graph"; // v2: the run page's open tab, kept across runs and in the URL (?tab=), so a reload keeps it
 let createJsonOpen = false; // v2: whether the Create page shows the JSON drawer
 
 // A DOM element; string and number children become text, never HTML.
@@ -1237,7 +1237,12 @@ async function renderRun(run) {
               el("tbody", {}, toolRows)))
             : null],
           ["log", `Log (${run.logs?.length || 0})`, run.logs?.length ? el("div", {}, logSection(run.logs)) : null],
-        ], runTab, (key) => { runTab = key; })),
+        ], runTab, (key) => {
+          runTab = key;
+          // In the URL without a navigation (replaceState fires no hashchange): a reload or a shared link opens it
+          const query = key === "graph" ? "" : `?tab=${key}`;
+          history.replaceState(null, "", `#/runs/${encodeURIComponent(run.run_id)}${query}`);
+        })),
       panelSlot));
 }
 
@@ -3179,7 +3184,7 @@ async function route() {
   view.classList.remove("wide");
   shownGraph = null;
   const hash = location.hash.replace(/^#/, "") || "/";
-  const match = hash.match(/^\/runs\/(.+)$/);
+  const match = hash.match(/^\/runs\/([^?]+)(?:\?(.*))?$/);
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
   const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
@@ -3252,6 +3257,9 @@ async function route() {
   } else if (hash === "/workflows") {
     page = { url: "../api/workflows", render: renderWorkflows, interval: () => listRefreshMs() };
   } else if (match) {
+    const tab = new URLSearchParams(match[2] || "").get("tab");
+    if (tab) runTab = tab; // an unknown one falls back to the first tab
+    else if (runTab !== "graph") history.replaceState(null, "", `#/runs/${match[1]}?tab=${runTab}`); // kept from the last run
     page = {
       url: `../api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
       events: `../api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}/events`,
