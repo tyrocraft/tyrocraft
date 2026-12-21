@@ -144,8 +144,22 @@
     return counted.length ? counted.reduce((a, b) => a + b, 0) : null;
   }
 
+  // A workflow's recent runs (newest first), dry runs left out: the last one, how many of
+  // them finished (succeeded or failed), the share that succeeded and their p95 duration
+  function workflowStats(runs) {
+    const real = runs.filter((run) => !isDryRun(run));
+    const finished = real.filter((run) => ["succeeded", "failed"].includes(run.status));
+    const durations = finished.map((run) => run.duration_ms).filter((ms) => typeof ms === "number");
+    return {
+      last: real[0] || null,
+      finished: finished.length,
+      success_rate: finished.length ? finished.filter((run) => run.status === "succeeded").length / finished.length : null,
+      p95_ms: percentile(durations, 95),
+    };
+  }
+
   const api = { ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
-    nodeTree, timeline, failedNode, headline, tokens };
+    nodeTree, timeline, failedNode, headline, tokens, workflowStats };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);

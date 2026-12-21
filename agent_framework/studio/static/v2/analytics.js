@@ -69,17 +69,22 @@ const asNumber = (digits) => (v) => (v === null || v === undefined ? "–" : Num
 
 // Definition | Analytics, on a workflow's page and on its analytics page
 function workflowTabs(workflowId, file, active) {
-  const tab = (name, symbol, label, href) => {
+  const tab = (name, label, href) => {
     const current = active === name;
     if (!href) {
-      return el("span", { class: "tab disabled", title: "No definition of this workflow among the workflows" }, icon(symbol), label);
+      return el("span", { class: "tab disabled", title: "No definition of this workflow among the workflows" }, label);
     }
-    return el("a", { class: current ? "tab active" : "tab", href, ...(current ? { "aria-current": "page" } : {}) },
-      icon(symbol), label);
+    return el("a", { class: current ? "tab active" : "tab", href, ...(current ? { "aria-current": "page" } : {}) }, label);
   };
+  // v2: the workflow page's parts are tabs of their own (#/workflows/<file>?tab=), then Analytics
+  const part = (name) => (file ? `#/workflows/${workflowPath(file)}${name === "overview" ? "" : `?tab=${name}`}` : null);
   return el("div", { class: "subtabs", role: "navigation", "aria-label": "Workflow" },
-    tab("definition", "file", "Definition", file ? `#/workflows/${workflowPath(file)}` : null),
-    tab("analytics", "chart", "Analytics", `#/analytics/${encodeURIComponent(workflowId)}`));
+    tab("overview", "Overview", part("overview")),
+    tab("nodes", "Nodes", part("nodes")),
+    tab("plan", "Plan", part("plan")),
+    tab("definition", "Definition", part("definition")),
+    tab("runs", "Runs", part("runs")),
+    workflowId ? tab("analytics", "Analytics", `#/analytics/${encodeURIComponent(workflowId)}`) : null);
 }
 
 function renderAnalyticsOverview(data) {
