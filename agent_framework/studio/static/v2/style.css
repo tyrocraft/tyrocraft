@@ -1062,3 +1062,57 @@ td[data-label="Last run"] { white-space: nowrap; }
   table.workflows td[data-label="Last run"] { white-space: normal; }
   .workflow-cell .run-name { white-space: normal; }
 }
+
+/* ---- Studio v2: the Create editor on phones ---- */
+.sheet-close { display: none; }
+@media (max-width: 640px) {
+  /* The editor's bar: name and verdict, then the five actions on one even row */
+  .editor-bar { display: grid; grid-template-columns: repeat(2, var(--control-h)) repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .editor-bar > a.button.icon { grid-column: 1; }
+  .editor-bar input.draft-name { grid-column: 2 / 5; width: 100%; }
+  .editor-bar .draft-status { grid-column: 5; justify-self: end; }
+  .editor-bar .draft-note, .editor-bar .spacer { display: none; }
+  .editor-bar > button { min-width: 0; width: 100%; padding: 0 6px; justify-content: center; gap: 4px; }
+  .editor-bar > button:nth-of-type(-n+2) { font-size: 0; gap: 0; padding: 0; } /* Undo, Redo: icons */
+  .editor-canvas { scroll-margin-top: 60px; }
+  .json-drawer { position: fixed; inset: 52px 0 calc(60px + env(safe-area-inset-bottom)) 0; width: auto; z-index: 27; border-left: 0; }
+  .editor-bar > button.primary { margin-left: auto; }
+
+  .studio-editor { display: flex; flex-direction: column; overflow: visible; }
+  .editor-palette { order: 0; padding: 10px; gap: 8px; border-right: 0; border-bottom: 1px solid var(--border); overflow: visible; }
+  .editor-palette .eyebrow, .editor-palette .editor-help { display: none; }
+  .editor-palette .palette[role="toolbar"] { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+  .editor-palette .palette[role="toolbar"] > button { flex: none; height: 32px; }
+  .editor-palette .palette.copy-from { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .editor-canvas { order: 1; height: 52vh; min-height: 320px; }
+  .inspector { order: 2; border-left: 0; border-top: 1px solid var(--border); overflow: visible; }
+
+  /* A selected node's form: a sheet over the lower part of the screen, above the tab bar */
+  .studio-editor.node-open .inspector {
+    position: fixed; left: 0; right: 0; bottom: calc(60px + env(safe-area-inset-bottom)); z-index: 24;
+    max-height: 46vh; overflow: auto; padding: 8px 16px 16px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 16px 16px 0 0; box-shadow: 0 -12px 32px -12px rgba(16, 24, 40, 0.35);
+  }
+  .studio-editor.node-open .inspector::before {
+    content: ""; display: block; width: 36px; height: 4px; margin: 0 auto 6px; border-radius: 2px; background: var(--border-strong);
+  }
+  .studio-editor.node-open .inspector-head {
+    position: sticky; top: -8px; z-index: 1; margin: -8px -16px 0; padding: 8px 16px; background: var(--surface); align-items: center;
+  }
+  .studio-editor.node-open .inspector-head .eyebrow { margin-right: auto; }
+  .studio-editor.node-open .sheet-close { display: inline-grid; place-items: center; }
+  .studio-editor.node-open .problem-list { margin-top: 12px; }
+  main:has(.studio-editor.node-open) { padding-bottom: calc(46vh + 72px); } /* everything stays reachable behind the sheet */
+}
+
+/* ---- Studio v2: button rows line up on phones ---- */
+@media (max-width: 640px) {
+  /* Page actions fill the width, row by row, with buttons of a row sharing it evenly */
+  .page-actions { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+  .page-actions > * { flex: 1 1 auto; }
+  .page-actions > .btn-group { display: flex; }
+  .page-actions > .btn-group > *, .page-actions > a.button, .page-actions > button { flex: 1 1 0; justify-content: center; }
+  /* The graph's tools: icon buttons (their names stay as titles and for screen readers) */
+  .graph-tools button:not(.link) { font-size: 0; gap: 0; width: var(--control-h); min-width: 0; padding: 0; justify-content: center; }
+  .graph-tools button svg.i { width: 16px; height: 16px; }
+}
