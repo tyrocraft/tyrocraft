@@ -190,3 +190,83 @@ def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
     assert re.search(r'<details class="more"', nav.group(1))  # schemas and settings are under More
     assert re.search(r'<a [^>]*class="new-workflow[^"]*"[^>]*href="#/create"', index)
     assert '<script src="lib.js" defer>' in index
+
+
+# ------------------------------------------------------------ run page helpers
+
+
+def _node(
+    node_id: str, start: float, end: Any, status: str = "succeeded", **extra: Any
+) -> Dict[str, Any]:
+    """A node execution from start to end ms after NOW - 10 s (end None: still running)."""
+    base = NOW - 10_000
+    return {
+        "node_run_id": f"{node_id}-{start}",
+        "node_id": node_id,
+        "status": status,
+        "started_at": _iso(NOW - (base + start)),
+        "finished_at": None if end is None else _iso(NOW - (base + end)),
+        **extra,
+    }
+
+
+@needs_node
+def test_node_tree_lists_children_under_their_container() -> None:
+    nodes = [
+        _node("loop", 0, 300),
+        _node("step", 10, 100, parent_node_id="loop"),
+        _node("step", 110, 200, parent_node_id="loop"),
+        _node("after", 300, 400),
+    ]
+    (tree,) = _lib(("nodeTree", [nodes]))
+    assert [(node["node_id"], level) for node, level in tree] == [
+        ("loop", 0),
+        ("step", 1),
+        ("step", 1),
+        ("after", 0),
+    ]
+
+
+@needs_node
+def test_timeline_places_executions_on_the_run_axis() -> None:
+    run = {
+        "started_at": _iso(10_000),
+        "finished_at": _iso(9_000),
+        "nodes": [_node("a", 0, 250), _node("b", 250, 1000), _node("c", 500, None, "running")],
+    }
+    (placed,) = _lib(("timeline", [run, NOW - 9_000]))
+    assert placed["span_ms"] == 1000
+    rows = {row["node_id"]: row for row in placed["rows"]}
+    assert (rows["a"]["offset"], rows["a"]["width"]) == (0, 0.25)
+    assert (rows["b"]["offset"], rows["b"]["width"]) == (0.25, 0.75)
+    assert rows["c"]["running"] and rows["c"]["offset"] == 0.5 and rows["c"]["width"] == 0.5
+
+
+@needs_node
+def test_headline_names_the_node_a_run_failed_at() -> None:
+    failed = {
+        "status": "failed",
+        "nodes": [
+            _node("group", 0, 100, "failed"),
+            _node("inner", 10, 90, "failed", parent_node_id="group"),
+            _node("other", 0, 50),
+        ],
+    }
+    results = _lib(
+        ("headline", [failed]),
+        ("headline", [{"status": "failed", "nodes": []}]),
+        ("headline", [{"status": "suspended", "nodes": []}]),
+        ("headline", [{"status": "succeeded", "nodes": []}]),
+    )
+    assert results == [
+        {"tone": "failed", "title": "Failed at inner", "node_id": "inner"},
+        {"tone": "failed", "title": "Failed", "node_id": None},
+        {"tone": "suspended", "title": "Waiting for a person", "node_id": None},
+        {"tone": "succeeded", "title": "Succeeded", "node_id": None},
+    ]
+
+
+@needs_node
+def test_tokens_add_up_the_node_executions() -> None:
+    run = {"nodes": [{"total_tokens": 10}, {"total_tokens": 5}, {}]}
+    assert _lib(("tokens", [run]), ("tokens", [{"nodes": [{}]}])) == [15, None]

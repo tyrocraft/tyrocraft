@@ -80,7 +80,72 @@
     };
   }
 
-  const api = { ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview };
+  // Node executions as a tree, each under the container that ran it (in start order): a
+  // container run several times lists its children once. [[node, level], ...]
+  function nodeTree(nodes) {
+    const ids = new Set(nodes.map((node) => node.node_id));
+    const childrenOf = {};
+    for (const node of nodes) (childrenOf[ids.has(node.parent_node_id) ? node.parent_node_id : ""] ||= []).push(node);
+    const ordered = [];
+    const expanded = new Set();
+    const visit = (parent, level) => {
+      for (const node of childrenOf[parent] || []) {
+        ordered.push([node, level]);
+        if (!expanded.has(node.node_id)) {
+          expanded.add(node.node_id);
+          visit(node.node_id, level + 1);
+        }
+      }
+    };
+    visit("", 0);
+    return ordered;
+  }
+
+  // The run's node executions on one time axis (the tree's order): where each starts and
+  // how long it takes, as fractions of the run (unfinished ones end now), and the run's span
+  function timeline(run, now = Date.now()) {
+    const ms = (iso) => (iso ? new Date(iso).getTime() : null);
+    const start = ms(run.started_at) ?? Math.min(...run.nodes.map((node) => ms(node.started_at)).filter((t) => t !== null));
+    const ends = run.nodes.map((node) => ms(node.finished_at) ?? now);
+    const end = Math.max(ms(run.finished_at) ?? now, ...ends, start + 1);
+    const span = end - start;
+    return {
+      span_ms: span,
+      rows: nodeTree(run.nodes).map(([node, level]) => {
+        const from = (ms(node.started_at) ?? start) - start;
+        const to = (ms(node.finished_at) ?? now) - start;
+        return { node_run_id: node.node_run_id, node_id: node.node_id, level, status: node.status,
+          offset: Math.max(0, from / span), width: Math.max(0, (to - from) / span), running: !node.finished_at };
+      }),
+    };
+  }
+
+  // Where a failed run failed: its first failed node execution that no failed one ran under
+  function failedNode(run) {
+    const failed = (run.nodes || []).filter((node) => node.status === "failed");
+    const parents = new Set(failed.map((node) => node.parent_node_id).filter(Boolean));
+    return failed.find((node) => !parents.has(node.node_id)) || null;
+  }
+
+  // The run page's headline: a tone (the status colour) and a title
+  function headline(run) {
+    const titles = { succeeded: "Succeeded", running: "Running", queued: "Queued", suspended: "Waiting for a person",
+      cancelled: "Cancelled", abandoned: "Abandoned" };
+    if (run.status === "failed") {
+      const node = failedNode(run);
+      return { tone: "failed", title: node ? `Failed at ${node.node_id}` : "Failed", node_id: node ? node.node_id : null };
+    }
+    return { tone: run.status, title: titles[run.status] || run.status, node_id: null };
+  }
+
+  // The token total of a run's node executions (null if none reported any)
+  function tokens(run) {
+    const counted = (run.nodes || []).map((node) => node.total_tokens).filter((n) => typeof n === "number");
+    return counted.length ? counted.reduce((a, b) => a + b, 0) : null;
+  }
+
+  const api = { ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+    nodeTree, timeline, failedNode, headline, tokens };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);
