@@ -24,11 +24,14 @@ function svgNode(tag, attrs = {}, ...children) {
 function lineChart(points, key, { title, format, max = null, versions = [] }) {
   const values = points.map((p) => p[key]).filter((v) => v !== null && v !== undefined);
   const latest = [...points].reverse().find((p) => p[key] !== null && p[key] !== undefined);
-  const heading = el("h4", {}, title, latest ? el("span", { class: "muted" }, ` ${format(latest[key])}`) : null);
-  if (!values.length) {
-    return el("div", { class: "chart" }, heading,
-      el("p", { class: "muted" }, points.length ? "Too few executions per window." : "Too few runs for a window yet."));
-  }
+  // A KPI card like the others (label, latest value, note), the chart below
+  const card = (note, ...chart) => {
+    const kpi = tile(title, latest ? format(latest[key]) : "–", { note });
+    kpi.classList.add("chart");
+    kpi.append(...chart);
+    return kpi;
+  };
+  if (!values.length) return card(points.length ? "too few executions per window" : "too few runs for a window yet");
   const [W, H, left, right, top, bottom] = [320, 110, 40, 8, 8, 16];
   const first = points[0].index;
   const last = points[points.length - 1].index;
@@ -53,7 +56,7 @@ function lineChart(points, key, { title, format, max = null, versions = [] }) {
   const dots = points.filter((p) => p[key] !== null && p[key] !== undefined).map((p) =>
     svgNode("circle", { cx: x(p.index), cy: y(p[key]), r: 2.5 },
       svgNode("title", {}, `${time(p.started_at)}: ${format(p[key])} (window ending at run ${p.index + 1})`)));
-  return el("div", { class: "chart" }, heading,
+  return card(`the window up to run ${latest.index + 1}`,
     svgNode("svg", { viewBox: `0 0 ${W} ${H}`, class: "line-chart", role: "img", "aria-label": title },
       svgNode("line", { class: "axis", x1: left, x2: W - right, y1: H - bottom, y2: H - bottom }),
       svgNode("text", { class: "tick", x: left - 4, y: top + 4, "text-anchor": "end" }, format(highest)),
@@ -260,7 +263,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
     recommendationsSection(workflowId, file, last, () => renderWorkflowAnalytics(history, workflowId, last)),
     el("div", { class: "log-heading" }, el("h3", {}, "Workflow"), range),
     // KPI cards in the charts' columns: what the charts cover, and the nodes getting worse
-    el("section", { class: "tiles chart-columns", "aria-label": "What the charts cover" },
+    el("section", { class: "tiles chart-columns side-columns", "aria-label": "What the charts cover" },
       tile("Finished runs", history.runs, { note: history.last ? `the last ${history.last} at most` : null }),
       tile("Each point", `${history.window} runs`, { note: "the runs up to it" }),
       tile("Version", versions.length ? versions[versions.length - 1].version : "–", {
@@ -273,7 +276,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
         note: worse === null ? null : worse.length ? worse.map((id, i) => [i ? ", " : "", toNode(id)])
           : "failure and first-pass rates holding",
       })),
-    el("div", { class: "chart-grid" },
+    el("div", { class: "chart-grid side-columns" },
       lineChart(history.workflow, "success_rate", { title: "Success rate", format: percent, max: 1, versions }),
       lineChart(history.workflow, "first_pass_rate", { title: "First-pass rate", format: percent, max: 1, versions }),
       lineChart(history.workflow, "duration_p95", { title: "Duration p95", format: duration, versions }),

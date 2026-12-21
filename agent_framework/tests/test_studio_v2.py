@@ -487,7 +487,7 @@ def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
     css = (V2_DIR / "style.css").read_text(encoding="utf-8")
     tab = _function(analytics, "renderWorkflowAnalytics")
     # KPI cards, the last naming the nodes getting worse
-    assert 'class: "tiles chart-columns"' in tab
+    assert 'class: "tiles chart-columns side-columns"' in tab
     for label in ("Finished runs", "Each point", "Version", "Nodes getting worse"):
         assert f'tile("{label}"' in tab
     assert 't.direction === "worse"' in tab
@@ -495,3 +495,19 @@ def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
     grid = "grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));"
     assert f".chart-grid {{ display: grid; {grid}" in css
     assert f".tiles.chart-columns {{ {grid}" in css
+    # On wide windows the cards and the workflow's charts end in the actions' side column
+    assert 'class: "chart-grid side-columns"' in tab
+    assert (
+        ":is(.tiles, .chart-grid).side-columns { grid-template-columns: repeat(3, minmax(0, 1fr)) var(--side-w); }"
+        in css
+    )
+
+
+def test_charts_are_kpi_cards() -> None:
+    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
+    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    chart = _function(analytics, "lineChart")
+    # One KPI card everywhere: the chart is a tile (label, value, note) with the chart below
+    assert 'tile(title, latest ? format(latest[key]) : "–", { note })' in chart
+    assert "<h4" not in chart and 'el("h4"' not in chart
+    assert ".chart h4" not in css and ".chart p" not in css
