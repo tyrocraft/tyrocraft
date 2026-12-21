@@ -482,14 +482,16 @@ def test_workflow_analytics_tab_has_the_workflow_page_head() -> None:
     assert "workflowRecentRuns(workflowId)" in tab
 
 
-def test_workflow_analytics_facts_name_nodes_getting_worse_in_chart_columns() -> None:
+def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
     analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
     css = (V2_DIR / "style.css").read_text(encoding="utf-8")
     tab = _function(analytics, "renderWorkflowAnalytics")
-    assert '["Getting worse",' in tab
+    # KPI cards, the last naming the nodes getting worse
+    assert 'class: "tiles chart-columns"' in tab
+    for label in ("Finished runs", "Each point", "Version", "Nodes getting worse"):
+        assert f'tile("{label}"' in tab
     assert 't.direction === "worse"' in tab
-    assert "alignedFacts([" in tab
-    # The facts take the chart grid's columns
+    # The cards take the chart grid's columns
     grid = "grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));"
     assert f".chart-grid {{ display: grid; {grid}" in css
-    assert f"dl.summary.facts.chart-columns {{\n  display: grid; {grid}" in css
+    assert f".tiles.chart-columns {{ {grid}" in css

@@ -207,12 +207,6 @@ function nodeAnalysisPanel(workflowId, nodeId, last) {
   return panel;
 }
 
-// Facts in the columns of the chart grid below them, so their dividers line up with the charts
-function alignedFacts(pairs) {
-  const list = facts(pairs);
-  list.classList.add("chart-columns");
-  return list;
-}
 
 async function renderWorkflowAnalytics(history, workflowId, last) {
   let file = null;
@@ -265,13 +259,20 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
     workflowTabs(workflowId, file, "analytics"),
     recommendationsSection(workflowId, file, last, () => renderWorkflowAnalytics(history, workflowId, last)),
     el("div", { class: "log-heading" }, el("h3", {}, "Workflow"), range),
-    alignedFacts([
-      ["Runs", `${history.runs} finished runs${history.last ? ` (the last ${history.last} at most)` : ""}`],
-      ["Each point", `the ${history.window} runs up to it`],
-      ["Versions", versions.length ? versions.map((v, i) => [i ? ", " : "", el("span", { title: `since ${time(v.since)}` }, v.version)]) : "–"],
-      ["Getting worse", worse === null ? "–" : worse.length
-        ? worse.map((id, i) => [i ? ", " : "", toNode(id)]) : "none"],
-    ]),
+    // KPI cards in the charts' columns: what the charts cover, and the nodes getting worse
+    el("section", { class: "tiles chart-columns", "aria-label": "What the charts cover" },
+      tile("Finished runs", history.runs, { note: history.last ? `the last ${history.last} at most` : null }),
+      tile("Each point", `${history.window} runs`, { note: "the runs up to it" }),
+      tile("Version", versions.length ? versions[versions.length - 1].version : "–", {
+        note: versions.length > 1 ? [`${versions.length} versions: `, versions.map((v, i) => [i ? ", " : "",
+          el("span", { title: `since ${time(v.since)}` }, v.version)])]
+          : versions.length ? el("span", { title: time(versions[0].since) }, `since ${window.studioLib.ago(versions[0].since)}`) : null,
+      }),
+      tile("Nodes getting worse", worse === null ? "–" : worse.length, {
+        tone: worse?.length ? "bad" : null,
+        note: worse === null ? null : worse.length ? worse.map((id, i) => [i ? ", " : "", toNode(id)])
+          : "failure and first-pass rates holding",
+      })),
     el("div", { class: "chart-grid" },
       lineChart(history.workflow, "success_rate", { title: "Success rate", format: percent, max: 1, versions }),
       lineChart(history.workflow, "first_pass_rate", { title: "First-pass rate", format: percent, max: 1, versions }),
