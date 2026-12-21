@@ -301,3 +301,50 @@ def test_workflow_stats_summarise_the_recent_real_runs() -> None:
     assert stats["last"]["status"] == "running"
     assert (stats["finished"], stats["success_rate"], stats["p95_ms"]) == (3, 2 / 3, 3000)
     assert empty == {"last": None, "finished": 0, "success_rate": None, "p95_ms": None}
+
+
+def test_stats_by_workflow_group_runs_by_workflow_id() -> None:
+    runs = [
+        {**_run("failed"), "workflow_id": "a"},
+        {**_run("succeeded"), "workflow_id": "b"},
+        {**_run("succeeded"), "workflow_id": "a"},
+    ]
+    (stats,) = _lib(("statsByWorkflow", [runs]))
+    assert sorted(stats) == ["a", "b"]
+    assert stats["a"]["last"]["status"] == "failed" and stats["a"]["success_rate"] == 0.5
+    assert stats["b"]["finished"] == 1
+
+
+WORKFLOWS = [
+    {
+        "file": "triage.json",
+        "workflow_id": "triage",
+        "workflow_name": "Ticket Triage",
+        "prebuilt": False,
+    },
+    {
+        "file": "notes.json",
+        "workflow_id": "notes",
+        "description": "Summarise meeting notes",
+        "prebuilt": False,
+    },
+    {
+        "file": "prebuilt:build_a_workflow.json",
+        "workflow_id": "build",
+        "workflow_name": "Build a workflow",
+        "prebuilt": True,
+    },
+]
+
+
+def test_filter_workflows_by_kind_and_words() -> None:
+    def files(*args: Any) -> List[str]:
+        (found,) = _lib(("filterWorkflows", [WORKFLOWS, *args]))
+        return [w["file"] for w in found]
+
+    assert len(files()) == 3
+    assert files("", "yours") == ["triage.json", "notes.json"]
+    assert files("", "prebuilt") == ["prebuilt:build_a_workflow.json"]
+    assert files("TRIAGE") == ["triage.json"]  # case ignored
+    assert files("meeting summarise") == ["notes.json"]  # every word, in any field
+    assert files("build", "yours") == []

@@ -1267,40 +1267,86 @@ function logSection(logs) {
   ];
 }
 
+// v2: the Workflows list: search and Yours / Prebuilt, then each workflow by name with what it
+// does, how it last ran and its success rate (its last real runs among the latest 500), and Run
+const workflowFilter = { query: "", kind: "all" };
 function renderWorkflows(data) {
-  const rows = data.workflows.map((workflow) => {
-    const open = () => { location.hash = `#/workflows/${workflowPath(workflow.file)}`; };
-    return el("tr", {
-      class: "clickable",
-      tabindex: "0",
-      onclick: open,
-      onkeydown: (event) => { if (event.key === "Enter") open(); },
-    },
-    el("td", { class: "mono" }, workflow.file,
-      workflow.prebuilt ? el("div", { class: "muted" }, "prebuilt, read-only") : null,
-      workflow.revision ? el("div", { class: "muted" }, `revision ${workflow.revision}`) : null),
-    el("td", {}, workflow.workflow_name ?? "", el("div", { class: "muted" }, workflow.workflow_id ?? "")),
-    el("td", {}, workflow.version ?? ""),
-    el("td", { class: "num" }, workflow.node_count ?? ""),
-    el("td", {}, validity(workflow.valid, workflow.error_count)));
-  });
-  show(
-    el("h2", {}, "Workflows"),
-    data.store
-      ? el("p", { class: "muted" }, "Definitions in the store: each save is a new revision and earlier ones are kept. " +
-        "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into the store.")
-      : data.directory
-      ? el("p", { class: "muted" }, `Definitions in ${data.directory}. Add or change a file there and it shows up here. ` +
-        "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into your folder.")
-      : el("p", { class: "muted" },
-        "Prebuilt workflows only: start the studio with --workflows DIR to see your own definitions."),
-    rows.length
-      ? el("table", {},
+  const lib = window.studioLib;
+  const all = data.workflows;
+  const body = el("div", {});
+  let stats = {};
+  fetchJson("../api/runs?limit=500").then((runs) => {
+    stats = lib.statsByWorkflow(runs.runs);
+    draw();
+  }, () => {});
+
+  const search = el("input", { type: "search", class: "list-search", placeholder: "Search workflows",
+    "aria-label": "Search workflows" });
+  search.value = workflowFilter.query;
+  search.addEventListener("input", () => { workflowFilter.query = search.value; draw(); });
+  const chips = el("div", { class: "chips", role: "group", "aria-label": "Which workflows" });
+
+  const row = (workflow) => {
+    const href = `#/workflows/${workflowPath(workflow.file)}`;
+    const open = () => { location.hash = href; };
+    const stat = stats[workflow.workflow_id] || null;
+    const last = stat?.last;
+    return el("tr", { class: "clickable", tabindex: "0", onclick: open,
+      onkeydown: (event) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); } },
+    el("td", { class: "workflow-cell" },
+      el("span", { class: "run-name" }, workflow.workflow_name || workflow.workflow_id || workflow.file),
+      workflow.prebuilt ? badge("unset", "prebuilt") : null,
+      workflow.description ? el("span", { class: "workflow-text" }, workflow.description) : null,
+      el("span", { class: "run-meta mono" }, [workflow.file.replace(/^prebuilt:/, ""), workflow.version ? `v${workflow.version}` : null,
+        workflow.revision ? `revision ${workflow.revision}` : null].filter(Boolean).join(" · "))),
+    el("td", { "data-label": "Last run" }, last
+      ? el("a", { href: `#/runs/${encodeURIComponent(last.run_id)}`, onclick: (event) => event.stopPropagation() },
+        badge(last.status), " ", el("span", { class: "muted" }, lib.ago(last.started_at)))
+      : el("span", { class: "muted" }, "never")),
+    el("td", { class: "num", "data-label": "Success" }, stat?.success_rate === null || !stat
+      ? el("span", { class: "muted" }, "–")
+      : el("span", { title: `${stat.finished} finished runs` }, `${Math.round(stat.success_rate * 100)}%`)),
+    el("td", { class: "num", "data-label": "Nodes" }, workflow.node_count ?? ""),
+    el("td", { "data-label": "Checks" }, validity(workflow.valid, workflow.error_count)),
+    el("td", { class: "row-action" }, workflow.valid
+      ? linkButton(`${href}`, "Run", { iconName: "play", title: "Open it to run it" })
+      : linkButton(`${href}`, "Fix", { iconName: "edit", title: "Open it to see what to fix" })));
+  };
+
+  function draw() {
+    const counts = { all: all.length, yours: all.filter((w) => !w.prebuilt).length, prebuilt: all.filter((w) => w.prebuilt).length };
+    fill(chips, [["all", "All"], ["yours", "Yours"], ["prebuilt", "Prebuilt"]].map(([kind, label]) => el("button", {
+      type: "button", class: workflowFilter.kind === kind ? "chip on" : "chip", "aria-pressed": String(workflowFilter.kind === kind),
+      onclick: () => { workflowFilter.kind = kind; draw(); },
+    }, label, el("span", { class: "chip-count" }, counts[kind]))));
+    const shown = lib.filterWorkflows(all, workflowFilter.query, workflowFilter.kind);
+    const filtered = workflowFilter.query.trim() || workflowFilter.kind !== "all";
+    fill(body, shown.length
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs workflows" },
         el("thead", {}, el("tr", {},
-          el("th", {}, "File"), el("th", {}, "Workflow"), el("th", {}, "Version"),
-          el("th", { class: "num" }, "Nodes"), el("th", {}, "Validation"))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" }, "No workflow files."));
+          el("th", {}, "Workflow"), el("th", {}, "Last run"), el("th", { class: "num" }, "Success"),
+          el("th", { class: "num" }, "Nodes"), el("th", {}, "Checks"), el("th", {}, el("span", { class: "sr-only" }, "Action")))),
+        el("tbody", {}, shown.map(row))))
+      : filtered
+        ? el("p", { class: "empty" }, "No workflows match. ", el("button", { type: "button", class: "link", onclick: () => {
+          workflowFilter.query = search.value = "";
+          workflowFilter.kind = "all";
+          draw();
+        } }, "Clear filters"))
+        : el("p", { class: "empty" }, "No workflows yet. ", el("a", { href: "#/create" }, "Create one"), "."));
+  }
+
+  show(
+    pageHead("Workflows",
+      data.store
+        ? "Stored definitions: each save is a new revision, and earlier ones are kept. Prebuilt workflows come with the package."
+        : data.directory
+          ? `Definitions in ${data.directory}: add or change a file there and it shows up here. Prebuilt workflows come with the package.`
+          : "Prebuilt workflows only: start the studio with --workflows DIR to see your own.",
+      linkButton("#/create", "New workflow", { primary: true, iconName: "plus" })),
+    el("div", { class: "toolbar" }, search, chips),
+    body);
+  draw();
 }
 
 // A node's model requirements as a folded JSON tree
@@ -1666,33 +1712,64 @@ async function workflowSections(detail) {
 }
 
 // Schemas: every schema the studio's schema loader finds, yours first, then the package's
+// v2: the Schemas list with a search (name, title, description) and All / Yours / Package
+const schemaFilter = { query: "", source: "all" };
 function renderSchemas(data) {
-  const rows = data.schemas.map((schema) => {
+  const all = data.schemas;
+  const body = el("div", {});
+  const search = el("input", { type: "search", class: "list-search", placeholder: "Search schemas", "aria-label": "Search schemas" });
+  search.value = schemaFilter.query;
+  search.addEventListener("input", () => { schemaFilter.query = search.value; draw(); });
+  const chips = el("div", { class: "chips", role: "group", "aria-label": "Which schemas" });
+  const ofSource = (source) => all.filter((schema) => source === "all" || (schema.source === "yours") === (source === "yours"));
+
+  const row = (schema) => {
     const open = () => { location.hash = `#/schemas/${workflowPath(schema.name)}`; };
-    return el("tr", {
-      class: "clickable",
-      tabindex: "0",
-      onclick: open,
-      onkeydown: (event) => { if (event.key === "Enter") open(); },
-    },
-    el("td", { class: "mono" }, schema.name),
-    el("td", {}, schema.title ?? "", schema.description ? el("div", { class: "muted" }, schema.description) : null,
-      schema.error ? el("div", { class: "error" }, schema.error) : null),
-    el("td", {}, schema.source === "yours" ? "yours" : "package",
-      schema.shadows ? el("div", { class: "muted" }, "replaces the package's") : null),
-    el("td", { class: "num" }, schema.used_by || ""));
-  });
+    return el("tr", { class: "clickable", tabindex: "0", onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
+      el("td", { class: "workflow-cell" },
+        el("span", { class: "run-name mono" }, schema.name),
+        schema.source === "yours" ? badge("running", "yours") : null,
+        schema.title ? el("span", { class: "workflow-text" }, schema.title) : null,
+        schema.description ? el("span", { class: "workflow-text muted" }, schema.description) : null,
+        schema.error ? el("span", { class: "run-error" }, schema.error) : null,
+        schema.shadows ? el("span", { class: "run-meta" }, "Replaces the package's schema of this name.") : null),
+      el("td", { class: "num", "data-label": "Used by" }, schema.used_by
+        ? `${schema.used_by} workflow${schema.used_by === 1 ? "" : "s"}` : el("span", { class: "muted" }, "unused")));
+  };
+
+  function draw() {
+    fill(chips, [["all", "All"], ["yours", "Yours"], ["package", "Package"]].map(([source, label]) => el("button", {
+      type: "button", class: schemaFilter.source === source ? "chip on" : "chip", "aria-pressed": String(schemaFilter.source === source),
+      onclick: () => { schemaFilter.source = source; draw(); },
+    }, label, el("span", { class: "chip-count" }, ofSource(source).length))));
+    const words = schemaFilter.query.toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = ofSource(schemaFilter.source).filter((schema) => {
+      const text = [schema.name, schema.title, schema.description].filter(Boolean).join(" ").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+    fill(body, shown.length
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+        el("thead", {}, el("tr", {}, el("th", {}, "Schema"), el("th", { class: "num" }, "Used by"))),
+        el("tbody", {}, shown.map(row))))
+      : el("p", { class: "empty" }, words.length || schemaFilter.source !== "all"
+        ? ["No schemas match. ", el("button", { type: "button", class: "link", onclick: () => {
+          schemaFilter.query = search.value = "";
+          schemaFilter.source = "all";
+          draw();
+        } }, "Clear filters")]
+        : "No schemas."));
+  }
+
   show(
-    el("h2", {}, "Schemas"),
+    pageHead("Schemas", null),
     el("p", { class: "muted" },
-      "The JSON Schemas workflows refer to by file name. They are looked up in this order, and the first match wins: ",
+      "The JSON Schemas workflows refer to by file name, looked up in this order (the first match wins): ",
       data.directories.map((d, i) => [i ? ", then " : "", el("span", { class: "mono" }, d.path),
         d.source === "bundled" ? " (the package's)" : ""]),
       ". Start the studio with --schemas DIR to add your own."),
-    el("table", {},
-      el("thead", {}, el("tr", {},
-        el("th", {}, "Name"), el("th", {}, "Title"), el("th", {}, "Source"), el("th", { class: "num" }, "Used by"))),
-      el("tbody", {}, rows)));
+    el("div", { class: "toolbar" }, search, chips),
+    body);
+  draw();
 }
 
 // One schema: where it comes from and is used, its properties, examples, and the JSON as written and resolved
@@ -2704,9 +2781,10 @@ async function recommendationItems(filter) {
 
 async function renderInbox(data, filter) {
   const recommended = await recommendationItems(filter);
-  const tabs = el("div", { class: "filters tabs" },
+  const tabs = el("nav", { class: "chips", "aria-label": "Which escalations" },
     Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
-      el("a", { href: `#/inbox?filter=${name}`, class: name === filter ? "active" : "" }, label)));
+      el("a", { href: `#/inbox?filter=${name}`, class: name === filter ? "chip on" : "chip",
+        ...(name === filter ? { "aria-current": "page" } : {}) }, label)));
   const open = (e) => { location.hash = `#/escalations/${encodeURIComponent(e.escalation_id)}`; };
   const rows = data.escalations.map((e) =>
     el("tr", {
@@ -2722,23 +2800,29 @@ async function renderInbox(data, filter) {
     el("td", {}, ACTIVE_ESCALATION_STATUSES.includes(e.status) ? waited(e.created_at) : time(e.resolution?.resolved_at)),
     el("td", {}, e.claimed_by ?? e.resolution?.responder ?? "")));
   const name = responder();
+  // v2: empty states say what would show up here, and how to get there
+  const empty = {
+    open: "Nothing is waiting. When a run needs a person (a human node's question, a failed node to decide on, " +
+      "or a tool call to approve), it shows up here.",
+    mine: name ? "You have nothing claimed. Claim an open escalation to answer it." : null,
+    unassigned: "Nothing is waiting without someone on it.",
+    resolved: "Nothing resolved yet.",
+  }[filter] ?? "Nothing here.";
   show(
-    el("h2", {}, "Inbox"),
-    el("p", { class: "muted" },
-      "Runs waiting for a person: a human node's question, a failed node to decide on, or a tool call to approve; " +
-      "and workflows with new recommendations from their analytics. ",
-      name ? `You are ${name}.` : "Enter your name in the header to claim and answer them."),
+    pageHead("Inbox", "Runs waiting for a person, and workflows with new recommendations from their analytics."),
+    name ? null : el("p", { class: "notice warning" }, "To claim and answer escalations, ",
+      el("a", { href: "#/settings" }, "set your name in Settings"), "."),
     tabs,
     recommended,
     recommended ? el("h3", {}, "Escalations") : null,
     rows.length
-      ? el("table", {},
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         el("thead", {}, el("tr", {},
           el("th", {}, "Escalation"), el("th", {}, "Severity"), el("th", {}, "Workflow / node"),
           el("th", {}, "Status"), el("th", {}, filter === "resolved" ? "Done" : "Waiting"),
           el("th", {}, filter === "resolved" ? "By" : "Claimed by"))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" }, filter === "resolved" ? "Nothing resolved yet." : "Nothing is waiting."));
+        el("tbody", {}, rows)))
+      : el("p", { class: "empty" }, empty ?? ["Set your name in ", el("a", { href: "#/settings" }, "Settings"), " to claim escalations."]));
 }
 
 // A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of

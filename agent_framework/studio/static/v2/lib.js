@@ -158,7 +158,29 @@
     };
   }
 
-  const api = { ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  // The Workflows list: kind "all" | "yours" | "prebuilt", then a search in names, IDs, files
+  // and descriptions (case ignored; every word must match)
+  function filterWorkflows(workflows, query = "", kind = "all") {
+    const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+    return workflows.filter((w) => {
+      if (kind === "yours" && w.prebuilt) return false;
+      if (kind === "prebuilt" && !w.prebuilt) return false;
+      const text = [w.workflow_name, w.workflow_id, w.file, w.description].filter(Boolean).join(" ").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  }
+
+  // workflowStats of each workflow_id among runs (newest first): {workflow_id: stats}
+  function statsByWorkflow(runs) {
+    const groups = new Map();
+    for (const run of runs) {
+      if (!groups.has(run.workflow_id)) groups.set(run.workflow_id, []);
+      groups.get(run.workflow_id).push(run);
+    }
+    return Object.fromEntries([...groups].map(([id, list]) => [id, workflowStats(list)]));
+  }
+
+  const api = { filterWorkflows, statsByWorkflow, ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, failedNode, headline, tokens, workflowStats };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
