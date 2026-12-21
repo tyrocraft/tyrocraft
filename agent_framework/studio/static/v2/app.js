@@ -1,0 +1,2686 @@
+// Workflow Studio: read-only views of recorded runs, refreshed while they change.
+// Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
+//         #/workflows[/<file>]   #/create   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
+//         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules
+"use strict";
+
+const view = document.getElementById("view");
+const liveIndicator = document.getElementById("live");
+const RUN_STATUSES = ["queued", "running", "suspended", "succeeded", "failed", "cancelled", "abandoned"];
+// A run in one of these may still change: its page keeps refreshing
+const ACTIVE_RUN_STATUSES = ["queued", "running", "suspended"];
+const listRefreshMs = () => prefs().refreshSeconds * 1000; // lists, always (Settings)
+const RUN_REFRESH_MS = 2000; // a run's detail, while it is running
+let generation = 0; // bumped on navigation: stops the previous page's refreshes
+let timer = null;
+let resume = null; // refreshes the current page (when the tab becomes visible again)
+let stream = null; // the current page's event stream (Server-Sent Events), if it has one
+let streaming = false; // the stream is connected: changes come from it, not from polling
+// What the user unfolded in captured inputs/outputs; kept across live refreshes
+const expandedNodes = new Set(); // node_run_ids whose input/output row is open
+const expandedMemory = new Set(); // node_run_ids whose lessons row is open
+// Node executions fetched for an open row: node_run_id -> {key, promise, detail}; fetched
+// again once the node's record changes (key), as a live run records its output and lessons
+const nodeDetails = new Map();
+const runInputs = new Map(); // workflow file -> the run input being edited (kept across redraws)
+const treeState = new Map(); // JSON tree path -> open (true/false); unset means the default
+const expandedPrompts = new Set(); // workflow node prompt rows the user opened
+const LONG_STRING = 300; // strings longer than this are clipped until "show more"
+let selectedNode = null; // the workflow node selected in the graph (see selectNode); reset on navigation
+let shownGraph = null; // the graph drawing on screen, kept while only statuses change (see graphElement)
+let graphColour = "run"; // what a run's graph colours: this run's statuses, or a KPI (KPI_COLOURS)
+
+// A DOM element; string and number children become text, never HTML.
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined) continue;
+    node.append(child instanceof Node ? child : String(child));
+  }
+  return node;
+}
+
+// Button icons (24×24 line paths), drawn inline so the studio needs no network
+const ICONS = {
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  fit: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
+  copy: "M8 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2zM4 16V4a2 2 0 0 1 2-2h10",
+  paste: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M9 2h6v4H9z",
+  download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
+  check: "M20 6 9 17l-5-5",
+  edit: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z",
+  play: "M6 4l14 8-14 8z",
+  flask: "M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7 15h10",
+  file: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M12 12v6M9 15h6",
+  folder: "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z",
+  validate: "M22 11.1V12a10 10 0 1 1-5.9-9.1M22 4 12 14l-3-3",
+  undo: "M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-4",
+  redo: "m15 14 5-5-5-5M20 9H9a5 5 0 0 0 0 10h4",
+  save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8",
+  claim: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM19 8v6M22 11h-6",
+  release: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 11h-6",
+  close: "M18 6 6 18M6 6l12 12",
+  stop: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9h6v6H9z",
+  up: "M12 19V5M5 12l7-7 7 7",
+  down: "M12 5v14M19 12l-7 7-7-7",
+  send: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
+  skip: "M5 4l10 8-10 8zM19 5v14",
+  retry: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
+  move: "M2 9V5a2 2 0 0 1 2-2h4l2 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1M2 13h10M9 10l3 3-3 3",
+  chart: "M3 3v18h18M7 15l4-4 3 3 6-6",
+  sparkles: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z",
+};
+// The icon for an escalation's action: by its id, else by its outcome
+const ACTION_ICONS = { approve: "check", continue: "check", edit: "edit", provide_output: "edit", reject: "close",
+  deny: "close", fail: "close", retry: "retry", skip: "skip" };
+function actionIcon(action) {
+  return icon(ACTION_ICONS[action.id] || ACTION_ICONS[action.outcome] || "send");
+}
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "i" })) svg.setAttribute(k, v);
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+// A page's key facts as a grid of tiles: [term, value] pairs (null skipped). Long values
+// span two columns (WIDE_FACTS) or the whole row (Description).
+const WIDE_FACTS = new Set(["Workflow", "Run ID", "Run", "File", "Source", "Started", "Finished", "Created", "Times out",
+  "Critical path"]);
+function facts(pairs) {
+  return el("dl", { class: "summary facts" }, pairs.filter(Boolean).map(([term, value]) =>
+    el("div", { class: term === "Description" ? "fact full" : WIDE_FACTS.has(term) ? "fact wide" : "fact" },
+      el("dt", {}, term), el("dd", {}, value))));
+}
+
+// Related buttons joined into one segmented control
+function group(label, ...buttons) {
+  return el("div", { class: "btn-group", role: "group", "aria-label": label }, buttons);
+}
+
+function badge(status, label = status) {
+  return el("span", { class: `status ${status}` }, label || "unknown");
+}
+
+// Runs started as a dry run in the studio: their outputs are placeholders
+function dryRunBadge(run) {
+  return (run.tags || []).includes("dry-run") ? [" ", badge("skipped", "dry run")] : null;
+}
+
+function validity(valid, errorCount) {
+  return valid
+    ? badge("succeeded", "valid")
+    : badge("failed", `invalid${errorCount ? ` (${errorCount})` : ""}`);
+}
+
+// URL of a workflow file's page / API resource ("nested/a.json" keeps its "/")
+function workflowPath(file) {
+  return file.split("/").map(encodeURIComponent).join("/");
+}
+// A link to a schema's page ("common/fields" keeps its "/")
+function schemaLink(name, text = name) {
+  return el("a", { href: `#/schemas/${workflowPath(name)}`, class: "mono" }, text);
+}
+
+// A button that copies text (or what text() returns) to the clipboard and says whether it worked
+function copyButton(label, text, title) {
+  const text_ = el("span", {}, label);
+  const button = el("button", { type: "button", title }, icon("copy"), text_);
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(typeof text === "function" ? text() : text);
+      text_.textContent = "Copied";
+    } catch {
+      text_.textContent = "Copy failed";
+    }
+    setTimeout(() => { text_.textContent = label; }, 1500);
+  });
+  return button;
+}
+
+// Saves a Blob as a download named name
+function saveFile(blob, name) {
+  const link = el("a", { href: URL.createObjectURL(blob), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+
+// Downloads of a listed workflow file (GET api/workflows/{file}/export): as stored, or
+// self-contained (schema and prompt references inlined); a refusal is shown in message
+function workflowDownloads(file, message) {
+  const download = async (mode) => {
+    fill(message);
+    const response = await fetch(`../api/workflows/${workflowPath(file)}/export?mode=${mode}`);
+    if (!response.ok) {
+      fill(message, problems(await response.json()));
+      return;
+    }
+    const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") || "")?.[1];
+    saveFile(await response.blob(), name ? decodeURIComponent(name) : "workflow.json");
+  };
+  return group("Download the workflow",
+    el("button", { type: "button", title: "Download the file as saved", onclick: () => download("stored") },
+      icon("download"), "Download"),
+    el("button", {
+      type: "button",
+      title: "Download with every schema and prompt file inlined, so it validates and runs without them",
+      onclick: () => download("self_contained"),
+    }, icon("download"), "Self-contained"));
+}
+
+// A JSON text's actions: Copy and Download (as filename, or what it returns) of text(); with
+// set(text), also Paste and Open file, which replace it, and a .json file dropped on box (its textarea)
+function jsonActions(label, { text, filename, set, box }) {
+  const name = () => (typeof filename === "function" ? filename() : filename);
+  const download = () => saveFile(new Blob([text()], { type: "application/json" }), name());
+  const open = (file) => { if (file) file.text().then(set); };
+  const pasteLabel = el("span", {}, "Paste");
+  const paste = async () => {
+    try {
+      set(await navigator.clipboard.readText());
+    } catch {
+      pasteLabel.textContent = "Paste failed: use Ctrl+V";
+      setTimeout(() => { pasteLabel.textContent = "Paste"; }, 2500);
+    }
+  };
+  const pick = () => {
+    const input = el("input", { type: "file", accept: ".json,application/json" });
+    input.addEventListener("change", () => open(input.files[0]));
+    input.click();
+  };
+  if (set && box) {
+    box.addEventListener("dragover", (event) => { event.preventDefault(); box.classList.add("dragging"); });
+    box.addEventListener("dragleave", () => box.classList.remove("dragging"));
+    box.addEventListener("drop", (event) => {
+      event.preventDefault();
+      box.classList.remove("dragging");
+      open(event.dataTransfer.files[0]);
+    });
+  }
+  return group(label,
+    set ? el("button", { type: "button", title: "Replace with the clipboard's text", onclick: paste }, icon("paste"), pasteLabel) : null,
+    set ? el("button", { type: "button", title: "Replace with a .json file (or drop one on the box)", onclick: pick }, icon("folder"), "Open file…") : null,
+    copyButton("Copy", text, "Copy the JSON to the clipboard"),
+    el("button", { type: "button", title: "Download as a .json file", onclick: download }, icon("download"), "Download"));
+}
+
+const NODE ="g.node[data-node-id]"; // a workflow node's element in a graph drawing
+
+// Selects a workflow node (null: none): marked in the graph and in the node tables below it
+// (rows with data-node; node forms open), which scroll to it if scroll is set. Kept across live refreshes.
+function selectNode(nodeId, scroll = false) {
+  selectedNode = nodeId;
+  showSelection(scroll);
+}
+
+function showSelection(scroll = false) {
+  for (const marked of view.querySelectorAll("svg.graph g.node.selected, .selected[data-node]")) marked.classList.remove("selected");
+  if (selectedNode === null) return;
+  const id = CSS.escape(selectedNode);
+  for (const node of view.querySelectorAll(`svg.graph g.node[data-node-id="${id}"]`)) node.classList.add("selected");
+  const rows = [...view.querySelectorAll(`tr[data-node="${id}"], details[data-node="${id}"]`)];
+  for (const row of rows) {
+    row.classList.add("selected");
+    if (row.tagName === "DETAILS") row.open = true; // a node form on the Create page
+  }
+  if (scroll && rows.length) rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+// A workflow graph (the API's `graph`, see graph.js), scaled to the page width (from 60% to 100% of its size).
+// Drag to pan; Ctrl + scroll (or pinch) and the buttons zoom; Fit shows all of it again. Click (or Enter
+// on) a node to select it; hover (or focus) one to trace what it depends on and what depends on it.
+// options.diagram: the API's Mermaid text, for a Copy button; options.describe(nodeId): tooltip lines.
+// While only statuses change (live refreshes), the drawing on screen is kept and updated: zoom,
+// pan and focus stay. options.key: the drawing is kept only while it stays the same too.
+// options.edit (the Create page's canvas, see editable): a drag from a node calls
+// edit.drop(from, to, event) with the node ID it ends on (null: the empty canvas); Delete removes
+// the focused node or dependency edge.
+function graphElement(graph, missing, options = {}) {
+  if (shownGraph && graph && WorkflowGraph.sameShape(shownGraph.graph, graph) &&
+      shownGraph.options.key === options.key) {
+    WorkflowGraph.update(shownGraph.drawing, graph, options);
+    Object.assign(shownGraph, { graph, options });
+    return shownGraph.view;
+  }
+  shownGraph = null;
+  const view = el("div", { class: "diagram" });
+  if (!graph) {
+    view.append(el("p", { class: "muted" }, missing));
+    return view;
+  }
+  let drawing;
+  try {
+    drawing = WorkflowGraph.render(graph, options);
+  } catch (error) {
+    view.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
+    return view;
+  }
+  const state = { graph, options, view, drawing };
+  if (options.edit) editable(drawing, graph, options.edit);
+  const full = drawing.viewBox.baseVal;
+  const fit = { x: full.x, y: full.y, width: full.width, height: full.height };
+  let box = { ...fit };
+  const show = () => drawing.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`);
+  // Zoom by factor (> 1: in) around a point given as fractions of the view (default: its centre)
+  const zoom = (factor, fx = 0.5, fy = 0.5) => {
+    const width = Math.min(fit.width * 4, Math.max(fit.width / 8, box.width / factor));
+    const height = width * (fit.height / fit.width);
+    box = { x: box.x + (box.width - width) * fx, y: box.y + (box.height - height) * fy, width, height };
+    show();
+  };
+  drawing.addEventListener("wheel", (event) => {
+    if (!event.ctrlKey && !event.metaKey) return; // plain scrolling scrolls the page
+    event.preventDefault();
+    const rect = drawing.getBoundingClientRect();
+    zoom(Math.exp(-event.deltaY / 300), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+  }, { passive: false });
+
+  // Drag to pan (mouse; touch scrolls the page). A press that doesn't move is a click.
+  // On the canvas, a drag from a node draws a line to connect it to the node it ends on.
+  let drag = null;
+  let pressed = null; // the node a mouse press started on (pointer capture retargets the click)
+  let dragged = false;
+  drawing.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || event.pointerType !== "mouse") return;
+    const from = state.options.edit ? event.target.closest(LINKABLE) : null;
+    drag = { x: event.clientX, y: event.clientY, box: { ...box }, from, line: null };
+    pressed = event.target.closest(NODE);
+    dragged = false;
+    drawing.setPointerCapture(event.pointerId);
+  });
+  // A pointer's position in the drawing's coordinates
+  const at = (event) => new DOMPoint(event.clientX, event.clientY).matrixTransform(drawing.getScreenCTM().inverse());
+  drawing.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    if (!dragged && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+    dragged = true;
+    if (drag.from) {
+      if (!drag.line) {
+        const shape = drag.from.getBBox();
+        drag.line = document.createElementNS(drawing.namespaceURI, "line");
+        drag.line.setAttribute("class", "connecting");
+        drag.line.setAttribute("x1", shape.x + shape.width / 2);
+        drag.line.setAttribute("y1", shape.y + shape.height / 2);
+        drawing.append(drag.line);
+      }
+      const point = at(event);
+      drag.line.setAttribute("x2", point.x);
+      drag.line.setAttribute("y2", point.y);
+      const over = document.elementFromPoint(event.clientX, event.clientY)?.closest(LINKABLE);
+      for (const node of drawing.querySelectorAll("g.node.target")) node.classList.remove("target");
+      if (over && over !== drag.from) over.classList.add("target");
+      return;
+    }
+    drawing.classList.add("dragging");
+    const scale = box.width / drawing.getBoundingClientRect().width;
+    box = { ...drag.box, x: drag.box.x - (event.clientX - drag.x) * scale, y: drag.box.y - (event.clientY - drag.y) * scale };
+    show();
+  });
+  const stop = (event) => {
+    if (drag?.line) {
+      drag.line.remove();
+      for (const node of drawing.querySelectorAll("g.node.target")) node.classList.remove("target");
+      const under = event.type === "pointerup" ? document.elementFromPoint(event.clientX, event.clientY) : null;
+      const to = under?.closest(LINKABLE);
+      if (under && drawing.contains(under) && to !== drag.from) {
+        state.options.edit.drop(drag.from.dataset.nodeId, to ? to.dataset.nodeId : null, event);
+      }
+    }
+    drag = null;
+    drawing.classList.remove("dragging");
+  };
+  drawing.addEventListener("pointerup", stop);
+  drawing.addEventListener("pointercancel", stop);
+  drawing.addEventListener("click", (event) => {
+    const node = pressed || event.target.closest(NODE);
+    pressed = null;
+    if (dragged) return;
+    if (event.target.classList.contains("edge-hit")) { // selects it, for Delete
+      event.target.focus();
+      return;
+    }
+    const nodeId = node ? node.dataset.nodeId : null;
+    selectNode(nodeId === selectedNode ? null : nodeId, nodeId !== null); // again, or the background: none
+  });
+  drawing.addEventListener("keydown", (event) => {
+    const node = event.target.closest(NODE);
+    const { edit } = state.options;
+    if (edit && (event.key === "Delete" || event.key === "Backspace")) {
+      const hit = event.target.closest(".edge-hit");
+      const dependency = hit ? edit.dependency(state.graph.edges[Number(hit.dataset.index)]) : null;
+      if (dependency) edit.disconnect(dependency.from, dependency.to);
+      else if (node) edit.remove(node.dataset.nodeId);
+      else return;
+      event.preventDefault();
+      return;
+    }
+    if (!node || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    selectNode(node.dataset.nodeId === selectedNode ? null : node.dataset.nodeId, true);
+  });
+
+  // Trace a node's upstream and downstream: everything else fades
+  let traced = null;
+  const trace = (node) => {
+    const id = node && !drag ? node.dataset.id : null;
+    if (id === traced) return;
+    traced = id;
+    drawing.classList.toggle("tracing", id !== null);
+    const { ids, edges } = id === null ? { ids: new Set(), edges: new Set() } : WorkflowGraph.related(state.graph, id);
+    for (const element of drawing.querySelectorAll("g.node")) element.classList.toggle("lit", ids.has(element.dataset.id));
+    for (const line of drawing.querySelectorAll("[data-index]")) line.classList.toggle("lit", edges.has(Number(line.dataset.index)));
+  };
+  drawing.addEventListener("pointerover", (event) => trace(event.target.closest("g.node")));
+  drawing.addEventListener("pointerleave", () => trace(null));
+  drawing.addEventListener("focusin", (event) => trace(event.target.closest("g.node")));
+  drawing.addEventListener("focusout", () => trace(null));
+
+  drawing.style.maxWidth = `${fit.width}px`; // never larger than 1:1
+  drawing.style.minWidth = `${Math.round(fit.width * 0.6)}px`; // nor too small to read: the box scrolls
+  view.append(
+    el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom, click a node to find it below" },
+      group("Zoom",
+        el("button", { type: "button", class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => zoom(1.25) }, icon("plus")),
+        el("button", { type: "button", class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoom(0.8) }, icon("minus")),
+        el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, icon("fit"), "Fit")),
+      options.diagram
+        ? copyButton("Copy as Mermaid", () => state.options.diagram,
+          "Copy the graph as a Mermaid flowchart (renders on GitHub)")
+        : null),
+    drawing);
+  shownGraph = state;
+  return view;
+}
+
+const LINKABLE = "g.node[data-node-id][tabindex]"; // a node a canvas line can start or end on (no end event)
+
+// The canvas (graphElement's options.edit): marks the nodes and cycle edges validation points at
+// (edit.problems, see WorkflowEdit.problems) and lays a wide, focusable line over each edge that
+// draws a dependency (edit.dependency(edge) -> {from, to} or null), to select it for Delete.
+function editable(drawing, graph, edit) {
+  for (const node of drawing.querySelectorAll(LINKABLE)) {
+    const errors = edit.problems.nodes.get(node.dataset.nodeId);
+    if (!errors) continue;
+    node.classList.add("invalid");
+    node.querySelector("title").textContent += `\n${errors.join("\n")}`;
+  }
+  const byId = new Map(graph.nodes.map((element) => [element.id, element]));
+  const hits = document.createElementNS(drawing.namespaceURI, "g");
+  hits.setAttribute("class", "edge-hits");
+  for (const path of drawing.querySelectorAll("path.edge")) {
+    const edge = graph.edges[Number(path.dataset.index)];
+    if (edit.problems.pairs.has([edge.source, edge.target].map((id) => byId.get(id)?.node_id).join(" "))) {
+      path.classList.add("invalid");
+    }
+    const dependency = edit.dependency(edge);
+    if (!dependency) continue;
+    const label = `${dependency.to} depends on ${dependency.from} (Delete removes it)`;
+    const hit = document.createElementNS(drawing.namespaceURI, "path");
+    for (const [name, value] of Object.entries({
+      class: "edge-hit", d: path.getAttribute("d"), "data-index": path.dataset.index,
+      tabindex: "0", role: "button", "aria-label": label,
+    })) hit.setAttribute(name, value);
+    const title = document.createElementNS(drawing.namespaceURI, "title");
+    title.textContent = label;
+    hit.append(title);
+    hits.append(hit);
+  }
+  drawing.querySelector("g.nodes").before(hits);
+}
+
+// A JSON value as a collapsible tree. key identifies it across refreshes. openLevels: how
+// many levels start open (0: all folded); by default the root and its small children.
+function jsonTree(value, key, depth = 0, label = null, openLevels = null) {
+  const name = label === null ? null : el("span", { class: "json-key" }, `${label}: `);
+  if (value === null || typeof value !== "object") {
+    return el("div", { class: "json-line" }, name, jsonScalar(value, key));
+  }
+  const entries = Array.isArray(value) ? value.map((v, i) => [i, v]) : Object.entries(value);
+  const summary = Array.isArray(value)
+    ? `[${entries.length} item${entries.length === 1 ? "" : "s"}]`
+    : `{${entries.length} key${entries.length === 1 ? "" : "s"}}`;
+  if (!entries.length) {
+    return el("div", { class: "json-line" }, name, el("span", { class: "muted" }, Array.isArray(value) ? "[]" : "{}"));
+  }
+  const openByDefault = openLevels === null
+    ? depth === 0 || (depth === 1 && entries.length <= 10)
+    : depth < openLevels;
+  const open = treeState.has(key) ? treeState.get(key) : openByDefault;
+  const details = el("details", {
+    class: "json-node",
+    ontoggle: (event) => treeState.set(key, event.target.open),
+  },
+  el("summary", {}, name, el("span", { class: "muted" }, summary)),
+  el("div", { class: "json-children" },
+    entries.map(([k, v]) => jsonTree(v, `${key}/${k}`, depth + 1, String(k), openLevels))));
+  details.open = open;
+  return details;
+}
+
+function jsonScalar(value, key) {
+  if (typeof value !== "string") return el("span", { class: `json-${value === null ? "null" : typeof value}` }, String(value));
+  if (value === "[redacted]") return el("span", { class: "json-redacted", title: "Redacted by the status logger" }, value);
+  if (value.length <= LONG_STRING) return el("span", { class: "json-string" }, JSON.stringify(value));
+  const full = treeState.get(`${key}:full`) === true;
+  const toggle = (showFull) => (event) => {
+    treeState.set(`${key}:full`, showFull);
+    event.target.parentElement.replaceWith(jsonScalar(value, key));
+  };
+  return full
+    ? el("span", { class: "json-string" }, JSON.stringify(value),
+      el("button", { class: "link", onclick: toggle(false) }, "show less"))
+    : el("span", { class: "json-string" },
+      JSON.stringify(value.slice(0, LONG_STRING)).slice(0, -1) + "…\"",
+      el("button", { class: "link", onclick: toggle(true) }, `show all ${value.length} characters`));
+}
+
+// One captured input or output: its size, Copy and Download (saved as <name>.json; not when
+// truncated) and its JSON tree (or a truncated preview)
+function payloadPanel(payload, title, key, name) {
+  if (!payload) return el("div", { class: "payload" }, el("h4", {}, title), el("p", { class: "muted" }, "Not recorded."));
+  return el("div", { class: "payload" },
+    el("h4", {}, title, el("span", { class: "muted" }, ` ${bytes(payload.size_bytes)}`)),
+    payload.truncated ? null
+      : jsonActions(title, { text: () => JSON.stringify(payload.data, null, 2), filename: `${name}.json` }),
+    payload.truncated
+      ? [
+        el("p", { class: "muted" },
+          `Truncated: showing the first ${bytes(payload.preview.length)} of ${bytes(payload.size_bytes)}, ` +
+          "since the payload was larger than the status logger's max_payload_bytes."),
+        el("pre", { class: "json" }, payload.preview),
+      ]
+      : el("div", { class: "json" }, jsonTree(payload.data, key)));
+}
+
+function memoryCounts(used, learned) {
+  return `${used} used · ${learned} learned`;
+}
+
+// A node execution's lessons: those its prompt got ("Lessons from previous runs") and those it
+// recorded. A lesson another node learned (workflow_scope) is marked [node_id], as in the prompt;
+// with several attempts (each builds its prompt anew), each names the attempt that first got it.
+function lessonsPanel(node, lessons) {
+  const used = lessons?.used ?? [];
+  const learned = lessons?.learned ?? [];
+  return el("div", { class: "payload lessons" },
+    el("h4", {}, "Used in the prompt"),
+    used.length
+      ? el("ul", {}, used.map((m) => el("li", {},
+        m.node_id !== node.node_id ? el("span", { class: "mono muted" }, `[${m.node_id}] `) : null,
+        m.lesson,
+        el("span", { class: "muted" }, [
+          m.count ? ` · seen in ${m.count} ${m.count === 1 ? "run" : "runs"}` : "",
+          lessons.attempts > 1 ? ` · from attempt ${m.attempt}` : "",
+        ].join("")))))
+      : el("p", { class: "muted" }, "None: there were no lessons yet."),
+    el("h4", {}, "Learned from this execution"),
+    learned.length
+      ? el("ul", {}, learned.map((lesson) => el("li", {}, lesson)))
+      : el("p", { class: "muted" }, "Nothing: no output was rejected or flagged for review."));
+}
+
+// Input on the left, output on the right; name: the downloads' file name stem
+function payloadPair(input, output, key, name, titles = ["Input", "Output"]) {
+  return el("div", { class: "payload-pair" },
+    payloadPanel(input, titles[0], `${key}:input`, `${name}_input`),
+    payloadPanel(output, titles[1], `${key}:output`, `${name}_output`));
+}
+
+function bytes(n) {
+  if (n === null || n === undefined) return "";
+  return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function duration(ms) {
+  if (ms === null || ms === undefined) return "";
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+function time(iso) {
+  return iso ? new Date(iso).toLocaleString() : "";
+}
+
+async function fetchJson(url) {
+  const response = await fetch(url);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || response.statusText);
+  return body;
+}
+
+// Replace target's content; arrays are flattened, null and undefined skipped (as in el)
+function fill(target, ...children) {
+  target.replaceChildren(...children.flat(Infinity).filter((child) => child !== null && child !== undefined));
+}
+
+// GET api/models (the model registry's models, then the server's), fetched at most every
+// 30 seconds unless refreshed or forgotten (a saved base URL)
+let modelsRequest = null;
+let modelsRequestedAt = 0;
+function listedModels(refresh = false) {
+  if (refresh || !modelsRequest || Date.now() - modelsRequestedAt > 30000) {
+    modelsRequestedAt = Date.now();
+    modelsRequest = fetch(`../api/models${refresh ? "?refresh=1" : ""}`)
+      .then((response) => response.json())
+      .catch((error) => ({ models: [], default_model: null, discovered_from: null, discovery_error: error.message }));
+  }
+  return modelsRequest;
+}
+
+function forgetModels() {
+  modelsRequest = null;
+}
+
+// What the model lists say about a model: where it is listed, loaded, context, tools, vision
+function modelLabel(model) {
+  return [
+    { registry: "registry", discovered: "server", both: "registry + server" }[model.source],
+    model.loaded === true ? "loaded" : model.loaded === false ? "not loaded" : null,
+    model.context_window ? `${Math.round(model.context_window / 1024)}k context` : null,
+    model.capabilities.includes("function_calling") ? "tools" : null,
+    model.capabilities.includes("vision_understanding") ? "vision" : null,
+  ].filter(Boolean).join(" · ");
+}
+
+// Offers the listed models as choices for a model input (free text stays allowed): its
+// datalist, a Refresh button and a status that describe(listed) fills after each load
+let modelPickers = 0;
+function modelPicker(input, describe) {
+  const list = el("datalist", { id: `model-options-${++modelPickers}` });
+  input.setAttribute("list", list.id);
+  const status = el("span", { class: "model-status" });
+  const load = async (refresh) => {
+    const listed = await listedModels(refresh);
+    fill(list, listed.models.map((model) => el("option", { value: model.model_id }, modelLabel(model))));
+    fill(status, describe(listed));
+  };
+  input.addEventListener("input", () => listedModels().then((listed) => fill(status, describe(listed))));
+  load(false);
+  const refresh = el("button", { type: "button", title: "Ask the server for its models again", onclick: () => load(true) }, "Refresh");
+  return { list, status, refresh };
+}
+
+function show(...children) {
+  fill(view, ...children);
+}
+
+function setLive(state) {
+  liveIndicator.className = state ? `live ${state}` : "live";
+  liveIndicator.textContent = { on: "Live", offline: "Reconnecting…" }[state] || "";
+}
+
+function renderList(data, params) {
+  const filter = (name, label, options) =>
+    el("label", {}, label,
+      el("select", {
+        name,
+        onchange: (event) => {
+          if (event.target.value) params.set(name, event.target.value);
+          else params.delete(name);
+          location.hash = `#/?${params}`;
+        },
+      },
+      el("option", { value: "" }, "all"),
+      options.map((value) => {
+        const option = el("option", { value }, value);
+        if (params.get(name) === value) option.selected = true;
+        return option;
+      })));
+
+  const rows = data.runs.map((run) =>
+    el("tr", {
+      class: "clickable",
+      tabindex: "0",
+      onclick: () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; },
+      onkeydown: (event) => {
+        if (event.key === "Enter") location.hash = `#/runs/${encodeURIComponent(run.run_id)}`;
+      },
+    },
+    el("td", {}, run.workflow_name || run.workflow_id, el("div", { class: "muted" }, run.workflow_id)),
+    el("td", {}, run.version ?? ""),
+    el("td", {}, badge(run.status), dryRunBadge(run)),
+    el("td", {}, time(run.started_at)),
+    el("td", { class: "num" }, duration(run.duration_ms)),
+    el("td", { class: "num" }, run.nodes_executed ?? ""),
+    el("td", { class: "num" }, run.nodes_failed ?? "")));
+
+  show(
+    el("h2", {}, "Runs"),
+    el("div", { class: "filters" },
+      // keep a selected workflow that has no runs (e.g. linked from its page) selectable
+      filter("workflow_id", "Workflow", [...new Set([...data.workflow_ids, params.get("workflow_id")].filter(Boolean))].sort()),
+      filter("status", "Status", RUN_STATUSES)),
+    rows.length
+      ? el("table", {},
+        el("thead", {}, el("tr", {},
+          el("th", {}, "Workflow"), el("th", {}, "Version"), el("th", {}, "Status"),
+          el("th", {}, "Started"), el("th", { class: "num" }, "Duration"),
+          el("th", { class: "num" }, "Nodes executed"), el("th", { class: "num" }, "Nodes failed"))),
+        el("tbody", {}, rows))
+      : el("p", { class: "empty" },
+        params.get("workflow_id") || params.get("status") ? "No runs match these filters." : "No runs recorded yet."));
+}
+
+// Analytics: KPIs of the run's workflow over its last runs (run.analytics, from
+// GET api/analytics/workflows/{id}). Rates are null below the minimum sample: shown as "–".
+const KPI_COLOURS = {
+  failure_rate: { label: "Failure rate", legend: ["≤ 5%", "≤ 20%", "> 20%"], band: (r) => (r <= 0.05 ? 0 : r <= 0.2 ? 1 : 2) },
+  first_pass_rate: { label: "First-pass rate", legend: ["≥ 90%", "≥ 70%", "< 70%"], band: (r) => (r >= 0.9 ? 0 : r >= 0.7 ? 1 : 2) },
+};
+const BAND_STATUSES = ["succeeded", "skipped", "failed"];
+const MARK_LABELS = { duration_ms: "duration", tokens: "tokens", llm_attempts: "LLM attempts" };
+
+function percent(rate) {
+  return rate === null || rate === undefined ? "–" : `${Math.round(rate * 100)}%`;
+}
+
+function spread(values, format) {
+  return values.p50 === null ? "–" : `${format(values.p50)} / ${format(values.p95)}`;
+}
+
+// ↑ or ↓ when the rate moved between the newest runs and the earlier ones (red: worse)
+function trendArrow(trends, metric) {
+  const trend = (trends || []).find((t) => t.metric === metric);
+  if (!trend) return null;
+  return el("span", {
+    class: `trend ${trend.direction}`,
+    title: `${trend.direction === "worse" ? "Worse" : "Better"}: ${percent(trend.recent)} in the newest runs, ${percent(trend.earlier)} before`,
+  }, trend.recent > trend.earlier ? " ↑" : " ↓");
+}
+
+// All KPIs of a node, as tooltip lines
+function kpiLines(kpis, analytics) {
+  const number = (n, digits = 1) => (n === null || n === undefined ? "–" : n.toFixed(digits));
+  return [
+    `${kpis.executions} executions in the last ${analytics.runs} runs`,
+    `failed ${percent(kpis.failure_rate)} · skipped ${percent(kpis.skip_rate)} · escalated ${percent(kpis.escalation_rate)}`,
+    `first pass ${percent(kpis.first_pass_rate)} · LLM attempts ${number(kpis.mean_llm_attempts)} on average · corrected ${percent(kpis.correction_rate)}`,
+    `max_tokens capped ${percent(kpis.cap_rate)} · human review ${percent(kpis.human_review_rate)} · confidence ${number(kpis.mean_confidence, 2)}`,
+    `duration p50 / p95 ${spread(kpis.duration_ms, duration)} · tokens ${spread(kpis.tokens, String)}`,
+    `${kpis.tool_calls} tool calls · tool errors ${percent(kpis.tool_error_rate)}`,
+  ].join("\n");
+}
+
+// The workflow's KPIs, against which this run is set
+function baselineSection(analytics) {
+  if (!analytics) return null;
+  const workflow = analytics.workflow;
+  const marks = analytics.run?.marks || [];
+  const above = (name) => (marks.includes(name)
+    ? el("span", { class: "above", title: "This run is above the baseline's p95" }, " · this run is above p95") : null);
+  return [
+    el("div", { class: "log-heading" }, el("h3", {}, "Baseline"),
+      el("a", { href: `#/analytics/${encodeURIComponent(analytics.workflow_id)}` }, "Workflow analytics ›")),
+    analytics.runs
+      ? facts([
+        ["Runs", [`${analytics.runs} of the last ${analytics.last} finished runs`,
+          analytics.abandoned ? `, ${analytics.abandoned} abandoned` : ""]],
+        ["Versions", analytics.versions.map((v, i) => [i ? ", " : "",
+          el("span", { title: `since ${time(v.since)}` }, `${v.version} (${v.runs})`)])],
+        ["Success rate", [percent(workflow.success_rate), trendArrow(workflow.trend, "success_rate")]],
+        ["Duration p50 / p95", [spread(workflow.duration_ms, duration), above("duration_ms")]],
+        ["Tokens p50 / p95", [spread(workflow.tokens, String), above("tokens")]],
+      ])
+      : el("p", { class: "muted" }, "No other finished runs of this workflow to compare with yet " +
+        "(dry runs, cancelled and running ones don't count)."),
+  ];
+}
+
+async function renderRun(run) {
+  const shownIds = new Set(run.nodes.map((node) => node.node_run_id));
+  for (const id of nodeDetails.keys()) if (!shownIds.has(id)) nodeDetails.delete(id);
+  const withMemory = run.nodes.filter((node) => node.memory);
+  const analytics = run.analytics;
+  const baselineColumn = Boolean(analytics?.runs); // other runs to compare with
+  const sum = (key) => withMemory.reduce((total, node) => total + node.memory[key], 0);
+  const downloadMessage = el("div", {});
+  const summary = facts(
+    [
+      ["Workflow", run.workflow_file
+        ? el("a", { href: `#/workflows/${workflowPath(run.workflow_file)}` },
+          `${run.workflow_name || run.workflow_id} (${run.workflow_id})`)
+        : `${run.workflow_name || run.workflow_id} (${run.workflow_id})`],
+      ["Version", run.version ?? ""],
+      ["Run ID", run.run_id],
+      ["Status", [badge(run.status), dryRunBadge(run)]],
+      ["Started", time(run.started_at)],
+      ["Finished", time(run.finished_at)],
+      ["Duration", duration(run.duration_ms)],
+      ["Nodes", ACTIVE_RUN_STATUSES.includes(run.status)
+        ? `${run.nodes.length} node executions so far`
+        : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
+      withMemory.length ? ["Memory", memoryCounts(sum("used"), sum("learned"))] : null,
+    ]);
+
+  // Tooltip lines for a node of the graph: its executions in this run
+  const executions = {};
+  for (const node of run.nodes) (executions[node.node_id] ||= []).push(node);
+  const describe = (nodeId) => {
+    const runs = executions[nodeId];
+    if (!runs) return "not run";
+    const attempts = Math.max(0, ...runs.map((node) => node.attempts || 0));
+    const facts = [
+      runs.length > 1 ? `${runs.length} executions` : null,
+      duration(runs.reduce((sum, node) => sum + (node.duration_ms || 0), 0)),
+      attempts ? `${attempts} attempt${attempts === 1 ? "" : "s"}` : null,
+    ].filter(Boolean).join(" · ");
+    const error = runs.find((node) => node.error)?.error;
+    return error ? `${facts}\n${error.length > 200 ? `${error.slice(0, 200)}…` : error}` : facts;
+  };
+  // The graph coloured by this run's statuses, or by a KPI of each node over the last runs
+  const kpi = KPI_COLOURS[graphColour] && baselineColumn ? graphColour : null;
+  const shown = kpi && run.graph
+    ? {
+      ...run.graph,
+      nodes: run.graph.nodes.map((n) => {
+        const rate = n.kind === "start" || n.kind === "end" ? undefined : analytics.nodes[n.node_id]?.[kpi];
+        return { ...n, status: rate === undefined ? null : rate === null ? "not_run" : BAND_STATUSES[KPI_COLOURS[kpi].band(rate)] };
+      }),
+      edges: run.graph.edges.map((e) => ({ ...e, status: null })),
+    }
+    : run.graph;
+  const kpiDescribe = (nodeId) => (analytics.nodes[nodeId] ? kpiLines(analytics.nodes[nodeId], analytics) : "not run in the last runs");
+  const graph = graphElement(shown,
+    `No definition of ${run.workflow_id} version ${run.version} in the workflows directory, ` +
+    "so the graph can't be drawn.", { diagram: run.diagram, describe: kpi ? kpiDescribe : describe, key: kpi || "run" });
+  const colourChoice = baselineColumn && run.graph
+    ? choice(kpi || "run", [["run", "This run"], ...Object.entries(KPI_COLOURS).map(([k, c]) => [k, `${c.label} (last ${analytics.runs} runs)`])],
+      (value) => { graphColour = value; renderRun(run); })
+    : null;
+  colourChoice?.setAttribute("aria-label", "Colour the graph by");
+
+  // Node executions as a tree: each under the container that ran it (in start order)
+  const runIds = new Set(run.nodes.map((node) => node.node_id));
+  const childrenOf = {};
+  for (const node of run.nodes) {
+    const parent = runIds.has(node.parent_node_id) ? node.parent_node_id : "";
+    (childrenOf[parent] ||= []).push(node);
+  }
+  const ordered = [];
+  const expanded = new Set(); // a container run several times lists its children once
+  const visit = (parent, level) => {
+    for (const node of childrenOf[parent] || []) {
+      ordered.push([node, level]);
+      if (!expanded.has(node.node_id)) {
+        expanded.add(node.node_id);
+        visit(node.node_id, level + 1);
+      }
+    }
+  };
+  visit("", 0);
+  // Captured inputs and outputs: the run's here, a node execution's fetched when its row opens
+  const payloads = {};
+  for (const payload of run.payloads || []) payloads[`run:${payload.kind}`] = payload;
+  const captured = (run.payloads || []).length > 0 || run.nodes.some((node) => node.payloads?.length);
+  const memoryColumn = withMemory.length > 0;
+  const columns = 9 + (captured ? 1 : 0) + (memoryColumn ? 1 : 0) + (baselineColumn ? 1 : 0);
+  // The node's KPIs over the last runs, and what of this execution is above their p95
+  const baselineCell = (node) => {
+    const kpis = analytics.nodes[node.node_id];
+    if (!kpis) return el("td", { class: "muted", title: "Not run in the last runs" }, "–");
+    const marks = analytics.run?.nodes?.[node.node_run_id] || [];
+    return el("td", { class: "baseline", title: kpiLines(kpis, analytics) },
+      `failed ${percent(kpis.failure_rate)}`, trendArrow(kpis.trend, "failure_rate"),
+      node.node_type === "task"
+        ? [` · first pass ${percent(kpis.first_pass_rate)}`, trendArrow(kpis.trend, "first_pass_rate")] : null,
+      marks.length
+        ? el("div", { class: "above" }, `above p95: ${marks.map((m) => MARK_LABELS[m]).join(", ")}`) : null);
+  };
+  const marked = (node, name) => (analytics?.run?.nodes?.[node.node_run_id] || []).includes(name);
+  const tbody = el("tbody", {});
+
+  // The open row of a node execution: its input/output and/or its lessons
+  const detailRow = (node) => {
+    const cell = el("td", { colspan: String(columns) }, el("p", { class: "muted" }, "Loading…"));
+    const draw = (detail) => {
+      const input = detail.payloads.find((p) => p.kind === "input");
+      const output = detail.payloads.find((p) => p.kind === "output");
+      fill(cell,
+        expandedNodes.has(node.node_run_id) ? payloadPair(input, output, node.node_run_id, `${run.run_id}_${node.node_id}`) : null,
+        expandedMemory.has(node.node_run_id) ? lessonsPanel(node, detail.lessons) : null);
+    };
+    const key = JSON.stringify([node.status, node.memory, node.payloads]);
+    let entry = nodeDetails.get(node.node_run_id);
+    if (!entry || entry.key !== key) {
+      const url = `../api/runs/${encodeURIComponent(run.run_id)}/nodes/${encodeURIComponent(node.node_run_id)}`;
+      entry = { key, detail: entry?.detail, promise: fetchJson(url) };
+      nodeDetails.set(node.node_run_id, entry);
+      const fetched = entry;
+      fetched.promise.then((detail) => { fetched.detail = detail; });
+    }
+    if (entry.detail) draw(entry.detail); // the last fetch meanwhile, so a refresh doesn't flicker
+    entry.promise.then(draw, (error) => fill(cell, el("p", { class: "error" }, `Can't load the node execution: ${error.message}`)));
+    return el("tr", { class: "payload-row" }, cell);
+  };
+
+  const nodeRow = (node, level) => {
+    const hasData = Boolean(node.payloads?.length);
+    const dataOpen = hasData && expandedNodes.has(node.node_run_id);
+    const memoryOpen = Boolean(node.memory) && expandedMemory.has(node.node_run_id);
+    const redraw = () => {
+      const [row, detail] = nodeRow(node, level);
+      const current = tbody.querySelector(`tr[data-node-run="${node.node_run_id}"]`);
+      const next = current.nextElementSibling;
+      if (next && next.classList.contains("payload-row")) next.remove();
+      current.replaceWith(row);
+      if (detail) row.after(detail);
+    };
+    const opener = (set, open, label) => el("button", {
+      class: "link",
+      "aria-expanded": String(open),
+      onclick: () => {
+        if (set.has(node.node_run_id)) set.delete(node.node_run_id); else set.add(node.node_run_id);
+        redraw();
+      },
+    }, `${label} ${open ? "▾" : "▸"}`);
+    const row = el("tr", { "data-node-run": node.node_run_id, "data-node": node.node_id },
+      el("td", {}, el("span", { class: "indent", style: `width:${level * 16}px` }), node.node_id,
+        node.loop_iteration !== null && node.loop_iteration !== undefined
+          ? el("span", { class: "muted" }, ` [iteration ${node.loop_iteration}]`) : null),
+      el("td", {}, node.node_type),
+      el("td", {}, badge(node.status)),
+      el("td", { class: marked(node, "duration_ms") ? "num above" : "num" }, duration(node.duration_ms)),
+      el("td", { class: "num" }, node.attempts ?? ""),
+      el("td", {}, node.model ?? ""),
+      el("td", { class: marked(node, "tokens") ? "num above" : "num" }, node.total_tokens ?? ""),
+      el("td", { class: "num" }, node.tool_calls ?? ""),
+      el("td", { class: "error" }, node.error ?? ""),
+      memoryColumn
+        ? el("td", {}, node.memory
+          ? opener(expandedMemory, memoryOpen, memoryCounts(node.memory.used, node.memory.learned))
+          : el("span", { class: "muted", title: "Agent memory was off for this node" }, "–"))
+        : null,
+      baselineColumn ? baselineCell(node) : null,
+      captured ? el("td", {}, hasData ? opener(expandedNodes, dataOpen, "Input / output") : null) : null);
+    return [row, dataOpen || memoryOpen ? detailRow(node) : null];
+  };
+  for (const [node, level] of ordered) {
+    const [row, detail] = nodeRow(node, level);
+    tbody.append(row);
+    if (detail) tbody.append(detail);
+  }
+
+  const toolRows = run.tool_calls.map((call) =>
+    el("tr", {},
+      el("td", {}, call.node_id ?? ""),
+      el("td", {}, `${call.server}.${call.tool}`),
+      el("td", {}, badge(call.status)),
+      el("td", { class: "num" }, duration(call.duration_ms)),
+      el("td", { class: "num" }, call.argument_chars ?? ""),
+      el("td", { class: "num" }, call.result_chars ?? ""),
+      el("td", { class: "error" }, call.error_type ?? "")));
+
+  show(
+    el("p", {}, el("a", { href: "#/" }, "← All runs")),
+    el("h2", {}, run.workflow_name || run.workflow_id),
+    summary,
+    // the workflow file with the run's ID and version
+    run.workflow_file ? el("div", { class: "create-actions" }, workflowDownloads(run.workflow_file, downloadMessage)) : null,
+    downloadMessage,
+    run.error ? el("p", { class: "error" }, run.error) : null,
+    runEscalations(run),
+    answerPanel(run),
+    buildPanel(run),
+    baselineSection(analytics),
+    el("div", { class: "log-heading" }, el("h3", {}, "Graph"), colourChoice),
+    graph,
+    kpi
+      ? el("div", { class: "legend" },
+        BAND_STATUSES.map((s, i) => el("span", { class: `status ${s}` }, KPI_COLOURS[kpi].legend[i])),
+        el("span", { class: "status not_run" }, "too few executions"))
+      : run.graph
+      ? el("div", { class: "legend" },
+        ["succeeded", "failed", "skipped", "running", "waiting", "not_run"].map((s) =>
+          el("span", { class: `status ${s}` }, s.replace("_", " "))),
+        el("span", { class: "edge-key succeeded" }, "data passed"),
+        el("span", { class: "edge-key rejected" }, "input rejected"),
+        el("span", { class: "edge-key" }, "not run or failed"))
+      : null,
+    el("h3", {}, "Input and output"),
+    (run.payloads || []).length
+      ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id, ["Workflow input", "Workflow output"])
+      : el("p", { class: "muted" },
+        "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
+        "with WorkflowStatusLogger(capture_payloads=True)."),
+    el("h3", {}, "Node executions"),
+    el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Status"),
+        el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
+        el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
+        el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
+        memoryColumn ? el("th", {}, "Memory") : null,
+        baselineColumn
+          ? el("th", { title: `The node over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
+          : null,
+        captured ? el("th", {}, "Data") : null)),
+      tbody),
+    toolRows.length
+      ? [
+        el("h3", {}, "Tool calls"),
+        el("table", {},
+          el("thead", {}, el("tr", {},
+            el("th", {}, "Node"), el("th", {}, "Tool"), el("th", {}, "Status"),
+            el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Argument chars"),
+            el("th", { class: "num" }, "Result chars"), el("th", {}, "Error"))),
+          el("tbody", {}, toolRows)),
+      ]
+      : null,
+    run.logs?.length ? logSection(run.logs) : null);
+}
+
+// The run's log records, those below the level chosen (a preference) hidden
+function logSection(logs) {
+  const rows = logs.map((r) => el("tr", { "data-level": r.level },
+    el("td", { class: "mono" }, r.logged_at.slice(11, 23)),
+    el("td", { class: ["ERROR", "CRITICAL"].includes(r.level) ? "error" : "" }, r.level),
+    el("td", { class: "mono" }, r.logger),
+    el("td", {}, r.message, r.exception ? el("pre", { class: "mono" }, r.exception) : null)));
+  const count = el("span", { class: "muted" });
+  const apply = (level) => {
+    const minimum = LOG_LEVELS.indexOf(level);
+    const shown = rows.filter((row) => !(row.hidden = LOG_LEVELS.indexOf(row.dataset.level) < minimum)).length;
+    count.textContent = shown === rows.length ? `${rows.length} records` : `${shown} of ${rows.length} records`;
+  };
+  const level = choice(prefs().logLevel, LOG_LEVELS.map((l) => [l, `${l} and above`]),
+    (value) => { setPref("logLevel", value); apply(value); });
+  level.setAttribute("aria-label", "Lowest level shown");
+  apply(prefs().logLevel);
+  return [
+    el("div", { class: "log-heading" }, el("h3", {}, "Log"), level, count),
+    el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Time"), el("th", {}, "Level"), el("th", {}, "Logger"), el("th", {}, "Message"))),
+      el("tbody", {}, rows)),
+  ];
+}
+
+function renderWorkflows(data) {
+  const rows = data.workflows.map((workflow) => {
+    const open = () => { location.hash = `#/workflows/${workflowPath(workflow.file)}`; };
+    return el("tr", {
+      class: "clickable",
+      tabindex: "0",
+      onclick: open,
+      onkeydown: (event) => { if (event.key === "Enter") open(); },
+    },
+    el("td", { class: "mono" }, workflow.file,
+      workflow.prebuilt ? el("div", { class: "muted" }, "prebuilt, read-only") : null,
+      workflow.revision ? el("div", { class: "muted" }, `revision ${workflow.revision}`) : null),
+    el("td", {}, workflow.workflow_name ?? "", el("div", { class: "muted" }, workflow.workflow_id ?? "")),
+    el("td", {}, workflow.version ?? ""),
+    el("td", { class: "num" }, workflow.node_count ?? ""),
+    el("td", {}, validity(workflow.valid, workflow.error_count)));
+  });
+  show(
+    el("h2", {}, "Workflows"),
+    data.store
+      ? el("p", { class: "muted" }, "Definitions in the store: each save is a new revision and earlier ones are kept. " +
+        "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into the store.")
+      : data.directory
+      ? el("p", { class: "muted" }, `Definitions in ${data.directory}. Add or change a file there and it shows up here. ` +
+        "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into your folder.")
+      : el("p", { class: "muted" },
+        "Prebuilt workflows only: start the studio with --workflows DIR to see your own definitions."),
+    rows.length
+      ? el("table", {},
+        el("thead", {}, el("tr", {},
+          el("th", {}, "File"), el("th", {}, "Workflow"), el("th", {}, "Version"),
+          el("th", { class: "num" }, "Nodes"), el("th", {}, "Validation"))),
+        el("tbody", {}, rows))
+      : el("p", { class: "empty" }, "No workflow files."));
+}
+
+// A node's model requirements as a folded JSON tree
+function requirements(node, key) {
+  const required = node.agent_component?.model_requirements;
+  if (required === undefined || required === null) return "";
+  return el("div", { class: "json json-inline" }, jsonTree(required, key, 0, null, 0));
+}
+
+// The header of the Workflow and Create pages: back link, title, tabs, intro, then one row of
+// action groups (change, JSON, history) and the message the actions leave
+function workflowHeader({ back = null, title, tabs = null, intro = null, actions, message = null }) {
+  return [
+    back,
+    el("h2", {}, title),
+    tabs,
+    intro ? el("p", { class: "muted" }, intro) : null,
+    el("div", { class: "create-actions" }, actions),
+    message,
+  ];
+}
+
+// Both pages: header, graph (the Create page: JSON box and canvas), Run (and Save), sections
+async function renderWorkflow(detail) {
+  const downloadMessage = el("div", {});
+  show(
+    ...workflowHeader({
+      back: el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
+      title: (detail.definition || {}).workflow_name || detail.file,
+      tabs: detail.definition?.workflow_id ? workflowTabs(detail.definition.workflow_id, detail.file, "definition") : null,
+      actions: [
+        detail.definition && typeof detail.definition === "object"
+          ? group("Change this workflow",
+            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
+            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
+          : null,
+        workflowDownloads(detail.file, downloadMessage),
+      ],
+      message: downloadMessage,
+    }),
+    el("h3", {}, "Graph"),
+    graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram }),
+    detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
+    detail.valid ? runForm(detail) : null,
+    await workflowSections(detail));
+}
+
+// Starts a run of a saved workflow, or a dry run of the Create page's draft (no file:
+// POST /api/runs with its definition), and opens its live run page
+function runForm(detail) {
+  const run = detail.run;
+  const isDraft = !detail.file;
+  const inputKey = detail.file ?? "draft";
+  const input = el("textarea", {
+    class: "draft run-input",
+    rows: "6",
+    spellcheck: "false",
+    "aria-label": "Workflow input (JSON)",
+  });
+  input.value = runInputs.get(inputKey) ?? JSON.stringify(run.input ?? {}, null, 2);
+  input.addEventListener("input", () => runInputs.set(inputKey, input.value));
+  const inputActions = jsonActions("Workflow input", {
+    text: () => input.value,
+    filename: `${detail.definition?.workflow_id || "workflow"}_input.json`,
+    set: (text) => { input.value = text; runInputs.set(inputKey, text); },
+    box: input,
+  });
+  const message = el("div", {});
+  const buttons = [];
+  const start = async (dryRun) => {
+    let workflowInput;
+    try {
+      workflowInput = JSON.parse(input.value);
+    } catch (error) {
+      fill(message, el("p", { class: "error" }, `The input is not JSON: ${error.message}`));
+      return;
+    }
+    for (const button of buttons) button.disabled = true;
+    fill(message, el("p", { class: "muted" }, "Starting…"));
+    try {
+      const response = await fetch("../api/runs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(isDraft
+          ? { definition: detail.definition, input: workflowInput, dry_run: true }
+          : { file: detail.file, input: workflowInput, dry_run: dryRun }),
+      });
+      const body = await response.json();
+      if (response.status === 202) {
+        location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
+        return;
+      }
+      fill(message, el("p", { class: "error" }, body.error),
+        body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);
+    } catch (error) {
+      fill(message, el("p", { class: "error" }, error.message));
+    }
+    for (const button of buttons) button.disabled = button.dataset.real !== undefined && !run.available;
+  };
+  if (!isDraft) {
+    buttons.push(el("button", { "data-real": "", onclick: () => start(false), ...(run.available ? {} : { disabled: "" }) },
+      icon("play"), run.model ? `Run with ${run.model}` : "Run"));
+  }
+  buttons.push(el("button", { onclick: () => start(true) }, icon("flask"), "Dry run"));
+  return el("details", { class: "run-form", open: "" },
+    el("summary", {}, "Run"),
+    el("p", { class: "muted" },
+      isDraft
+        ? "A draft runs only as a dry run; save it to run it with a model."
+        : run.available
+          ? "Runs with the studio's model, in the background; the run page shows it live."
+          : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
+      " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
+    run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
+    inputActions,
+    input,
+    el("div", { class: "create-actions" }, group("Start a run", prefs().dryRunFirst ? [...buttons].reverse() : buttons)),
+    message);
+}
+
+// The sections of a workflow page for a describe() response (GET /api/workflows/{file},
+// POST /api/validate): summary, errors, names left to the engine, plan, nodes (the pages
+// draw the graph above it: the Workflow page read-only, the Create page as its canvas)
+async function workflowSections(detail) {
+  const definition = detail.definition || {};
+  const context = detail.file ? `workflow:${detail.file}` : "draft"; // keys tree state
+  const nodes = Array.isArray(definition.nodes) ? definition.nodes.filter((n) => n && typeof n === "object") : [];
+  const plan = detail.plan;
+
+  const summary = facts(
+    [
+      detail.file ? ["File", el("span", { class: "mono" }, detail.file)] : null,
+      ["Workflow ID", definition.workflow_id ?? ""],
+      ["Version", definition.version ?? ""],
+      ["Strategy", definition.execution_strategy ?? ""],
+      ["Validation", validity(detail.valid, detail.errors.length)],
+      ["Description", definition.description ?? ""],
+    ]);
+
+  const planSection = plan
+    ? [
+      el("p", { class: "muted" }, "Stages: the nodes in a stage can run in parallel (top-level nodes only)."),
+      facts([
+        ...plan.parallel_groups.map((group, index) => [`Stage ${index + 1}`, group.join(", ")]),
+        ...Object.entries(plan.contained_nodes).map(([container, children]) => [`${container} runs`, children.join(", ")]),
+        ["Critical path", plan.critical_path.join(" → ")],
+        ["Output nodes", plan.output_nodes.join(", ")],
+      ]),
+    ]
+    : el("p", { class: "muted" }, "No execution plan until the validation errors are fixed.");
+
+  // Task nodes: a "Prompt" toggle opens a full-width row with the prompt template
+  const prompts = detail.prompts || {};
+  const tbody = el("tbody", {});
+  const nodeRow = (node) => {
+    const key = `${context}:prompt:${node.node_id}`;
+    const prompt = prompts[node.node_id];
+    const open = Boolean(prompt) && expandedPrompts.has(key);
+    const toggle = prompt
+      ? el("button", {
+        class: "link",
+        "aria-expanded": String(open),
+        onclick: () => {
+          if (expandedPrompts.has(key)) expandedPrompts.delete(key);
+          else expandedPrompts.add(key);
+          const current = tbody.querySelector(`tr[data-node="${node.node_id}"]`);
+          const next = current.nextElementSibling;
+          if (next && next.classList.contains("prompt-row")) next.remove();
+          const [row, extra] = nodeRow(node);
+          current.replaceWith(row);
+          if (extra) row.after(extra);
+        },
+      }, open ? "Hide ▾" : "Prompt ▸")
+      : null;
+    const row = el("tr", { "data-node": node.node_id },
+      el("td", {}, node.node_id ?? ""),
+      el("td", {}, node.node_type ?? ""),
+      el("td", {}, node.name ?? "", node.description ? el("div", { class: "muted" }, node.description) : null),
+      el("td", {}, Array.isArray(node.dependencies) ? node.dependencies.join(", ") : ""),
+      el("td", {}, requirements(node, `${context}:requirements:${node.node_id}`)),
+      el("td", {}, toggle));
+    const extra = open
+      ? el("tr", { class: "prompt-row" }, el("td", { colspan: "6" },
+        prompt.error
+          ? el("p", { class: "error" }, `The prompt can't be built: ${prompt.error}`)
+          : [
+            el("p", { class: "muted" },
+              "The prompt the node's first attempt sends. At run time its input replaces the " +
+              "placeholder; with memory, \"Lessons from previous runs\" are added to the system " +
+              "prompt, and retries send fuller schema guidance."),
+            el("pre", { class: "prompt" }, prompt.template),
+          ]))
+      : null;
+    return [row, extra];
+  };
+  for (const node of nodes) {
+    const [row, extra] = nodeRow(node);
+    tbody.append(row);
+    if (extra) tbody.append(extra);
+  }
+
+  return [
+    summary,
+    detail.errors.length
+      ? [el("h3", {}, "Validation errors"), el("ul", { class: "errors" }, detail.errors.map((e) => el("li", {}, e)))]
+      : null,
+    detail.unchecked_references.length
+      ? [
+        el("h3", {}, "Checked by your engine"),
+        el("p", { class: "muted" },
+          "Hooks and escalation handlers name functions your application registers with the engine; " +
+          "the engine checks them when it runs the workflow."),
+        el("table", {},
+          el("thead", {}, el("tr", {}, el("th", {}, "Where"), el("th", {}, "Function"))),
+          el("tbody", {}, detail.unchecked_references.map((ref) =>
+            el("tr", {}, el("td", { class: "mono" }, ref.where), el("td", { class: "mono" }, ref.name))))),
+      ]
+      : null,
+    detail.schemas?.length
+      ? [
+        el("h3", {}, "Schemas"),
+        el("p", { class: "muted" }, "The schema files this workflow uses, from your schema directories or the package."),
+        el("table", {},
+          el("thead", {}, el("tr", {}, el("th", {}, "Where"), el("th", {}, "Schema"))),
+          el("tbody", {}, detail.schemas.map((ref) =>
+            el("tr", {}, el("td", { class: "mono" }, ref.where), el("td", {}, schemaLink(ref.name)))))),
+      ]
+      : null,
+    el("h3", {}, "Execution plan"),
+    planSection,
+    nodes.length
+      ? [
+        el("h3", {}, "Nodes"),
+        el("table", {},
+          el("thead", {}, el("tr", {},
+            el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Name"),
+            el("th", {}, "Dependencies"), el("th", {}, "Model requirements"), el("th", {}, ""))),
+          tbody),
+      ]
+      : null,
+    detail.definition
+      ? [
+        el("h3", {}, "Definition"),
+        el("div", { class: "json" }, jsonTree(detail.definition, `${context}:definition`, 0, null, 1)),
+      ]
+      : null,
+    detail.file && definition.workflow_id
+      ? el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` },
+        "Runs of this workflow →"))
+      : null,
+  ];
+}
+
+// Schemas: every schema the studio's schema loader finds, yours first, then the package's
+function renderSchemas(data) {
+  const rows = data.schemas.map((schema) => {
+    const open = () => { location.hash = `#/schemas/${workflowPath(schema.name)}`; };
+    return el("tr", {
+      class: "clickable",
+      tabindex: "0",
+      onclick: open,
+      onkeydown: (event) => { if (event.key === "Enter") open(); },
+    },
+    el("td", { class: "mono" }, schema.name),
+    el("td", {}, schema.title ?? "", schema.description ? el("div", { class: "muted" }, schema.description) : null,
+      schema.error ? el("div", { class: "error" }, schema.error) : null),
+    el("td", {}, schema.source === "yours" ? "yours" : "package",
+      schema.shadows ? el("div", { class: "muted" }, "replaces the package's") : null),
+    el("td", { class: "num" }, schema.used_by || ""));
+  });
+  show(
+    el("h2", {}, "Schemas"),
+    el("p", { class: "muted" },
+      "The JSON Schemas workflows refer to by file name. They are looked up in this order, and the first match wins: ",
+      data.directories.map((d, i) => [i ? ", then " : "", el("span", { class: "mono" }, d.path),
+        d.source === "bundled" ? " (the package's)" : ""]),
+      ". Start the studio with --schemas DIR to add your own."),
+    el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Name"), el("th", {}, "Title"), el("th", {}, "Source"), el("th", { class: "num" }, "Used by"))),
+      el("tbody", {}, rows)));
+}
+
+// One schema: where it comes from and is used, its properties, examples, and the JSON as written and resolved
+function renderSchema(schema) {
+  const key = `schema:${schema.name}`;
+  const resolved = schema.resolved && typeof schema.resolved === "object" ? schema.resolved : {};
+  // Properties of the schema and of its allOf parts (a schema that extends another)
+  const parts = [resolved, ...(Array.isArray(resolved.allOf) ? resolved.allOf : [])].filter((p) => p && typeof p === "object");
+  const properties = Object.assign({}, ...parts.map((p) => (p.properties && typeof p.properties === "object" ? p.properties : {})));
+  const required = new Set(parts.flatMap((p) => (Array.isArray(p.required) ? p.required : [])));
+  const examples = parts.map((p) => p.examples).find(Array.isArray) || [];
+  const type = (property) => {
+    if (!property || typeof property !== "object") return "";
+    const t = Array.isArray(property.type) ? property.type.join(" | ") : property.type;
+    if (t === "array" && property.items?.type) return `array of ${property.items.type}`;
+    return t ?? (property.enum ? "enum" : property.oneOf || property.anyOf ? "one of" : "");
+  };
+  show(
+    el("p", {}, el("a", { href: "#/schemas" }, "← All schemas")),
+    el("h2", { class: "mono" }, schema.name),
+    facts(
+      [
+        ["File", el("span", { class: "mono" }, schema.path)],
+        ["Source", schema.source === "yours"
+          ? `your schema directory${schema.shadows ? ", replacing the package's schema of the same name" : ""}`
+          : "the package"],
+        schema.title ? ["Title", schema.title] : null,
+        schema.description ? ["Description", schema.description] : null,
+      ]),
+    schema.error ? el("p", { class: "error" }, `The engine can't use this schema: ${schema.error}`) : null,
+    el("h3", {}, "Used by"),
+    schema.used_by.length
+      ? el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Workflow"), el("th", {}, "Where"))),
+        el("tbody", {}, schema.used_by.map((use) => el("tr", {},
+          el("td", {}, el("a", { href: `#/workflows/${workflowPath(use.file)}` }, use.workflow_name || use.file),
+            el("div", { class: "muted" }, use.file)),
+          el("td", { class: "mono" }, use.where)))))
+      : el("p", { class: "muted" }, "No workflow in the workflows directory or the package refers to it by file."),
+    Object.keys(properties).length
+      ? [
+        el("h3", {}, "Properties"),
+        el("table", {},
+          el("thead", {}, el("tr", {},
+            el("th", {}, "Property"), el("th", {}, "Type"), el("th", {}, "Required"), el("th", {}, "Description"))),
+          el("tbody", {}, Object.entries(properties).map(([name, property]) => el("tr", {},
+            el("td", { class: "mono" }, name),
+            el("td", {}, type(property)),
+            el("td", {}, required.has(name) ? "yes" : ""),
+            el("td", {}, property?.description ?? ""))))),
+      ]
+      : null,
+    examples.length
+      ? [el("h3", {}, "Examples"), el("div", { class: "json" }, jsonTree(examples, `${key}:examples`, 0, null, 2))]
+      : null,
+    schema.resolved
+      ? [
+        el("h3", {}, "Resolved"),
+        el("p", { class: "muted" }, "With every $ref replaced, as the engine validates against it."),
+        el("div", { class: "json" }, jsonTree(schema.resolved, `${key}:resolved`, 0, null, 1)),
+      ]
+      : null,
+    schema.raw
+      ? [el("h3", {}, "As written"), el("div", { class: "json" }, jsonTree(schema.raw, `${key}:raw`, 0, null, 1))]
+      : null);
+}
+
+// The Create page's draft, kept in the browser (localStorage) across navigation and reloads
+const DRAFT_KEY = "workflow-studio.draft";
+const draft = (() => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(DRAFT_KEY));
+    if (stored && typeof stored.text === "string") return { text: stored.text, name: stored.name || "" };
+  } catch { /* no or unreadable draft */ }
+  return { text: "", name: "" };
+})();
+function storeDraft() {
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch { /* storage full or off */ }
+}
+
+// Puts a definition into the draft (asking before it replaces another one) and opens the Create page
+function openDraft(definition, name) {
+  const text = JSON.stringify(definition, null, 2);
+  if (draft.text.trim() && draft.text !== text &&
+      !confirm("Replace the draft on the Create page? It is not saved.")) return false;
+  draft.text = text;
+  draft.name = name;
+  storeDraft();
+  if (location.hash === "#/create") route(); else location.hash = "#/create";
+  return true;
+}
+
+// "1.0.0" -> "1.0.1"; other versions are left as they are
+function bumpVersion(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? ""));
+  return match ? `${match[1]}.${match[2]}.${Number(match[3]) + 1}` : version;
+}
+
+// A file name in your folder for a copy of a listed file (prebuilt ones are "prebuilt:<file>")
+function ownFile(file) {
+  return file.replace(/^prebuilt:/, "");
+}
+
+// Edit: a copy with the next version, to save as a new file (files are never overwritten)
+function editCopy(detail) {
+  const definition = structuredClone(detail.definition);
+  definition.version = bumpVersion(definition.version);
+  const stem = ownFile(detail.file).replace(/\.json$/, "").replace(/_v\d+\.\d+\.\d+$/, "");
+  return openDraft(definition, `${stem}_v${definition.version}.json`);
+}
+
+// Duplicate: a copy with a new workflow_id
+function duplicate(detail) {
+  const definition = structuredClone(detail.definition);
+  definition.workflow_id = `${definition.workflow_id}_copy`;
+  if (definition.workflow_name) definition.workflow_name = `${definition.workflow_name} (copy)`;
+  const file = ownFile(detail.file);
+  const folder = file.includes("/") ? file.replace(/[^/]*$/, "") : "";
+  return openDraft(definition, `${folder}${definition.workflow_id}.json`);
+}
+
+let nodeTemplates = null; // node_templates.json, fetched on first use
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human"];
+// The forms under the JSON box: one card per node, editing the definition in place;
+// commit() writes it back into the JSON box
+// The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.
+// A card like the node cards, collapsed unless state.open; its summary shows the settings.
+function memoryForm(definition, commit, state) {
+  const memory = WorkflowEdit.memoryOf(definition);
+  const status = el("span", { class: "muted" });
+  const describe = ({ enabled, max_injected: max, workflow_scope: scope }) => {
+    status.textContent = !enabled ? "off"
+      : `on · ${max} ${max === 1 ? "lesson" : "lessons"} per node${scope ? " · workflow scope" : ""}`;
+  };
+  const set = (changes) => {
+    WorkflowEdit.setMemory(definition, changes);
+    describe(WorkflowEdit.memoryOf(definition));
+    commit();
+  };
+  const enabled = el("input", { type: "checkbox", onchange: () => {
+    max.disabled = scope.disabled = !enabled.checked;
+    set({ enabled: enabled.checked });
+  } });
+  const max = el("input", { type: "number", min: "0", max: "50", step: "1", onchange: () => {
+    const value = Number(max.value);
+    if (max.value === "" || !Number.isInteger(value) || value < 0 || value > 50) {
+      max.value = WorkflowEdit.memoryOf(definition).max_injected;
+      return;
+    }
+    set({ max_injected: value });
+  } });
+  const scope = el("input", { type: "checkbox", onchange: () => set({ workflow_scope: scope.checked }) });
+  enabled.checked = memory.enabled === true;
+  max.value = memory.max_injected;
+  scope.checked = memory.workflow_scope === true;
+  max.disabled = scope.disabled = !enabled.checked;
+  describe(memory);
+  const details = el("details", { class: "node-card memory-card", ...(state.open ? { open: "" } : {}) },
+    el("summary", {}, "Memory ", status),
+    el("p", { class: "muted" },
+      "Task nodes learn from real runs (not dry runs): lessons are kept in the run store per workflow " +
+      "version, and the most relevant are added to the node's system prompt."),
+    el("label", { class: "check field" }, enabled, " Memory on (global_config.memory.enabled)"),
+    el("label", { class: "field" }, el("span", {}, "Lessons per node (max_injected, 0–50)"), max),
+    el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"));
+  details.addEventListener("toggle", () => { state.open = details.open; });
+  return el("div", { class: "node-forms" }, details);
+}
+
+function nodeForms(definition, commit, openCards) {
+  const nodes = definition.nodes.filter((node) => node && typeof node === "object");
+  const ids = nodes.map((node) => node.node_id);
+  const message = el("p", { class: "error" });
+
+  // Checkboxes choosing among the other nodes (dependencies, container members)
+  const listField = (label, node, selected, set) => {
+    const others = ids.filter((id) => id !== node.node_id);
+    if (!others.length) return el("div", { class: "field" }, el("span", { class: "muted" }, `${label}: no other nodes`));
+    const boxes = others.map((id) => {
+      const box = el("input", { type: "checkbox", onchange: () => {
+        set(others.filter((other, i) => boxes[i].checked));
+        commit();
+      } });
+      box.checked = (selected || []).includes(id);
+      return box;
+    });
+    return el("fieldset", { class: "field" }, el("legend", {}, label),
+      others.map((id, i) => el("label", { class: "check" }, boxes[i], " ", id)));
+  };
+
+  const text = (label, value, onchange, attrs = {}) => {
+    const input = el("input", { type: "text", class: "mono", size: "32", ...attrs });
+    input.value = value ?? "";
+    input.addEventListener("change", () => onchange(input.value.trim(), input));
+    return el("label", { class: "field" }, el("span", {}, label), input);
+  };
+
+  // A task node's model (model_requirements.selected_model), offered from the model lists;
+  // empty: the default model. Notes a model that neither list has (it may be served elsewhere).
+  const modelField = (component) => {
+    const label = "Model (selected_model)";
+    const requirements = component.model_requirements;
+    if (!requirements || typeof requirements !== "object") {
+      return el("div", { class: "field" }, el("span", {}, label),
+        el("span", { class: "muted" }, "Add model_requirements in the JSON to choose a model"));
+    }
+    const input = el("input", { type: "text", class: "mono", size: "32", placeholder: "the default model" });
+    input.value = requirements.selected_model ?? "";
+    const picker = modelPicker(input, (listed) => {
+      if (listed.default_model) input.placeholder = `default: ${listed.default_model}`;
+      const value = input.value.trim();
+      const known = listed.models.some((model) => model.model_id === value);
+      return value && !value.includes("${") && listed.models.length && !known
+        ? el("span", { class: "muted" }, "Neither the model registry nor the server lists this model.")
+        : null;
+    });
+    input.addEventListener("change", () => {
+      const value = input.value.trim();
+      if (value) requirements.selected_model = value; else delete requirements.selected_model;
+      commit();
+    });
+    return el("div", { class: "field" }, el("span", {}, label),
+      el("div", { class: "path-input" }, input, picker.list, picker.refresh), picker.status);
+  };
+
+  // A schema or prompt reference: inline (JSON or text) or a file in your directories
+  const source = (label, owner, key, inlineIsJson) => {
+    const value = owner[key] || { source_type: "inline", inline: inlineIsJson ? { type: "object" } : "" };
+    if (!["inline", "file"].includes(value.source_type)) {
+      return el("div", { class: "field" }, el("span", {}, label),
+        el("span", { class: "muted" }, `${value.source_type} source: edit it in the JSON`));
+    }
+    const kind = el("select", { onchange: () => {
+      owner[key] = kind.value === "file"
+        ? { source_type: "file", file_path: "" }
+        : { source_type: "inline", inline: inlineIsJson ? { type: "object" } : "" };
+      commit({ redraw: true });
+    } }, el("option", { value: "inline" }, "inline"), el("option", { value: "file" }, "file"));
+    kind.value = value.source_type;
+    let editor;
+    if (value.source_type === "file") {
+      editor = el("input", { type: "text", class: "mono", size: "40", placeholder: "path in your directories" });
+      editor.value = value.file_path || "";
+      editor.addEventListener("change", () => { owner[key] = { ...value, file_path: editor.value.trim() }; commit(); });
+    } else {
+      editor = el("textarea", { class: "draft", rows: inlineIsJson ? "5" : "3", spellcheck: "false" });
+      editor.value = inlineIsJson ? JSON.stringify(value.inline, null, 2) : value.inline ?? "";
+      editor.addEventListener("change", () => {
+        if (!inlineIsJson) {
+          owner[key] = { ...value, inline: editor.value };
+          commit();
+          return;
+        }
+        try {
+          owner[key] = { ...value, inline: JSON.parse(editor.value) };
+          editor.classList.remove("invalid");
+          commit();
+        } catch (error) {
+          editor.classList.add("invalid");
+          message.textContent = `${label}: not JSON (${error.message}); not applied`;
+        }
+      });
+    }
+    const name = inlineIsJson && value.source_type === "file" && /\.json$/.test(value.file_path || "")
+      ? value.file_path.replace(/^\.\//, "").replace(/\.json$/, "") : null;
+    return el("div", { class: "field" }, el("span", {}, label),
+      el("div", { class: "source" }, kind, editor, name ? schemaLink(name, "open ↗") : null));
+  };
+
+  const card = (node, index) => {
+    const type = node.node_type || "task";
+    const move = (offset) => {
+      const list = definition.nodes;
+      const at = list.indexOf(node);
+      const to = at + offset;
+      if (to < 0 || to >= list.length) return;
+      [list[at], list[to]] = [list[to], list[at]];
+      commit({ redraw: true });
+    };
+    const fields = [
+      text("Node ID", node.node_id, (value, input) => {
+        if (!value || value === node.node_id) { input.value = node.node_id; return; }
+        if (ids.includes(value)) {
+          message.textContent = `There is already a node '${value}'`;
+          input.value = node.node_id;
+          return;
+        }
+        if (openCards.delete(node.node_id)) openCards.add(value);
+        WorkflowEdit.renameNode(definition, node.node_id, value);
+        commit({ redraw: true });
+      }),
+      text("Name", node.name, (value) => { node.name = value; commit(); }),
+      listField("Dependencies", node, node.dependencies, (chosen) => { node.dependencies = chosen; }),
+    ];
+    const output = el("input", { type: "checkbox", onchange: () => {
+      node.output_mapping = { ...(node.output_mapping || {}), is_workflow_output: output.checked };
+      if (!output.checked) delete node.output_mapping.is_workflow_output;
+      if (!Object.keys(node.output_mapping).length) delete node.output_mapping;
+      commit();
+    } });
+    output.checked = node.output_mapping?.is_workflow_output === true;
+    fields.push(el("label", { class: "check field" }, output, " Workflow output (output_mapping.is_workflow_output)"));
+    if (type === "task") {
+      const component = node.agent_component || (node.agent_component = {});
+      fields.push(
+        modelField(component),
+        source("System prompt", component, "system_prompt", false),
+        source("Input schema", component, "input_schema", true),
+        source("Output schema", component, "output_schema", true));
+    } else if (WorkflowEdit.MEMBER_LISTS[type]) {
+      const members = WorkflowEdit.MEMBER_LISTS[type];
+      fields.push(listField(members.label, node, members.get(node), (chosen) => members.set(node, chosen)));
+      if (type === "group") {
+        const mode = el("select", { onchange: () => { node.group_execution = mode.value; commit(); } },
+          el("option", { value: "parallel" }, "parallel"), el("option", { value: "sequential" }, "sequential"));
+        mode.value = node.group_execution || "sequential";
+        fields.push(el("label", { class: "field" }, el("span", {}, "Execution"), mode));
+      }
+    }
+    if (type === "human") {
+      fields.push(el("p", { class: "muted" },
+        "Question and actions (human_config): edit them in the JSON above."));
+    }
+    if (type === "conditional" || type === "switch") {
+      fields.push(el("p", { class: "muted" },
+        `Branches (${type}_config): edit the condition and targets in the JSON above.`));
+    }
+    const details = el("details", {
+      class: "node-card", "data-node": node.node_id, ...(openCards.has(node.node_id) ? { open: "" } : {}),
+    },
+      el("summary", {},
+        el("span", { class: "mono" }, node.node_id), " ", el("span", { class: "muted" }, type),
+        el("span", { class: "card-actions" },
+          el("button", { class: "link", title: "Move up", onclick: (e) => { e.preventDefault(); move(-1); } }, icon("up")),
+          el("button", { class: "link", title: "Move down", onclick: (e) => { e.preventDefault(); move(1); } }, icon("down")),
+          el("button", { class: "link", title: "Duplicate", onclick: (e) => {
+            e.preventDefault();
+            openCards.add(WorkflowEdit.duplicateNode(definition, node.node_id));
+            commit({ redraw: true });
+          } }, icon("copy")),
+          el("button", { class: "link", title: "Remove", onclick: (e) => {
+            e.preventDefault();
+            if (!confirm(`Remove node '${node.node_id}'?`)) return;
+            WorkflowEdit.removeNode(definition, node.node_id);
+            commit({ redraw: true });
+          } }, icon("close")))),
+      fields);
+    details.addEventListener("toggle", () => {
+      if (details.open) openCards.add(node.node_id); else openCards.delete(node.node_id);
+    });
+    return details;
+  };
+
+  // Nodes are added from the editor's toolbar, which also says how the forms work
+  return el("div", { class: "node-forms" }, nodes.map(card), message);
+}
+
+// A small menu at a pointer event's position: choices are [label, action]; Escape, a click
+// elsewhere or a choice closes it
+function dropMenu(event, choices) {
+  view.querySelector(".drop-menu")?.remove();
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("pointerdown", outside, true);
+  };
+  const outside = (e) => { if (!menu.contains(e.target)) close(); };
+  const menu = el("div", {
+    class: "drop-menu", role: "menu", style: `left: ${event.clientX}px; top: ${event.clientY}px`,
+    onkeydown: (e) => { if (e.key === "Escape") close(); },
+  }, choices.map(([label, action, symbol]) => el("button", {
+    type: "button", role: "menuitem", onclick: () => { close(); action(); },
+  }, symbol ? icon(symbol) : null, label)));
+  view.append(menu);
+  document.addEventListener("pointerdown", outside, true);
+  menu.querySelector("button").focus();
+}
+
+function renderCreate(data) {
+  const result = el("div", { class: "create-result" });
+  const forms = el("div", {});
+  const canvas = el("div", {}, el("p", { class: "muted" }, "The canvas appears once the JSON is checked."));
+  const canvasMessage = el("p", { class: "error", role: "status" });
+  const openCards = new Set(); // node IDs whose form is open
+  const memoryCard = { open: false }; // whether the Memory card is open
+  const textarea = el("textarea", {
+    class: "draft",
+    rows: "16",
+    spellcheck: "false",
+    "aria-label": "Workflow definition (JSON)",
+    placeholder: "Start a New workflow, paste a workflow definition (JSON) here, open a file, or drop a .json file on this box.",
+  });
+  textarea.value = draft.text;
+
+  let timer = null;
+  const changed = () => {
+    draft.text = textarea.value;
+    storeDraft();
+    clearTimeout(timer);
+    timer = setTimeout(check, 500); // live check while typing
+  };
+  textarea.addEventListener("input", () => { changed(); });
+
+  // The forms edit the parsed definition; commit() writes it back into the JSON box
+  function drawForms() {
+    let definition;
+    try {
+      definition = JSON.parse(textarea.value);
+    } catch {
+      fill(forms, textarea.value.trim()
+        ? el("p", { class: "muted" }, "The node forms appear once the JSON above parses.") : null);
+      return;
+    }
+    if (!definition || typeof definition !== "object" || !Array.isArray(definition.nodes)) {
+      fill(forms);
+      return;
+    }
+    const commit = ({ redraw = false } = {}) => {
+      textarea.value = JSON.stringify(definition, null, 2);
+      draft.text = textarea.value;
+      storeDraft();
+      if (redraw) drawForms();
+      check({ forms: false });
+    };
+    fill(forms, nodeForms(definition, commit, openCards), memoryForm(definition, commit, memoryCard));
+  }
+
+  const draftActions = jsonActions("Draft JSON", {
+    text: () => textarea.value,
+    filename: () => `${definitionNow()?.workflow_id || "workflow"}.json`,
+    set: (text) => {
+      textarea.value = draft.text = text;
+      storeDraft();
+      check();
+    },
+    box: textarea,
+  });
+
+  async function post(url) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: textarea.value,
+    });
+    return { response, body: await response.json() };
+  }
+
+  // Undo and redo: the JSON text at each check (typing, a form or canvas edit)
+  const history = { past: [], future: [], last: textarea.value };
+  const undoButton = el("button", { title: "Undo (Ctrl+Z)", onclick: () => travel(history.past, history.future) }, icon("undo"), "Undo");
+  const redoButton = el("button", { title: "Redo (Ctrl+Shift+Z)", onclick: () => travel(history.future, history.past) }, icon("redo"), "Redo");
+  const record = () => {
+    if (textarea.value !== history.last) {
+      history.past.push(history.last);
+      history.future = [];
+      history.last = textarea.value;
+    }
+    undoButton.disabled = !history.past.length;
+    redoButton.disabled = !history.future.length;
+  };
+  function travel(from, to) {
+    record();
+    if (!from.length) return;
+    to.push(history.last);
+    textarea.value = history.last = from.pop();
+    changed();
+    check();
+  }
+  const page = generation;
+  const keys = (event) => {
+    if (generation !== page) {
+      document.removeEventListener("keydown", keys);
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey) || event.target.closest("textarea, input")) return;
+    const key = event.key.toLowerCase();
+    if (key !== "z" && key !== "y") return;
+    event.preventDefault();
+    if (key === "z" && !event.shiftKey) travel(history.past, history.future);
+    else travel(history.future, history.past);
+  };
+  document.addEventListener("keydown", keys);
+
+  // A canvas edit: change(definition) edits the parsed JSON in place, or returns why it can't
+  function edit(change) {
+    let definition;
+    try {
+      definition = JSON.parse(textarea.value);
+    } catch {
+      return;
+    }
+    const problem = change(definition);
+    canvasMessage.textContent = typeof problem === "string" ? problem : "";
+    if (typeof problem === "string") return;
+    textarea.value = JSON.stringify(definition, null, 2);
+    changed();
+    check();
+  }
+  const definitionNow = () => {
+    try {
+      return JSON.parse(textarea.value);
+    } catch {
+      return null;
+    }
+  };
+  const palette = el("div", { class: "palette", role: "toolbar", "aria-label": "Add a node" },
+    el("span", { class: "muted palette-label" }, "Add"),
+    NODE_TYPES.map((type) => el("button", {
+      type: "button",
+      title: `Add a ${type} node (after the selected node, if one is selected)`,
+      onclick: async () => {
+        nodeTemplates ??= await fetchJson("node_templates.json");
+        edit((definition) => {
+          const after = selectedNode !== null && definition.nodes.some((n) => n?.node_id === selectedNode) ? selectedNode : null;
+          const id = WorkflowEdit.addNode(definition, type, nodeTemplates[type], after);
+          openCards.add(id);
+          selectedNode = id;
+        });
+      },
+    }, icon("plus"), type)));
+  // Copy node from: a saved or prebuilt workflow, then one of its nodes (copied after the selected node)
+  const fromWorkflow = el("select", { "aria-label": "Workflow to copy a node from" },
+    el("option", { value: "" }, "Copy a node from…"));
+  const fromNode = el("select", { "aria-label": "Node to copy", disabled: "" });
+  const copyNodeButton = el("button", { type: "button", disabled: "" }, icon("copy"), "Copy");
+  let sourceNodes = [];
+  fetchJson("../api/workflows").then((list) => {
+    for (const workflow of list.workflows) {
+      const name = workflow.workflow_name || workflow.workflow_id || workflow.file;
+      fromWorkflow.append(el("option", { value: workflow.file },
+        `${name} (${workflow.file.replace(/^prebuilt:/, "prebuilt: ")})`));
+    }
+  }).catch(() => { /* no list: nothing to copy from */ });
+  fromWorkflow.addEventListener("change", async () => {
+    sourceNodes = [];
+    fill(fromNode);
+    fromNode.disabled = copyNodeButton.disabled = true;
+    if (!fromWorkflow.value) return;
+    const detail = await fetchJson(`../api/workflows/${workflowPath(fromWorkflow.value)}`);
+    sourceNodes = (detail.definition?.nodes || []).filter((n) => n && typeof n === "object" && n.node_id);
+    fill(fromNode, sourceNodes.map((n, i) => el("option", { value: String(i) },
+      [n.node_id, n.node_type || "task", n.name && n.name !== n.node_id ? n.name : null].filter(Boolean).join(" · "))));
+    fromNode.disabled = copyNodeButton.disabled = !sourceNodes.length;
+  });
+  copyNodeButton.addEventListener("click", () => {
+    const source = sourceNodes[Number(fromNode.value)];
+    if (!source) return;
+    let id = null;
+    edit((definition) => {
+      const after = selectedNode !== null && definition.nodes.some((n) => n?.node_id === selectedNode) ? selectedNode : null;
+      id = WorkflowEdit.copyNode(definition, source, after);
+      openCards.add(id);
+      selectedNode = id;
+    });
+    // Its input mapping is copied as it was: validation doesn't check workflow input fields
+    const reads = Object.entries(source.input_mapping || {}).map(([field, mapping]) =>
+      `${field} ← ${typeof mapping === "string" ? mapping : mapping?.from ?? JSON.stringify(mapping)}`);
+    copyNote.textContent = id && reads.length
+      ? `Copied ${id}. Its input mapping reads ${reads.join(", ")}: check that this workflow has these.`
+      : "";
+  });
+  const copyNote = el("p", { class: "muted", role: "status" });
+  const copyFrom = el("div", { class: "palette copy-from", title: "Copies the node: later changes to the original don't follow" },
+    fromWorkflow, fromNode, copyNodeButton);
+
+  const canvasOptions = (body) => {
+    const definition = body.definition;
+    const ids = definition.nodes.filter((n) => n && typeof n === "object").map((n) => n.node_id);
+    return {
+      key: JSON.stringify(body.errors),
+      diagram: body.diagram,
+      edit: {
+        problems: WorkflowEdit.problems(body.errors, ids),
+        dependency: (graphEdge) => {
+          const now = definitionNow();
+          return now && Array.isArray(now.nodes) ? WorkflowEdit.dependencyOf(body.graph, now, graphEdge) : null;
+        },
+        // Onto a node: it depends on from; onto a group or loop: a choice (move into it, or depend);
+        // onto the empty canvas: from leaves its container
+        drop: (from, to, event) => {
+          const now = definitionNow();
+          if (from === to || !now || !Array.isArray(now.nodes)) return;
+          if (to === null) {
+            if (WorkflowEdit.containerOf(now, from) !== null) edit((d) => { WorkflowEdit.moveOut(d, from); });
+            return;
+          }
+          const target = now.nodes.find((n) => n?.node_id === to);
+          const members = WorkflowEdit.CONTAINERS.includes(target?.node_type)
+            ? WorkflowEdit.MEMBER_LISTS[target.node_type].get(target) : null;
+          if (Array.isArray(members) && members.includes(from)) return; // dropped inside its own box
+          const connect = () => edit((d) => WorkflowEdit.connect(d, from, to));
+          if (!WorkflowEdit.CONTAINERS.includes(target?.node_type)) {
+            connect();
+            return;
+          }
+          dropMenu(event, [
+            [`Move ${from} into ${to}`, () => edit((d) => WorkflowEdit.moveInto(d, from, to)), "move"],
+            [`${to} depends on ${from}`, connect, "link"],
+          ]);
+        },
+        disconnect: (from, to) => edit((d) => { WorkflowEdit.disconnect(d, from, to); }),
+        remove: (id) => {
+          if (!confirm(`Remove node '${id}'?`)) return;
+          if (selectedNode === id) selectedNode = null;
+          edit((d) => { WorkflowEdit.removeNode(d, id); });
+        },
+      },
+    };
+  };
+
+  let checks = 0; // only the latest check's result is shown
+  async function check({ forms: redrawForms = true } = {}) {
+    clearTimeout(timer);
+    draft.text = textarea.value;
+    record();
+    if (redrawForms) drawForms();
+    const current = ++checks;
+    if (!textarea.value.trim()) {
+      fill(result);
+      fill(canvas);
+      return;
+    }
+    const { response, body } = await post("../api/validate");
+    if (current !== checks) return;
+    if (!response.ok) {
+      fill(result, el("p", { class: "error" }, body.error));
+      fill(canvas, el("p", { class: "muted" }, "The canvas appears once the JSON parses."));
+      return;
+    }
+    fill(canvas, Array.isArray(body.definition?.nodes)
+      ? graphElement(body.graph, "This draft can't be drawn as a workflow graph.", canvasOptions(body))
+      : el("p", { class: "muted" }, "The canvas needs a definition with a nodes list."));
+    showSelection();
+    const workflowId = body.definition?.workflow_id;
+    if (body.valid && !draft.name && workflowId) {
+      draft.name = `${workflowId}.json`;
+      storeDraft();
+    }
+    const sections = await workflowSections(body);
+    if (current !== checks) return;
+    fill(result,
+      el("h3", {}, body.definition?.workflow_name || workflowId || "Result"),
+      body.valid ? runForm(body) : null,
+      body.valid ? saveForm() : null,
+      sections);
+  }
+
+  function saveForm() {
+    if (!data.directory && !data.store) {
+      return el("p", { class: "muted" },
+        "Start the studio with --workflows DIR to save workflows into a folder.");
+    }
+    const name = el("input", { class: "mono", type: "text", size: "40", "aria-label": "File name" });
+    name.value = draft.name;
+    name.addEventListener("input", () => { draft.name = name.value; storeDraft(); });
+    const message = el("div", {});
+    const save = async () => {
+      const { response, body } = await post(`../api/workflows/${workflowPath(name.value.trim())}`);
+      if (response.status === 201) {
+        fill(message, el("p", {}, "Saved as ",
+          el("a", { href: `#/workflows/${workflowPath(body.file)}` }, body.file), "."));
+        draft.name = "";
+        storeDraft();
+      } else {
+        fill(message, el("p", { class: "error" }, body.error),
+          body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);
+      }
+    };
+    return el("div", { class: "save" },
+      el("label", {}, data.store ? "Save to the store as " : `Save into ${data.directory} as `, name),
+      " ",
+      el("button", { class: "primary", onclick: save }, icon("save"), "Save"),
+      el("p", { class: "muted" }, data.store
+        ? "Saves only a valid workflow; saving an existing name adds a new revision."
+        : "Saves only a valid workflow, as a new file; existing files are never overwritten."),
+      message);
+  }
+
+  const startNew = async () => {
+    openDraft(await fetchJson("new_workflow.json"), "");
+  };
+
+  show(
+    ...workflowHeader({
+      title: "Create",
+      intro: "Write or edit a workflow definition: it is checked with the engine's validation as you type; " +
+        "a valid one can be dry-run, and saved into the workflows folder as a new file. " +
+        "To change a saved workflow, use Edit (next version) or Duplicate on its page. " +
+        "The draft is kept in this browser.",
+      actions: [
+        group("Change the draft",
+          el("button", { onclick: startNew }, icon("file"), "New"),
+          el("button", { onclick: () => check() }, icon("validate"), "Check")),
+        draftActions,
+        group("History", undoButton, redoButton),
+      ],
+    }),
+    textarea,
+    // The toolbar spans both panels, so the canvas and the node forms start on one line
+    el("div", { class: "editor" },
+      el("div", { class: "editor-toolbar" },
+        el("h3", {}, "Editor"),
+        palette,
+        copyFrom,
+        copyNote,
+        el("p", { class: "muted" },
+          "Drag from one node onto another to make the second depend on the first; " +
+          "onto a group or loop to move it in, onto the empty canvas to take it out. " +
+          "A node added or copied follows the selected node. " +
+          "Click a node to open its form; click a line or a node and press Delete to remove it. " +
+          "The forms beside the canvas write into the JSON above; renaming a node updates the references to it. " +
+          "Branch targets and mappings are edited in the forms or the JSON."),
+        canvasMessage),
+      el("section", { class: "canvas-pane panel", "aria-label": "Canvas" }, canvas),
+      el("section", { class: "forms-pane panel", "aria-label": "Node forms" }, forms)),
+    result);
+  if (draft.text.trim()) check(); else drawForms();
+}
+
+// ------------------------------------------------------------ Inbox (escalations, #173)
+
+const RESPONDER_KEY = "workflow-studio.responder";
+const ACTIVE_ESCALATION_STATUSES = ["open", "claimed"];
+// Inbox filters: the API query of each
+const INBOX_FILTERS = {
+  open: { label: "Open", query: () => ({ status: "open,claimed" }) },
+  mine: { label: "Mine", query: () => ({ status: "claimed", claimed_by: responder() || "-" }) },
+  unassigned: { label: "Unassigned", query: () => ({ status: "open" }) },
+  resolved: { label: "Resolved", query: () => ({ status: "resolved,expired,cancelled" }) },
+};
+const responseDrafts = new Map(); // "<escalation>:<action>" -> response being edited (kept across redraws)
+
+// Who acts (claims, resolves, cancels): the name set in Settings, kept in this browser
+function responder() {
+  return (localStorage.getItem(RESPONDER_KEY) || "").trim();
+}
+
+// The header shows the name; it is edited in Settings only
+function showResponder() {
+  const header = document.getElementById("responder");
+  if (header) header.textContent = responder() || "Set your name";
+}
+
+function needName(message) {
+  if (responder()) return false;
+  fill(message, el("p", { class: "error" }, "Set your name in ", el("a", { href: "#/settings" }, "Settings"),
+    " first: it is recorded with what you do."));
+  return true;
+}
+
+async function postJson(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { response, body: await response.json() };
+}
+
+function problems(body) {
+  return [el("p", { class: "error" }, body.error),
+    body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null];
+}
+
+function waited(iso) {
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)} h`;
+  return `${(seconds / 86400).toFixed(1)} d`;
+}
+
+let shownOpenCount = null; // to notify of new items only
+async function updateInboxCount() {
+  const count = document.getElementById("inbox-count");
+  if (!count) return;
+  try {
+    const data = await fetchJson("../api/escalations?status=open,claimed&limit=1");
+    // Open recommendations items count as Inbox items too
+    data.open_count += (await fetchJson("../api/recommendations?status=open")).open_count;
+    count.textContent = data.open_count ? String(data.open_count) : "";
+    if (prefs().notify && shownOpenCount !== null && data.open_count > shownOpenCount
+      && "Notification" in window && Notification.permission === "granted") {
+      new Notification("Workflow Studio", { body: `${data.open_count - shownOpenCount} new Inbox item(s)` })
+        .onclick = () => { window.focus(); location.hash = "#/inbox"; };
+    }
+    shownOpenCount = data.open_count;
+  } catch { /* shown again on the next refresh */ }
+}
+
+// The workflows' recommendations Inbox items: open ones under Open, the others under Resolved
+async function recommendationItems(filter) {
+  const statuses = { open: "open", resolved: "acknowledged,closed" }[filter];
+  if (!statuses) return null;
+  let items;
+  try {
+    items = (await fetchJson(`../api/recommendations?status=${statuses}`)).items;
+  } catch (error) {
+    return el("p", { class: "error" }, `Can't load the recommendations: ${error.message}`);
+  }
+  if (!items.length) return null;
+  const message = el("span", {});
+  const rows = items.map((item) => {
+    const open = () => { location.hash = `#/analytics/${encodeURIComponent(item.workflow_id)}`; };
+    const acknowledge = async (event) => {
+      event.stopPropagation();
+      if (needName(message)) return;
+      const { response, body } = await postJson(`../api/recommendations/${encodeURIComponent(item.workflow_id)}/acknowledge`, { responder: responder() });
+      if (!response.ok) return fill(message, el("span", { class: "error" }, body.error || "Not acknowledged"));
+      route();
+    };
+    const count = item.recommendations.length;
+    return el("tr", { class: "clickable", tabindex: "0", onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
+      el("td", {}, item.workflow_id,
+        el("div", { class: "muted" }, item.recommendations.slice(0, 3).map((r) => r.title).join(" · ") || "nothing left")),
+      el("td", { class: "num" }, `${count}`),
+      el("td", {}, badge(item.status === "open" ? "open" : item.status === "acknowledged" ? "resolved" : "unset", item.status)),
+      el("td", {}, time(item.updated_at)),
+      el("td", {}, item.status === "open"
+        ? el("button", { onclick: acknowledge }, icon("check"), "Acknowledge")
+        : el("span", { class: "muted" }, item.acknowledged_by ?? "")));
+  });
+  return [
+    el("div", { class: "log-heading" }, el("h3", {}, "Workflow recommendations"), message),
+    el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Workflow"), el("th", { class: "num" }, "Recommendations"), el("th", {}, "Status"),
+        el("th", {}, "Updated"), el("th", {}, filter === "open" ? "" : "By"))),
+      el("tbody", {}, rows)),
+  ];
+}
+
+async function renderInbox(data, filter) {
+  const recommended = await recommendationItems(filter);
+  const tabs = el("div", { class: "filters tabs" },
+    Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
+      el("a", { href: `#/inbox?filter=${name}`, class: name === filter ? "active" : "" }, label)));
+  const open = (e) => { location.hash = `#/escalations/${encodeURIComponent(e.escalation_id)}`; };
+  const rows = data.escalations.map((e) =>
+    el("tr", {
+      class: "clickable",
+      tabindex: "0",
+      onclick: () => open(e),
+      onkeydown: (event) => { if (event.key === "Enter") open(e); },
+    },
+    el("td", {}, e.title, el("div", { class: "muted" }, e.kind.replace("_", " "))),
+    el("td", {}, badge(`severity-${e.severity}`, e.severity)),
+    el("td", {}, e.workflow_id ?? "", el("div", { class: "muted" }, e.node_id ?? "")),
+    el("td", {}, badge(e.status)),
+    el("td", {}, ACTIVE_ESCALATION_STATUSES.includes(e.status) ? waited(e.created_at) : time(e.resolution?.resolved_at)),
+    el("td", {}, e.claimed_by ?? e.resolution?.responder ?? "")));
+  const name = responder();
+  show(
+    el("h2", {}, "Inbox"),
+    el("p", { class: "muted" },
+      "Runs waiting for a person: a human node's question, a failed node to decide on, or a tool call to approve; " +
+      "and workflows with new recommendations from their analytics. ",
+      name ? `You are ${name}.` : "Enter your name in the header to claim and answer them."),
+    tabs,
+    recommended,
+    recommended ? el("h3", {}, "Escalations") : null,
+    rows.length
+      ? el("table", {},
+        el("thead", {}, el("tr", {},
+          el("th", {}, "Escalation"), el("th", {}, "Severity"), el("th", {}, "Workflow / node"),
+          el("th", {}, "Status"), el("th", {}, filter === "resolved" ? "Done" : "Waiting"),
+          el("th", {}, filter === "resolved" ? "By" : "Claimed by"))),
+        el("tbody", {}, rows))
+      : el("p", { class: "empty" }, filter === "resolved" ? "Nothing resolved yet." : "Nothing is waiting."));
+}
+
+// A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of
+// scalars); anything else is edited as JSON. Reads and writes state.value.
+function schemaForm(schema, state) {
+  const type = (s) => {
+    const t = Array.isArray(s?.type) ? s.type.find((x) => x !== "null") : s?.type;
+    return t ?? (s?.properties ? "object" : undefined);
+  };
+  const field = (s, get, set, label, required) => {
+    const t = type(s);
+    const caption = el("span", {}, label, required ? " *" : "", s.description ? el("div", { class: "muted" }, s.description) : null);
+    let input;
+    if (s.enum) {
+      input = el("select", { onchange: () => set(s.enum[input.selectedIndex - 1]) },
+        el("option", { value: "" }, "—"), s.enum.map((v) => el("option", {}, String(v))));
+      input.selectedIndex = s.enum.indexOf(get()) + 1;
+    } else if (t === "boolean") {
+      input = el("input", { type: "checkbox", onchange: () => set(input.checked) });
+      input.checked = get() === true;
+    } else if (t === "number" || t === "integer") {
+      input = el("input", { type: "number", step: t === "integer" ? "1" : "any",
+        oninput: () => set(input.value === "" ? undefined : Number(input.value)) });
+      input.value = get() ?? "";
+    } else if (t === "string") {
+      const long = !s.maxLength || s.maxLength > 120;
+      input = el(long ? "textarea" : "input", { rows: "3", class: long ? "draft" : "",
+        oninput: () => set(input.value === "" ? undefined : input.value) });
+      input.value = get() ?? "";
+    } else if (t === "array" && ["string", "number", "integer"].includes(type(s.items))) {
+      input = el("textarea", { class: "draft", rows: "3", placeholder: "One per line",
+        oninput: () => {
+          const items = input.value.split("\n").map((v) => v.trim()).filter(Boolean);
+          set(type(s.items) === "string" ? items : items.map(Number));
+        } });
+      input.value = (get() || []).join("\n");
+    } else if (t === "object" && s.properties) {
+      const value = () => (get() && typeof get() === "object" ? get() : {});
+      return el("fieldset", { class: "schema-object" }, label ? el("legend", {}, label) : null,
+        Object.entries(s.properties).map(([key, sub]) => field(sub,
+          () => value()[key],
+          (v) => { const next = { ...value() }; if (v === undefined) delete next[key]; else next[key] = v; set(next); },
+          sub.title || key, (s.required || []).includes(key))));
+    } else {
+      input = el("textarea", { class: "draft", rows: "4", spellcheck: "false", placeholder: "JSON",
+        oninput: () => { try { set(JSON.parse(input.value)); input.classList.remove("invalid"); } catch { input.classList.add("invalid"); } } });
+      input.value = get() === undefined ? "" : JSON.stringify(get(), null, 2);
+    }
+    return el("label", { class: "field" }, caption, input);
+  };
+  return field(schema, () => state.value, (v) => { state.value = v; }, "", false);
+}
+
+// claim, release or resolve an escalation as the name in the header; problems go into message
+function escalationAction(e, message) {
+  return async (verb, body = {}) => {
+    if (needName(message)) return false;
+    const { response, body: result } = await postJson(
+      `../api/escalations/${encodeURIComponent(e.escalation_id)}/${verb}`, { responder: responder(), ...body });
+    if (response.ok) {
+      for (const key of [...responseDrafts.keys()]) if (key.startsWith(`${e.escalation_id}:`)) responseDrafts.delete(key);
+      updateInboxCount();
+      route();
+      return true;
+    }
+    fill(message, problems(result));
+    return false;
+  };
+}
+
+// An escalation's action buttons and the area where an action's response form opens
+function answerControls(e, act, enabled) {
+  const actionArea = el("div", {});
+  // The form of an action with a response schema; its state (and whether it is open)
+  // survives the page's live refreshes
+  const openForm = (action) => {
+    const key = `${e.escalation_id}:${action.id}`;
+    const state = responseDrafts.get(key) || { value: undefined, key: crypto.randomUUID() };
+    for (const [other, draft] of responseDrafts) if (other.startsWith(`${e.escalation_id}:`)) draft.open = false;
+    state.open = true;
+    responseDrafts.set(key, state);
+    fill(actionArea, el("div", { class: "response-form" },
+      el("h4", {}, action.label),
+      action.description ? el("p", { class: "muted" }, action.description) : null,
+      schemaForm(action.response_schema, state),
+      el("div", { class: "create-actions" },
+        el("button", { onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, icon("send"), `Submit: ${action.label}`),
+        el("button", { onclick: () => { state.open = false; fill(actionArea); } }, icon("close"), "Cancel"))));
+  };
+  const buttons = e.actions.map((action) => el("button", {
+    ...(enabled ? {} : { disabled: "" }),
+    title: action.description || "",
+    onclick: () => {
+      if (action.response_schema) openForm(action);
+      else act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() });
+    },
+  }, actionIcon(action), action.label));
+  if (enabled) {
+    const reopen = e.actions.find((a) => a.response_schema && responseDrafts.get(`${e.escalation_id}:${a.id}`)?.open);
+    if (reopen) openForm(reopen);
+  }
+  return { buttons, area: actionArea };
+}
+
+function renderEscalation(e) {
+  const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
+  const name = responder();
+  const message = el("div", {});
+  const mine = e.claimed_by && e.claimed_by === name;
+  const heldByOther = e.status === "claimed" && !mine;
+  const act = escalationAction(e, message);
+  const { buttons: actionButtons, area: actionArea } = answerControls(e, act, active && !heldByOther);
+
+  const claim = active
+    ? (e.status === "claimed"
+      ? (mine ? el("button", { onclick: () => act("release") }, icon("release"), "Release") : null)
+      : el("button", { onclick: () => act("claim") }, icon("claim"), "Claim"))
+    : null;
+  const graph = graphElement(e.graph, "No definition of this run's workflow version in the workflows directory.", { diagram: e.diagram });
+  const run = e.run;
+  show(
+    el("p", {}, el("a", { href: "#/inbox" }, "← Inbox")),
+    el("h2", {}, e.title),
+    facts([
+      ["Status", [badge(e.status), " ", badge(`severity-${e.severity}`, e.severity)]],
+      ["Kind", e.kind.replace("_", " ")],
+      ["Workflow", e.workflow_file
+        ? el("a", { href: `#/workflows/${workflowPath(e.workflow_file)}` }, e.workflow_id) : e.workflow_id],
+      ["Run", run ? [el("a", { href: `#/runs/${encodeURIComponent(e.run_id)}` }, e.run_id), " ", badge(run.status)] : e.run_id],
+      ["Node", e.node_id ?? ""],
+      ["Created", time(e.created_at)],
+      [active ? "Waiting" : "Resolved", active ? waited(e.created_at) : time(e.resolution?.resolved_at)],
+      ["Claimed by", e.claimed_by ?? ""],
+      e.timeout_at ? ["Times out", `${time(e.timeout_at)} (then: ${e.on_timeout})`] : null,
+    ]),
+    e.message ? el("p", { class: "escalation-message" }, e.message) : null,
+    el("h3", {}, "Context"),
+    e.context === null || e.context === undefined
+      ? el("p", { class: "muted" }, "None.")
+      : el("div", { class: "json" }, jsonTree(e.context, `escalation:${e.escalation_id}`, 0, null, 2)),
+    el("h3", {}, active ? "Your answer" : "Answer"),
+    active
+      ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
+        el("div", { class: "create-actions answer-actions" }, claim, actionButtons.length ? group("Answer", actionButtons) : null), actionArea]
+      : e.resolution
+        ? el("div", {},
+          el("p", {}, `${e.resolution.responder} chose `, el("strong", {}, e.resolution.action), ` (${e.resolution.outcome}).`),
+          e.resolution.response !== null && e.resolution.response !== undefined
+            ? el("div", { class: "json" }, jsonTree(e.resolution.response, `resolution:${e.escalation_id}`, 0, null, 2))
+            : null)
+        : el("p", { class: "muted" }, `This escalation was ${e.status}.`),
+    message,
+    el("h3", {}, "Run"),
+    graph,
+    el("h3", {}, "History"),
+    el("ul", { class: "history" }, e.events.map((event) =>
+      el("li", {}, time(event.at), " · ", event.event, event.by ? ` by ${event.by}` : "",
+        event.data?.action ? ` (${event.data.action})` : ""))));
+  if (e.node_id) selectNode(e.node_id);
+}
+
+// The run page's part: what the run waits for, and Cancel
+function runEscalations(run) {
+  const waiting = (run.escalations || []).filter((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
+  const message = el("div", {});
+  const cancel = ACTIVE_RUN_STATUSES.includes(run.status)
+    ? el("button", {
+      onclick: async () => {
+        if (needName(message)) return;
+        if (!confirm(`Cancel this run? It stops at its next node${waiting.length ? " and its open escalations are cancelled" : ""}.`)) return;
+        const { response, body } = await postJson(`../api/runs/${encodeURIComponent(run.run_id)}/cancel`, { responder: responder() });
+        if (response.ok) route(); else fill(message, problems(body));
+      },
+    }, icon("stop"), "Cancel run")
+    : null;
+  if (!waiting.length && !cancel) return null;
+  return el("div", { class: waiting.length ? "banner" : "" },
+    waiting.length
+      ? el("p", {}, "Waiting for a person: ",
+        waiting.map((e, i) => [i ? ", " : "",
+          el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, e.title)]))
+      : null,
+    cancel, message);
+}
+
+// ------------------------------------------------------------ answering on the run page (#186)
+
+const BUILD_PENDING = ["waiting", "building"];
+const chatDrafts = new Map(); // escalation ID -> the message being typed (kept across redraws)
+
+// The run's open question, answered right here in one step (no claim): as a chat for a
+// human node with presentation "chat", else with its action buttons and response forms
+function answerPanel(run) {
+  const chat = (run.escalations || []).filter((e) => e.presentation === "chat");
+  const open = (run.escalations || []).find((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
+  if (chat.length) return chatPanel(run, chat, open?.presentation === "chat" ? open : null);
+  if (!open) return null;
+  const message = el("div", {});
+  const heldByOther = open.status === "claimed" && open.claimed_by !== responder();
+  const { buttons, area } = answerControls(open, escalationAction(open, message), !heldByOther);
+  return el("section", { class: "answer" },
+    el("h3", {}, open.title),
+    open.message ? el("p", { class: "escalation-message" }, open.message) : null,
+    open.context !== null && open.context !== undefined
+      ? el("div", { class: "json" }, jsonTree(open.context, `answer:${open.escalation_id}`, 0, null, 1))
+      : null,
+    heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
+    el("div", { class: "create-actions answer-actions" }, buttons.length ? group("Answer", buttons) : null), area, message);
+}
+
+// What the assistant said when it asked e: its latest open question, else the escalation's message
+function chatQuestion(e) {
+  const history = Array.isArray(e.context?.history) ? e.context.history : [];
+  const last = history[history.length - 1];
+  return last && !last.answer && last.question ? last.question : e.message || e.title;
+}
+
+// The action answered with a message: one whose response schema needs exactly one string
+function messageAction(e) {
+  for (const action of e.actions) {
+    const schema = action.response_schema;
+    const required = schema?.required || [];
+    if (required.length === 1 && schema.properties?.[required[0]]?.type === "string") {
+      return { action, field: required[0] };
+    }
+  }
+  return null;
+}
+
+// A conversation: each chat escalation of the run is the assistant's turn, its resolution
+// the person's; the context's history, progress, ready and proposal shape the open turn
+function chatPanel(run, chat, open) {
+  const ordered = [...chat].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  const bubbles = [];
+  for (const e of ordered) {
+    if (e.context?.ready && e.context?.proposal) bubbles.push(proposalBubble(e.context.proposal));
+    else bubbles.push(el("div", { class: "bubble assistant" }, chatQuestion(e)));
+    const resolution = e.resolution;
+    if (!resolution) continue;
+    const text = Object.values(resolution.response || {}).find((v) => typeof v === "string");
+    const label = e.actions.find((a) => a.id === resolution.action)?.label || resolution.action;
+    bubbles.push(el("div", { class: "bubble user" }, text ?? label,
+      el("span", { class: "by" }, resolution.responder)));
+  }
+  const thinking = ACTIVE_RUN_STATUSES.includes(run.status) && !open;
+  if (thinking) bubbles.push(el("div", { class: "bubble assistant thinking" }, "Thinking…"));
+
+  const message = el("div", {});
+  let composer = null;
+  if (open) {
+    const act = escalationAction(open, message);
+    const heldByOther = open.status === "claimed" && open.claimed_by !== responder();
+    const send = messageAction(open);
+    const started = Array.isArray(open.context?.history) && open.context.history.length > 0;
+    // Before the first turn there is nothing to act on but a message
+    const others = started ? open.actions.filter((a) => a !== send?.action) : [];
+    const box = el("textarea", {
+      rows: 3,
+      placeholder: open.context?.ready ? "Or tell me what to change…" : "Your message",
+      ...(heldByOther ? { disabled: "" } : {}),
+      oninput: (event) => chatDrafts.set(open.escalation_id, event.target.value),
+      onkeydown: (event) => {
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) submit();
+      },
+    });
+    box.value = chatDrafts.get(open.escalation_id) || "";
+    const submit = async () => {
+      const text = box.value.trim();
+      if (!text || !send) return;
+      if (await act("resolve", {
+        action: send.action.id, response: { [send.field]: text }, idempotency_key: crypto.randomUUID(),
+      })) chatDrafts.delete(open.escalation_id);
+    };
+    const progress = typeof open.context?.progress === "number"
+      ? el("div", { class: "progress", title: "How clear the task is" },
+        el("meter", { min: 0, max: 100, value: open.context.progress }), ` ${open.context.progress}/100`)
+      : null;
+    composer = el("div", { class: "composer" },
+      heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
+      send ? box : null,
+      el("div", { class: "create-actions" },
+        send ? el("button", { ...(heldByOther ? { disabled: "" } : {}), onclick: submit }, icon("send"), send.action.label) : null,
+        others.map((action) => el("button", {
+          class: open.context?.ready ? "primary" : "",
+          title: action.description || "",
+          ...(heldByOther ? { disabled: "" } : {}),
+          onclick: () => act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() }),
+        }, actionIcon(action), action.label)),
+        progress),
+      message);
+  }
+  return el("section", { class: "chat" },
+    el("h3", {}, "Conversation"),
+    el("div", { class: "thread" }, bubbles),
+    composer);
+}
+
+// The task the assistant proposes: its name and description (a task specification)
+function proposalBubble(proposal) {
+  return el("div", { class: "bubble assistant proposal" },
+    el("p", {}, "This is the task I understood:"),
+    el("strong", {}, proposal.task_name ?? ""),
+    proposal.task_description ? el("p", {}, proposal.task_description) : null);
+}
+
+// For a run followed by a build (Build a workflow): its progress, then the built workflow
+function buildPanel(run) {
+  const build = run.build;
+  if (!build || build.status === "waiting") return null;
+  const buildRun = build.build_run_id
+    ? el("a", { href: `#/runs/${encodeURIComponent(build.build_run_id)}` }, "the builder's run") : "the builder's run";
+  if (build.status === "building") {
+    return el("section", { class: "build" }, el("h3", {}, "Your workflow"),
+      el("p", { class: "bubble assistant thinking" }, "Building your workflow… (see ", buildRun, ")"));
+  }
+  if (build.status !== "succeeded") {
+    return el("section", { class: "build" }, el("h3", {}, "Your workflow"),
+      el("p", { class: "error" }, build.error || `The build ${build.status}.`),
+      build.build_run_id ? el("p", {}, "Details: ", buildRun, ".") : null);
+  }
+  const definition = build.workflow_definition;
+  const drawing = el("div", { class: "diagram" });
+  try {
+    if (build.graph) {
+      const svg = WorkflowGraph.render(build.graph, {});
+      svg.style.maxWidth = `${svg.viewBox.baseVal.width}px`; // never larger than 1:1
+      drawing.append(svg);
+    }
+  } catch (error) {
+    drawing.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
+  }
+  return el("section", { class: "build" },
+    el("h3", {}, "Your workflow"),
+    el("p", {}, el("strong", {}, definition.workflow_name || definition.workflow_id), " ",
+      validity(build.validation?.is_valid, build.validation?.errors?.length || 0),
+      ` · ${(definition.nodes || []).length} nodes · built in `, buildRun),
+    drawing,
+    el("div", { class: "create-actions" },
+      el("button", {
+        class: "primary",
+        title: "Open it on the Create page, to review and save it as a new file",
+        onclick: () => openDraft(definition, `${definition.workflow_id}.json`),
+      }, icon("sparkles"), "Create as new workflow")));
+}
+
+// Shows the page for the current hash and keeps it up to date: refetches its
+// data at the page's interval and redraws only when the data changed.
+async function route() {
+  const current = ++generation;
+  clearTimeout(timer);
+  closeStream();
+  selectedNode = null;
+  shownGraph = null;
+  const hash = location.hash.replace(/^#/, "") || "/";
+  const match = hash.match(/^\/runs\/(.+)$/);
+  const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
+  const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
+  const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
+  const analyticsMatch = hash.match(/^\/analytics\/([^?]+)(?:\?(.*))?$/);
+  const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create"
+    : hash.startsWith("/analytics") ? "analytics"
+    : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
+    : hash === "/schedules" ? "schedules"
+      : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
+  updateInboxCount();
+  for (const link of document.querySelectorAll("nav a")) {
+    link.classList.toggle("active", link.dataset.section === section);
+  }
+  let page;
+  if (analyticsMatch) {
+    const workflowId = decodeURIComponent(analyticsMatch[1]);
+    const asked = new URLSearchParams(analyticsMatch[2] || "").get("last");
+    const last = ANALYTICS_RANGES.some(([value]) => value === asked) ? asked : "200";
+    page = {
+      url: `../api/analytics/workflows/${encodeURIComponent(workflowId)}/history?last=${last}`,
+      render: (history) => renderWorkflowAnalytics(history, workflowId, last),
+      interval: () => null, // charts of many runs: drawn once per visit
+    };
+  } else if (hash === "/analytics") {
+    page = { url: "../api/analytics/workflows", render: renderAnalyticsOverview, interval: () => listRefreshMs() };
+  } else if (workflowMatch) {
+    const file = workflowMatch[1].split("/").map(decodeURIComponent).join("/");
+    page = {
+      url: `../api/workflows/${workflowPath(file)}`,
+      render: renderWorkflow,
+      interval: () => listRefreshMs(),
+    };
+  } else if (schemaMatch) {
+    const name = schemaMatch[1].split("/").map(decodeURIComponent).join("/");
+    page = { url: `../api/schemas/${workflowPath(name)}`, render: renderSchema, interval: () => listRefreshMs() };
+  } else if (hash === "/schemas") {
+    page = { url: "../api/schemas", render: renderSchemas, interval: () => listRefreshMs() };
+  } else if (escalationMatch) {
+    page = {
+      url: `../api/escalations/${encodeURIComponent(decodeURIComponent(escalationMatch[1]))}`,
+      render: renderEscalation,
+      interval: (e) => (ACTIVE_ESCALATION_STATUSES.includes(e.status) ? RUN_REFRESH_MS : null),
+    };
+  } else if (hash.startsWith("/inbox")) {
+    const params = new URLSearchParams(hash.split("?")[1] || "");
+    const filter = INBOX_FILTERS[params.get("filter")] ? params.get("filter")
+      : INBOX_FILTERS[prefs().inboxFilter] ? prefs().inboxFilter : "open";
+    page = {
+      url: `../api/escalations?${new URLSearchParams(INBOX_FILTERS[filter].query())}`,
+      events: "../api/events",
+      render: (data) => renderInbox(data, filter),
+      interval: () => listRefreshMs(),
+    };
+  } else if (hash === "/schedules") {
+    page = { url: "../api/schedules", render: renderSchedules, interval: () => null }; // a form: rendered after changes
+  } else if (hash === "/settings") {
+    page = { url: "../api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
+  } else if (hash === "/create") {
+    // Rendered once (the draft is the user's); the workflows list says where saves go
+    page = { url: "../api/workflows", render: renderCreate, interval: () => null };
+  } else if (hash === "/workflows") {
+    page = { url: "../api/workflows", render: renderWorkflows, interval: () => listRefreshMs() };
+  } else if (match) {
+    page = {
+      url: `../api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
+      events: `../api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}/events`,
+      render: renderRun,
+      interval: (run) => (ACTIVE_RUN_STATUSES.includes(run.status) || BUILD_PENDING.includes(run.build?.status)
+        ? RUN_REFRESH_MS : null),
+    };
+  } else {
+    const params = new URLSearchParams(hash.split("?")[1] || "");
+    const query = new URLSearchParams();
+    for (const key of ["workflow_id", "status"]) if (params.get(key)) query.set(key, params.get(key));
+    if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
+    page = {
+      url: `../api/runs?${query}`,
+      events: "../api/events",
+      render: (data) => renderList(data, params),
+      interval: () => listRefreshMs(),
+    };
+  }
+
+  let shown = null; // the JSON on screen
+  const refresh = async () => {
+    clearTimeout(timer);
+    if (current !== generation || document.hidden) return; // resumed on visibilitychange
+    let interval;
+    try {
+      const data = await fetchJson(page.url);
+      if (current !== generation) return;
+      const text = JSON.stringify(data);
+      if (text !== shown) {
+        await page.render(data);
+        showSelection();
+        shown = text;
+      }
+      interval = page.interval(data);
+      setLive(interval === null ? null : "on");
+    } catch (error) {
+      if (current !== generation) return;
+      if (shown === null) {
+        setLive(null);
+        show(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("p", { class: "error" }, error.message));
+        return;
+      }
+      interval = listRefreshMs(); // keep what is shown, retry (e.g. the server restarts)
+      setLive("offline");
+    }
+    if (interval === null) closeStream();
+    else if (page.events && !stream && shown !== null) openStream(page.events, refresh);
+    if (interval !== null && !streaming) timer = setTimeout(refresh, interval);
+  };
+  resume = refresh;
+  await refresh();
+}
+
+// Refreshes the page when its event stream reports a change; polling takes over
+// while the stream is down (EventSource reconnects by itself, resuming after the
+// last event ID). Without EventSource the page only polls.
+function openStream(url, refresh) {
+  if (!window.EventSource) return;
+  let pending = null;
+  const changed = () => { clearTimeout(pending); pending = setTimeout(refresh, 100); };
+  stream = new EventSource(url);
+  stream.onopen = () => { streaming = true; clearTimeout(timer); changed(); };
+  stream.onerror = () => { streaming = false; clearTimeout(timer); timer = setTimeout(refresh, RUN_REFRESH_MS); };
+  for (const kind of ["run", "node", "escalation", "build"]) stream.addEventListener(kind, changed);
+}
+
+function closeStream() {
+  if (stream) stream.close();
+  stream = null;
+  streaming = false;
+}
+
+showResponder();
+window.addEventListener("hashchange", route);
+setInterval(() => { if (prefs().notify) updateInboxCount(); }, 15000); // notifications while on any page
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && resume) resume();
+});
+route();

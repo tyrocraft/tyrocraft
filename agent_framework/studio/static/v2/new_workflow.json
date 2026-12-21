@@ -1,0 +1,57 @@
+{
+  "workflow_id": "my_workflow",
+  "workflow_name": "My Workflow",
+  "description": "What this workflow does.",
+  "version": "1.0.0",
+  "execution_strategy": "dag",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": ["text"],
+        "properties": { "text": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "examples": [{ "text": "Some text to work on." }]
+  },
+  "workflow_output": {
+    "schema": { "source_type": "inline", "inline": { "type": "object" } }
+  },
+  "nodes": [
+    {
+      "node_id": "first_task",
+      "node_type": "task",
+      "name": "First Task",
+      "dependencies": [],
+      "input_mapping": { "text": { "from": "workflow_input.text" } },
+      "output_mapping": { "is_workflow_output": true },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": ["text"],
+            "properties": { "text": { "type": "string" } }
+          }
+        },
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": ["result"],
+            "properties": { "result": { "type": "string" } }
+          }
+        },
+        "system_prompt": {
+          "source_type": "inline",
+          "inline": "Describe the task for the model here. Return JSON only."
+        },
+        "model_requirements": {
+          "required_capabilities": ["instruction_following", "json_output"],
+          "reasoning_depth": "basic"
+        }
+      }
+    }
+  ]
+}
