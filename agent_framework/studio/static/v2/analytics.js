@@ -207,12 +207,33 @@ function nodeAnalysisPanel(workflowId, nodeId, last) {
   return panel;
 }
 
+// Facts in the columns of the chart grid below them, so their dividers line up with the charts
+function alignedFacts(pairs) {
+  const list = facts(pairs);
+  list.classList.add("chart-columns");
+  return list;
+}
+
 async function renderWorkflowAnalytics(history, workflowId, last) {
   let file = null;
   try {
     const listed = await fetchJson("../api/workflows");
     file = listed.workflows.find((w) => w.workflow_id === workflowId)?.file ?? null;
   } catch { /* the tab stays disabled */ }
+  // The workflow page's head, as on its other tabs (a plain title when its file can't be found)
+  const downloadMessage = el("div", {});
+  const [detail, recent, summary] = await Promise.all([
+    file ? fetchJson(`../api/workflows/${workflowPath(file)}`).catch(() => null) : null,
+    workflowRecentRuns(workflowId),
+    fetchJson(`../api/analytics/workflows/${encodeURIComponent(workflowId)}?last=${last}`).catch(() => null)]);
+  // Nodes whose failure or first-pass rate got worse in the newest runs, as on the Analytics list
+  const worse = summary ? Object.entries(summary.nodes || {})
+    .filter(([, node]) => (node.trend || []).some((t) => t.direction === "worse")).map(([id]) => id).sort() : null;
+  const toNode = (id) => el("button", { type: "button", class: "link", title: "Show its charts",
+    onclick: () => document.getElementById(`node-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }) }, id);
+  const crumb = ["#/analytics", "Analytics"];
+  const head = detail ? workflowHead(detail, recent, downloadMessage, crumb)
+    : [crumbs(crumb, history.workflow_name || workflowId), pageHead(history.workflow_name || workflowId, null)];
   const versions = history.versions;
   const range = choice(last, ANALYTICS_RANGES, (value) => { location.hash = `#/analytics/${encodeURIComponent(workflowId)}?last=${value}`; });
   range.setAttribute("aria-label", "Runs shown");
@@ -239,15 +260,17 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
   drawNodes();
   view.classList.add("wide"); // a tab of the workflow page: as wide as its other tabs
   show(
-    crumbs(["#/analytics", "Analytics"], history.workflow_name || workflowId),
-    pageHead(history.workflow_name || workflowId, null),
+    head,
+    downloadMessage,
     workflowTabs(workflowId, file, "analytics"),
     recommendationsSection(workflowId, file, last, () => renderWorkflowAnalytics(history, workflowId, last)),
     el("div", { class: "log-heading" }, el("h3", {}, "Workflow"), range),
-    facts([
+    alignedFacts([
       ["Runs", `${history.runs} finished runs${history.last ? ` (the last ${history.last} at most)` : ""}`],
       ["Each point", `the ${history.window} runs up to it`],
       ["Versions", versions.length ? versions.map((v, i) => [i ? ", " : "", el("span", { title: `since ${time(v.since)}` }, v.version)]) : "–"],
+      ["Getting worse", worse === null ? "–" : worse.length
+        ? worse.map((id, i) => [i ? ", " : "", toNode(id)]) : "none"],
     ]),
     el("div", { class: "chart-grid" },
       lineChart(history.workflow, "success_rate", { title: "Success rate", format: percent, max: 1, versions }),
