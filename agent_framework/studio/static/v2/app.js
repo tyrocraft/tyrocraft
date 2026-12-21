@@ -29,6 +29,8 @@ const LONG_STRING = 300; // strings longer than this are clipped until "show mor
 let selectedNode = null; // the workflow node selected in the graph (see selectNode); reset on navigation
 let shownGraph = null; // the graph drawing on screen, kept while only statuses change (see graphElement)
 let graphColour = "run"; // what a run's graph colours: this run's statuses, or a KPI (KPI_COLOURS)
+let selectionListener = null; // v2: the current page's reaction to a selected node (the run page's node panel)
+let runTab = "graph"; // v2: the run page's open tab, kept across runs
 
 // A DOM element; string and number children become text, never HTML.
 function el(tag, attrs = {}, ...children) {
@@ -220,6 +222,7 @@ const NODE ="g.node[data-node-id]"; // a workflow node's element in a graph draw
 function selectNode(nodeId, scroll = false) {
   selectedNode = nodeId;
   showSelection(scroll);
+  if (selectionListener) selectionListener(nodeId);
 }
 
 function showSelection(scroll = false) {
@@ -227,7 +230,7 @@ function showSelection(scroll = false) {
   if (selectedNode === null) return;
   const id = CSS.escape(selectedNode);
   for (const node of view.querySelectorAll(`svg.graph g.node[data-node-id="${id}"]`)) node.classList.add("selected");
-  const rows = [...view.querySelectorAll(`tr[data-node="${id}"], details[data-node="${id}"]`)];
+  const rows = [...view.querySelectorAll(`tr[data-node="${id}"], details[data-node="${id}"], .timeline-row[data-node="${id}"]`)];
   for (const row of rows) {
     row.classList.add("selected");
     if (row.tagName === "DETAILS") row.open = true; // a node form on the Create page
@@ -631,9 +634,10 @@ function linkButton(href, label, { primary = false, iconName = null, title = nul
 }
 
 // One overview tile: a label and a value, optionally a link
-function tile(label, value, { href = null, tone = null, title = null } = {}) {
+function tile(label, value, { href = null, tone = null, title = null, note = null } = {}) {
   const attrs = { class: tone ? `tile ${tone}` : "tile", ...(title ? { title } : {}) };
-  const content = [el("span", { class: "tile-label" }, label), el("span", { class: "tile-value" }, value)];
+  const content = [el("span", { class: "tile-label" }, label), el("span", { class: "tile-value" }, value),
+    note ? el("span", { class: "tile-note" }, note) : null];
   return href ? el("a", { ...attrs, href }, content) : el("div", attrs, content);
 }
 
@@ -796,6 +800,129 @@ function baselineSection(analytics) {
   ];
 }
 
+// A node execution's detail (payloads, lessons), fetched again once its record changes
+function nodeDetail(run, node) {
+  const key = JSON.stringify([node.status, node.memory, node.payloads]);
+  let entry = nodeDetails.get(node.node_run_id);
+  if (!entry || entry.key !== key) {
+    const url = `../api/runs/${encodeURIComponent(run.run_id)}/nodes/${encodeURIComponent(node.node_run_id)}`;
+    entry = { key, detail: entry?.detail, promise: fetchJson(url) };
+    nodeDetails.set(node.node_run_id, entry);
+    const fetched = entry;
+    fetched.promise.then((detail) => { fetched.detail = detail; });
+  }
+  return entry;
+}
+
+// Tabs that show one of their panels (the others hidden): [[key, label, panel], ...]; a
+// panel of null leaves its tab out. onchange(key) after a switch.
+function tabPanels(tabs, current, onchange) {
+  const shown = tabs.filter(([, , panel]) => panel);
+  const active = shown.some(([key]) => key === current) ? current : shown[0]?.[0];
+  const buttons = shown.map(([key, label]) => el("button", {
+    type: "button", role: "tab", class: key === active ? "tab active" : "tab", "aria-selected": String(key === active),
+    onclick: () => {
+      for (const [k, , panel] of shown) panel.hidden = k !== key;
+      for (const button of buttons) {
+        const on = button.dataset.tab === key;
+        button.classList.toggle("active", on);
+        button.setAttribute("aria-selected", String(on));
+      }
+      onchange(key);
+    },
+  }, label));
+  buttons.forEach((button, i) => { button.dataset.tab = shown[i][0]; });
+  const panels = shown.map(([key, , panel]) => {
+    panel.hidden = key !== active;
+    panel.setAttribute("role", "tabpanel");
+    return panel;
+  });
+  return [el("div", { class: "subtabs", role: "tablist" }, buttons), panels];
+}
+
+// The run's node executions on one time axis (lib.timeline): click a bar to select its node
+function timelineChart(run) {
+  const { span_ms: span, rows } = window.studioLib.timeline(run);
+  const byId = Object.fromEntries(run.nodes.map((node) => [node.node_run_id, node]));
+  return el("div", { class: "timeline" },
+    el("div", { class: "timeline-axis", "aria-hidden": "true" }, el("span", {}),
+      el("div", {}, [0, 0.25, 0.5, 0.75, 1].map((f) => el("span", { style: `left:${f * 100}%` }, duration(span * f) || "0 ms")))),
+    rows.map((row) => {
+      const node = byId[row.node_run_id];
+      const label = `${row.node_id}${node.loop_iteration !== null && node.loop_iteration !== undefined ? ` [${node.loop_iteration}]` : ""}`;
+      return el("div", { class: "timeline-row", "data-node": row.node_id },
+        el("span", { class: "timeline-label", style: `padding-left:${row.level * 14}px`, title: label }, label),
+        el("div", { class: "timeline-track" },
+          el("button", {
+            type: "button",
+            class: `timeline-bar ${row.status}${row.running ? " live" : ""}`,
+            style: `left:${row.offset * 100}%;width:max(6px, ${row.width * 100}%)`,
+            title: `${label} · ${row.status} · ${duration(node.duration_ms) || "running"}`,
+            onclick: () => selectNode(row.node_id === selectedNode ? null : row.node_id),
+          }, el("span", {}, duration(node.duration_ms)))));
+    }));
+}
+
+// The side panel of the node selected in the graph, timeline or table: its execution in
+// this run (the failed one, else the last; a loop's others to choose from), error, KPIs
+// over the last runs, and captured input / output and lessons
+const panelExecution = new Map(); // node_id -> the node_run_id chosen in the panel
+const shownRunIds = new Set(); // runs whose page was drawn: a failed run selects its failed node once
+function nodePanel(run, nodeId) {
+  const panel = el("aside", { class: "node-panel", "aria-label": "Selected node" });
+  if (!nodeId) {
+    fill(panel, el("p", { class: "muted" }, "Select a node in the graph, timeline or table to see its execution here."));
+    return panel;
+  }
+  const executions = run.nodes.filter((node) => node.node_id === nodeId);
+  const close = el("button", { type: "button", class: "icon", "aria-label": "Close", title: "Close", onclick: () => selectNode(null) }, icon("close"));
+  const graphNode = run.graph?.nodes.find((n) => n.node_id === nodeId);
+  if (!executions.length) {
+    fill(panel, el("div", { class: "panel-head" }, el("h3", { class: "mono" }, nodeId), close),
+      el("p", { class: "muted" }, `${graphNode?.kind ? `${graphNode.kind} · ` : ""}not run in this run.`));
+    return panel;
+  }
+  const chosen = executions.find((node) => node.node_run_id === panelExecution.get(nodeId))
+    || executions.find((node) => node.status === "failed") || executions[executions.length - 1];
+  const kpis = run.analytics?.nodes?.[nodeId];
+  const data = el("div", { class: "panel-data" });
+  const entry = nodeDetail(run, chosen);
+  const draw = (detail) => {
+    const input = detail.payloads.find((p) => p.kind === "input");
+    const output = detail.payloads.find((p) => p.kind === "output");
+    fill(data,
+      chosen.payloads?.length ? [payloadPanel(input, "Input", `panel:${chosen.node_run_id}:input`, `${run.run_id}_${nodeId}_input`),
+        payloadPanel(output, "Output", `panel:${chosen.node_run_id}:output`, `${run.run_id}_${nodeId}_output`)]
+        : el("p", { class: "muted" }, "Input and output weren't captured for this node execution."),
+      chosen.memory ? lessonsPanel(chosen, detail.lessons) : null);
+  };
+  if (entry.detail) draw(entry.detail); else fill(data, el("p", { class: "muted" }, "Loading…"));
+  entry.promise.then(draw, (error) => fill(data, el("p", { class: "error" }, `Can't load the node execution: ${error.message}`)));
+  fill(panel,
+    el("div", { class: "panel-head" },
+      el("div", {}, badge(chosen.status), " ", el("span", { class: "muted" }, chosen.node_type)),
+      close),
+    el("h3", { class: "mono" }, nodeId),
+    executions.length > 1
+      ? el("label", { class: "panel-execution" }, "Execution",
+        choice(chosen.node_run_id, executions.map((node, i) => [node.node_run_id,
+          `${i + 1} of ${executions.length}${node.loop_iteration !== null && node.loop_iteration !== undefined ? ` · iteration ${node.loop_iteration}` : ""} · ${node.status}`]),
+        (value) => { panelExecution.set(nodeId, value); selectNode(nodeId); }))
+      : null,
+    el("dl", { class: "panel-facts" },
+      [["Duration", duration(chosen.duration_ms)], ["Attempts", chosen.attempts], ["Model", chosen.model],
+        ["Tokens", chosen.total_tokens], ["Tool calls", chosen.tool_calls],
+        ["Memory", chosen.memory ? memoryCounts(chosen.memory.used, chosen.memory.learned) : null]]
+        .filter(([, value]) => value !== null && value !== undefined && value !== "")
+        .map(([term, value]) => el("div", {}, el("dt", {}, term), el("dd", {}, value)))),
+    chosen.error ? el("p", { class: "error" }, chosen.error) : null,
+    kpis ? el("p", { class: "muted panel-kpis", title: kpiLines(kpis, run.analytics) },
+      `Last ${run.analytics.runs} runs: failed ${percent(kpis.failure_rate)}`,
+      chosen.node_type === "task" ? ` · first pass ${percent(kpis.first_pass_rate)}` : "") : null,
+    data);
+  return panel;
+}
+
 async function renderRun(run) {
   const shownIds = new Set(run.nodes.map((node) => node.node_run_id));
   for (const id of nodeDetails.keys()) if (!shownIds.has(id)) nodeDetails.delete(id);
@@ -909,15 +1036,7 @@ async function renderRun(run) {
         expandedNodes.has(node.node_run_id) ? payloadPair(input, output, node.node_run_id, `${run.run_id}_${node.node_id}`) : null,
         expandedMemory.has(node.node_run_id) ? lessonsPanel(node, detail.lessons) : null);
     };
-    const key = JSON.stringify([node.status, node.memory, node.payloads]);
-    let entry = nodeDetails.get(node.node_run_id);
-    if (!entry || entry.key !== key) {
-      const url = `../api/runs/${encodeURIComponent(run.run_id)}/nodes/${encodeURIComponent(node.node_run_id)}`;
-      entry = { key, detail: entry?.detail, promise: fetchJson(url) };
-      nodeDetails.set(node.node_run_id, entry);
-      const fetched = entry;
-      fetched.promise.then((detail) => { fetched.detail = detail; });
-    }
+    const entry = nodeDetail(run, node);
     if (entry.detail) draw(entry.detail); // the last fetch meanwhile, so a refresh doesn't flicker
     entry.promise.then(draw, (error) => fill(cell, el("p", { class: "error" }, `Can't load the node execution: ${error.message}`)));
     return el("tr", { class: "payload-row" }, cell);
@@ -980,63 +1099,132 @@ async function renderRun(run) {
       el("td", { class: "num" }, call.result_chars ?? ""),
       el("td", { class: "error" }, call.error_type ?? "")));
 
+  // v2: what happened first (headline, error, actions), then the numbers, then tabs with a node panel
+  const lib = window.studioLib;
+  const head = lib.headline(run);
+  const totalTokens = lib.tokens(run);
+  const models = [...new Set(run.nodes.map((node) => node.model).filter(Boolean))];
+  const marks = analytics?.run?.marks || [];
+  const name = run.workflow_name || run.workflow_id;
+  for (const row of tbody.querySelectorAll("tr[data-node]")) {
+    row.classList.add("clickable");
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("button, a")) return;
+      selectNode(row.dataset.node === selectedNode ? null : row.dataset.node);
+    });
+  }
+  if (selectedNode === null && head.node_id && !shownRunIds.has(run.run_id)) selectedNode = head.node_id;
+  shownRunIds.add(run.run_id);
+  const panelSlot = el("div", { class: "panel-slot" }, nodePanel(run, selectedNode));
+  selectionListener = (nodeId) => fill(panelSlot, nodePanel(run, nodeId));
+  view.classList.add("wide");
+  const meta = [
+    run.version ? `v${run.version}` : null,
+    lib.trigger(run),
+    el("span", { title: time(run.started_at) }, `started ${lib.ago(run.started_at)}`),
+    run.duration_ms ? duration(run.duration_ms) : null,
+    models.length ? models.join(", ") : null,
+    totalTokens !== null ? `${totalTokens.toLocaleString()} tokens` : null,
+    el("span", { class: "mono", title: "Run ID" }, run.run_id),
+  ].filter(Boolean);
+  const success = analytics?.runs ? analytics.workflow.success_rate : null;
+  const durationP95 = analytics?.runs ? analytics.workflow.duration_ms.p95 : null;
+  const tokensP50 = analytics?.runs ? analytics.workflow.tokens.p50 : null;
   show(
-    el("p", {}, el("a", { href: "#/" }, "← All runs")),
-    el("h2", {}, run.workflow_name || run.workflow_id),
-    summary,
-    // the workflow file with the run's ID and version
-    run.workflow_file ? el("div", { class: "create-actions" }, workflowDownloads(run.workflow_file, downloadMessage)) : null,
+    el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" }, el("a", { href: "#/" }, "Runs"), el("span", { "aria-hidden": "true" }, "/"),
+      run.workflow_file ? el("a", { href: `#/workflows/${workflowPath(run.workflow_file)}` }, name) : el("span", {}, name)),
+    el("section", { class: `run-hero ${head.tone}` },
+      el("div", { class: "hero-mark", "aria-hidden": "true" }),
+      el("div", { class: "hero-text" },
+        el("h2", {}, head.node_id
+          ? ["Failed at ", el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
+          : head.title, dryRunBadge(run)),
+        el("p", { class: "hero-name" }, name),
+        run.error ? el("p", { class: "hero-error" }, run.error) : null,
+        el("p", { class: "hero-meta" }, meta.map((item, i) => [i ? " · " : "", item]))),
+      el("div", { class: "page-actions" },
+        run.workflow_file
+          ? linkButton(`#/workflows/${workflowPath(run.workflow_file)}?from_run=${encodeURIComponent(run.run_id)}`, "Re-run",
+            { primary: run.status === "failed", iconName: "play", title: "Open the workflow's Run form with this run's input" })
+          : null,
+        run.workflow_file ? workflowDownloads(run.workflow_file, downloadMessage) : null)),
     downloadMessage,
-    run.error ? el("p", { class: "error" }, run.error) : null,
     runEscalations(run),
     answerPanel(run),
     buildPanel(run),
-    baselineSection(analytics),
-    el("div", { class: "log-heading" }, el("h3", {}, "Graph"), colourChoice),
-    graph,
-    kpi
-      ? el("div", { class: "legend" },
-        BAND_STATUSES.map((s, i) => el("span", { class: `status ${s}` }, KPI_COLOURS[kpi].legend[i])),
-        el("span", { class: "status not_run" }, "too few executions"))
-      : run.graph
-      ? el("div", { class: "legend" },
-        ["succeeded", "failed", "skipped", "running", "waiting", "not_run"].map((s) =>
-          el("span", { class: `status ${s}` }, s.replace("_", " "))),
-        el("span", { class: "edge-key succeeded" }, "data passed"),
-        el("span", { class: "edge-key rejected" }, "input rejected"),
-        el("span", { class: "edge-key" }, "not run or failed"))
-      : null,
-    el("h3", {}, "Input and output"),
-    (run.payloads || []).length
-      ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id, ["Workflow input", "Workflow output"])
-      : el("p", { class: "muted" },
-        "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
-        "with WorkflowStatusLogger(capture_payloads=True)."),
-    el("h3", {}, "Node executions"),
-    el("table", {},
-      el("thead", {}, el("tr", {},
-        el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Status"),
-        el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
-        el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
-        el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
-        memoryColumn ? el("th", {}, "Memory") : null,
-        baselineColumn
-          ? el("th", { title: `The node over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
-          : null,
-        captured ? el("th", {}, "Data") : null)),
-      tbody),
-    toolRows.length
-      ? [
-        el("h3", {}, "Tool calls"),
-        el("table", {},
-          el("thead", {}, el("tr", {},
-            el("th", {}, "Node"), el("th", {}, "Tool"), el("th", {}, "Status"),
-            el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Argument chars"),
-            el("th", { class: "num" }, "Result chars"), el("th", {}, "Error"))),
-          el("tbody", {}, toolRows)),
-      ]
-      : null,
-    run.logs?.length ? logSection(run.logs) : null);
+    el("section", { class: "tiles", "aria-label": "This run against the workflow's last runs" },
+      tile("Duration", duration(run.duration_ms) || "–", {
+        tone: marks.includes("duration_ms") ? "warning" : null,
+        note: durationP95 !== null ? `p95 of last ${analytics.runs}: ${duration(durationP95)}` : null,
+      }),
+      tile("Tokens", totalTokens === null ? "–" : totalTokens.toLocaleString(), {
+        tone: marks.includes("tokens") ? "warning" : null,
+        note: tokensP50 !== null ? `p50 of last ${analytics.runs}: ${tokensP50}` : null,
+      }),
+      tile("Node executions", run.nodes.length, {
+        tone: run.nodes.some((node) => node.status === "failed") ? "bad" : null,
+        note: [ACTIVE_RUN_STATUSES.includes(run.status) ? "so far" : null,
+          run.nodes.filter((node) => node.status === "failed").length
+            ? `${run.nodes.filter((node) => node.status === "failed").length} failed` : null].filter(Boolean).join(" · ") || null,
+      }),
+      tile("Workflow success", success === null || success === undefined ? "–" : percent(success), {
+        href: `#/analytics/${encodeURIComponent(run.workflow_id)}`,
+        note: !analytics?.runs ? "no finished runs to compare yet"
+          : success === null || success === undefined ? `too few of the last ${analytics.runs} runs to rate`
+          : [`last ${analytics.runs} runs`, trendArrow(analytics.workflow.trend, "success_rate")],
+        title: "The workflow's analytics",
+      }),
+      withMemory.length ? tile("Memory", memoryCounts(sum("used"), sum("learned"))) : null),
+    el("div", { class: "run-layout" },
+      el("div", { class: "run-main" },
+        tabPanels([
+          ["graph", "Graph", el("div", {},
+            colourChoice ? el("div", { class: "toolbar" }, el("span", { class: "muted" }, "Colour by"), colourChoice) : null,
+            graph,
+            kpi
+              ? el("div", { class: "legend" },
+                BAND_STATUSES.map((st, i) => el("span", { class: `status ${st}` }, KPI_COLOURS[kpi].legend[i])),
+                el("span", { class: "status not_run" }, "too few executions"))
+              : run.graph
+              ? el("details", { class: "legend-help" }, el("summary", {}, "Legend"),
+                el("div", { class: "legend" },
+                  ["succeeded", "failed", "skipped", "running", "waiting", "not_run"].map((st) =>
+                    el("span", { class: `status ${st}` }, st.replace("_", " "))),
+                  el("span", { class: "edge-key succeeded" }, "data passed"),
+                  el("span", { class: "edge-key rejected" }, "input rejected"),
+                  el("span", { class: "edge-key" }, "not run or failed")))
+              : null)],
+          ["timeline", "Timeline", run.nodes.length ? timelineChart(run) : el("p", { class: "empty" }, "No node has run yet.")],
+          ["nodes", `Nodes (${run.nodes.length})`, el("div", { class: "table-scroll" },
+            el("table", {},
+              el("thead", {}, el("tr", {},
+                el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Status"),
+                el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
+                el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
+                el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
+                memoryColumn ? el("th", {}, "Memory") : null,
+                baselineColumn
+                  ? el("th", { title: `The node over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
+                  : null,
+                captured ? el("th", {}, "Data") : null)),
+              tbody))],
+          ["io", "Input & output", el("div", {},
+            (run.payloads || []).length
+              ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id, ["Workflow input", "Workflow output"])
+              : el("p", { class: "empty" },
+                "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
+                "with WorkflowStatusLogger(capture_payloads=True)."))],
+          ["tools", `Tool calls (${toolRows.length})`, toolRows.length
+            ? el("div", { class: "table-scroll" }, el("table", {},
+              el("thead", {}, el("tr", {},
+                el("th", {}, "Node"), el("th", {}, "Tool"), el("th", {}, "Status"),
+                el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Argument chars"),
+                el("th", { class: "num" }, "Result chars"), el("th", {}, "Error"))),
+              el("tbody", {}, toolRows)))
+            : null],
+          ["log", `Log (${run.logs?.length || 0})`, run.logs?.length ? el("div", {}, logSection(run.logs)) : null],
+        ], runTab, (key) => { runTab = key; })),
+      panelSlot));
 }
 
 // The run's log records, those below the level chosen (a preference) hidden
@@ -2606,6 +2794,8 @@ async function route() {
   clearTimeout(timer);
   closeStream();
   selectedNode = null;
+  selectionListener = null;
+  view.classList.remove("wide");
   shownGraph = null;
   const hash = location.hash.replace(/^#/, "") || "/";
   const match = hash.match(/^\/runs\/(.+)$/);
