@@ -118,7 +118,7 @@ function renderAnalyticsOverview(data) {
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", { class: "num" }, "Runs"), el("th", { class: "num" }, "Success rate"),
           el("th", { class: "num" }, "Duration p50 / p95"), el("th", { class: "num" }, "Tokens p50 / p95"),
-          el("th", {}, "Last run"), el("th", {}, "Degrading nodes"), el("th", { class: "num" }, "Recommendations"))),
+          el("th", {}, "Last run"), el("th", { title: "Nodes whose failure or first-pass rate got worse in the newest runs" }, "Degrading"), el("th", { class: "num" }, "Recommendations"))),
         el("tbody", {}, rows)))
       : el("div", { class: "empty" },
         el("p", {}, el("strong", {}, "No finished runs to analyse yet.")),
@@ -237,9 +237,10 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
       open ? nodeAnalysisPanel(workflowId, node.node_id, last) : null);
   }));
   drawNodes();
+  view.classList.add("wide"); // a tab of the workflow page: as wide as its other tabs
   show(
-    el("p", {}, el("a", { href: "#/analytics" }, "← Analytics")),
-    el("h2", {}, history.workflow_name || workflowId),
+    crumbs(["#/analytics", "Analytics"], history.workflow_name || workflowId),
+    pageHead(history.workflow_name || workflowId, null),
     workflowTabs(workflowId, file, "analytics"),
     recommendationsSection(workflowId, file, last, () => renderWorkflowAnalytics(history, workflowId, last)),
     el("div", { class: "log-heading" }, el("h3", {}, "Workflow"), range),
