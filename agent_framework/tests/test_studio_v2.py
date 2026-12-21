@@ -476,10 +476,9 @@ def test_workflow_analytics_tab_has_the_workflow_page_head() -> None:
     app = (V2_DIR / "app.js").read_text(encoding="utf-8")
     analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
     # One head for every tab of the workflow page
-    assert "workflowHead(detail, recent, downloadMessage)" in _function(app, "renderWorkflow")
+    assert "workflowHead(detail, downloadMessage)" in _function(app, "renderWorkflow")
     tab = _function(analytics, "renderWorkflowAnalytics")
-    assert "workflowHead(detail, recent, downloadMessage, crumb)" in tab
-    assert "workflowRecentRuns(workflowId)" in tab
+    assert "workflowHead(detail, downloadMessage, crumb)" in tab
 
 
 def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
@@ -511,3 +510,34 @@ def test_charts_are_kpi_cards() -> None:
     assert 'tile(title, latest ? format(latest[key]) : "–", { note })' in chart
     assert "<h4" not in chart and 'el("h4"' not in chart
     assert ".chart h4" not in css and ".chart p" not in css
+
+
+def test_kpi_cards_are_consistent_across_pages() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
+    # The metric is the label, its scope the note: no "· 24 h" in labels
+    assert "· 24 h" not in app
+    # Every card has a note: tile() calls on the Runs list, run page, workflow and Analytics pages
+    runs = _function(app, "renderList")
+    for call in (
+        'tile("Runs"',
+        'tile("Success rate"',
+        'tile("Waiting on you"',
+        'tile("p95 duration"',
+    ):
+        assert call in runs
+    assert runs.count("note:") >= 4
+    run = _function(app, "renderRun")
+    assert '"none failed"' in run and "noComparison" in run
+    # The workflow's stats are KPI cards on its Overview, not a line in the head
+    assert "workflow-stats" not in _function(app, "workflowHead")
+    tiles = _function(app, "workflowTiles")
+    assert 'class: "tiles side-tiles"' in tiles
+    for label in ("Last run", "Success rate", "p95 duration", "Nodes"):
+        assert f'tile("{label}"' in tiles
+    assert "workflowTiles(definition, detail.file, recent)" in _function(app, "renderWorkflow")
+    # The Analytics list has a KPI row
+    overview = _function(analytics, "analyticsTiles")
+    for label in ("Workflows", "Finished runs", "Getting worse", "Recommendations"):
+        assert f'tile("{label}"' in overview
+    assert "analyticsTiles(data.workflows)" in _function(analytics, "renderAnalyticsOverview")

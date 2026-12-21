@@ -738,12 +738,12 @@ function renderList(data, params) {
     pageHead("Runs", "Everything your workflows did, newest first.",
       linkButton("#/workflows", "Start a run", { primary: true, iconName: "play" })),
     el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
-      tile("Runs · 24 h", summary.runs),
-      tile("Success rate · 24 h", summary.success_rate === null ? "–" : `${Math.round(summary.success_rate * 100)}%`,
-        { title: "Succeeded of the runs that finished (succeeded or failed)" }),
+      tile("Runs", summary.runs, { note: "last 24 h, dry runs left out" }),
+      tile("Success rate", summary.success_rate === null ? "–" : `${Math.round(summary.success_rate * 100)}%`,
+        { title: "Succeeded of the runs that finished (succeeded or failed)", note: "of the finished runs, last 24 h" }),
       tile("Waiting on you", summary.waiting ? `${summary.waiting} →` : "0",
-        { href: "#/inbox", tone: summary.waiting ? "attention" : null }),
-      tile("p95 duration · 24 h", summary.p95_ms === null ? "–" : duration(summary.p95_ms))),
+        { href: "#/inbox", tone: summary.waiting ? "attention" : null, note: summary.waiting ? "in the Inbox" : "nothing waiting" }),
+      tile("p95 duration", summary.p95_ms === null ? "–" : duration(summary.p95_ms), { note: "of the finished runs, last 24 h" })),
     el("div", { class: "toolbar" },
       el("div", { class: "chips", role: "group", "aria-label": "Status" }, STATUS_CHIPS.map(chip)),
       el("span", { class: "spacer" }),
@@ -1159,6 +1159,8 @@ async function renderRun(run) {
   ].filter(Boolean);
   const success = analytics?.runs ? analytics.workflow.success_rate : null;
   const durationP95 = analytics?.runs ? analytics.workflow.duration_ms.p95 : null;
+  // The note when there is no p95 / p50 to compare with, as the Workflow success card says it
+  const noComparison = analytics?.runs ? `too few of the last ${analytics.runs} runs to compare` : "no finished runs to compare yet";
   const tokensP50 = analytics?.runs ? analytics.workflow.tokens.p50 : null;
   show(
     crumbs(["#/", "Runs"], run.workflow_file ? [`#/workflows/${workflowPath(run.workflow_file)}`, name] : name),
@@ -1184,17 +1186,17 @@ async function renderRun(run) {
     el("section", { class: "tiles side-tiles", "aria-label": "This run against the workflow's last runs" },
       tile("Duration", duration(run.duration_ms) || "–", {
         tone: marks.includes("duration_ms") ? "warning" : null,
-        note: durationP95 !== null ? `p95 of last ${analytics.runs}: ${duration(durationP95)}` : null,
+        note: durationP95 !== null ? `p95 of last ${analytics.runs}: ${duration(durationP95)}` : noComparison,
       }),
       tile("Tokens", totalTokens === null ? "–" : totalTokens.toLocaleString(), {
         tone: marks.includes("tokens") ? "warning" : null,
-        note: tokensP50 !== null ? `p50 of last ${analytics.runs}: ${tokensP50}` : null,
+        note: tokensP50 !== null ? `p50 of last ${analytics.runs}: ${tokensP50}` : noComparison,
       }),
       tile("Node executions", run.nodes.length, {
         tone: run.nodes.some((node) => node.status === "failed") ? "bad" : null,
         note: [ACTIVE_RUN_STATUSES.includes(run.status) ? "so far" : null,
           run.nodes.filter((node) => node.status === "failed").length
-            ? `${run.nodes.filter((node) => node.status === "failed").length} failed` : null].filter(Boolean).join(" · ") || null,
+            ? `${run.nodes.filter((node) => node.status === "failed").length} failed` : null].filter(Boolean).join(" · ") || "none failed",
       }),
       tile("Workflow success", success === null || success === undefined ? "–" : percent(success), {
         href: `#/analytics/${encodeURIComponent(run.workflow_id)}`,
@@ -1203,7 +1205,7 @@ async function renderRun(run) {
           : [`last ${analytics.runs} runs`, trendArrow(analytics.workflow.trend, "success_rate")],
         title: "The workflow's analytics",
       }),
-      withMemory.length ? tile("Memory", memoryCounts(sum("used"), sum("learned"))) : null),
+      withMemory.length ? tile("Memory", memoryCounts(sum("used"), sum("learned")), { note: "lessons, all nodes" }) : null),
     el("div", { class: "run-layout" },
       el("div", { class: "run-main" },
         tabPanels([
@@ -1388,11 +1390,9 @@ async function workflowRecentRuns(workflowId) {
 // The workflow page's head, the same on each of its tabs (Analytics too): the breadcrumb (from
 // section), name, validity, facts, description, how it has run (from recent, its last runs),
 // and its actions, which report into downloadMessage
-function workflowHead(detail, recent, downloadMessage, section = ["#/workflows", "Workflows"]) {
-  const lib = window.studioLib;
+function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workflows"]) {
   const definition = detail.definition && typeof detail.definition === "object" ? detail.definition : {};
   const name = definition.workflow_name || detail.file;
-  const stats = lib.workflowStats(recent);
   const nodeCount = Array.isArray(definition.nodes) ? definition.nodes.length : 0;
   return [
     crumbs(section, name),
@@ -1403,14 +1403,7 @@ function workflowHead(detail, recent, downloadMessage, section = ["#/workflows",
         el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
           `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
           el("span", { class: "mono", title: "Workflow file" }, detail.file)),
-        definition.description ? el("p", { class: "workflow-description" }, definition.description) : null,
-        el("p", { class: "muted workflow-stats" },
-          stats.last
-            ? ["Last run ", el("a", { href: `#/runs/${encodeURIComponent(stats.last.run_id)}` }, lib.ago(stats.last.started_at)),
-              " (", stats.last.status, ")",
-              stats.finished ? [` · ${percent(stats.success_rate)} of the last ${stats.finished} finished runs succeeded`,
-                stats.p95_ms !== null ? ` · p95 ${duration(stats.p95_ms)}` : ""] : ""]
-            : "Not run yet (dry runs don't count).")),
+        definition.description ? el("p", { class: "workflow-description" }, definition.description) : null),
       el("div", { class: "page-actions side-actions" },
         Object.keys(definition).length
           ? group("Change this workflow",
@@ -1422,6 +1415,24 @@ function workflowHead(detail, recent, downloadMessage, section = ["#/workflows",
   ];
 }
 
+// The workflow's KPI cards (its recent runs, dry runs left out), the last in the side column
+function workflowTiles(definition, file, recent) {
+  const lib = window.studioLib;
+  const stats = lib.workflowStats(recent);
+  const finished = stats.finished ? `of the last ${stats.finished} finished runs` : "no finished runs yet";
+  const nodeCount = Array.isArray(definition.nodes) ? definition.nodes.length : 0;
+  return el("section", { class: "tiles side-tiles", "aria-label": "This workflow's recent runs, dry runs left out" },
+    tile("Last run", stats.last ? lib.ago(stats.last.started_at) : "–", {
+      href: stats.last ? `#/runs/${encodeURIComponent(stats.last.run_id)}` : null,
+      tone: stats.last?.status === "failed" ? "bad" : null,
+      title: stats.last ? time(stats.last.started_at) : null,
+      note: stats.last ? stats.last.status : "not run yet (dry runs don't count)",
+    }),
+    tile("Success rate", stats.success_rate === null ? "–" : percent(stats.success_rate), { note: finished }),
+    tile("p95 duration", stats.p95_ms === null ? "–" : duration(stats.p95_ms), { note: finished }),
+    tile("Nodes", nodeCount, { href: `#/workflows/${workflowPath(file)}?tab=nodes`, note: definition.execution_strategy || "the workflow's nodes" }));
+}
+
 async function renderWorkflow(detail, params = new URLSearchParams()) {
   const definition = detail.definition && typeof detail.definition === "object" ? detail.definition : {};
   const tab = ["nodes", "plan", "definition", "runs"].includes(params.get("tab")) ? params.get("tab") : "overview";
@@ -1431,7 +1442,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
   const [, errors, unchecked, schemas, , planSection, nodesSection, definitionSection] = sections; // the head has the summary
 
   const content = {
-    overview: el("div", { class: "workflow-layout" },
+    overview: [workflowTiles(definition, detail.file, recent), el("div", { class: "workflow-layout" },
       el("div", { class: "workflow-main" },
         errors,
         el("div", { class: "card-section" },
@@ -1442,7 +1453,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
       detail.valid
         ? runPanel(detail, params)
         : el("aside", { class: "run-panel" }, el("h3", {}, "Run this workflow"),
-          el("p", { class: "muted" }, "Fix the validation errors to run it: Edit opens a copy to fix on the Create page."))),
+          el("p", { class: "muted" }, "Fix the validation errors to run it: Edit opens a copy to fix on the Create page.")))],
     nodes: nodesSection || el("p", { class: "empty" }, "No nodes."),
     plan: [el("h3", {}, "Execution plan"), planSection],
     definition: definitionSection,
@@ -1455,7 +1466,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
 
   view.classList.add("wide");
   show(
-    workflowHead(detail, recent, downloadMessage),
+    workflowHead(detail, downloadMessage),
     downloadMessage,
     workflowTabs(definition.workflow_id, detail.file, tab),
     content);
