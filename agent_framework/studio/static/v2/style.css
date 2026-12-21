@@ -980,3 +980,25 @@ nav.chips { margin-bottom: 14px; }
 td[data-label="Last run"] { white-space: nowrap; }
 .cron-words { display: block; color: var(--fg); }
 .cron-words:empty { display: none; }
+
+/* ---- Studio v2: Settings ---- */
+.settings-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 24px; align-items: start; }
+.settings-nav { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 2px; }
+.settings-nav button.link {
+  text-align: left; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--fg); font-weight: 600; text-decoration: none;
+}
+.settings-nav button.link.sub { font-weight: 400; color: var(--muted); padding-left: 22px; }
+.settings-nav button.link:hover { background: var(--surface-hover); color: var(--accent); text-decoration: none; }
+.settings-layout .settings-card, .settings-layout .settings-group { scroll-margin-top: 76px; }
+.settings-save {
+  position: sticky; bottom: 0; z-index: 1; margin: 16px -20px -20px; padding: 12px 20px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(6px);
+  border-top: 1px solid var(--border); border-radius: 0 0 var(--radius) var(--radius);
+}
+.settings-save > div:empty { display: none; }
+.settings-save p { margin: 0; }
+@media (max-width: 760px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
+  .settings-nav button.link.sub { display: none; }
+}

@@ -254,15 +254,22 @@ function projectSection(data) {
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
     setTimeout(() => show(...settingsSections(result)), 1200);
   };
-  return el("section", { class: "settings-card" },
+  // v2: the Save bar sticks to the bottom of the window and says when there are unsaved changes
+  const dirty = el("span", { class: "muted small" });
+  const section = el("section", { class: "settings-card" },
     el("h3", {}, "Project"),
     el("p", { class: "muted" },
       editable ? ["Shared settings in ", el("code", {}, data.file), ". Relative paths are relative to ",
         el("code", {}, data.root), "."]
         : "Read-only: the studio was started without a settings file."),
     Object.entries(groups).map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
-    editable ? el("div", { class: "create-actions" }, el("button", { class: "primary", onclick: save }, "Save")) : null,
-    message);
+    editable ? el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, "Save"), dirty, message) : message);
+  for (const kind of ["input", "change"]) {
+    section.addEventListener(kind, (event) => {
+      if (event.target.closest(".settings-group")) dirty.textContent = "Unsaved changes";
+    });
+  }
+  return section;
 }
 
 function serverSection(data) {
@@ -278,9 +285,21 @@ function serverSection(data) {
       el("dt", {}, "Address"), el("dd", { class: "mono" }, location.host)));
 }
 
+// v2: a side nav of the cards and the Project card's groups (buttons that scroll: the hash is the route)
 function settingsSections(data) {
-  return [el("h2", {}, "Settings"),
-    el("div", { class: "settings" }, preferencesSection(), projectSection(data), serverSection(data))];
+  const cards = [preferencesSection(), projectSection(data), serverSection(data)];
+  const anchors = [];
+  for (const card of cards) {
+    anchors.push([card, card.querySelector("h3")?.textContent || "", false]);
+    for (const legend of card.querySelectorAll("fieldset.settings-group > legend")) anchors.push([legend.parentElement, legend.textContent, true]);
+  }
+  const nav = el("nav", { class: "settings-nav", "aria-label": "Settings sections" },
+    anchors.map(([target, label, sub]) => el("button", {
+      type: "button", class: sub ? "link sub" : "link",
+      onclick: () => target.scrollIntoView({ behavior: "smooth", block: "start" }),
+    }, label)));
+  return [pageHead("Settings", "Your preferences are kept in this browser; the project's are shared through its settings file."),
+    el("div", { class: "settings-layout" }, nav, el("div", { class: "settings" }, cards))];
 }
 
 function renderSettings(data) {
