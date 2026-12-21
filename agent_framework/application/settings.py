@@ -6,17 +6,22 @@ a model of :mod:`.models`; failures raise :mod:`~agent_framework.application.err
 settings model and its file live in :mod:`.project_settings`.
 """
 
+import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
+from ..core.model_registry import ModelRegistry
 from . import project_settings
 from .errors import Conflict, Forbidden, Invalid, NotFound
-from .models import Browse, SettingsView
+from .models import Browse, ListedModel, ModelList, SettingsView
 from .project_settings import SettingsError, StudioSettings
 
 if TYPE_CHECKING:
     from .context import AppContext
+
+logger = logging.getLogger(__name__)
 
 
 def get_settings(ctx: "AppContext") -> SettingsView:
@@ -33,6 +38,55 @@ def get_settings(ctx: "AppContext") -> SettingsView:
         overridden=list(ctx.overridden),
         problems=settings.problems(ctx.root),
         api_key_set=bool(os.environ.get(settings.api_key_env)),
+    )
+
+
+def list_models(ctx: "AppContext", refresh: bool = False) -> ModelList:
+    """The models to choose from: the model registry's, then those the base URL lists.
+
+    The server is asked as ``engine.build()`` asks it (``GET {base_url}/models`` and
+    the server's own details; see :mod:`agent_framework.core.model_discovery`), its
+    answer reused for a few minutes unless ``refresh``.
+    """
+    models: Dict[str, ListedModel] = {}
+    if ctx.model_registry_path:
+        try:
+            with ModelRegistry(db_path=str(ctx.model_registry_path)) as registry:
+                for model in registry.list_models_for_recommender():
+                    models[model["model_id"]] = _listed(model, "registry")
+        except Exception as e:  # the Settings page reports the registry's problems
+            logger.info("Model registry unreadable: %s", e)
+    endpoint = client_endpoint(ctx.llm_client)
+    error = None
+    if endpoint:
+        try:
+            discovered = discover_models(*endpoint, refresh=refresh)
+        except ModelDiscoveryError as e:
+            discovered, error = [], str(e)
+        for model in discovered:
+            known = models.get(model["model_id"])
+            models[model["model_id"]] = (
+                known.model_copy(update={"source": "both", "loaded": _listed(model, "both").loaded})
+                if known
+                else _listed(model, "discovered")
+            )
+    return ModelList(
+        models=list(models.values()),
+        default_model=ctx.default_model,
+        discovered_from=endpoint[0] if endpoint else None,
+        discovery_error=error,
+    )
+
+
+def _listed(model: Dict[str, Any], source: str) -> ListedModel:
+    return ListedModel.model_validate(
+        {
+            "model_id": model["model_id"],
+            "source": source,
+            "capabilities": model.get("capabilities") or [],
+            "context_window": model.get("context_window"),
+            "loaded": (model.get("metadata") or {}).get("loaded"),
+        }
     )
 
 

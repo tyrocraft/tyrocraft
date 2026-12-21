@@ -674,6 +674,19 @@ class Operations:
 
     @operation
     @staticmethod
+    def list_models(refresh: bool = False) -> Call[models.ModelList]:
+        """``GET /api/models``: the models of the model registry and the base URL
+        (``refresh``: ask the server again)."""
+        return Call(
+            lambda ctx: settings_uc.list_models(ctx, refresh),
+            models.ModelList,
+            "GET",
+            "/api/models",
+            {"refresh": "1" if refresh else None},
+        )
+
+    @operation
+    @staticmethod
     def browse(path: Optional[str] = None, files: bool = False) -> Call[models.Browse]:
         """``GET /api/browse``: folder (and file) names. Raises ``NotFound``, ``Forbidden``."""
         return Call(

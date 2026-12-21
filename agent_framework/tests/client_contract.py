@@ -414,6 +414,11 @@ class ClientContract:
             client.save_settings({"store": "status.db", "workflows": "missing"})
         assert isinstance(invalid.value.errors, dict) and "workflows" in invalid.value.errors
 
+    def test_list_models(self, client: Client) -> None:
+        listed = client.list_models(refresh=True)
+        # The contract's project has no model registry and no OpenAI client to ask
+        assert listed.models == [] and listed.discovered_from is None
+
     def test_browse(self, client: Client, project: Project, monkeypatch: Any) -> None:
         listed = client.browse(str(project.root), files=True)
         assert "workflows" in listed.folders and "studio.json" in listed.files

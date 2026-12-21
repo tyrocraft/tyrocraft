@@ -26,6 +26,7 @@ from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
 from ..core.events import record_event
 from ..core.log_handler import StoreLogHandler, log_records
+from ..core.model_discovery import client_endpoint
 from ..core.nosql_engine import NoSQLEngine
 from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import (
@@ -56,8 +57,6 @@ NODES_COLLECTION = "workflow_node_runs"
 BUILDS_WORKFLOW_TAG = "builds-workflow"
 #: Where builds are recorded, by the run ID of the run that builds
 BUILDS_COLLECTION = "studio_builds"
-#: What the one model is assumed to do when building without a model registry
-ASSUMED_MODEL_CAPABILITIES = ("reasoning", "json_output", "instruction_following")
 
 logger = logging.getLogger(__name__)
 
@@ -94,25 +93,6 @@ class RunLogger(WorkflowStatusLogger):
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-def assumed_models(model: Optional[str]) -> List[Record]:
-    """The one model, for building without a model registry.
-
-    Its capabilities are assumed (no tool calling), so built workflows use no tools.
-    """
-    if not model:
-        return []
-    return [
-        {
-            "model_id": model,
-            "model_name": model,
-            "provider": "openai-compatible",
-            "capabilities": list(ASSUMED_MODEL_CAPABILITIES),
-            "context_window": 128000,
-            "max_tokens_limit": 8000,
-        }
-    ]
 
 
 # The run executing in this context (parallel nodes copy it): a run's log
@@ -292,8 +272,8 @@ async def _execute_run(
     a record in ``BUILDS_COLLECTION`` (``waiting``). If it succeeds,
     ``engine.build()`` of its output, the clarified task, follows as a run of its
     own (``building``, then ``succeeded`` or ``failed``); otherwise the record
-    says why nothing was built (``skipped``). ``[]`` means the engine's model
-    registry.
+    says why nothing was built (``skipped``). ``[]`` means the engine's models
+    (its registry's and its server's, else its default model).
     """
     store = run_logger.store
     error: Optional[str] = None
@@ -559,10 +539,9 @@ def start_run(
     run_engine = engine(ctx, dry_run)
     entry = checked_workflow(ctx, file, workflow_input, run_engine)
     definition = entry["definition"]
-    build_models = None
+    build_models: Optional[List[Record]] = None
     if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):
-        model = "dry-run" if dry_run else ctx.default_model
-        build_models = [] if ctx.model_registry_path else assumed_models(model)
+        build_models = []  # the engine's: registry, discovered, default model
     return _queue_run(ctx, definition, workflow_input, dry_run, tags, build_models, wait)
 
 
@@ -630,10 +609,11 @@ def start_build(ctx: "AppContext", task: Record, dry_run: bool = False) -> str:
     if errors:
         raise Invalid("Not a clarified task", errors)
     engine(ctx, dry_run)  # raises Unavailable without a model
-    model = "dry-run" if dry_run else ctx.default_model
-    build_models = [] if ctx.model_registry_path else assumed_models(model)
-    if not (build_models or ctx.model_registry_path):
+    if not (
+        dry_run or ctx.default_model or ctx.model_registry_path or client_endpoint(ctx.llm_client)
+    ):
         raise Unavailable("No models to build with: set a model or a model registry")
+    build_models: List[Record] = []  # the engine's: registry, discovered, default model
 
     run_id = uuid.uuid4().hex
     builder = get_workflow_builder_definition()

@@ -23,6 +23,8 @@ from agent_framework.core import (
     WorkflowExecutionResult,
     get_workflow_builder_definition,
 )
+from agent_framework.core.llm_client import openai_client
+from agent_framework.core.model_discovery import ModelDiscoveryError, assumed_model
 from agent_framework.core.workflow_assembly import (
     WorkflowAssemblyError,
     assemble_workflow,
@@ -564,17 +566,70 @@ class TestAvailableModels:
     def test_without_models_build_refuses_before_any_llm_call(self) -> None:
         client = Mock(spec=OpenAI)
         with pytest.raises(WorkflowError, match="No models available"):
-            WorkflowEngine(default_model="gpt-4", llm_client=client).build(CLARIFIER_OUTPUT)
+            WorkflowEngine(llm_client=client).build(CLARIFIER_OUTPUT)
         client.chat.completions.create.assert_not_called()
 
     def test_an_empty_registry_is_no_models(self, tmp_path: Any) -> None:
         engine = WorkflowEngine(
-            default_model="gpt-4",
-            llm_client=Mock(spec=OpenAI),
-            model_registry_path=str(tmp_path / "models.db"),
+            llm_client=Mock(spec=OpenAI), model_registry_path=str(tmp_path / "models.db")
         )
         with pytest.raises(WorkflowError, match="No models available"):
             engine.build(CLARIFIER_OUTPUT)
+
+    @staticmethod
+    def _offered(engine: WorkflowEngine, monkeypatch: pytest.MonkeyPatch) -> List[Any]:
+        """The available_models build() passes to the meta-workflow."""
+        seen: List[Any] = []
+
+        def execute(**kwargs: Any) -> Any:
+            seen.append(kwargs["workflow_input"]["available_models"])
+            return Mock(success=False)
+
+        monkeypatch.setattr(engine, "execute", execute)
+        engine.build(CLARIFIER_OUTPUT)
+        return seen[0]  # type: ignore[no-any-return]
+
+    def test_without_registry_or_discovery_the_default_model_is_assumed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
+        assert self._offered(engine, monkeypatch) == [assumed_model("gpt-4")]
+
+    def test_registry_and_discovered_models_are_merged(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db_path = str(tmp_path / "models.db")
+        with ModelRegistry(db_path=db_path) as registry:
+            registry.add_models([_registry_model("gpt-4o")])
+        asked: List[Any] = []
+
+        def discover(base_url: str, api_key: Any = None) -> List[Any]:
+            asked.append((base_url, api_key))
+            return [{"model_id": "gpt-4o"}, {"model_id": "served"}]
+
+        monkeypatch.setattr("agent_framework.core.workflow_engine.discover_models", discover)
+        engine = WorkflowEngine(
+            default_model="gpt-4",
+            llm_client=openai_client("http://localhost:1234/v1", "key"),
+            model_registry_path=db_path,
+        )
+        offered = self._offered(engine, monkeypatch)
+        assert asked == [("http://localhost:1234/v1/", "key")]
+        # The registry's entry wins; the default model is not listed by either
+        assert [m["model_id"] for m in offered] == ["gpt-4o", "served"]
+        assert offered[0]["capabilities"]
+
+    def test_a_server_that_cannot_list_models_falls_back(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def discover(base_url: str, api_key: Any = None) -> List[Any]:
+            raise ModelDiscoveryError("down")
+
+        monkeypatch.setattr("agent_framework.core.workflow_engine.discover_models", discover)
+        engine = WorkflowEngine(
+            default_model="m", llm_client=openai_client("http://localhost:1234/v1", "key")
+        )
+        assert self._offered(engine, monkeypatch) == [assumed_model("m")]
 
     def test_recommender_sees_the_models_and_is_restricted_to_them(self) -> None:
         client = scripted_llm(

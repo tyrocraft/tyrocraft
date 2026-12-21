@@ -15,7 +15,7 @@ The project options, which choose the project (or a running Studio) to work on; 
 | `--base-url URL` | OpenAI-compatible endpoint for runs started in the studio (API key: the variable api_key_env names in the settings, OPENAI_API_KEY by default); without it only dry runs can be started |
 | `--model MODEL` | Model for task nodes that choose none (the engine's default_model) |
 | `--mcp FILE` | mcp.json with the MCP servers runs started in the studio may use; calls to side-effecting tools wait for approval in the Inbox |
-| `--model-registry FILE` | Model registry (see populate_model_registry.py) the prebuilt 'Build a workflow' chooses models from; without it, only --model, assumed to call no tools |
+| `--model-registry FILE` | Model registry (see populate_model_registry.py) the prebuilt 'Build a workflow' chooses models from, with those --base-url serves; without either, only --model, assumed to call no tools |
 | `--settings FILE` | Settings file the Settings page edits (default: studio.json beside --store, else in the current directory, else ~/.agent-framework/studio.json, created with a SQLite store that keeps the assets too); the flags above override it until the next save there |
 | `--server URL` | Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working in-process; the studio options are then ignored |
 | `--json` | Print the API's JSON body |
@@ -64,6 +64,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework recommendations list` | `--status STATUS` | all | GET /api/recommendations: Inbox items (status: comma-separated). |
 | `agent-framework recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | POST /api/recommendations/{id}/acknowledge. Raises Invalid, NotFound. |
 | `agent-framework recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/dismiss. Raises Invalid, NotFound. |
+| `agent-framework models` | `--refresh` | all | GET /api/models: the models of the model registry and the base URL (refresh: ask the server again). |
 | `agent-framework browse` | `[path]` `--files` | all | GET /api/browse: folder (and file) names. Raises NotFound, Forbidden. |
 | `agent-framework analytics` | `[workflow_id]` `--node NODE` `--last LAST` | all | Workflow analytics as JSON: every workflow, one workflow (KPIs, history, recommendations) or one node (segments, top errors); exit code 1 when a workflow degrades or has recommendations. |
 <!-- END GENERATED: cli-commands -->

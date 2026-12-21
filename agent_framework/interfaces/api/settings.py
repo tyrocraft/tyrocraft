@@ -14,6 +14,7 @@ from ...application.models import (
     Browse,
     CopyAssetsRequest,
     CopyStoreRequest,
+    ModelList,
     SettingsDocument,
     SettingsView,
     StoreCopied,
@@ -27,6 +28,14 @@ router = APIRouter(prefix="/api", tags=["settings"])
 async def get_settings(ctx: Ctx) -> SettingsView:
     """The settings, where each comes from, and whether they can be saved."""
     return await run_in_threadpool(settings_uc.get_settings, ctx)
+
+
+@router.get("/models", **returns(ModelList))
+async def list_models(
+    ctx: Ctx, refresh: Optional[str] = Query(None, description="1: ask the server again")
+) -> ModelList:
+    """The models of the model registry and the base URL, for the Settings and Create pages."""
+    return await run_in_threadpool(settings_uc.list_models, ctx, refresh == "1")
 
 
 @router.get("/browse", **returns(Browse))

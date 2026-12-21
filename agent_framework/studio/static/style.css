@@ -164,6 +164,10 @@ ul.errors {
   margin: 8px 0; padding: 10px 14px 10px 32px; color: var(--bad);
   background: var(--bad-bg); border-radius: var(--radius-sm);
 }
+ul.warnings {
+  margin: 8px 0; padding: 10px 14px 10px 32px; color: var(--warn);
+  background: var(--warn-bg); border-radius: var(--radius-sm);
+}
 .indent { display: inline-block; }
 
 /* ── Controls ────────────────────────────────────────────────────────── */

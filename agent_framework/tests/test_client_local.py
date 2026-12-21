@@ -40,7 +40,6 @@ HELPERS = {
     "kpis",
     "responder_name",
     "presentations",
-    "assumed_models",
     "launch",
     "execute_job",
     "engine",

@@ -118,3 +118,18 @@ engine = WorkflowEngine(
 ```
 
 The endpoint's host (`host:port`, without credentials or path) is recorded as `endpoint_host` in each task node's result metadata and status-logger node document.
+
+## Discovering the served models
+
+The models a server at a base URL serves are discovered with `discover_models(base_url, api_key)` in `agent_framework.core.model_discovery`. It lists them with `GET {base_url}/models`, which every OpenAI-compatible server answers, and adds what the server says about each model where it says it:
+
+| Server | Asked | Details |
+|---|---|---|
+| vLLM | the `/models` entries | context window (`max_model_len`) |
+| OpenRouter | the `/models` entries | context window (`context_length`), output limit (`top_provider.max_completion_tokens`), tools (`supported_parameters`), vision and text output (`architecture`) |
+| LM Studio | `{root}/api/v1/models` (0.4 and later), else `{root}/api/v0/models` | type (LLM, vision LLM, embeddings), context window, tool use, vision, loaded, quantization, parameter count, publisher |
+| Ollama | `{root}/api/tags`, `{root}/api/ps`, `POST {root}/api/show` per model | capabilities (completion, tools, vision, embedding), context window, parameter size, quantization, loaded |
+
+`{root}` is the base URL without a trailing `/v1`. Every source but `/models` is optional: one that answers 404, fails or answers in another shape adds nothing. Each detail comes from the first source that has it; what no source gives is assumed: the capabilities `reasoning`, `json_output` and `instruction_following` (tool calling and vision only when the server reports them), a 128,000-token context window and an 8,000-token output limit (at most the context window). Models the server reports as not for chat (embeddings, image output) are left out, as are, on servers that report no type, ids naming embedding, speech, image or moderation models. The models are returned in the server's order, in the model recommender's `available_models` format with `metadata.source` `"discovered"` and, where reported, `loaded`, `quantization` and `parameter_count`; the `model_id` is the id the server accepts in requests. A result is reused for 5 minutes per base URL and key (a failure, which raises `ModelDiscoveryError`, for 30 seconds) unless `refresh=True`.
+
+They are used by [`engine.build()`](building-workflows.md#using-the-workflow-builder), which offers the model recommender the model registry's models followed by the discovered ones, and by the [Studio](studio.md), which offers them on the Settings and Create pages.

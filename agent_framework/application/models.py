@@ -18,7 +18,7 @@ Numbers that may be whole are :data:`Number`, so ``1`` doesn't become ``1.0``.
 ``tests/test_api_models.py`` checks real responses against them.
 """
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import ConfigDict, Field, RootModel
 
@@ -56,6 +56,8 @@ __all__ = [
     "AssetVersion",
     "AssetsCopied",
     "Browse",
+    "ListedModel",
+    "ModelList",
     "BuildRecord",
     "CancelRequest",
     "Comparison",
@@ -611,6 +613,11 @@ class RunForm(Model):
     available: bool
     model: Optional[str] = None
     input: Optional[Object] = Field(None, description="An example input")
+    warnings: List[str] = Field(
+        default_factory=list,
+        description="Task nodes whose selected_model neither the model registry nor the "
+        "server lists (they may be served elsewhere)",
+    )
 
 
 WorkflowDescription.model_rebuild()  # run: RunForm, defined after it
@@ -754,6 +761,26 @@ class SettingsView(Model):
     overridden: List[str]
     problems: Dict[str, str] = Field(description="Why a setting can't be used, by setting")
     api_key_set: bool
+
+
+class ListedModel(Model):
+    """A model of the model registry or the server (``ModelList``)."""
+
+    model_id: str
+    source: Literal["registry", "discovered", "both"]
+    capabilities: List[str]
+    context_window: Optional[int] = None
+    loaded: Optional[bool] = Field(None, description="None: the server doesn't say")
+
+
+class ModelList(Model):
+    """``GET /api/models``: the models of the model registry, then those the base URL
+    lists that it lacks."""
+
+    models: List[ListedModel]
+    default_model: Optional[str]
+    discovered_from: Optional[str] = Field(description="The base URL asked; None: none")
+    discovery_error: Optional[str] = Field(description="Why the server's models are missing")
 
 
 class Browse(Model):

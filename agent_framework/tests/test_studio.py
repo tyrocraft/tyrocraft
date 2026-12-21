@@ -1005,6 +1005,7 @@ def test_real_run_uses_the_configured_client_and_model(run_store_path: Path) -> 
             "available": True,
             "model": "my-model",
             "input": workflow["workflow_input"]["examples"][0],
+            "warnings": [],
         }
         response = _start(
             client,
@@ -1895,7 +1896,7 @@ def test_the_builds_workflow_tag_counts_only_on_prebuilt_workflows(
 
 
 @pytest.mark.parametrize("registry", [False, True], ids=["studio model", "model registry"])
-def test_the_build_chooses_from_the_registry_or_the_studio_model(
+def test_the_build_leaves_the_models_to_the_engine(
     run_store_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: bool
 ) -> None:
     calls: List[Dict[str, Any]] = []
@@ -1915,11 +1916,7 @@ def test_the_build_chooses_from_the_registry_or_the_studio_model(
 
     assert run["build"]["status"] == "failed" and run["build"]["error"] == "stand-in build"
     [kwargs] = calls
-    if registry:
-        assert kwargs["available_models"] is None  # the engine's model registry
-    else:
-        [model] = kwargs["available_models"]
-        assert model["model_id"] == "dry-run" and "function_calling" not in model["capabilities"]
+    assert kwargs["available_models"] is None  # registry, discovered, else default model
 
 
 def test_cli_passes_the_model_registry(
@@ -3126,3 +3123,122 @@ def test_validate_says_how_to_run_the_draft(run_store_path: Path) -> None:
     assert valid["run"]["input"] == workflow["workflow_input"]["examples"][0]
     assert valid["run"]["available"] is False  # no model configured
     assert invalid["run"]["input"] is None
+
+
+# ------------------------------------------------------------ GET /api/models
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> List[Any]:
+    """The models the base URL lists (discover_models stands in); set ``[0]`` to an
+    exception to make it fail."""
+    answer: List[Any] = [
+        [
+            {"model_id": "gpt-4o", "capabilities": ["reasoning"], "metadata": {"loaded": True}},
+            {
+                "model_id": "served",
+                "capabilities": ["reasoning", "function_calling"],
+                "context_window": 32768,
+                "metadata": {"loaded": False},
+            },
+        ]
+    ]
+
+    def discover(base_url: str, api_key: Any = None, refresh: bool = False) -> Any:
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+
+    monkeypatch.setattr("agent_framework.application.settings.discover_models", discover)
+    return answer
+
+
+def _models_app(store_path: Path, tmp_path: Path, registry: bool = True) -> TestClient:
+    from agent_framework.core.llm_client import openai_client
+
+    path = tmp_path / "models.db" if registry else None
+    if path:
+        with ModelRegistry(db_path=str(path)) as models:
+            models.add_models([_registry_model("gpt-4o"), _registry_model("curated")])
+    return TestClient(
+        create_app(
+            store_path,
+            EXAMPLES_DIR,
+            llm_client=openai_client("http://localhost:1234/v1", "key"),
+            default_model="served",
+            model_registry_path=path,
+        )
+    )
+
+
+def test_models_lists_the_registry_and_the_server(
+    store_path: Path, tmp_path: Path, served: List[Any]
+) -> None:
+    with _models_app(store_path, tmp_path) as client:
+        body = client.get("/api/models").json()
+
+    assert [(m["model_id"], m["source"], m["loaded"]) for m in body["models"]] == [
+        ("gpt-4o", "both", True),
+        ("curated", "registry", None),
+        ("served", "discovered", False),
+    ]
+    assert body["models"][2]["context_window"] == 32768
+    assert body["default_model"] == "served"
+    assert body["discovered_from"] == "http://localhost:1234/v1/"
+    assert body["discovery_error"] is None
+
+
+def test_models_reports_a_server_that_cannot_be_asked(
+    store_path: Path, tmp_path: Path, served: List[Any]
+) -> None:
+    from agent_framework.core.model_discovery import ModelDiscoveryError
+
+    served[0] = ModelDiscoveryError("connection refused")
+    with _models_app(store_path, tmp_path) as client:
+        body = client.get("/api/models").json()
+
+    assert [m["source"] for m in body["models"]] == ["registry", "registry"]
+    assert body["discovery_error"] == "connection refused"
+
+
+def test_models_without_a_server(client: TestClient) -> None:
+    assert client.get("/api/models").json() == {
+        "models": [],
+        "default_model": None,
+        "discovered_from": None,
+        "discovery_error": None,
+    }
+
+
+def _with_models(*models: str) -> Dict[str, Any]:
+    definition = _load("support_ticket_triage")
+    tasks = [n for n in definition["nodes"] if n.get("node_type") == "task"]
+    for node, model in zip(tasks, models, strict=False):
+        node["agent_component"].setdefault("model_requirements", {})["selected_model"] = model
+    return definition
+
+
+def test_run_warns_about_models_nothing_lists(
+    store_path: Path, tmp_path: Path, served: List[Any]
+) -> None:
+    with _models_app(store_path, tmp_path) as client:
+        body = _post(
+            client, _with_models("served", "invented", "${classify_ticket.output.model}")
+        ).json()
+    run = body["run"]
+
+    assert body["valid"], body["errors"]
+    [warning] = run["warnings"]
+    assert "'invented'" in warning
+
+
+def test_run_does_not_warn_when_nothing_lists_models(
+    store_path: Path, tmp_path: Path, served: List[Any]
+) -> None:
+    from agent_framework.core.model_discovery import ModelDiscoveryError
+
+    served[0] = ModelDiscoveryError("down")
+    with _models_app(store_path, tmp_path, registry=False) as client:
+        run = _post(client, _with_models("invented")).json()["run"]
+
+    assert run["warnings"] == []

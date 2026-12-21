@@ -561,6 +561,53 @@ function fill(target, ...children) {
   target.replaceChildren(...children.flat(Infinity).filter((child) => child !== null && child !== undefined));
 }
 
+// GET api/models (the model registry's models, then the server's), fetched at most every
+// 30 seconds unless refreshed or forgotten (a saved base URL)
+let modelsRequest = null;
+let modelsRequestedAt = 0;
+function listedModels(refresh = false) {
+  if (refresh || !modelsRequest || Date.now() - modelsRequestedAt > 30000) {
+    modelsRequestedAt = Date.now();
+    modelsRequest = fetch(`api/models${refresh ? "?refresh=1" : ""}`)
+      .then((response) => response.json())
+      .catch((error) => ({ models: [], default_model: null, discovered_from: null, discovery_error: error.message }));
+  }
+  return modelsRequest;
+}
+
+function forgetModels() {
+  modelsRequest = null;
+}
+
+// What the model lists say about a model: where it is listed, loaded, context, tools, vision
+function modelLabel(model) {
+  return [
+    { registry: "registry", discovered: "server", both: "registry + server" }[model.source],
+    model.loaded === true ? "loaded" : model.loaded === false ? "not loaded" : null,
+    model.context_window ? `${Math.round(model.context_window / 1024)}k context` : null,
+    model.capabilities.includes("function_calling") ? "tools" : null,
+    model.capabilities.includes("vision_understanding") ? "vision" : null,
+  ].filter(Boolean).join(" · ");
+}
+
+// Offers the listed models as choices for a model input (free text stays allowed): its
+// datalist, a Refresh button and a status that describe(listed) fills after each load
+let modelPickers = 0;
+function modelPicker(input, describe) {
+  const list = el("datalist", { id: `model-options-${++modelPickers}` });
+  input.setAttribute("list", list.id);
+  const status = el("span", { class: "model-status" });
+  const load = async (refresh) => {
+    const listed = await listedModels(refresh);
+    fill(list, listed.models.map((model) => el("option", { value: model.model_id }, modelLabel(model))));
+    fill(status, describe(listed));
+  };
+  input.addEventListener("input", () => listedModels().then((listed) => fill(status, describe(listed))));
+  load(false);
+  const refresh = el("button", { type: "button", title: "Ask the server for its models again", onclick: () => load(true) }, "Refresh");
+  return { list, status, refresh };
+}
+
 function show(...children) {
   fill(view, ...children);
 }
@@ -1103,6 +1150,7 @@ function runForm(detail) {
           ? "Runs with the studio's model, in the background; the run page shows it live."
           : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
       " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
+    run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
     inputActions,
     input,
     el("div", { class: "create-actions" }, group("Start a run", prefs().dryRunFirst ? [...buttons].reverse() : buttons)),
@@ -1467,6 +1515,34 @@ function nodeForms(definition, commit, openCards) {
     return el("label", { class: "field" }, el("span", {}, label), input);
   };
 
+  // A task node's model (model_requirements.selected_model), offered from the model lists;
+  // empty: the default model. Notes a model that neither list has (it may be served elsewhere).
+  const modelField = (component) => {
+    const label = "Model (selected_model)";
+    const requirements = component.model_requirements;
+    if (!requirements || typeof requirements !== "object") {
+      return el("div", { class: "field" }, el("span", {}, label),
+        el("span", { class: "muted" }, "Add model_requirements in the JSON to choose a model"));
+    }
+    const input = el("input", { type: "text", class: "mono", size: "32", placeholder: "the default model" });
+    input.value = requirements.selected_model ?? "";
+    const picker = modelPicker(input, (listed) => {
+      if (listed.default_model) input.placeholder = `default: ${listed.default_model}`;
+      const value = input.value.trim();
+      const known = listed.models.some((model) => model.model_id === value);
+      return value && !value.includes("${") && listed.models.length && !known
+        ? el("span", { class: "muted" }, "Neither the model registry nor the server lists this model.")
+        : null;
+    });
+    input.addEventListener("change", () => {
+      const value = input.value.trim();
+      if (value) requirements.selected_model = value; else delete requirements.selected_model;
+      commit();
+    });
+    return el("div", { class: "field" }, el("span", {}, label),
+      el("div", { class: "path-input" }, input, picker.list, picker.refresh), picker.status);
+  };
+
   // A schema or prompt reference: inline (JSON or text) or a file in your directories
   const source = (label, owner, key, inlineIsJson) => {
     const value = owner[key] || { source_type: "inline", inline: inlineIsJson ? { type: "object" } : "" };
@@ -1547,6 +1623,7 @@ function nodeForms(definition, commit, openCards) {
     if (type === "task") {
       const component = node.agent_component || (node.agent_component = {});
       fields.push(
+        modelField(component),
         source("System prompt", component, "system_prompt", false),
         source("Input schema", component, "input_schema", true),
         source("Output schema", component, "output_schema", true));

@@ -53,6 +53,13 @@ from .mcp_tools import (
     load_mcp_config,
     resolve_approval_handler,
 )
+from .model_discovery import (
+    ModelDiscoveryError,
+    assumed_model,
+    client_endpoint,
+    discover_models,
+    merge_models,
+)
 from .model_registry import ModelRegistry
 from .node_executor import (
     HookFunction,
@@ -481,10 +488,13 @@ class WorkflowEngine:
 
         The model recommender only chooses from real, available models: the
         ``available_models`` given here or, without them, every model in the
-        engine's model registry (``model_registry_path``). Its output schema is
-        restricted to those model ids, so any other choice fails validation and
-        is retried with a correction. The builder's own nodes run on the
-        engine's ``default_model``.
+        engine's model registry (``model_registry_path``) followed by those the
+        ``llm_client``'s base URL serves (an OpenAI SDK client's; see
+        :func:`~agent_framework.core.model_discovery.discover_models`), at most
+        50, or, if there are none, the ``default_model`` alone with assumed
+        capabilities (no tool calling). Its output schema is restricted to those
+        model ids, so any other choice fails validation and is retried with a
+        correction. The builder's own nodes run on the engine's ``default_model``.
 
         With MCP servers (``mcp_servers``), the tool selector chooses each
         subtask's tools from the tools those servers offer (discovered at build
@@ -501,7 +511,7 @@ class WorkflowEngine:
             available_models: The models the built workflow may use, in the
                 ModelRecommender ``available_models`` format (see
                 ``ModelRegistry.list_models_for_recommender()``). Defaults to
-                the models in the engine's model registry.
+                the models of the registry and the base URL, as above.
             run_id: The meta-workflow run's id (see :meth:`execute_async`)
 
         Returns:
@@ -519,18 +529,19 @@ class WorkflowEngine:
             >>> engine.execute(new_workflow, workflow_input)
 
         Raises:
-            WorkflowError: If no models are available (no ``available_models``
-                and no or an empty model registry), or the MCP tools cannot be
-                discovered
+            WorkflowError: If no models are available (no ``available_models``,
+                none in the registry or at the base URL, and no ``default_model``),
+                or the MCP tools cannot be discovered
         """
         from .workflow_assembly import WorkflowAssemblyError, assemble_workflow
 
         if available_models is None:
-            available_models = self._registry_models()
+            available_models = self._build_models()
         if not available_models:
             raise WorkflowError(
                 "No models available for the model recommender: pass available_models "
-                "to build() or configure a non-empty model registry (model_registry_path)"
+                "to build(), configure a non-empty model registry (model_registry_path), "
+                "a server that lists its models or a default_model"
             )
 
         available_tools = self._discover_tools()
@@ -578,6 +589,22 @@ class WorkflowEngine:
             result.success = False
             result.error = "Assembled workflow definition is invalid: " + "; ".join(errors)
         return result
+
+    def _build_models(self) -> List[Dict[str, Any]]:
+        """The models :meth:`build` chooses from by default, in ModelRecommender format:
+        the model registry's, then those the ``llm_client``'s base URL serves (at most
+        50), else the ``default_model`` alone with assumed capabilities."""
+        endpoint = client_endpoint(self._llm_client)
+        discovered: List[Dict[str, Any]] = []
+        if endpoint:
+            try:
+                discovered = discover_models(*endpoint)
+            except ModelDiscoveryError as e:
+                logger.info("No models discovered: %s", e)
+        models = merge_models(self._registry_models(), discovered)
+        if not models and self._default_model:
+            models = [assumed_model(self._default_model)]
+        return models
 
     def _registry_models(self) -> List[Dict[str, Any]]:
         """The models in the engine's model registry, in ModelRecommender format."""

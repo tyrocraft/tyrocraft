@@ -23,6 +23,7 @@ from ..core.workflow_export import UnresolvedReferences, inline_references
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import full_instance
 from ..visualization import to_graph, to_mermaid
+from . import settings as settings_uc
 from .errors import BadRequest, Conflict, Invalid, NotFound
 from .models import (
     AssetHistory,
@@ -504,12 +505,44 @@ def validate_workflow(ctx: "AppContext", document: Any) -> WorkflowDescription:
 
 
 def _run_form(ctx: "AppContext", definition: Any, valid: bool) -> Record:
-    """How to run a definition: whether a model is configured, which, and an example input."""
+    """How to run a definition: whether a model is configured, which, an example input
+    and the task nodes whose model nothing lists."""
     return {
         "available": ctx.llm_client is not None,
         "model": ctx.default_model,
         "input": example_input(ctx, definition) if valid else None,
+        "warnings": _unknown_models(ctx, definition) if valid else [],
     }
+
+
+def _unknown_models(ctx: "AppContext", definition: Record) -> List[str]:
+    """Why task nodes' ``selected_model`` may not exist: one per node whose model (not a
+    ``${...}`` template) neither the model registry nor the server lists. None when
+    nothing lists models (no registry, a server that can't be asked)."""
+    chosen = {
+        node["node_id"]: model
+        for node in definition.get("nodes") or []
+        if isinstance(node, dict)
+        and isinstance(
+            model := ((node.get("agent_component") or {}).get("model_requirements") or {}).get(
+                "selected_model"
+            ),
+            str,
+        )
+        and "${" not in model
+    }
+    if not chosen:
+        return []
+    listed = settings_uc.list_models(ctx)
+    if not listed.models:
+        return []
+    known = {model.model_id for model in listed.models}
+    return [
+        f"Node '{node_id}': model '{model}' is listed neither by the model registry nor by "
+        "the server (fine if it is served elsewhere)"
+        for node_id, model in chosen.items()
+        if model not in known
+    ]
 
 
 def check_save_target(ctx: "AppContext", file: str) -> Optional[Path]:

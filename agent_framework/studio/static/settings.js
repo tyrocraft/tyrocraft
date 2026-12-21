@@ -82,7 +82,7 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use." },
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models Build a workflow chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
-  { group: "Model", name: "model", label: "Default model", hint: "For task nodes that choose none." },
+  { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the base URL lists, or type its ID." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Don't store logs"], ...LOG_LEVELS.map((l) => [l, `${l} and above`])], hint: "Runs started here store their log records from this level up; each run's page shows them. Applies to the next run." },
   { group: "Runs", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
   { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
@@ -124,10 +124,15 @@ function projectSection(data) {
         field.list ? "Add…" : "Browse…")
       : null;
     browseButtons[field.name] = browseButton;
-    const row = browseButton ? el("div", { class: "path-input" }, control, browseButton) : control;
+    const picker = field.models ? modelPicker(control, (listed) => el("span", { class: listed.discovery_error ? "error" : "muted" }, " ",
+      listed.discovery_error ?? `${listed.models.length} listed${listed.discovered_from ? ` (server: ${listed.discovered_from})` : ""}.`)) : null;
+    const row = browseButton ? el("div", { class: "path-input" }, control, browseButton)
+      : picker ? el("div", { class: "path-input" }, control, picker.list, editable ? picker.refresh : null)
+      : control;
     errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
     let hint = field.hint;
     if (data.overridden.includes(field.name)) hint += " Set by a command-line flag for this launch; saving here replaces it.";
+    if (picker) hint = [hint, picker.status];
     if (field.name === "api_key_env") {
       hint = [hint, " ", data.api_key_set ? badge("succeeded", "set") : badge("unset", "not set"), " ", el("span", {}, "Fine for servers that need no key, such as most local ones.")];
     }
@@ -245,6 +250,7 @@ function projectSection(data) {
       fill(message, el("p", { class: "error" }, "Not saved: fix the fields marked above."));
       return;
     }
+    forgetModels();  // the base URL may have changed
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
     setTimeout(() => show(...settingsSections(result)), 1200);
   };

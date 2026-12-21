@@ -77,6 +77,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
   - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.
   - `mcp_tools.py`: MCP tool support: server configuration, per-run connections and tool calls.
+  - `model_discovery.py`: The models an OpenAI-compatible server serves, with what it says about them.
   - `model_registry.py`: ModelRegistry: model metadata and capability-based model selection.
   - `node_executor.py`: NodeExecutor: runs one node by its type and applies its error handling.
   - `nosql_engine.py`: Document stores: the NoSQLEngine interface, TinyDBEngine, SQLiteEngine and open_store.
