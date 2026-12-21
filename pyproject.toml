@@ -39,6 +39,11 @@ dependencies = [
 mcp = [
     "mcp>=2.3.0,<3.0.0",
 ]
+# REST APIs as MCP servers from their OpenAPI spec (examples/rest_api_to_mcp/)
+openapi = [
+    "mcp>=2.3.0,<3.0.0",
+    "mcp-openapi-proxy>=0.4.0,<0.5.0",
+]
 # Workflow Studio: local web view of recorded runs (agent-framework studio)
 studio = [
     "fastapi>=0.115.0",
@@ -47,6 +52,7 @@ studio = [
 ]
 dev = [
     "mcp>=2.3.0,<3.0.0",
+    "mcp-openapi-proxy>=0.4.0,<0.5.0",
     "fastapi>=0.115.0",
     "starlette>=0.37.0,<2.0.0",
     "uvicorn>=0.29.0",

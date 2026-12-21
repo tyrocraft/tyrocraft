@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "shop": {
+      "command": "python",
+      "args": ["examples/rest_api_to_mcp/openapi_to_mcp.py"],
+      "env": {"OPENAPI_SPEC_URL": "${SHOP_OPENAPI_URL}", "API_KEY": "${SHOP_API_TOKEN}"},
+      "side_effects": ["post_tickets"],
+      "timeout_seconds": 30
+    }
+  }
+}

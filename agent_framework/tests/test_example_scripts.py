@@ -2,8 +2,11 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, List
 
@@ -36,6 +39,15 @@ EXPECTED_OUTPUT = {
         "Run 2, with a wrong token (the server answers 401):\nSuccess: False\n"
         "Error: Node 'answer_customer' failed",
         "Cannot connect to MCP server 'shop'",
+    ],
+    "rest_api_to_mcp/agent.py": [
+        "Running the workflow with the servers in mcp.json:",
+        "  tool   -> 404 Client Error: Not Found for url: http://127.0.0.1:",
+        '  tool   -> {"order_id": "A-100", "status": "shipped"',
+        "approve? shop.post_tickets",
+        "Success: True",
+        "Tickets opened through the REST API: ['A-100: Customer asked for status']",
+        "  shop.post_tickets: succeeded",
     ],
     "agent_framework_mcp_server.py --demo": [
         "Tools: get_workflows, get_workflow_definition, validate_workflow, save_workflow, "
@@ -102,7 +114,8 @@ def _run(script: str, *args: str) -> str:
     env = dict(os.environ)
     # As in an activated virtual environment: mcp.json starts servers with "python"
     env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
-    env.pop("SHOP_API_TOKEN", None)
+    for variable in ("SHOP_API_TOKEN", "OPENAI_BASE_URL", "OPENAI_MODEL"):
+        env.pop(variable, None)  # the scripted model and demo token, whatever the shell has
     completed = subprocess.run(
         [sys.executable, str(EXAMPLES / script), *args],
         cwd=EXAMPLES.parent,
@@ -120,6 +133,72 @@ def test_example_script(command: str) -> None:
     output = _run(*command.split())
     missing: List[str] = [line for line in EXPECTED_OUTPUT[command] if line not in output]
     assert not missing, f"missing {missing} in:\n{output}"
+
+
+def test_openapi_to_mcp_lists_and_serves_over_http(tmp_path: Path) -> None:
+    """The converter lists a spec file's tools and serves the API's operations over HTTP."""
+    pytest.importorskip("mcp_openapi_proxy")
+    from agent_framework.core.mcp_tools import MCPToolManager, load_mcp_config
+
+    sys.path.insert(0, str(EXAMPLES / "rest_api_to_mcp"))
+    try:
+        from api_server import build_server, openapi_spec
+    finally:
+        sys.path.remove(str(EXAMPLES / "rest_api_to_mcp"))
+    tickets: List[str] = []
+    api = build_server(0, "secret", tickets)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    spec_file = tmp_path / "shop.json"
+    spec_file.write_text(json.dumps(openapi_spec(f"http://127.0.0.1:{api.server_port}")))
+    converter = str(EXAMPLES / "rest_api_to_mcp" / "openapi_to_mcp.py")
+
+    listing = _run(
+        "rest_api_to_mcp/openapi_to_mcp.py", str(spec_file), "--list", "--paths", "/orders"
+    )
+    assert (
+        listing
+        == "get_orders_by_order_id: Look up an order's status, carrier and delivery estimate\n"
+    )
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = subprocess.Popen(
+        [
+            sys.executable,
+            converter,
+            str(spec_file),
+            "--http",
+            str(port),
+            "--api-key-env",
+            "SHOP_KEY",
+        ],
+        env={**os.environ, "SHOP_KEY": "secret"},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    manager = MCPToolManager(load_mcp_config({"shop": {"url": f"http://127.0.0.1:{port}/mcp"}}))
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                assert time.monotonic() < deadline, "the converter did not start"
+                time.sleep(0.1)
+        tools = {tool.name: tool for tool in manager.list_tools("shop")}
+        assert sorted(tools) == ["get_orders_by_order_id", "post_tickets"]
+        order = manager.call(tools["get_orders_by_order_id"], {"order_id": "A-100"})
+        assert json.loads(order.text)["status"] == "shipped"  # the key reached the API
+        ticket = manager.call(tools["post_tickets"], {"order_id": "A-100", "summary": "late"})
+        assert json.loads(ticket.text) == {"ticket_id": "T-1"}
+        assert tickets == ["A-100: late"]
+    finally:
+        manager.close()
+        server.kill()
+        server.communicate(timeout=10)
+        api.shutdown()
 
 
 def test_framework_mcp_server_keeps_stdout_for_the_protocol() -> None:

@@ -52,6 +52,25 @@ engine = WorkflowEngine(
 - **Connections per run.** A server is started or connected when a node of the run first uses it, and closed when the run ends. A workflow that names a server the engine doesn't have fails validation before any LLM call.
 - **Logging.** With a status logger, every call is recorded as metadata only (see [Workflow Status Logging](status-logging.md)).
 
+### REST APIs as MCP Tools
+
+A REST API with an OpenAPI spec becomes an MCP server without writing one: [`examples/rest_api_to_mcp/openapi_to_mcp.py`](../../examples/rest_api_to_mcp/openapi_to_mcp.py) serves every operation of a spec (URL or file) as a tool, over stdio or, with `--http PORT`, streamable HTTP at `/mcp`. It runs [mcp-openapi-proxy](https://pypi.org/project/mcp-openapi-proxy/) (`pip install -e ".[openapi]"`); `--help` lists its options. Configure it like any stdio server, with the API key passed through `env`:
+
+```json
+"my_api": {
+  "command": "python",
+  "args": ["examples/rest_api_to_mcp/openapi_to_mcp.py", "https://api.example.com/openapi.json"],
+  "env": {"API_KEY": "${MY_API_KEY}"},
+  "side_effects": ["post_items"]
+}
+```
+
+- **Tool names** come from the HTTP method and path, not the `operationId`: `GET /orders/{order_id}` is `get_orders_by_order_id`, `POST /tickets` is `post_tickets`. `--list` prints them for the node's `tools` and the server's `side_effects` (list every operation that changes something); `--paths /orders,/tickets` exposes only some paths.
+- **Authentication.** The key is read from `API_KEY` (or the variable named by `--api-key-env`) and sent as `Authorization: Bearer <key>`; `--auth-type` and `--auth-header` change the scheme and header.
+- **HTTP errors** reach the model as text such as `404 Client Error: Not Found for url: ...`, without the API's error body, and are not marked as tool errors, so the status log records the call as succeeded.
+
+[`examples/rest_api_to_mcp/`](../../examples/rest_api_to_mcp/) has a small REST API with its spec (`api_server.py`) and a workflow that calls it through the converter (`agent.py`, with `mcp.json`).
+
 ## MCP Server
 
 `agent-framework mcp` serves the framework itself to MCP clients (`pip install agent-framework[mcp]`). It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.

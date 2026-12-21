@@ -64,6 +64,9 @@ uv pip install -e ".[dev]"
 # Optional: MCP tools for workflow nodes
 uv pip install -e ".[mcp]"
 
+# Optional: REST APIs with an OpenAPI spec as MCP servers
+uv pip install -e ".[openapi]"
+
 # Optional: the Workflow Studio web view of workflows and their runs
 uv pip install -e ".[studio]"
 ```
