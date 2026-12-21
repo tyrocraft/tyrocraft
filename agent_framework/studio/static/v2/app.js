@@ -236,7 +236,8 @@ function showSelection(scroll = false) {
     row.classList.add("selected");
     if (row.tagName === "DETAILS") row.open = true; // a node form on the Create page
   }
-  if (scroll && rows.length) rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
+  const target = rows.find((row) => !row.closest(".inspector")); // v2: the Create page's inspector shows its card anyway
+  if (scroll && target) target.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 // A workflow graph (the API's `graph`, see graph.js), scaled to the page width (from 60% to 100% of its size).
@@ -2492,7 +2493,9 @@ function renderCreate(data) {
   const jsonButton = el("button", { type: "button", "aria-pressed": String(createJsonOpen), title: "Show the definition as JSON" },
     el("span", { class: "mono" }, "{ }"), "JSON");
   const drawer = el("section", { class: "json-drawer", "aria-label": "Definition (JSON)" },
-    el("div", { class: "drawer-head" }, el("h3", {}, "Definition"), draftActions), textarea);
+    el("div", { class: "drawer-head" }, el("h3", {}, "Definition"), draftActions,
+      el("button", { type: "button", class: "icon", "aria-label": "Close the JSON", title: "Close",
+        onclick: () => jsonButton.click() }, icon("close"))), textarea);
   drawer.hidden = !createJsonOpen;
   jsonButton.addEventListener("click", () => {
     createJsonOpen = !createJsonOpen;
@@ -2532,10 +2535,18 @@ function renderCreate(data) {
       if (card === shown) card.open = true;
     }
     for (const card of forms.querySelectorAll(".workflow-card, .memory-card")) card.hidden = Boolean(shown);
+    // On phones the form is a bottom sheet: opening it brings the canvas up above it
+    const editor = forms.closest(".studio-editor");
+    if (editor && shown && !editor.classList.contains("node-open") && matchMedia("(max-width: 640px)").matches) {
+      editor.querySelector(".editor-canvas")?.scrollIntoView({ block: "start" });
+    }
+    editor?.classList.toggle("node-open", Boolean(shown));
     const type = shown?.querySelector("summary .muted")?.textContent;
     fill(inspectorHead, shown
       ? [el("span", { class: "eyebrow" }, `${type || "task"} node`),
-        el("button", { type: "button", class: "link", onclick: () => selectNode(null) }, "Workflow settings")]
+        el("button", { type: "button", class: "link", onclick: () => selectNode(null) }, "Workflow settings"),
+        el("button", { type: "button", class: "icon sheet-close", "aria-label": "Close", title: "Close",
+          onclick: () => selectNode(null) }, icon("close"))]
       : [el("span", { class: "eyebrow" }, "Workflow"),
         el("span", { class: "muted small" }, "Select a node on the canvas to edit it.")]);
   }
@@ -2565,7 +2576,7 @@ function renderCreate(data) {
       el("a", { class: "button icon", href: "#/create?start", title: "Start over: a template, a blank canvas or JSON", "aria-label": "Back to the start" }, "←"),
       nameInput,
       status,
-      el("span", { class: "muted small" }, "Draft · kept in this browser"),
+      el("span", { class: "muted small draft-note" }, "Draft · kept in this browser"),
       el("span", { class: "spacer" }),
       undoButton, redoButton, jsonButton, dryRunButton, saveButton),
     el("div", { class: "studio-editor" },
@@ -3334,7 +3345,10 @@ function closeStream() {
 }
 
 showResponder();
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => {
+  window.scrollTo(0, 0); // v2: a new page starts at its top (refreshes and redraws keep the position)
+  route();
+});
 // The header's More menu closes on a click elsewhere or Escape
 document.addEventListener("click", (event) => {
   const more = document.querySelector("nav details.more");
