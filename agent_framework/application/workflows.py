@@ -396,6 +396,7 @@ def list_workflows(ctx: "AppContext") -> WorkflowList:
                     "revision": entry.get("revision"),
                     "workflow_id": definition.get("workflow_id"),
                     "workflow_name": definition.get("workflow_name"),
+                    "description": description if isinstance(description := definition.get("description"), str) else None,
                     "version": definition.get("version"),
                     "node_count": len(nodes) if isinstance(nodes, list) else None,
                     "valid": valid,
