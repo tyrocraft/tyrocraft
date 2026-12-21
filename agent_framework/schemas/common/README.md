@@ -219,7 +219,7 @@ Every definition of the common schemas, with its `description`:
 | `subtask.json` | `enriched_subtask` | Subtask as emitted by the data contract designer (decomposer subtask plus workflow context and data contracts); consumed per subtask by the method recommender and the prompt builders | `data_contract_designer_output_schema.json`, `method_recommender_input_schema.json`, `tool_selector_input_schema.json`, `universal_prompt_builder_input_schema.json` |
 | `tools.json` | `tool_id` | Tool identifier: '<server>/<tool>' (the engine's server name, then the tool's name on that server) | `common/tools.json` |
 | `tools.json` | `available_tool` | A tool discovered on one of the engine's MCP servers | `common/tools.json`, `tool_selector_input_schema.json` |
-| `tools.json` | `available_tools` | The tools discovered on the engine's MCP servers (empty without MCP servers) | `workflow_builder_input_schema.json` |
+| `tools.json` | `available_tools` | The tools discovered on the engine's MCP servers (empty without MCP servers) |  |
 | `tools.json` | `selected_tool` | A tool chosen for a subtask | `common/tools.json` |
 | `tools.json` | `selected_tools` | Tools chosen for a subtask (empty when it needs none) | `model_recommender_input_schema.json`, `tool_selector_output_schema.json`, `universal_prompt_builder_input_schema.json` |
 | `workflow.json` | `execution_dependencies` | See `decomposition_context.json#/$defs/execution_dependencies` | `common/workflow.json` |
@@ -241,6 +241,7 @@ Every definition of the common schemas, with its `description`:
 | `workflow.json` | `switch_config` | Configuration for multi-way switch/case routing nodes | `common/workflow.json` |
 | `workflow.json` | `aggregation_config` | Configuration for aggregating results from multiple nodes | `common/workflow.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
 | `workflow.json` | `workflow_node` | A node in the workflow graph representing a task, group, or control flow element | `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `workflow.json` | `function_config` | A deterministic step: the node calls a Python function on its mapped input (input_mapping) and its result is the node's output (see agent_framework.core.functions) | `common/workflow.json` |
 | `workflow.json` | `human_config` | A human task: the run waits until a person takes one of the actions (see agent_framework.core.escalations). The node's mapped input is shown to the person as context. | `common/workflow.json` |
 | `workflow.json` | `human_action` | One choice of the person. outcome: continue (the node outputs {action, response, responder}), skip (the node is skipped), fail (the node fails; its error_handling applies, without retries). | `common/workflow.json` |
 | `workflow.json` | `global_workflow_config` | Global configuration defaults for the entire workflow | `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |

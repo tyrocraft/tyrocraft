@@ -18,6 +18,7 @@ from ...application.models import (
     SettingsDocument,
     SettingsView,
     StoreCopied,
+    ToolList,
 )
 from .base import Ctx, M, body, request_model, returns
 
@@ -36,6 +37,12 @@ async def list_models(
 ) -> ModelList:
     """The models of the model registry and the base URL, for the Settings and Create pages."""
     return await run_in_threadpool(settings_uc.list_models, ctx, refresh == "1")
+
+
+@router.get("/tools", **returns(ToolList))
+async def list_tools(ctx: Ctx) -> ToolList:
+    """The tools of the MCP servers, for fields that choose from the available tools."""
+    return await run_in_threadpool(settings_uc.list_tools, ctx)
 
 
 @router.get("/browse", **returns(Browse))

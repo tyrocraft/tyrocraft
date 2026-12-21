@@ -237,8 +237,8 @@
         "properties": {
           "from": {
             "type": "string",
-            "description": "Source path: 'workflow_input', 'workflow_input.field', '{node_id}.output', or '{node_id}.output.field'",
-            "pattern": "^(workflow_input(\\.\\w+)*|[a-z0-9_]+\\.output(\\.\\w+)*)$"
+            "description": "Source path: 'workflow_input', 'workflow_input.field', '{node_id}.output', '{node_id}.output.field', or the run's available models or tools, 'available.models' / 'available.tools'",
+            "pattern": "^(workflow_input(\\.\\w+)*|available\\.(models|tools)(\\.\\w+)*|[a-z0-9_]+\\.output(\\.\\w+)*)$"
           },
           "transform": {
             "type": "string",
@@ -482,6 +482,10 @@
           "$ref": "#/$defs/aggregation_config",
           "description": "Aggregation configuration when node_type is 'aggregator'"
         },
+        "function_config": {
+          "$ref": "#/$defs/function_config",
+          "description": "The function to call when node_type is 'function'"
+        },
         "error_handling": {
           "$ref": "orchestration.json#/$defs/error_handling_config",
           "description": "Node-specific error handling override"
@@ -498,6 +502,23 @@
               "$ref": "enums.json#/$defs/time_unit"
             }
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "function_config": {
+      "type": "object",
+      "description": "A deterministic step: the node calls a Python function on its mapped input (input_mapping) and its result is the node's output (see agent_framework.core.functions)",
+      "required": ["function"],
+      "properties": {
+        "function": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A built-in function (e.g. 'assemble_workflow') or one registered with WorkflowEngine.register_function"
+        },
+        "output_schema": {
+          "$ref": "#/$defs/schema_source",
+          "description": "Optional schema the function's result must satisfy"
         }
       },
       "additionalProperties": false

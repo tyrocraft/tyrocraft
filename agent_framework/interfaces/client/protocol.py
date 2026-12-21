@@ -687,6 +687,12 @@ class Operations:
 
     @operation
     @staticmethod
+    def list_tools() -> Call[models.ToolList]:
+        """``GET /api/tools``: the tools of the MCP servers."""
+        return Call(lambda ctx: settings_uc.list_tools(ctx), models.ToolList, "GET", "/api/tools")
+
+    @operation
+    @staticmethod
     def browse(path: Optional[str] = None, files: bool = False) -> Call[models.Browse]:
         """``GET /api/browse``: folder (and file) names. Raises ``NotFound``, ``Forbidden``."""
         return Call(

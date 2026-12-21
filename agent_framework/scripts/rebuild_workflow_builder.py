@@ -6,17 +6,19 @@ existing core components (SchemaLoader, PromptLoader, WorkflowValidator) to ensu
 that schemas and prompts are the single source of truth.
 
 The workflow structure implements:
-- workflow_input: task_clarifier_output, available_models (the models the
-  model recommender may choose from) and available_tools (the MCP tools the
-  tool selector may choose from)
+- workflow_input: task_clarifier_output (the clarified task). The models the
+  model recommender and the tools the tool selector choose from are the run's
+  available ones (``available.models`` / ``available.tools``), and their output
+  schemas allow only those IDs (``x-available``; see agent_framework.core.availability)
 - decompose_task → design_contracts
 - subtask_processing (loop for_each)
   - loop_body: method_recommender → tool_selector (only with tools) → switch (runs only the selected
     prompt builder) → model_recommender
+- assemble: a function node (the built-in ``assemble_workflow``) that assembles the
+  workflow definition deterministically (agent_framework.core.workflow_assembly)
+  and validates it; an invalid workflow fails the run
 
-The meta-workflow outputs the decomposition, the data contracts and the
-per-subtask results. WorkflowEngine.build() then assembles the final workflow
-definition from them deterministically (agent_framework.core.workflow_assembly).
+The meta-workflow outputs ``{"workflow_definition", "validation"}``.
 
 Key Principles:
 - Use SchemaLoader and PromptLoader for all schema/prompt access
@@ -79,17 +81,6 @@ EXAMPLE_INPUT: Dict[str, Any] = {
             "total_clarification_time": {"value": 30, "unit": "seconds"},
         },
     },
-    "available_models": [
-        {
-            "model_id": "your-model",
-            "model_name": "your-model",
-            "provider": "openai-compatible",
-            "capabilities": ["reasoning", "json_output", "instruction_following"],
-            "context_window": 128000,
-            "max_tokens_limit": 16000,
-        }
-    ],
-    "available_tools": [],
 }
 
 #: The prompt builder nodes the switch routes to (one per method)
@@ -215,9 +206,7 @@ class WorkflowBuilder:
             description="Analyze the clarified task specification to identify optimal subtask boundaries, dependencies, and execution strategy.",
             dependencies=[],
             input_mapping={"task_description": {"from": "workflow_input.task_clarifier_output"}},
-            consumed_by=["design_contracts"],
-            is_workflow_output=True,
-            workflow_output_field="decomposition",
+            consumed_by=["design_contracts", "assemble"],
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
                 "optional_capabilities": ["long_context"],
@@ -247,9 +236,7 @@ class WorkflowBuilder:
                 "execution_plan": {"from": "decompose_task.output.execution_plan"},
                 "task_context": {"from": "workflow_input.task_clarifier_output.task_specification"},
             },
-            consumed_by=["subtask_processing"],
-            is_workflow_output=True,
-            workflow_output_field="contracts",
+            consumed_by=["subtask_processing", "assemble"],
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
                 "reasoning_depth": "advanced",
@@ -346,7 +333,7 @@ class WorkflowBuilder:
                 "orchestration_requirements": {
                     "from": "route_to_prompt_builder.output.branch_output.orchestration"
                 },
-                "available_models": {"from": "workflow_input.available_models"},
+                "available_models": {"from": "available.models"},
                 "selected_tools": {"from": "tool_selector.output.selected_tools", "default": []},
             },
             consumed_by=[],
@@ -375,7 +362,7 @@ class WorkflowBuilder:
             input_mapping={
                 "subtask": {"from": "subtask_processing_current_item.output"},
                 "method_recommendation": {"from": "method_recommender.output"},
-                "available_tools": {"from": "workflow_input.available_tools"},
+                "available_tools": {"from": "available.tools"},
             },
             consumed_by=PROMPT_BUILDER_NODE_IDS + ["model_recommender"],
             model_requirements={
@@ -401,10 +388,10 @@ class WorkflowBuilder:
             "node_id": "select_tools_if_available",
             "node_type": "conditional",
             "name": "Select Tools If Available",
-            "description": "Run the tool selector only when the engine has MCP tools.",
+            "description": "Run the tool selector only when the run has MCP tools.",
             "dependencies": ["method_recommender"],
             "conditional_config": {
-                "condition": "workflow_input.available_tools",
+                "condition": "available.tools",
                 "if_true": "tool_selector",
             },
             "output_mapping": {"consumed_by": [], "is_workflow_output": False},
@@ -470,11 +457,27 @@ class WorkflowBuilder:
                 "max_iterations": 20,
                 "accumulate_results": True,
             },
-            "output_mapping": {
-                "consumed_by": [],
-                "is_workflow_output": True,
-                "workflow_output_field": "subtask_results",
+            "output_mapping": {"consumed_by": ["assemble"], "is_workflow_output": False},
+        }
+
+    def build_assemble_node(self) -> Dict[str, Any]:
+        """Build the function node that assembles and validates the workflow definition."""
+        return {
+            "node_id": "assemble",
+            "node_type": "function",
+            "name": "Assemble the Workflow",
+            "description": "Assemble the workflow definition from the decomposition, the data "
+            "contracts and the per-subtask results, and validate it (built-in assemble_workflow).",
+            "dependencies": ["decompose_task", "design_contracts", "subtask_processing"],
+            "input_mapping": {
+                "task_clarifier_output": {"from": "workflow_input.task_clarifier_output"},
+                "decomposition": {"from": "decompose_task.output"},
+                "contracts": {"from": "design_contracts.output"},
+                "subtask_results": {"from": "subtask_processing.output"},
             },
+            "function_config": {"function": "assemble_workflow"},
+            "error_handling": {"strategy": "fail"},
+            "output_mapping": {"consumed_by": [], "is_workflow_output": True},
         }
 
     def build_workflow_definition(self) -> Dict[str, Any]:
@@ -517,6 +520,8 @@ class WorkflowBuilder:
                 "Zero-Shot", "zero_shot_prompt_builder", "zero_shot_prompt_builder"
             ),
             self.build_model_recommender_node(),
+            # The deterministic last step
+            self.build_assemble_node(),
         ]
 
         # Build complete workflow definition
@@ -524,8 +529,8 @@ class WorkflowBuilder:
             "$schema": "http://json-schema.org/draft-07/schema#",
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
-            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model. WorkflowEngine.build() assembles the final workflow definition from these outputs.",
-            "version": "3.2.0",
+            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
+            "version": "4.0.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
@@ -536,18 +541,22 @@ class WorkflowBuilder:
                     "source_type": "inline",
                     "inline": {
                         "type": "object",
-                        "required": ["decomposition", "contracts", "subtask_results"],
+                        "required": ["workflow_definition", "validation"],
                         "properties": {
-                            "decomposition": {"type": "object"},
-                            "contracts": {"type": "object"},
-                            "subtask_results": {"type": "object"},
+                            "workflow_definition": {"type": "object"},
+                            "validation": {
+                                "type": "object",
+                                "required": ["is_valid", "errors"],
+                                "properties": {
+                                    "is_valid": {"type": "boolean"},
+                                    "errors": {"type": "array", "items": {"type": "string"}},
+                                },
+                            },
                         },
                     },
                 },
-                "source_nodes": ["decompose_task", "design_contracts", "subtask_processing"],
-                "description": "Decomposition, data contracts and per-subtask results "
-                "(method, prompt, model); assembled into a workflow definition by "
-                "WorkflowEngine.build()",
+                "source_nodes": ["assemble"],
+                "description": "The built workflow definition and its validation",
             },
             "nodes": nodes,
             "global_config": {
@@ -582,7 +591,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "3.2.0",
+                "version": "4.0.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

@@ -68,7 +68,9 @@
       ],
       "properties": {
         "tool_id": {
-          "$ref": "#/$defs/tool_id"
+          "allOf": [{ "$ref": "#/$defs/tool_id" }],
+          "x-available": "tools",
+          "description": "One of the run's available tools"
         },
         "purpose": {
           "type": "string",

@@ -48,16 +48,25 @@ class DataRouter:
         >>> workflow_output = router.build_workflow_output(output_mapping)
     """
 
-    def __init__(self, workflow_input: Dict[str, Any], workflow_id: Optional[str] = None):
+    def __init__(
+        self,
+        workflow_input: Dict[str, Any],
+        workflow_id: Optional[str] = None,
+        available: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    ):
         """Initialize the DataRouter.
 
         Args:
             workflow_input: The workflow input data
             workflow_id: Optional workflow ID for error messages
+            available: The run's available models and tools, the source
+                ``available.models`` / ``available.tools`` (see
+                :mod:`~agent_framework.core.availability`)
         """
         self._workflow_input = workflow_input
         self._workflow_id = workflow_id
         self._node_outputs: Dict[str, Dict[str, Any]] = {}
+        self.available: Dict[str, List[Dict[str, Any]]] = available or {}
 
     @property
     def workflow_input(self) -> Dict[str, Any]:
@@ -240,6 +249,9 @@ class DataRouter:
         if parts[0] == "workflow_input":
             # Source is from workflow input
             return self._navigate_path(self._workflow_input, parts[1:])
+        if parts[0] == "available" and len(parts) > 1 and parts[1] in ("models", "tools"):
+            # The run's available models or tools
+            return self._navigate_path(self.available.get(parts[1], []), parts[2:])
         else:
             # Source is from a node output
             node_id = parts[0]

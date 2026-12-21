@@ -23,8 +23,10 @@ This page is the field reference, and says how the engine treats each field. How
   - [Conditional Node](#conditional-node)
   - [Switch Node](#switch-node)
   - [Human Node](#human-node)
+  - [Function Node](#function-node)
 - [Data Flow](#data-flow)
   - [Input Mapping](#input-mapping)
+  - [Available Models and Tools](#available-models-and-tools)
   - [Output Mapping](#output-mapping)
 - [AgentComponent Configuration](#agentcomponent-configuration)
   - [Prompt Source Types](#prompt-source-types)
@@ -384,7 +386,7 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 - `title` (required): One line for the person's inbox
 - `message`: What to check or decide
 - `severity`: `low`, `medium` (default), `high` or `critical`
-- `presentation`: how the studio's run page asks, `form` (default: the action buttons and response forms) or `chat` (a conversation). For a chat, map these into the context: `history` (a list of `{question, answer}`; the last unanswered question is shown), and optionally `progress` (0–100), `ready` (true once there is a proposal) and `proposal` (`task_name`, `task_description`). The action whose response schema requires one string is answered with the message box; the others are buttons. See the prebuilt `agent_framework/workflows/build_a_workflow.json`.
+- `presentation`: how the studio's run page asks, `form` (default: the action buttons and response forms) or `chat` (a conversation). For a chat, map these into the context: `history` (a list of `{question, answer}`; the last unanswered question is shown), and optionally `progress` (0–100), `ready` (true once there is a proposal) and `proposal` (`task_name`, `task_description`). The action whose response schema requires one string is answered with the message box; the others are buttons. See the prebuilt `agent_framework/workflows/clarify_task.json`.
 - `timeout_seconds` and `on_timeout` (together): after this long, the action `on_timeout` is taken (responder `"timeout"`). Waiting doesn't count against workflow or node timeouts.
 - `actions` (required, at least one, unique `id`s): each with `id`, `label`, optional `description`, `outcome` and optional `response_schema`, a schema source (`inline`, `file`, `reference`) that the person's response must satisfy
 
@@ -396,6 +398,30 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 To let a person decide when a node of any type *fails*, use the error handling strategy `escalate` with `"wait_for_human": true` and an optional `escalation` (`title`, `message`, `severity`, `timeout_seconds` with `on_timeout`, and `actions`, a subset of `retry`, `provide_output`, `skip`, `fail`). What each action does is in [Human-in-the-Loop](../../docs/guide/human-in-the-loop.md#when-a-node-fails).
 
 The node's mapped input (`input_mapping`) is shown to the person as the escalation's context. Validation checks that only human nodes have a `human_config`, that action IDs are unique, that `on_timeout` names an action and comes with `timeout_seconds`, and that inline response schemas are valid JSON Schemas. A dry run takes the first action with a placeholder response.
+
+### Function Node
+
+Calls a Python function instead of a model: deterministic work such as assembling, converting or checking data. The function is a built-in or one registered with `engine.register_function(name, fn)` (a registered name overrides a built-in):
+
+```json
+{
+  "node_id": "assemble",
+  "node_type": "function",
+  "name": "Assemble Workflow",
+  "dependencies": ["decompose_task"],
+  "input_mapping": { "decomposition": { "from": "decompose_task.output" } },
+  "function_config": {
+    "function": "assemble_workflow",
+    "output_schema": { "source_type": "reference", "reference": "common/workflow.json" }
+  }
+}
+```
+
+The function is called as `fn(input_data, context)` (sync or async) with the node's mapped input and a `FunctionContext` (`node_id`, `workflow_id`, `run_id`, the run's `available` models and tools, the `schema_loader` and the run's `tool_approval`), and returns a dict, the node's output, which is validated against `output_schema` when one is set. Raising `FunctionError(message, output=...)` fails the node and keeps `output` as its result. Validation rejects a function the engine doesn't know: `Node 'x' references unknown function 'y' (register it with register_function)`.
+
+Built-in functions (`agent_framework/core/functions.py`):
+
+- `assemble_workflow`: assembles a workflow definition from the [workflow builder's](../../docs/guide/building-workflows.md) outputs (`task_clarifier_output`, `decomposition`, `contracts`, `subtask_results`), validates it and checks its tools; returns `workflow_definition` and `validation` (`is_valid`, `errors`). An invalid definition fails the node with both kept.
 
 ## Data Flow
 
@@ -431,6 +457,19 @@ Maps data sources to node inputs:
 - `{node_id}.output.field` - Specific field from node output
 - `{node_id}.output.field.nested` - Nested field access
 - `{loop_node_id}_current_item.output` - The current item of a `for_each` loop (inside its `loop_body`)
+- `available.models`, `available.tools` - The run's [available models and tools](#available-models-and-tools)
+
+### Available Models and Tools
+
+A schema field marked with `"x-available"` only accepts the IDs of models or tools the run can use:
+
+```json
+{ "type": "string", "x-available": { "source": "models", "capabilities": ["function_calling"] } }
+```
+
+The marker is `"models"`, `"tools"` or an object with `source` and filters on the entries' fields (`capabilities`, `provider`, `server`, ...; a list value must be contained, any other value equal). When a run starts, the engine turns each marker in the schemas it resolves into an `enum` of the matching `model_id`s or `tool_id`s, so an invented ID fails validation and an agent component is asked to correct it. A string field takes one ID; an array of marked items takes several, within its `minItems`, `maxItems` and `uniqueItems`. In the [Workflow Studio](../../docs/guide/studio-v2.md) a marked field is a picker.
+
+The available lists are the same ones `available.models` and `available.tools` give to an `input_mapping`, `condition` or `switch_field`: the registry's models (or the default model) and the engine's MCP tools. A run that uses neither markers nor these sources skips discovery; one that does determines the lists once at its start (or takes them from `execute(..., available=...)`) and keeps them with its checkpoints, so a resumed run reuses them. A run that uses models fails at its start when there are none.
 
 ### Output Mapping
 
@@ -666,12 +705,13 @@ The example workflows, one per feature, are listed in the [Quick Start](../../RE
 - **References**: dependencies, `consumed_by`, group members, conditional and switch branches and fallback nodes name existing nodes
 - **Cycles**: no circular dependencies
 - **Run cycles**: nodes don't run each other in a cycle through `group_nodes`, `loop_body`, conditional or switch branches or fallbacks. A node's fallback is its effective one: its `error_handling` over `global_config.default_error_handling`, so a default fallback node needs its own `error_handling` if it would otherwise fall back to itself. Such a cycle never runs (each of its nodes counts as contained) or recurses, calling the model each time, e.g. `Nodes run each other in a cycle: first_step -> second_step -> first_step (...); it cannot execute`
-- **Data flow**: every `input_mapping` source is `workflow_input...`, a dependency's output, or a loop context reference
+- **Data flow**: every `input_mapping` source is `workflow_input...`, a dependency's output, `available.models`/`available.tools`, or a loop context reference
   - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
   - Nodes outside the loop may not use these loop-only references
 - **Config templates**: every `${...}` template in `execution_config` or `model_requirements.selected_model` references `workflow_input...` or `<node_id>.output...` of an existing upstream node (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node) or is a loop context reference, e.g. `Node 'summarize' execution_config.temperature template '${ghost.output.t}' references non-existent node 'ghost'`
 - **Component schemas**: agent component `input_schema`/`output_schema` sources are complete and inline schemas are valid JSON Schemas
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
+- **Function nodes**: function nodes and only they have a `function_config`; that it names a function the engine knows is checked by the engine
 - **`single_task`**: the workflow has at most one top-level node
 - **Orchestration hints**: no node sets both `can_fail_gracefully` and `critical_for_success` to `true`, e.g. `Node 'fetch' sets both orchestration_hints can_fail_gracefully and critical_for_success to true; a critical node cannot fail gracefully, so set at most one of them`
 - **MCP tools**: nodes only name servers the engine has (checked by the engine)
@@ -696,7 +736,7 @@ The `validation` block switches groups of these checks off; a missing flag (or b
 | `validate_data_flow` | **Data flow** and **Config templates** |
 | `validate_schemas` | **Component schemas**: each agent component `input_schema`/`output_schema` has the field its `source_type` needs (`inline`, `file_path` or `reference`) and an inline schema is a valid draft-07 JSON Schema |
 
-The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
+The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **Function nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
 
 Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 

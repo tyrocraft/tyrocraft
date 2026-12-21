@@ -172,7 +172,7 @@ def test_human_action_response_schemas_are_inlined(tmp_path: Path) -> None:
 
 
 def test_a_prebuilt_workflow_exports_self_contained() -> None:
-    workflow = json.loads((PREBUILT_WORKFLOWS_DIR / "build_a_workflow.json").read_text())
+    workflow = json.loads((PREBUILT_WORKFLOWS_DIR / "clarify_task.json").read_text())
 
     exported = inline_references(workflow)
 

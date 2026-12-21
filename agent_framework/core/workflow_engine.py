@@ -5,7 +5,6 @@ This module provides the main workflow orchestration engine.
 
 import asyncio
 import contextvars
-import copy
 import functools
 import logging
 import time
@@ -26,12 +25,19 @@ from typing import (
     Tuple,
     TypeVar,
     Union,
+    cast,
 )
 
 from ..dry_run import DryRunClient
 from .agent_component import ChatCompletionsClient, validate_llm_client
 from .agent_memory import NodeMemory
 from .assets import AssetCatalog, used_assets
+from .availability import (
+    Available,
+    available_models,
+    available_tools,
+    uses_available,
+)
 from .checkpoints import CheckpointStore, Restored, current_path, path_key
 from .data_router import DataRouter
 from .dependency_graph import (
@@ -43,24 +49,15 @@ from .dependency_graph import (
 )
 from .effects import call as call_maybe_async
 from .escalations import EscalationStore
+from .functions import BUILTIN_FUNCTIONS, FunctionError, NodeFunction
 from .llm_client import as_sync_client, request_scope
 from .mcp_tools import (
     ApprovalHandler,
-    MCPConfigError,
     MCPServerConfig,
     MCPToolManager,
-    ToolConnectionError,
     load_mcp_config,
     resolve_approval_handler,
 )
-from .model_discovery import (
-    ModelDiscoveryError,
-    assumed_model,
-    client_endpoint,
-    discover_models,
-    merge_models,
-)
-from .model_registry import ModelRegistry
 from .node_executor import (
     HookFunction,
     NodeExecutionResult,
@@ -81,6 +78,7 @@ from .workflow_exceptions import (
     WorkflowError,
     WorkflowTimeoutError,
     WorkflowValidationError,
+    root_cause,
 )
 from .workflow_validator import WorkflowValidator
 
@@ -359,6 +357,7 @@ class WorkflowEngine:
         self._hooks: Dict[str, str] = {}
         self._allow_import_hooks = allow_import_hooks
         self._hook_functions: Dict[str, HookFunction] = {}
+        self._functions: Dict[str, NodeFunction] = {}
         self._escalation_handlers: Dict[str, HookFunction] = {}
         # Node IDs that are executed by a parent (group/loop/conditional/switch)
         # node and must therefore not be scheduled at the top level.
@@ -434,7 +433,8 @@ class WorkflowEngine:
         return []
 
     def _function_reference_errors(self, workflow_definition: Dict[str, Any]) -> List[str]:
-        """Hooks and escalation handlers that name no function this engine may call.
+        """Hooks, escalation handlers and function nodes' functions that name no
+        function this engine may call.
 
         A name is known if it is registered or, with ``allow_import_hooks``, a
         ``module.function`` path; paths are only checked syntactically (not
@@ -470,6 +470,14 @@ class WorkflowEngine:
                     f"{owner} references unknown escalation_handler '{ref}' "
                     "(register it with register_escalation_handler)"
                 )
+        for node in workflow_definition.get("nodes", []):
+            config = node.get("function_config") if isinstance(node, dict) else None
+            name = config.get("function") if isinstance(config, dict) else None
+            if name is not None and name not in self._functions and name not in BUILTIN_FUNCTIONS:
+                errors.append(
+                    f"Node '{node.get('node_id')}' references unknown function '{name}' "
+                    "(register it with register_function)"
+                )
         return errors
 
     def build(
@@ -481,10 +489,12 @@ class WorkflowEngine:
     ) -> WorkflowExecutionResult:
         """Build a new workflow from task clarifier output.
 
-        Runs the workflow builder meta-workflow (decompose the task, design data
-        contracts, then per subtask: recommend a method, build the prompt and
-        recommend a model), assembles the workflow definition from its outputs
-        deterministically and validates it.
+        Runs the prebuilt workflow builder (``workflows/workflow_builder.json``):
+        decompose the task, design data contracts, then per subtask recommend a
+        method, build the prompt and recommend a model; its last node (the
+        built-in function ``assemble_workflow``) assembles the workflow definition
+        deterministically and validates it. A thin wrapper: executing that
+        workflow with ``{"task_clarifier_output": ...}`` does the same.
 
         The model recommender only chooses from real, available models: the
         ``available_models`` given here or, without them, every model in the
@@ -492,9 +502,10 @@ class WorkflowEngine:
         ``llm_client``'s base URL serves (an OpenAI SDK client's; see
         :func:`~agent_framework.core.model_discovery.discover_models`), at most
         50, or, if there are none, the ``default_model`` alone with assumed
-        capabilities (no tool calling). Its output schema is restricted to those
-        model ids, so any other choice fails validation and is retried with a
-        correction. The builder's own nodes run on the engine's ``default_model``.
+        capabilities (no tool calling). Its output schema allows only those
+        model ids (``x-available``, see :mod:`~agent_framework.core.availability`),
+        so any other choice fails validation and is retried with a correction.
+        The builder's own nodes run on the engine's ``default_model``.
 
         With MCP servers (``mcp_servers``), the tool selector chooses each
         subtask's tools from the tools those servers offer (discovered at build
@@ -518,8 +529,10 @@ class WorkflowEngine:
             WorkflowExecutionResult whose output holds ``workflow_definition`` and
             ``validation`` (``is_valid``, ``errors``). ``success`` is False if the
             meta-workflow failed, the outputs could not be assembled or the
-            assembled definition is invalid. The meta-workflow's own output is in
-            ``metadata["builder_output"]``.
+            assembled definition is invalid (then the output still holds both).
+            The builder's intermediate outputs (``decompose_task``,
+            ``design_contracts``, ``subtask_processing``, ...) are in
+            ``metadata["intermediate_outputs"]``.
 
         Example:
             >>> from agent_framework.core import WorkflowEngine
@@ -533,7 +546,7 @@ class WorkflowEngine:
                 none in the registry or at the base URL, and no ``default_model``),
                 or the MCP tools cannot be discovered
         """
-        from .workflow_assembly import WorkflowAssemblyError, assemble_workflow
+        from . import get_workflow_builder_definition
 
         if available_models is None:
             available_models = self._build_models()
@@ -543,150 +556,63 @@ class WorkflowEngine:
                 "to build(), configure a non-empty model registry (model_registry_path), "
                 "a server that lists its models or a default_model"
             )
-
-        available_tools = self._discover_tools()
-
         result = self.execute(
-            workflow_definition=self._builder_definition(available_models, available_tools),
-            workflow_input={
-                "task_clarifier_output": task_clarifier_output,
-                "available_models": available_models,
-                "available_tools": available_tools,
-            },
+            workflow_definition=get_workflow_builder_definition(),
+            workflow_input={"task_clarifier_output": task_clarifier_output},
             timeout_seconds=timeout_seconds,
             run_id=run_id,
+            available={"models": available_models, "tools": self._discover_tools()},
         )
-        if not result.success:
-            return result
-
-        builder_output = result.output
-        result.metadata["builder_output"] = builder_output
-        try:
-            definition = assemble_workflow(
-                task_clarifier_output, builder_output, self._schema_loader
-            )
-        except WorkflowAssemblyError as e:
-            result.success = False
-            result.error = f"Workflow assembly failed: {e}"
-            result.output = {}
-            return result
-
-        is_valid, errors = self._validator.validate(definition)
-        tool_errors = _tool_errors(
-            definition,
-            available_models,
-            available_tools,
-            # A person approves the calls through the escalation store
-            self._tool_approval_handler is not None or self._escalations is not None,
-        )
-        if tool_errors:
-            is_valid, errors = False, errors + tool_errors
-        result.output = {
-            "workflow_definition": definition,
-            "validation": {"is_valid": is_valid, "errors": errors},
-        }
-        if not is_valid:
-            result.success = False
-            result.error = "Assembled workflow definition is invalid: " + "; ".join(errors)
+        assembled = result.node_results.get("assemble")
+        if not result.success and assembled is not None and assembled.output:
+            result.output = assembled.output  # the invalid definition and its errors
         return result
 
     def _build_models(self) -> List[Dict[str, Any]]:
-        """The models :meth:`build` chooses from by default, in ModelRecommender format:
-        the model registry's, then those the ``llm_client``'s base URL serves (at most
-        50), else the ``default_model`` alone with assumed capabilities."""
-        endpoint = client_endpoint(self._llm_client)
-        discovered: List[Dict[str, Any]] = []
-        if endpoint:
-            try:
-                discovered = discover_models(*endpoint)
-            except ModelDiscoveryError as e:
-                logger.info("No models discovered: %s", e)
-        models = merge_models(self._registry_models(), discovered)
-        if not models and self._default_model:
-            models = [assumed_model(self._default_model)]
-        return models
-
-    def _registry_models(self) -> List[Dict[str, Any]]:
-        """The models in the engine's model registry, in ModelRecommender format."""
-        if not self._model_registry_path:
-            return []
-        with ModelRegistry(db_path=self._model_registry_path) as registry:
-            return registry.list_models_for_recommender()
+        """The models :meth:`build` chooses from by default (see
+        :func:`~agent_framework.core.availability.available_models`)."""
+        return available_models(self._llm_client, self._model_registry_path, self._default_model)
 
     def _discover_tools(self) -> List[Dict[str, Any]]:
         """Every tool of the engine's MCP servers, as tool selector candidates.
 
         Raises:
-            WorkflowError: If a server cannot be reached or there are more than
-                MAX_BUILD_TOOLS tools
+            WorkflowError: If a server cannot be reached or there are too many tools
         """
-        if not self._mcp_servers:
-            return []
-        tools: List[Dict[str, Any]] = []
-        try:
-            with MCPToolManager(self._mcp_servers) as manager:
-                for server in sorted(self._mcp_servers):
-                    for spec in manager.list_tools(server):
-                        properties = (spec.input_schema or {}).get("properties") or {}
-                        tools.append(
-                            {
-                                "tool_id": f"{spec.server}/{spec.name}",
-                                "server": spec.server,
-                                "tool": spec.name,
-                                "description": spec.description or spec.name,
-                                "parameters": sorted(properties),
-                                "side_effects": spec.side_effects,
-                            }
-                        )
-        except (MCPConfigError, ToolConnectionError) as e:
-            raise WorkflowError(f"Cannot discover the MCP tools for the tool selector: {e}") from e
-        if len(tools) > MAX_BUILD_TOOLS:
+        return available_tools(self._mcp_servers)
+
+    async def _run_available(
+        self, workflow_definition: Dict[str, Any], given: Optional[Available]
+    ) -> Optional[Available]:
+        """The models and tools a run that uses them chooses from (None for one that
+        doesn't): those it kept when it started, if it resumes; else ``given``, and
+        each other kind it uses determined now, then kept.
+
+        Raises:
+            WorkflowError: The run uses the models and there are none, or the tools
+                cannot be discovered
+        """
+        kinds = uses_available(workflow_definition, self._schema_resolver.resolve_schema)
+        if not kinds:
+            return None
+        checkpoints = self._checkpoints
+        if checkpoints is not None:
+            kept = await report_status_async(checkpoints.available, self._run_id)
+            if kept is not None:
+                return cast(Available, kept)
+        result: Available = {kind: list(records) for kind, records in (given or {}).items()}
+        if "models" in kinds and "models" not in result:
+            result["models"] = await asyncio.to_thread(self._build_models)
+        if "tools" in kinds and "tools" not in result:
+            result["tools"] = await asyncio.to_thread(self._discover_tools)
+        if "models" in kinds and not result["models"]:
             raise WorkflowError(
-                f"The MCP servers offer {len(tools)} tools; the tool selector takes at most "
-                f"{MAX_BUILD_TOOLS}. Configure fewer servers for building."
+                "No models available: set a default model, a model registry or a base URL "
+                "that serves models"
             )
-        return tools
-
-    def _builder_definition(
-        self,
-        available_models: List[Dict[str, Any]],
-        available_tools: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        """The workflow builder definition, limited to the given models and tools.
-
-        The model recommender's output schema is inlined with
-        ``selected_model.model_id`` (and the ids of ``alternative_models``)
-        restricted to the available ids; the tool selector's likewise with the
-        available tool ids. Without tools the definition skips the tool
-        selector itself (``select_tools_if_available``).
-        """
-        from . import get_workflow_builder_definition
-
-        definition = copy.deepcopy(get_workflow_builder_definition())
-        nodes = {node["node_id"]: node for node in definition["nodes"]}
-        if "model_recommender" not in nodes or "tool_selector" not in nodes:
-            raise WorkflowError("Workflow builder definition lacks its recommender nodes")
-
-        model_ids = sorted({model["model_id"] for model in available_models})
-        schema = copy.deepcopy(
-            self._schema_loader.get_resolved_schema("model_recommender_output_schema")
-        )
-        recommendation = schema["properties"]["recommendation"]["properties"]
-        recommendation["selected_model"]["properties"]["model_id"]["enum"] = model_ids
-        alternative = schema["properties"]["metadata"]["properties"]["alternative_models"]
-        alternative["items"]["properties"]["model_id"]["enum"] = model_ids
-        nodes["model_recommender"]["agent_component"]["output_schema"] = _inline_schema(schema)
-
-        if available_tools:
-            tool_ids = sorted({tool["tool_id"] for tool in available_tools})
-            schema = copy.deepcopy(
-                self._schema_loader.get_resolved_schema("tool_selector_output_schema")
-            )
-            schema["properties"]["selected_tools"]["items"]["properties"]["tool_id"]["enum"] = (
-                tool_ids
-            )
-            nodes["tool_selector"]["agent_component"]["output_schema"] = _inline_schema(schema)
-        return definition
+        if checkpoints is not None:
+            await report_status_async(checkpoints.save_available, self._run_id, result)
+        return result
 
     def execute(
         self,
@@ -694,6 +620,7 @@ class WorkflowEngine:
         workflow_input: Dict[str, Any],
         timeout_seconds: Optional[float] = None,
         run_id: Optional[str] = None,
+        available: Optional[Available] = None,
     ) -> WorkflowExecutionResult:
         """Execute a complete workflow and block until it is done.
 
@@ -703,7 +630,9 @@ class WorkflowEngine:
         """
         run = functools.partial(
             asyncio.run,
-            self.execute_async(workflow_definition, workflow_input, timeout_seconds, run_id),
+            self.execute_async(
+                workflow_definition, workflow_input, timeout_seconds, run_id, available
+            ),
         )
         try:
             asyncio.get_running_loop()
@@ -718,6 +647,7 @@ class WorkflowEngine:
         workflow_input: Dict[str, Any],
         timeout_seconds: Optional[float] = None,
         run_id: Optional[str] = None,
+        available: Optional[Available] = None,
     ) -> WorkflowExecutionResult:
         """Execute a complete workflow.
 
@@ -750,6 +680,12 @@ class WorkflowEngine:
             workflow_input: Input data for the workflow
             timeout_seconds: Optional timeout override
             run_id: The run's id, e.g. of a run recorded as queued before
+            available: The models and/or tools (``{"models": [...], "tools":
+                [...]}``) the run chooses from, for a workflow that uses them
+                (``x-available`` markers and ``available.*`` sources, see
+                :mod:`~agent_framework.core.availability`); a kind not given is
+                determined when the run starts: the model registry's and the
+                base URL's models (else the default model), the MCP servers' tools
         Returns:
             WorkflowExecutionResult with output and metadata
         Raises:
@@ -763,7 +699,7 @@ class WorkflowEngine:
         self._loop = asyncio.get_running_loop()
         try:
             return await self._execute_run(
-                run_id, workflow_definition, workflow_input, timeout_seconds
+                run_id, workflow_definition, workflow_input, timeout_seconds, available
             )
         finally:
             current_run_id.reset(run_token)
@@ -775,6 +711,7 @@ class WorkflowEngine:
         workflow_definition: Dict[str, Any],
         workflow_input: Dict[str, Any],
         timeout_seconds: Optional[float],
+        available: Optional[Available] = None,
     ) -> WorkflowExecutionResult:
         """execute() for one run, with its status recorded."""
         status = self._status_logger
@@ -786,7 +723,9 @@ class WorkflowEngine:
             if capture:
                 await report_status_async(status.record_payload, run_id, "input", workflow_input)
         try:
-            result = await self._execute(workflow_definition, workflow_input, timeout_seconds)
+            result = await self._execute(
+                workflow_definition, workflow_input, timeout_seconds, available
+            )
         except BaseException as e:
             if status:
                 cancelled = isinstance(e, asyncio.CancelledError)
@@ -849,6 +788,7 @@ class WorkflowEngine:
         workflow_definition: Dict[str, Any],
         workflow_input: Dict[str, Any],
         timeout_seconds: Optional[float] = None,
+        available: Optional[Available] = None,
     ) -> WorkflowExecutionResult:
         """Execute a workflow (see execute); failures are returned as a result."""
         start_time = time.time()
@@ -871,6 +811,10 @@ class WorkflowEngine:
             self._validate_workflow(workflow_definition)
             self._validate_tool_servers(workflow_definition)
             self._validate_escalations(workflow_definition)
+            # The models and tools the run chooses from, kept with it (x-available)
+            self._schema_resolver.available = await self._run_available(
+                workflow_definition, available
+            )
             # Step 2: Validate workflow input
             self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
@@ -1173,7 +1117,9 @@ class WorkflowEngine:
         self._dependency_graph = DependencyGraph(workflow_definition)
         self._child_node_ids = collect_child_node_ids(workflow_definition)
         # Initialize data router
-        self._data_router = DataRouter(workflow_input, workflow_id)
+        self._data_router = DataRouter(
+            workflow_input, workflow_id, available=self._schema_resolver.available
+        )
         # MCP connections of this run: opened on first use, closed at the end
         # (on the run's event loop, where the nodes await the tools)
         self._mcp_tools = (
@@ -1204,6 +1150,7 @@ class WorkflowEngine:
             memory=self._memory,
             workflow_version=workflow_definition.get("version"),
             escalations=self._escalations,
+            functions=self._functions,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -1236,6 +1183,7 @@ class WorkflowEngine:
         self._child_node_ids = set()
         self._restored = {}
         self._choices = {}
+        self._schema_resolver.available = None
 
     def _get_descendant_node_ids(self, node_id: str) -> Set[str]:
         """Get all nodes (transitively) executed by a container node.
@@ -1630,11 +1578,14 @@ class WorkflowEngine:
                 metadata={"token_budget_exhausted": True},
             )
         except Exception as e:
+            cause = root_cause(e)
             result = NodeExecutionResult(
                 node_id=node_id,
                 node_type=self._graph.get_node_type(node_id),
                 success=False,
                 error=str(e),
+                # A function's failure may keep an output to inspect (FunctionError)
+                output=(cause.output or {}) if isinstance(cause, FunctionError) else {},
             )
         result.metadata["can_fail_gracefully"] = self._is_graceful_failure(node_id)
         return result
@@ -1832,6 +1783,16 @@ class WorkflowEngine:
         """
         self._result_aggregator.register_custom_aggregator(name, aggregator)
 
+    def register_function(self, name: str, function: NodeFunction) -> None:
+        """Register a function that ``function`` nodes call by ``name``.
+
+        It takes the node's mapped input and a
+        :class:`~agent_framework.core.functions.FunctionContext` and returns the
+        node's output (a dict), or an awaitable of it. A registered function wins
+        over a built-in of the same name (see :mod:`~agent_framework.core.functions`).
+        """
+        self._functions[name] = function
+
     def register_hook(self, name: str, hook: HookFunction) -> None:
         """Register a lifecycle hook function that workflow ``hooks`` can name.
 
@@ -1870,46 +1831,3 @@ class WorkflowEngine:
             The resolved workflow definition schema
         """
         return self._schema_loader.get_resolved_schema("workflow_definition_schema")
-
-
-#: Tools the tool selector can choose from in one build
-MAX_BUILD_TOOLS = 100
-
-
-def _inline_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
-    return {"source_type": "inline", "inline": schema}
-
-
-def _tool_errors(
-    definition: Dict[str, Any],
-    available_models: List[Dict[str, Any]],
-    available_tools: List[Dict[str, Any]],
-    has_approval_handler: bool,
-) -> List[str]:
-    """Problems with the tools of a built workflow that would make its nodes fail."""
-    capabilities = {m["model_id"]: set(m.get("capabilities") or []) for m in available_models}
-    side_effects = {t["tool_id"] for t in available_tools if t.get("side_effects")}
-    errors = []
-    for node in definition.get("nodes", []):
-        component = node.get("agent_component") or {}
-        tools = component.get("tools") or []
-        if not tools:
-            continue
-        node_id = node.get("node_id")
-        model = (component.get("model_requirements") or {}).get("selected_model")
-        if model in capabilities and "function_calling" not in capabilities[model]:
-            errors.append(
-                f"Node '{node_id}' has tools, but its model '{model}' lacks the "
-                "function_calling capability"
-            )
-        risky = sorted(
-            f"{t['server']}/{t['tool']}"
-            for t in tools
-            if f"{t['server']}/{t['tool']}" in side_effects
-        )
-        if risky and not has_approval_handler:
-            errors.append(
-                f"Node '{node_id}' uses side-effecting tools {risky}, but the engine has no "
-                "tool_approval_handler and no escalation store (escalations)"
-            )
-    return errors

@@ -482,6 +482,8 @@ header a.responder:hover { color: var(--fg); }
 .escalation-message { font-size: 15px; margin: 16px 0; }
 .response-form .field { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
 .response-form .field textarea { width: 100%; }
+.choices { display: flex; flex-direction: column; gap: 4px; }
+.choice fieldset.schema-object { margin-left: 24px; }
 fieldset.schema-object { border: 1px solid var(--border); border-radius: var(--radius-sm); margin: 8px 0; padding: 6px 12px; }
 ul.history { padding-left: 18px; color: var(--muted); font-size: 13px; }
 

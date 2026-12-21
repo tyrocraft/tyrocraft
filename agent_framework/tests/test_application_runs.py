@@ -89,7 +89,7 @@ def test_a_reclaimed_finished_conversation_only_builds_again(
     """#261: its worker stopped during the chained build; the next one builds again."""
     store = ctx.run_store()
     status = WorkflowStatusLogger(store=store)
-    definition = {"workflow_id": "build_a_workflow", "nodes": []}
+    definition = {"workflow_id": "clarify_task", "nodes": []}
     status.workflow_queued("r1", definition)
     status.workflow_started("r1", definition)
     status.workflow_finished("r1", True)

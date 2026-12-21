@@ -1,9 +1,9 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "workflow_id": "build_a_workflow",
-  "workflow_name": "Build a workflow",
-  "description": "Describe a task in a conversation: the task clarifier asks until it is clear, you confirm with Build, and the studio then builds a validated workflow from it (WorkflowEngine.build()), which you can create as a new workflow.",
-  "version": "1.0.0",
+  "workflow_id": "clarify_task",
+  "workflow_name": "Clarify a task",
+  "description": "Describe a task in a conversation: the task clarifier asks until it is clear and you confirm with Build. Its output is the clarified task (task clarifier output), the input of the prebuilt workflow builder; in the studio a build of a workflow from it follows (tag builds-workflow).",
+  "version": "2.0.0",
   "execution_strategy": "dag",
   "tags": [
     "builds-workflow",
@@ -75,7 +75,7 @@
         }
       },
       "human_config": {
-        "title": "Build a workflow: your message",
+        "title": "Clarify a task: your message",
         "message": "What should the workflow do? Describe the task, what goes in and what should come out. I'll ask until it's clear; choose Build once the task I propose is what you want.",
         "severity": "low",
         "actions": [

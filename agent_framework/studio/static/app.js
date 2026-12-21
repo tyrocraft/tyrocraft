@@ -1440,7 +1440,7 @@ function duplicate(detail) {
 }
 
 let nodeTemplates = null; // node_templates.json, fetched on first use
-const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human"];
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function"];
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
 // The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.
@@ -2491,7 +2491,7 @@ function proposalBubble(proposal) {
     proposal.task_description ? el("p", {}, proposal.task_description) : null);
 }
 
-// For a run followed by a build (Build a workflow): its progress, then the built workflow
+// For a run followed by a build (Clarify a task): its progress, then the built workflow
 function buildPanel(run) {
   const build = run.build;
   if (!build || build.status === "waiting") return null;

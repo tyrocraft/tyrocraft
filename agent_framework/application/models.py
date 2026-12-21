@@ -57,7 +57,9 @@ __all__ = [
     "AssetsCopied",
     "Browse",
     "ListedModel",
+    "ListedTool",
     "ModelList",
+    "ToolList",
     "BuildRecord",
     "CancelRequest",
     "Comparison",
@@ -782,6 +784,25 @@ class ModelList(Model):
     default_model: Optional[str]
     discovered_from: Optional[str] = Field(description="The base URL asked; None: none")
     discovery_error: Optional[str] = Field(description="Why the server's models are missing")
+
+
+class ListedTool(Model):
+    """A tool of the studio's MCP servers (``ToolList``)."""
+
+    tool_id: str = Field(description="'<server>/<tool>'")
+    server: str
+    tool: str
+    description: str
+    parameters: List[str]
+    side_effects: bool
+
+
+class ToolList(Model):
+    """``GET /api/tools``: the tools of the MCP servers, the choices for a field marked
+    ``"x-available": "tools"``."""
+
+    tools: List[ListedTool]
+    error: Optional[str] = Field(None, description="Why the servers' tools are missing")
 
 
 class Browse(Model):

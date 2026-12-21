@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 from openai import OpenAI
 
-from agent_framework.core import WorkflowEngine, get_workflow_builder_definition, workflow_engine
+from agent_framework.core import WorkflowEngine, availability, get_workflow_builder_definition
 from agent_framework.core.workflow_exceptions import WorkflowError
 from agent_framework.tests.mcp_test_server import build_server
 from agent_framework.tests.test_workflow_build import (
@@ -185,13 +185,13 @@ class TestBuildChecks:
         client.chat.completions.create.assert_not_called()
 
     def test_too_many_tools(self, notes: List[str], monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(workflow_engine, "MAX_BUILD_TOOLS", 3)
+        monkeypatch.setattr(availability, "MAX_TOOLS", 3)
         engine = WorkflowEngine(
             default_model="gpt-4",
             llm_client=Mock(spec=OpenAI),
             mcp_servers={"calc": build_server(notes)},
         )
-        with pytest.raises(WorkflowError, match="tool selector takes at most 3"):
+        with pytest.raises(WorkflowError, match="a run takes at most 3"):
             engine.build(CLARIFIER_OUTPUT, available_models=MODELS)
 
 
@@ -211,14 +211,12 @@ class TestWithoutTools:
         client = scripted_llm(definition, _responder([]))
         result = WorkflowEngine(default_model="gpt-4", llm_client=client).execute(
             definition,
-            {
-                "task_clarifier_output": CLARIFIER_OUTPUT,
-                "available_models": MODELS,
-                "available_tools": [],
-            },
+            {"task_clarifier_output": CLARIFIER_OUTPUT},
+            available={"models": MODELS, "tools": []},
         )
         assert result.success, result.error
         assert _prompts(client, SELECTOR_PROMPT) == []
+        assert result.output["validation"] == {"is_valid": True, "errors": []}
 
     def test_bundled_definition_has_the_selector(self) -> None:
         definition = get_workflow_builder_definition()
@@ -228,6 +226,6 @@ class TestWithoutTools:
         assert body.index("select_tools_if_available") < body.index("route_to_prompt_builder")
         gate = next(n for n in definition["nodes"] if n["node_id"] == "select_tools_if_available")
         assert gate["conditional_config"] == {
-            "condition": "workflow_input.available_tools",
+            "condition": "available.tools",
             "if_true": "tool_selector",
         }

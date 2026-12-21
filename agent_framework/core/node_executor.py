@@ -45,6 +45,7 @@ from .assets import content_hash
 from .data_router import DataRouter
 from .effects import call as call_maybe_async
 from .escalations import ACTIVE, EscalationStore
+from .functions import BUILTIN_FUNCTIONS, FunctionContext, NodeFunction
 from .llm_client import RequestScope, SyncLLMClient
 from .mcp_tools import (
     DEFAULT_MAX_TOOL_CALLS,
@@ -57,6 +58,7 @@ from .model_registry import ModelRegistry
 from .records import Escalation, Resolution
 from .result_aggregator import ResultAggregator
 from .schema_resolver import SchemaResolver
+from .schema_validator import SchemaValidator
 from .status_logger import (
     WorkflowStatusLogger,
     current_loop_iteration,
@@ -371,6 +373,7 @@ class NodeExecutor:
         memory: Optional[NodeMemory] = None,
         workflow_version: Optional[str] = None,
         escalations: Optional[EscalationStore] = None,
+        functions: Optional[Dict[str, NodeFunction]] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -403,6 +406,8 @@ class NodeExecutor:
             workflow_version: Version of the workflow; memory is kept per version
             escalations: Where human nodes ask people and wait for their answer;
                 also checked for cancel requests before each node starts
+            functions: Registered functions for function nodes, by name (they
+                win over the built-ins, see :mod:`~agent_framework.core.functions`)
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -438,6 +443,7 @@ class NodeExecutor:
         self._memory = memory
         self._workflow_version = workflow_version
         self._escalations = escalations
+        self._functions = functions if functions is not None else {}
         #: Set by cancel() (the async run's task was cancelled, or a cancel request)
         self.cancelled_by: Optional[str] = None
         # The tasks running nodes (each registered by its outermost node), their
@@ -1189,6 +1195,8 @@ class NodeExecutor:
                 result = await self._execute_switch_node(node)
             elif node_type == "human":
                 result = await self._execute_human_node(node)
+            elif node_type == "function":
+                result = await self._execute_function_node(node)
             else:
                 raise NodeExecutionError(
                     node_id=node_id,
@@ -2101,9 +2109,12 @@ class NodeExecutor:
         """Build the context for condition evaluation.
 
         Returns:
-            Dictionary with workflow_input and node outputs
+            Dictionary with workflow_input, available and node outputs
         """
-        context = {"workflow_input": self._data_router.workflow_input}
+        context = {
+            "workflow_input": self._data_router.workflow_input,
+            "available": self._data_router.available,
+        }
         for node_id, output in self._data_router.node_outputs.items():
             context[node_id] = {"output": output}
         return context
@@ -2358,6 +2369,44 @@ class NodeExecutor:
         finally:
             current_path.reset(path_token)
             current_loop_iteration.reset(token)
+
+    async def _execute_function_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """Call the node's function on its mapped input (see
+        :mod:`~agent_framework.core.functions`); its result, checked against
+        ``function_config.output_schema`` if given, is the node's output."""
+        node_id = node.get("node_id", "unknown")
+        config = node.get("function_config") or {}
+        name = str(config.get("function") or "")
+        function = self._functions.get(name) or BUILTIN_FUNCTIONS.get(name)
+        if function is None:
+            raise ValueError(
+                f"Unknown function '{name}': not built in, nor registered with register_function"
+            )
+        input_data = self._data_router.route_input(node.get("input_mapping", {}), node_id)
+        await asyncio.to_thread(self._record_input, node_id, input_data)
+        context = FunctionContext(
+            node_id=node_id,
+            workflow_id=self._workflow_id,
+            run_id=self._run_id or None,
+            available=self._data_router.available,
+            schema_loader=self._schema_resolver.schema_loader,
+            tool_approval=self._tool_approval_handler is not None or self._escalations is not None,
+        )
+        output = await call_maybe_async(function, input_data, context)
+        if not isinstance(output, dict):
+            raise TypeError(f"Function '{name}' returned {type(output).__name__}, not a dict")
+        if config.get("output_schema"):
+            schema = self._schema_resolver.resolve_schema(config["output_schema"], node_id)
+            valid, errors = SchemaValidator.validate(output, schema)
+            if not valid:
+                raise ValueError(f"Function '{name}' output is invalid: " + "; ".join(errors))
+        return NodeExecutionResult(
+            node_id=node_id,
+            node_type="function",
+            output=output,
+            success=True,
+            metadata={"function": name},
+        )
 
     async def _execute_human_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Ask a person (an escalation) and wait for the answer.

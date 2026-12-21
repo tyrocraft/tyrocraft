@@ -90,7 +90,7 @@ _SUBGRAPH_MEMBERS = {
 # Conditional and switch nodes are exclusive gateways (diamonds marked ×)
 _EXCLUSIVE_GATEWAYS = {"conditional", "switch"}
 # Markers before a task's label (a human node is a BPMN user task)
-_MARKERS = {"aggregator": "Σ", "loop": "↻", "human": "👤"}
+_MARKERS = {"aggregator": "Σ", "loop": "↻", "human": "👤", "function": "ƒ"}
 
 
 def _documents(node_runs: Iterable[NodeRunRecord]) -> List[Mapping[str, Any]]:

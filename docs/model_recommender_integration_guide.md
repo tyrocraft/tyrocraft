@@ -27,9 +27,7 @@ Your model recommender node must output data conforming to the `model_recommende
   "subtask_id": "task_123",
   "recommendation": {
     "selected_model": {
-      "model_id": "gpt-4-turbo",
-      "model_name": "GPT-4 Turbo",
-      "provider": "OpenAI"
+      "model_id": "gpt-4-turbo"
     },
     "execution_parameters": {
       "temperature": 0.7,

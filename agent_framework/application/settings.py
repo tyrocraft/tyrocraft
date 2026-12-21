@@ -11,11 +11,13 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from ..core.availability import available_tools
+from ..core.mcp_tools import load_mcp_config
 from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
 from ..core.model_registry import ModelRegistry
 from . import project_settings
 from .errors import Conflict, Forbidden, Invalid, NotFound
-from .models import Browse, ListedModel, ModelList, SettingsView
+from .models import Browse, ListedModel, ListedTool, ModelList, SettingsView, ToolList
 from .project_settings import SettingsError, StudioSettings
 
 if TYPE_CHECKING:
@@ -76,6 +78,19 @@ def list_models(ctx: "AppContext", refresh: bool = False) -> ModelList:
         discovered_from=endpoint[0] if endpoint else None,
         discovery_error=error,
     )
+
+
+def list_tools(ctx: "AppContext") -> ToolList:
+    """The tools of the MCP servers (``--mcp``), as a run that uses them finds them
+    (see :func:`agent_framework.core.availability.available_tools`); none without
+    servers, and why when the servers can't be asked."""
+    if not ctx.mcp_servers:
+        return ToolList(tools=[], error=None)
+    try:
+        tools = available_tools(load_mcp_config(ctx.mcp_servers))
+    except Exception as e:  # unreachable or misconfigured servers, too many tools
+        return ToolList(tools=[], error=str(e))
+    return ToolList(tools=[ListedTool.model_validate(tool) for tool in tools], error=None)
 
 
 def _listed(model: Dict[str, Any], source: str) -> ListedModel:

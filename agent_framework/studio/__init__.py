@@ -17,7 +17,7 @@ JSON API (``GET`` unless noted):
 - ``/api/runs?workflow_id=&status=&limit=``: runs, most recent first, and the
   workflow IDs of all runs (for filters)
 - ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``, ``build``
-  (for a prebuilt ``builds-workflow`` workflow such as *Build a workflow*: the
+  (for a prebuilt ``builds-workflow`` workflow such as *Clarify a task*: the
   ``engine.build()`` that follows it, with ``status`` ``waiting``, ``building``,
   ``succeeded``, ``failed`` or ``skipped``, ``build_run_id``,
   ``workflow_definition`` with its ``graph``, ``validation`` and ``error``; else
@@ -219,7 +219,7 @@ def create_app(
         mcp_servers: MCP servers whose tools those runs may call (the engine's
             ``mcp_servers``); a person approves side-effecting calls in the Inbox
         model_registry_path: Model registry the builder of a ``builds-workflow``
-            run (*Build a workflow*) chooses models from; without it, only
+            run (*Clarify a task*) chooses models from; without it, only
             ``default_model``, assumed to call no tools
         base_url: OpenAI-compatible endpoint to build the run client from, when
             ``llm_client`` is not given

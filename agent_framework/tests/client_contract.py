@@ -232,8 +232,8 @@ class ClientContract:
         stored = client.export_workflow(FILE)
         assert stored.name == FILE
         assert stored.content == (project.root / "workflows" / FILE).read_text(encoding="utf-8")
-        exported = client.export_workflow("prebuilt:build_a_workflow.json", "self_contained")
-        assert exported.name == "build_a_workflow_self_contained.json"
+        exported = client.export_workflow("prebuilt:clarify_task.json", "self_contained")
+        assert exported.name == "clarify_task_self_contained.json"
         assert json.loads(exported.content)["metadata"]["exported"]["inlined"]
         with self.raises(NotFound):
             client.export_workflow("missing.json")
@@ -418,6 +418,10 @@ class ClientContract:
         listed = client.list_models(refresh=True)
         # The contract's project has no model registry and no OpenAI client to ask
         assert listed.models == [] and listed.discovered_from is None
+
+    def test_list_tools(self, client: Client) -> None:
+        # The contract's project has no MCP servers
+        assert client.list_tools().tools == []
 
     def test_browse(self, client: Client, project: Project, monkeypatch: Any) -> None:
         listed = client.browse(str(project.root), files=True)

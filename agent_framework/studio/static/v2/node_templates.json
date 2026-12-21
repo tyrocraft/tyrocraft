@@ -66,5 +66,11 @@
     "node_type": "aggregator",
     "dependencies": [],
     "aggregation_config": { "strategy": "merge", "source_nodes": [] }
+  },
+  "function": {
+    "node_type": "function",
+    "dependencies": [],
+    "input_mapping": {},
+    "function_config": { "function": "my_function" }
   }
 }

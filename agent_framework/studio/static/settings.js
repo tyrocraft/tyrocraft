@@ -80,7 +80,7 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "prompts", browse: "dir", label: "Prompt directories", list: true, hint: "One per line, searched in order before the bundled prompts." },
   { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
   { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use." },
-  { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models Build a workflow chooses from." },
+  { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models Clarify a task builds with." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the base URL lists, or type its ID." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Don't store logs"], ...LOG_LEVELS.map((l) => [l, `${l} and above`])], hint: "Runs started here store their log records from this level up; each run's page shows them. Applies to the next run." },

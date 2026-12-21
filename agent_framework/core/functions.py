@@ -1,0 +1,151 @@
+"""Deterministic workflow steps: the functions ``function`` nodes call.
+
+A ``function`` node runs Python instead of an LLM: ``function_config.function``
+names a function, the node's ``input_mapping`` gives its input like a task node's,
+and its result is the node's output (checked against ``function_config.output_schema``
+when it has one). The name is one of the engine's built-ins (:data:`BUILTIN_FUNCTIONS`)
+or a function registered with ``WorkflowEngine.register_function(name, fn)``, which
+wins over a built-in of the same name.
+
+A function takes the node's input and a :class:`FunctionContext` and returns a dict,
+or an awaitable of one; blocking functions run in a thread. Raising fails the node
+(its ``error_handling`` applies, e.g. ``"strategy": "fail"`` for no retries); a
+:class:`FunctionError` with an ``output`` keeps that output in the failed node's
+result, for the caller to inspect.
+
+Built-in:
+
+- ``assemble_workflow``: the workflow builder's last step. Input:
+  ``task_clarifier_output``, ``decomposition``, ``contracts`` and
+  ``subtask_results``. Assembles the workflow definition
+  (:func:`~agent_framework.core.workflow_assembly.assemble_workflow`) and validates
+  it (``WorkflowValidator``, and the tools: a node with tools needs a model with the
+  ``function_calling`` capability, side-effecting tools an engine that can approve
+  them). Output: ``{"workflow_definition", "validation": {"is_valid", "errors"}}``;
+  an invalid workflow fails the node with that output kept.
+"""
+
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
+
+from .availability import Available
+from .schema_loader import SchemaLoader
+from .workflow_assembly import WorkflowAssemblyError, assemble_workflow
+from .workflow_validator import WorkflowValidator
+
+__all__ = [
+    "BUILTIN_FUNCTIONS",
+    "FunctionContext",
+    "FunctionError",
+    "NodeFunction",
+    "assemble_workflow_function",
+    "tool_errors",
+]
+
+
+@dataclass(frozen=True)
+class FunctionContext:
+    """What a function node's function may know about its run."""
+
+    #: The node calling the function
+    node_id: str
+    #: The workflow and run it belongs to
+    workflow_id: Optional[str] = None
+    run_id: Optional[str] = None
+    #: The run's available models and tools (empty unless the workflow uses them)
+    available: Available = field(default_factory=dict)
+    #: The engine's schema loader
+    schema_loader: SchemaLoader = field(default_factory=SchemaLoader)
+    #: Whether the engine can approve side-effecting tool calls (a
+    #: ``tool_approval_handler`` or an escalation store)
+    tool_approval: bool = False
+
+
+#: A function node's function: (input, context) -> output, or an awaitable of it
+NodeFunction = Callable[
+    [Dict[str, Any], FunctionContext], Union[Dict[str, Any], Awaitable[Dict[str, Any]]]
+]
+
+
+class FunctionError(Exception):
+    """A function's failure; ``output``, if given, is kept in the failed node's result."""
+
+    def __init__(self, message: str, output: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.output = output
+
+
+def tool_errors(
+    definition: Dict[str, Any],
+    available_models: List[Dict[str, Any]],
+    available_tools: List[Dict[str, Any]],
+    tool_approval: bool,
+) -> List[str]:
+    """Problems with the tools of a built workflow that would make its nodes fail."""
+    capabilities = {m["model_id"]: set(m.get("capabilities") or []) for m in available_models}
+    side_effects = {t["tool_id"] for t in available_tools if t.get("side_effects")}
+    errors = []
+    for node in definition.get("nodes", []):
+        component = node.get("agent_component") or {}
+        tools = component.get("tools") or []
+        if not tools:
+            continue
+        node_id = node.get("node_id")
+        model = (component.get("model_requirements") or {}).get("selected_model")
+        if model in capabilities and "function_calling" not in capabilities[model]:
+            errors.append(
+                f"Node '{node_id}' has tools, but its model '{model}' lacks the "
+                "function_calling capability"
+            )
+        risky = sorted(
+            f"{t['server']}/{t['tool']}"
+            for t in tools
+            if f"{t['server']}/{t['tool']}" in side_effects
+        )
+        if risky and not tool_approval:
+            errors.append(
+                f"Node '{node_id}' uses side-effecting tools {risky}, but the engine has no "
+                "tool_approval_handler and no escalation store (escalations)"
+            )
+    return errors
+
+
+def assemble_workflow_function(
+    input_data: Dict[str, Any], context: FunctionContext
+) -> Dict[str, Any]:
+    """The built-in ``assemble_workflow`` (see the module docstring).
+
+    Raises:
+        FunctionError: The outputs could not be assembled, or the assembled
+            workflow is invalid (its ``output`` has the definition and the errors)
+    """
+    task = input_data.get("task_clarifier_output") or {}
+    builder_output = {
+        key: input_data.get(key) for key in ("decomposition", "contracts", "subtask_results")
+    }
+    try:
+        definition = assemble_workflow(task, builder_output, context.schema_loader)
+    except WorkflowAssemblyError as e:
+        raise FunctionError(f"Workflow assembly failed: {e}") from e
+    _, errors = WorkflowValidator(context.schema_loader).validate(definition)
+    errors = list(errors) + tool_errors(
+        definition,
+        context.available.get("models") or [],
+        context.available.get("tools") or [],
+        context.tool_approval,
+    )
+    output = {
+        "workflow_definition": definition,
+        "validation": {"is_valid": not errors, "errors": errors},
+    }
+    if errors:
+        raise FunctionError(
+            "Assembled workflow definition is invalid: " + "; ".join(errors), output
+        )
+    return output
+
+
+#: The functions every engine knows (a registered function of the same name wins)
+BUILTIN_FUNCTIONS: Dict[str, NodeFunction] = {
+    "assemble_workflow": assemble_workflow_function,
+}

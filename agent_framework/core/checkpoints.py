@@ -19,7 +19,10 @@ fields), "outputs" ({node_id: output}), "tokens_used", "saved_at"}``;
 counts on from the highest, so its token budget includes the restored nodes and
 the tokens its lost attempt spent before them). One more document per run,
 ``{"run_id", "started": true}``, records that the run's ``on_start`` hooks ran:
-a resumed run doesn't run them again.
+a resumed run doesn't run them again. A run that uses the available models or
+tools (see :mod:`~agent_framework.core.availability`) keeps them in one more,
+``{"run_id", "available": {"models": [...], "tools": [...]}}``: a resumed run
+chooses from the same.
 
 The branch a conditional or switch chose is kept too (#306), before the branch
 runs: ``{"run_id", "choice_path" (the container's path), "choice" (the decision,
@@ -105,6 +108,22 @@ class CheckpointStore:
         """Record that the run's ``on_start`` hooks ran."""
         document = {"run_id": run_id, "started": True, "saved_at": datetime.now(UTC).isoformat()}
         self.store.insert(self.collection, document)
+
+    def save_available(self, run_id: str, available: Dict[str, Any]) -> None:
+        """Keep the models and tools the run chooses from."""
+        document = {
+            "run_id": run_id,
+            "available": json.loads(json.dumps(available, default=str)),
+            "saved_at": datetime.now(UTC).isoformat(),
+        }
+        self.store.insert(self.collection, document)
+
+    def available(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """The models and tools the run chose from, if it kept them."""
+        doc = self.store.find_one(
+            self.collection, {"run_id": run_id, "available": {"$exists": True}}
+        )
+        return doc["available"] if doc else None
 
     def save_choice(self, run_id: str, path: str, choice: Dict[str, Any]) -> None:
         """Keep the decision of the conditional or switch at ``path``."""

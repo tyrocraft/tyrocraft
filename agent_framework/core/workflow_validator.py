@@ -120,6 +120,7 @@ class WorkflowValidator:
             self.validate_switch_nodes,
             self.validate_loop_nodes,
             self.validate_human_nodes,
+            self.validate_function_nodes,
             self.validate_wait_for_human,
             self.validate_single_task,
             self.validate_orchestration_hints,
@@ -411,6 +412,7 @@ class WorkflowValidator:
         Checks:
         - Input mapping sources reference valid paths
         - workflow_input references exist in workflow input schema
+        - ``available.models`` / ``available.tools`` (the run's) are always valid
         - Node output references point to nodes that are dependencies
         - Loop context references are valid (for nodes in loop group_nodes)
 
@@ -433,6 +435,9 @@ class WorkflowValidator:
                     continue
                 if source.startswith("workflow_input"):
                     # Valid workflow input reference
+                    continue
+                if source.split(".")[:2] in (["available", "models"], ["available", "tools"]):
+                    # The run's available models or tools
                     continue
                 elif "." in source:
                     # Node output reference
@@ -590,6 +595,21 @@ class WorkflowValidator:
                     errors.append(f"Task node '{node_id}' agent_component is missing '{field}'")
         is_valid = len(errors) == 0
         return is_valid, errors
+
+    def validate_function_nodes(
+        self, workflow_definition: Dict[str, Any]
+    ) -> Tuple[bool, List[str]]:
+        """Check that every function node has a function_config and only function
+        nodes do (which functions exist is the engine's to check)."""
+        errors: List[str] = []
+        for node in workflow_definition.get("nodes", []):
+            node_id = node.get("node_id", "unknown")
+            has_config = isinstance(node.get("function_config"), dict)
+            if node.get("node_type") == "function" and not has_config:
+                errors.append(f"Function node '{node_id}' is missing function_config")
+            elif node.get("node_type") != "function" and "function_config" in node:
+                errors.append(f"Node '{node_id}' has a function_config but is not a function node")
+        return not errors, errors
 
     def validate_human_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate the human_config of human nodes.

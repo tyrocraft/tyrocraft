@@ -179,6 +179,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("recommendations", "acknowledge", "acknowledge"),
     Command("recommendations", "dismiss", "dismiss"),
     Command("models", None, "list_models"),
+    Command("tools", None, "list_tools"),
     Command("browse", None, "browse", positional=("path",)),
     Command("analytics", None, "analytics", positional=("workflow_id",), call=analytics),
 )

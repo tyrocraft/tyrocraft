@@ -2,8 +2,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "workflow_id": "workflow_builder",
   "workflow_name": "Workflow Builder",
-  "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model. WorkflowEngine.build() assembles the final workflow definition from these outputs.",
-  "version": "3.2.0",
+  "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
+  "version": "4.0.0",
   "execution_strategy": "dag",
   "workflow_input": {
     "schema": {
@@ -37,22 +37,7 @@
               "unit": "seconds"
             }
           }
-        },
-        "available_models": [
-          {
-            "model_id": "your-model",
-            "model_name": "your-model",
-            "provider": "openai-compatible",
-            "capabilities": [
-              "reasoning",
-              "json_output",
-              "instruction_following"
-            ],
-            "context_window": 128000,
-            "max_tokens_limit": 16000
-          }
-        ],
-        "available_tools": []
+        }
       }
     ]
   },
@@ -62,29 +47,38 @@
       "inline": {
         "type": "object",
         "required": [
-          "decomposition",
-          "contracts",
-          "subtask_results"
+          "workflow_definition",
+          "validation"
         ],
         "properties": {
-          "decomposition": {
+          "workflow_definition": {
             "type": "object"
           },
-          "contracts": {
-            "type": "object"
-          },
-          "subtask_results": {
-            "type": "object"
+          "validation": {
+            "type": "object",
+            "required": [
+              "is_valid",
+              "errors"
+            ],
+            "properties": {
+              "is_valid": {
+                "type": "boolean"
+              },
+              "errors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
     },
     "source_nodes": [
-      "decompose_task",
-      "design_contracts",
-      "subtask_processing"
+      "assemble"
     ],
-    "description": "Decomposition, data contracts and per-subtask results (method, prompt, model); assembled into a workflow definition by WorkflowEngine.build()"
+    "description": "The built workflow definition and its validation"
   },
   "nodes": [
     {
@@ -100,10 +94,10 @@
       },
       "output_mapping": {
         "consumed_by": [
-          "design_contracts"
+          "design_contracts",
+          "assemble"
         ],
-        "is_workflow_output": true,
-        "workflow_output_field": "decomposition"
+        "is_workflow_output": false
       },
       "agent_component": {
         "input_schema": {
@@ -168,10 +162,10 @@
       },
       "output_mapping": {
         "consumed_by": [
-          "subtask_processing"
+          "subtask_processing",
+          "assemble"
         ],
-        "is_workflow_output": true,
-        "workflow_output_field": "contracts"
+        "is_workflow_output": false
       },
       "agent_component": {
         "input_schema": {
@@ -245,9 +239,10 @@
         "accumulate_results": true
       },
       "output_mapping": {
-        "consumed_by": [],
-        "is_workflow_output": true,
-        "workflow_output_field": "subtask_results"
+        "consumed_by": [
+          "assemble"
+        ],
+        "is_workflow_output": false
       }
     },
     {
@@ -312,12 +307,12 @@
       "node_id": "select_tools_if_available",
       "node_type": "conditional",
       "name": "Select Tools If Available",
-      "description": "Run the tool selector only when the engine has MCP tools.",
+      "description": "Run the tool selector only when the run has MCP tools.",
       "dependencies": [
         "method_recommender"
       ],
       "conditional_config": {
-        "condition": "workflow_input.available_tools",
+        "condition": "available.tools",
         "if_true": "tool_selector"
       },
       "output_mapping": {
@@ -339,7 +334,7 @@
           "from": "method_recommender.output"
         },
         "available_tools": {
-          "from": "workflow_input.available_tools"
+          "from": "available.tools"
         }
       },
       "output_mapping": {
@@ -897,7 +892,7 @@
           "from": "route_to_prompt_builder.output.branch_output.orchestration"
         },
         "available_models": {
-          "from": "workflow_input.available_models"
+          "from": "available.models"
         },
         "selected_tools": {
           "from": "tool_selector.output.selected_tools",
@@ -943,6 +938,41 @@
       "timeout": {
         "value": 60,
         "unit": "seconds"
+      }
+    },
+    {
+      "node_id": "assemble",
+      "node_type": "function",
+      "name": "Assemble the Workflow",
+      "description": "Assemble the workflow definition from the decomposition, the data contracts and the per-subtask results, and validate it (built-in assemble_workflow).",
+      "dependencies": [
+        "decompose_task",
+        "design_contracts",
+        "subtask_processing"
+      ],
+      "input_mapping": {
+        "task_clarifier_output": {
+          "from": "workflow_input.task_clarifier_output"
+        },
+        "decomposition": {
+          "from": "decompose_task.output"
+        },
+        "contracts": {
+          "from": "design_contracts.output"
+        },
+        "subtask_results": {
+          "from": "subtask_processing.output"
+        }
+      },
+      "function_config": {
+        "function": "assemble_workflow"
+      },
+      "error_handling": {
+        "strategy": "fail"
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": true
       }
     }
   ],
@@ -990,9 +1020,9 @@
   "metadata": {
     "workflow_id": "workflow_builder",
     "workflow_name": "Workflow Builder",
-    "version": "3.2.0",
+    "version": "4.0.0",
     "environment": "production",
-    "generated_at": "2026-12-20T20:00:53.665003+00:00",
+    "generated_at": "2026-12-21T18:00:06.357669+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

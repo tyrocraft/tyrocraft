@@ -25,7 +25,9 @@ def app(tmp_path):
 def test_openapi_describes_every_route(app):
     paths = TestClient(app).get("/openapi.json").json()["paths"]
     routes = [r for router in ROUTERS for r in router.routes if isinstance(r, APIRoute)]
-    assert len(routes) == 40  # those of the Starlette app it replaced, 2 streams, 2 logs, models
+    assert (
+        len(routes) == 41
+    )  # those of the Starlette app it replaced, 2 streams, 2 logs, models, tools
     for route in routes:
         path = route.path_format.replace(":path", "")
         for method in route.methods:

@@ -59,3 +59,21 @@ def test_browse(ctx, tmp_path):
     assert uc.browse(ctx, "flows").files == []
     with pytest.raises(NotFound):
         uc.browse(ctx, "nowhere")
+
+
+def test_list_tools(tmp_path):
+    from agent_framework.tests.mcp_test_server import build_server
+
+    assert uc.list_tools(AppContext.from_settings(tmp_path / "status.json")).tools == []
+    servers = {"calc": build_server([])}
+    ctx = AppContext.from_settings(tmp_path / "status.json", mcp_servers=servers)
+    listed = uc.list_tools(ctx)
+    assert listed.error is None
+    assert {tool.tool_id for tool in listed.tools} >= {"calc/add", "calc/write_note"}
+
+
+def test_list_tools_reports_unreachable_servers(tmp_path):
+    servers = {"bad": {"command": "/no/such/tool"}}
+    ctx = AppContext.from_settings(tmp_path / "status.json", mcp_servers=servers)
+    listed = uc.list_tools(ctx)
+    assert listed.tools == [] and "Cannot discover the MCP tools" in listed.error

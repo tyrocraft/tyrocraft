@@ -582,7 +582,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 
 | Component | `component_name` | Purpose |
 |-----------|------------------|---------|
-| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive: `execute_conversation()` in a terminal, or the studio's prebuilt *Build a workflow*) |
+| `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive: `execute_conversation()` in a terminal, or the studio's prebuilt *Clarify a task*) |
 | `TaskDecomposer` | `task_decomposer` | Decomposes complex tasks into subtasks with dependency analysis |
 | `DataContractDesigner` | `data_contract_designer` | Designs input/output contracts and enriches each subtask with its workflow context |
 | `MethodRecommender` | `method_recommender` | Recommends the prompt engineering method for a subtask |

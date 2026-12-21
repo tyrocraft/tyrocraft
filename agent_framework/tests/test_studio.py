@@ -1236,12 +1236,14 @@ def _with_template(node_type: str) -> Dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "node_type", ["task", "group", "loop", "conditional", "switch", "aggregator", "human"]
+    "node_type",
+    ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function"],
 )
 def test_node_templates_are_valid_once_members_are_chosen(node_type: str) -> None:
     from agent_framework.dry_run import DryRunClient
 
     engine = WorkflowEngine(llm_client=DryRunClient())  # human nodes need no store in a dry run
+    engine.register_function("my_function", lambda data, context: data)
     assert engine.validate(_with_template(node_type)) == (True, [])
 
 
@@ -1255,6 +1257,7 @@ def test_serves_the_skeleton_and_node_templates(client: TestClient) -> None:
         "switch",
         "aggregator",
         "human",
+        "function",
     }
 
 
@@ -1643,15 +1646,15 @@ def test_cli_passes_the_mcp_configuration(
         cli.main(["studio", "--store", str(store_path), "--mcp", str(tmp_path / "missing.json")])
 
 
-# ------------------------------------------------------- Build a workflow (#180)
+# --------------------------------------------------------- Clarify a task (#180)
 
-BUILD = "prebuilt:build_a_workflow.json"
+BUILD = "prebuilt:clarify_task.json"
 
 
-def _build_a_workflow_llm(questions: List[str]) -> Any:
+def _clarify_task_llm(questions: List[str]) -> Any:
     """Scripted LLM: the clarifier asks ``questions`` in turn, then is complete; the
     builder's nodes answer as in test_workflow_build. Records each clarifier request."""
-    definition = json.loads((PREBUILT_WORKFLOWS_DIR / "build_a_workflow.json").read_text())
+    definition = json.loads((PREBUILT_WORKFLOWS_DIR / "clarify_task.json").read_text())
     nodes = {"nodes": definition["nodes"] + get_workflow_builder_definition()["nodes"]}
     build = builder_responder(["RICE", "Chain-of-Thought"])
     turns: List[str] = list(questions)
@@ -1736,7 +1739,7 @@ def _built(client: TestClient, run_id: str) -> Dict[str, Any]:
     )
 
 
-def test_build_a_workflow_is_a_valid_prebuilt_workflow(client: TestClient) -> None:
+def test_clarify_task_is_a_valid_prebuilt_workflow(client: TestClient) -> None:
     detail = client.get(f"/api/workflows/{BUILD}").json()
 
     assert detail["prebuilt"] and detail["valid"], detail["errors"]
@@ -1745,7 +1748,7 @@ def test_build_a_workflow_is_a_valid_prebuilt_workflow(client: TestClient) -> No
 
 
 def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path) -> None:
-    llm = _build_a_workflow_llm(["Who reads the summary?"])
+    llm = _clarify_task_llm(["Who reads the summary?"])
     app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
     with TestClient(app) as client:
         run_id = _start(client, BUILD).json()["run_id"]
@@ -1779,13 +1782,13 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     assert isinstance(proposal["context"]["progress"], (int, float))
 
 
-def test_build_a_workflow_works_with_a_server_that_rejects_schema_keywords(
+def test_clarify_task_works_with_a_server_that_rejects_schema_keywords(
     run_store_path: Path,
 ) -> None:
     """A server whose output grammar cannot enforce uniqueItems answers HTTP 400 to such
     a strict response format: each request is sent again without it and the build
     still succeeds (the outputs are validated locally)."""
-    llm = _build_a_workflow_llm([])
+    llm = _clarify_task_llm([])
     create = llm.chat.completions.create.side_effect
     rejected: List[str] = []
 
@@ -1809,7 +1812,7 @@ def test_build_a_workflow_works_with_a_server_that_rejects_schema_keywords(
     assert run["build"]["status"] == "succeeded", run["build"]["error"]
 
 
-def test_a_dry_run_of_build_a_workflow_builds_end_to_end(run_store_path: Path) -> None:
+def test_a_dry_run_of_clarify_task_builds_end_to_end(run_store_path: Path) -> None:
     with TestClient(create_app(run_store_path)) as client:
         run = _built(client, _start(client, BUILD, dry_run=True).json()["run_id"])
 
@@ -1865,7 +1868,7 @@ def test_a_build_is_refused_before_it_starts(
 
 
 def test_build_before_any_message_fails_without_building(run_store_path: Path) -> None:
-    app = create_app(run_store_path, llm_client=_build_a_workflow_llm([]), default_model="gpt-4o")
+    app = create_app(run_store_path, llm_client=_clarify_task_llm([]), default_model="gpt-4o")
     with TestClient(app) as client:
         run_id = _start(client, BUILD).json()["run_id"]
         _say(client, run_id, "build")
@@ -1876,7 +1879,7 @@ def test_build_before_any_message_fails_without_building(run_store_path: Path) -
 
 
 def test_cancelling_the_conversation_builds_nothing(run_store_path: Path) -> None:
-    app = create_app(run_store_path, llm_client=_build_a_workflow_llm(["Why?"]), default_model="m")
+    app = create_app(run_store_path, llm_client=_clarify_task_llm(["Why?"]), default_model="m")
     with TestClient(app) as client:
         run_id = _start(client, BUILD).json()["run_id"]
         _open_escalation(client, run_id)
@@ -1892,7 +1895,7 @@ def test_the_builds_workflow_tag_counts_only_on_prebuilt_workflows(
 ) -> None:
     workflows = tmp_path / "workflows"
     workflows.mkdir()
-    shutil.copy(PREBUILT_WORKFLOWS_DIR / "build_a_workflow.json", workflows / "mine.json")
+    shutil.copy(PREBUILT_WORKFLOWS_DIR / "clarify_task.json", workflows / "mine.json")
     with TestClient(create_app(run_store_path, workflows)) as client:
         run = _built(client, _start(client, "mine.json", dry_run=True).json()["run_id"])
 
@@ -2039,8 +2042,8 @@ def test_used_by_names_the_workflows_and_nodes(schema_client: TestClient) -> Non
         ),
     }
     assert {(u["file"], u["where"]) for u in clarifier} == {
-        ("prebuilt:build_a_workflow.json", "workflow_output.schema"),
-        ("prebuilt:build_a_workflow.json", "clarifier.agent_component.output_schema"),
+        ("prebuilt:clarify_task.json", "workflow_output.schema"),
+        ("prebuilt:clarify_task.json", "clarifier.agent_component.output_schema"),
     }
 
 
@@ -2355,7 +2358,7 @@ def test_a_copied_node_from_a_prebuilt_workflow_keeps_a_workflow_valid(
     edit_client: TestClient,
 ) -> None:
     source = _prebuilt_node("workflow_builder", "decompose_task")
-    assert source["output_mapping"]["consumed_by"] == ["design_contracts"]
+    assert source["output_mapping"]["consumed_by"] == ["design_contracts", "assemble"]
     definition, [copied] = _edit(_new_workflow(), ["copyNode", source, "first_task"])
     assert copied == "decompose_task"
     node = definition["nodes"][-1]
@@ -2373,7 +2376,7 @@ def test_a_copy_gets_a_free_id_and_no_dangling_references(edit_client: TestClien
     clash = dict(start["nodes"][0], dependencies=["somewhere_else"])
     loop = _prebuilt_node("workflow_builder", "subtask_processing")
     switch = _prebuilt_node("workflow_builder", "route_to_prompt_builder")
-    conditional = _prebuilt_node("build_a_workflow", "route_message")
+    conditional = _prebuilt_node("clarify_task", "route_message")
     assert loop["loop_config"]["loop_body"] and switch["switch_config"]["cases"]
     definition, results = _edit(
         start,
@@ -2987,12 +2990,12 @@ def test_export_as_stored_is_the_file_byte_for_byte(store_path: Path, tmp_path: 
     workflows, schemas, prompts = _export_project(tmp_path)
     with TestClient(create_app(store_path, workflows, [schemas], [prompts])) as client:
         response = client.get("/api/workflows/export.json/export")
-        prebuilt = client.get("/api/workflows/prebuilt:build_a_workflow.json/export?mode=stored")
+        prebuilt = client.get("/api/workflows/prebuilt:clarify_task.json/export?mode=stored")
 
     assert response.status_code == 200
     assert response.content == (workflows / "export.json").read_bytes()
     assert response.headers["content-disposition"] == "attachment; filename*=UTF-8''export.json"
-    assert prebuilt.content == (PREBUILT_WORKFLOWS_DIR / "build_a_workflow.json").read_bytes()
+    assert prebuilt.content == (PREBUILT_WORKFLOWS_DIR / "clarify_task.json").read_bytes()
 
 
 def test_export_self_contained_runs_without_your_directories(
@@ -3045,13 +3048,13 @@ def test_export_of_unresolvable_references_is_422_with_the_names(
 def test_a_prebuilt_workflow_exports_self_contained(store_path: Path) -> None:
     with TestClient(create_app(store_path)) as client:
         response = client.get(
-            "/api/workflows/prebuilt:build_a_workflow.json/export?mode=self_contained"
+            "/api/workflows/prebuilt:clarify_task.json/export?mode=self_contained"
         )
 
     assert response.status_code == 200
     exported = response.json()
     assert WorkflowValidator().validate(exported) == (True, [])
-    assert "build_a_workflow_self_contained.json" in response.headers["content-disposition"]
+    assert "clarify_task_self_contained.json" in response.headers["content-disposition"]
 
 
 @pytest.mark.parametrize(

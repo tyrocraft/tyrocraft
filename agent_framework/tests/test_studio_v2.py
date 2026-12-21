@@ -199,7 +199,7 @@ def test_create_start_points_to_the_prebuilt_builders() -> None:
     prebuilt = STATIC_DIR.parents[1] / "workflows"
     named = set(re.findall(r"prebuilt:\(?([a-z_|]+)\)?\\?\.json", app))
     files = {name for group in named for name in group.split("|")}
-    assert {"build_a_workflow", "workflow_builder"} <= files
+    assert {"clarify_task", "workflow_builder"} <= files
     for name in files:
         assert (prebuilt / f"{name}.json").is_file(), name
 
@@ -329,9 +329,9 @@ WORKFLOWS = [
         "prebuilt": False,
     },
     {
-        "file": "prebuilt:build_a_workflow.json",
+        "file": "prebuilt:clarify_task.json",
         "workflow_id": "build",
-        "workflow_name": "Build a workflow",
+        "workflow_name": "Clarify a task",
         "prebuilt": True,
     },
 ]
@@ -344,7 +344,7 @@ def test_filter_workflows_by_kind_and_words() -> None:
 
     assert len(files()) == 3
     assert files("", "yours") == ["triage.json", "notes.json"]
-    assert files("", "prebuilt") == ["prebuilt:build_a_workflow.json"]
+    assert files("", "prebuilt") == ["prebuilt:clarify_task.json"]
     assert files("TRIAGE") == ["triage.json"]  # case ignored
     assert files("meeting summarise") == ["notes.json"]  # every word, in any field
     assert files("build", "yours") == []

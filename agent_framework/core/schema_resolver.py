@@ -6,6 +6,7 @@ This module provides resolution of schema and prompt sources for workflow nodes.
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
+from .availability import Available, apply_available
 from .prompt_loader import PromptLoader
 from .schema_loader import SchemaLoader
 from .workflow_exceptions import WorkflowSchemaResolutionError
@@ -56,6 +57,14 @@ class SchemaResolver:
         """
         self._schema_loader = schema_loader or SchemaLoader(schema_directory)
         self._prompt_loader = prompt_loader or PromptLoader(prompt_directory)
+        #: The running workflow's available models and tools: each resolved schema's
+        #: ``x-available`` markers become an ``enum`` of their IDs (None: unchanged)
+        self.available: Optional[Available] = None
+
+    @property
+    def schema_loader(self) -> SchemaLoader:
+        """The schema loader schemas are resolved with."""
+        return self._schema_loader
 
     def get_workflow_node_property_schema(self, *path: str) -> Dict[str, Any]:
         """Get the resolved workflow-definition schema of a (nested) node property.
@@ -88,7 +97,8 @@ class SchemaResolver:
             schema_source: Schema source definition with source_type and content
             node_id: Optional node ID for error messages
         Returns:
-            Resolved schema definition
+            Resolved schema definition, its ``x-available`` markers applied
+            (see :attr:`available`)
         Raises:
             WorkflowSchemaResolutionError: If schema cannot be resolved
 
@@ -102,11 +112,13 @@ class SchemaResolver:
         source_type = schema_source.get("source_type", "inline")
         try:
             if source_type == "inline":
-                return self._resolve_inline_schema(schema_source)
+                return apply_available(self._resolve_inline_schema(schema_source), self.available)
             elif source_type == "file":
-                return self._resolve_file_schema(schema_source)
+                return apply_available(self._resolve_file_schema(schema_source), self.available)
             elif source_type == "reference":
-                return self._resolve_reference_schema(schema_source)
+                return apply_available(
+                    self._resolve_reference_schema(schema_source), self.available
+                )
             else:
                 raise WorkflowSchemaResolutionError(
                     source_type=source_type,

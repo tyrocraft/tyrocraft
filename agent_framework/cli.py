@@ -207,7 +207,7 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--model-registry",
         metavar="FILE",
-        help="Model registry (see populate_model_registry.py) the prebuilt 'Build a workflow' "
+        help="Model registry (see populate_model_registry.py) the prebuilt 'Clarify a task' "
         "chooses models from, with those --base-url serves; without either, only --model, "
         "assumed to call no tools",
     )

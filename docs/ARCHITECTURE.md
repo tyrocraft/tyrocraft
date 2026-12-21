@@ -66,6 +66,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `agent_memory.py`: Agent memory: lessons from earlier node runs, injected into the next run.
   - `analytics.py`: Workflow analytics: KPIs per workflow and node, their trends, and how a run compares.
   - `assets.py`: User assets: workflows, schemas, prompts and MCP configurations, by path.
+  - `availability.py`: The models and tools a run may choose from, and the schemas and data that name them.
   - `checkpoints.py`: Per-node checkpoints: a re-claimed run resumes instead of starting over.
   - `core_exceptions.py`: Exceptions of AgentComponent: invalid input, invalid output and LLM errors.
   - `data_router.py`: DataRouter: node outputs, input mappings, `${...}` templates and model recommender injection.
@@ -73,6 +74,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `effects.py`: Logic written once, run synchronously or awaited.
   - `escalations.py`: Escalations: a workflow run waits for a person's decision (human-in-the-loop).
   - `events.py`: The event log: one document per run, node and escalation state change.
+  - `functions.py`: Deterministic workflow steps: the functions `function` nodes call.
   - `leases.py`: Leases in a store: one holder at a time, passed on when it stops or dies.
   - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
   - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.

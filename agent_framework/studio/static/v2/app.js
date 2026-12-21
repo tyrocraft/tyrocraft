@@ -584,6 +584,36 @@ function forgetModels() {
   modelsRequest = null;
 }
 
+// The MCP servers' tools (GET /api/tools), asked once per page load
+let toolsRequest = null;
+function listedTools() {
+  toolsRequest ??= fetch("../api/tools").then((response) => response.json())
+    .catch((error) => ({ tools: [], error: error.message }));
+  return toolsRequest;
+}
+
+// A field's "x-available" marker as { source, ...filters }, or null (see core/availability.py)
+function availableSpec(schema) {
+  const marker = schema?.["x-available"];
+  if (!marker) return null;
+  return typeof marker === "string" ? { source: marker } : marker;
+}
+
+// The IDs an "x-available" marker allows: the listed models' or tools' that pass its filters
+async function availableIds(spec) {
+  let records = (await listedTools()).tools;
+  if (spec.source === "models") {
+    // As a run determines them: the listed models, else the default model alone (assumed, no tools)
+    const listed = await listedModels();
+    records = listed.models?.length ? listed.models
+      : listed.default_model ? [{ model_id: listed.default_model, capabilities: ["reasoning", "json_output", "instruction_following"] }] : [];
+  }
+  const idKey = spec.source === "models" ? "model_id" : "tool_id";
+  const passes = (record) => Object.entries(spec).every(([key, wanted]) => key === "source" ||
+    (Array.isArray(wanted) ? wanted.every((w) => (record[key] || []).includes(w)) : record[key] === wanted));
+  return (records || []).filter(passes).map((record) => record[idKey]);
+}
+
 // What the model lists say about a model: where it is listed, loaded, context, tools, vision
 function modelLabel(model) {
   return [
@@ -1936,7 +1966,7 @@ function duplicate(detail) {
 }
 
 let nodeTemplates = null; // node_templates.json, fetched on first use
-const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human"];
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function"];
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
 // The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.
@@ -2641,8 +2671,8 @@ function renderCreate(data) {
 // an unsaved draft can be resumed (or discarded)
 function renderCreateStart(data) {
   const workflows = data.workflows || [];
-  const builder = workflows.find((w) => w.file === "prebuilt:build_a_workflow.json");
-  const templates = workflows.filter((w) => !/^prebuilt:(build_a_workflow|workflow_builder)\.json$/.test(w.file));
+  const builder = workflows.find((w) => w.file === "prebuilt:clarify_task.json");
+  const templates = workflows.filter((w) => !/^prebuilt:(clarify_task|workflow_builder)\.json$/.test(w.file));
   // One way to start: its icon, its title (the recommended one with a badge) and a line on it
   const card = (attrs, iconName, title, text) => el(attrs.href ? "a" : "button",
     { class: attrs.recommended ? "start-card recommended" : "start-card", ...(attrs.href ? {} : { type: "button" }),
@@ -2884,19 +2914,67 @@ async function renderInbox(data, filter) {
 
 // A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of
 // scalars); anything else is edited as JSON. Reads and writes state.value.
+// A field with choices (an enum, or "x-available": the available models or tools)
+// is a select; a list of such values, or of objects keyed by one, is a set of
+// checkboxes (at most maxItems), each chosen object with a form for its other fields.
 function schemaForm(schema, state) {
   const type = (s) => {
     const t = Array.isArray(s?.type) ? s.type.find((x) => x !== "null") : s?.type;
     return t ?? (s?.properties ? "object" : undefined);
   };
+  // The values a field may take: its enum (now) or its available IDs (once listed)
+  const choices = (s) => (s?.enum ? Promise.resolve(s.enum) : availableSpec(s) ? availableIds(availableSpec(s)) : null);
+  // The property that keys a list's objects (one marked "x-available"), or undefined
+  const keyOf = (items) => Object.keys(items?.properties || {}).find((k) => availableSpec(items.properties[k]));
+  const checkboxes = (values, chosen, toggle, max, extra) => {
+    const box = el("div", { class: "choices" }, el("span", { class: "muted" }, "Loading the choices…"));
+    values.then((available) => {
+      const picked = chosen();
+      // Chosen values no longer available stay listed, so they can be unchecked
+      const list = [...available, ...picked.filter((v) => !available.includes(v))];
+      fill(box, list.length ? list.map((v) => {
+        const on = picked.includes(v);
+        const check = el("input", { type: "checkbox", onchange: () => toggle(v, check.checked) });
+        check.checked = on;
+        if (!on && max !== undefined && picked.length >= max) check.disabled = true;
+        return el("div", { class: "choice" }, el("label", { class: "check" }, check, String(v)), on && extra ? extra(v) : null);
+      }) : el("span", { class: "muted" }, "Nothing to choose from."));
+    });
+    return box;
+  };
   const field = (s, get, set, label, required) => {
     const t = type(s);
     const caption = el("span", {}, label, required ? " *" : "", s.description ? el("div", { class: "muted" }, s.description) : null);
     let input;
-    if (s.enum) {
-      input = el("select", { onchange: () => set(s.enum[input.selectedIndex - 1]) },
-        el("option", { value: "" }, "—"), s.enum.map((v) => el("option", {}, String(v))));
-      input.selectedIndex = s.enum.indexOf(get()) + 1;
+    const options = choices(s);
+    if (options) {
+      let values = [];
+      input = el("select", { onchange: () => set(values[input.selectedIndex - 1]) }, el("option", { value: "" }, "—"));
+      options.then((list) => {
+        values = get() !== undefined && !list.includes(get()) ? [...list, get()] : list;
+        input.append(...values.map((v) => el("option", {}, String(v))));
+        input.selectedIndex = values.indexOf(get()) + 1;
+      });
+    } else if (t === "array" && (choices(s.items) || keyOf(s.items))) {
+      const list = () => (Array.isArray(get()) ? get() : []);
+      const key = choices(s.items) ? null : keyOf(s.items);
+      const idOf = (item) => (key ? item?.[key] : item);
+      const box = el("div", {});
+      const render = () => fill(box, checkboxes(choices(key ? s.items.properties[key] : s.items),
+        () => list().map(idOf),
+        (v, on) => {
+          set(on ? [...list(), key ? { [key]: v } : v] : list().filter((item) => idOf(item) !== v));
+          render();
+        },
+        s.maxItems,
+        key ? (v) => {
+          const others = Object.fromEntries(Object.entries(s.items.properties).filter(([k]) => k !== key));
+          const item = () => list().find((i) => idOf(i) === v) || { [key]: v };
+          return field({ type: "object", properties: others, required: s.items.required }, () => item(),
+            (next) => set(list().map((i) => (idOf(i) === v ? { ...next, [key]: v } : i))), "", false);
+        } : null));
+      render();
+      return el("div", { class: "field" }, caption, box);
     } else if (t === "boolean") {
       input = el("input", { type: "checkbox", onchange: () => set(input.checked) });
       input.checked = get() === true;
@@ -3185,7 +3263,7 @@ function proposalBubble(proposal) {
     proposal.task_description ? el("p", {}, proposal.task_description) : null);
 }
 
-// For a run followed by a build (Build a workflow): its progress, then the built workflow
+// For a run followed by a build (Clarify a task): its progress, then the built workflow
 function buildPanel(run) {
   const build = run.build;
   if (!build || build.status === "waiting") return null;

@@ -23,6 +23,7 @@ from agent_framework.core import (
     WorkflowExecutionResult,
     get_workflow_builder_definition,
 )
+from agent_framework.core.functions import FunctionError
 from agent_framework.core.llm_client import openai_client
 from agent_framework.core.model_discovery import ModelDiscoveryError, assumed_model
 from agent_framework.core.workflow_assembly import (
@@ -264,11 +265,8 @@ class TestBuild:
     def test_build_succeeds_with_valid_definition(self, built: Any) -> None:
         assert built.success, built.error
         assert built.output["validation"] == {"is_valid": True, "errors": []}
-        assert set(built.metadata["builder_output"]) == {
-            "decomposition",
-            "contracts",
-            "subtask_results",
-        }
+        steps = built.metadata["intermediate_outputs"]
+        assert {"decompose_task", "design_contracts", "subtask_processing"} <= set(steps)
 
     def test_nodes_follow_the_contracts(self, built: Any) -> None:
         definition = built.output["workflow_definition"]
@@ -302,7 +300,7 @@ class TestBuild:
         assert component["execution_config"]["top_p"] == 0.9
 
     def test_each_subtask_used_its_methods_prompt_builder(self, built: Any) -> None:
-        results = built.metadata["builder_output"]["subtask_results"]["results"]
+        results = built.metadata["intermediate_outputs"]["subtask_processing"]["results"]
         branches = [r["route_to_prompt_builder"]["branch_executed"] for r in results]
         assert branches == ["rice_prompt_builder", "chain_of_thought_prompt_builder"]
         prompts = [
@@ -347,7 +345,7 @@ class TestBuild:
             CLARIFIER_OUTPUT, available_models=MODELS
         )
         assert result.success, result.error
-        results = result.metadata["builder_output"]["subtask_results"]["results"]
+        results = result.metadata["intermediate_outputs"]["subtask_processing"]["results"]
         assert results[0]["route_to_prompt_builder"]["branch_executed"] == builder
 
     def test_meta_workflow_failure_is_returned_unchanged(self) -> None:
@@ -582,8 +580,8 @@ class TestAvailableModels:
         seen: List[Any] = []
 
         def execute(**kwargs: Any) -> Any:
-            seen.append(kwargs["workflow_input"]["available_models"])
-            return Mock(success=False)
+            seen.append(kwargs["available"]["models"])
+            return Mock(success=False, node_results={})
 
         monkeypatch.setattr(engine, "execute", execute)
         engine.build(CLARIFIER_OUTPUT)
@@ -607,7 +605,7 @@ class TestAvailableModels:
             asked.append((base_url, api_key))
             return [{"model_id": "gpt-4o"}, {"model_id": "served"}]
 
-        monkeypatch.setattr("agent_framework.core.workflow_engine.discover_models", discover)
+        monkeypatch.setattr("agent_framework.core.availability.discover_models", discover)
         engine = WorkflowEngine(
             default_model="gpt-4",
             llm_client=openai_client("http://localhost:1234/v1", "key"),
@@ -625,7 +623,7 @@ class TestAvailableModels:
         def discover(base_url: str, api_key: Any = None) -> List[Any]:
             raise ModelDiscoveryError("down")
 
-        monkeypatch.setattr("agent_framework.core.workflow_engine.discover_models", discover)
+        monkeypatch.setattr("agent_framework.core.availability.discover_models", discover)
         engine = WorkflowEngine(
             default_model="m", llm_client=openai_client("http://localhost:1234/v1", "key")
         )
@@ -687,13 +685,32 @@ class TestAvailableModels:
         assert "model_recommender" in result.error
         assert "workflow_definition" not in result.output
 
-    def test_bundled_definition_stays_unrestricted(self) -> None:
-        WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))._builder_definition(
-            MODELS
-        )
+    def test_the_builder_marks_model_ids_as_available(self) -> None:
         recommender = next(
             n
             for n in get_workflow_builder_definition()["nodes"]
             if n["node_id"] == "model_recommender"
         )
-        assert recommender["agent_component"]["output_schema"]["source_type"] == "file"
+        assert recommender["input_mapping"]["available_models"] == {"from": "available.models"}
+        schema = SchemaLoader().get_resolved_schema("model_recommender_output_schema")
+        selected = schema["properties"]["recommendation"]["properties"]["selected_model"]
+        assert selected["properties"]["model_id"]["x-available"] == "models"
+
+    def test_an_invalid_built_workflow_keeps_its_definition(self) -> None:
+        # An assembled workflow that is invalid fails the build; its output shows why
+        client = scripted_llm(
+            get_workflow_builder_definition(), builder_responder(["RICE", "Chain-of-Thought"])
+        )
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client)
+        engine.register_function(
+            "assemble_workflow",
+            lambda data, context: (_ for _ in ()).throw(
+                FunctionError(
+                    "invalid",
+                    {"workflow_definition": {}, "validation": {"is_valid": False, "errors": ["x"]}},
+                )
+            ),
+        )
+        result = engine.build(CLARIFIER_OUTPUT, available_models=MODELS)
+        assert not result.success
+        assert result.output["validation"] == {"is_valid": False, "errors": ["x"]}
