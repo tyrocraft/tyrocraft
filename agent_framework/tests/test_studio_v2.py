@@ -1,0 +1,171 @@
+"""Studio v2: a redesigned copy of the studio UI, served at /v2/ beside v1 for A/B tests."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Tuple
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from agent_framework.studio import create_app  # noqa: E402
+
+STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
+V2_DIR = STATIC_DIR / "v2"
+EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples" / "workflows"
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    with TestClient(create_app(tmp_path / "status.json", EXAMPLES_DIR)) as test_client:
+        yield test_client
+
+
+def test_serves_v2_beside_v1(client: TestClient) -> None:
+    assert "<title>Workflow Studio</title>" in client.get("/").text
+    index = client.get("/v2/")
+    assert index.status_code == 200
+    assert "<title>Workflow Studio v2</title>" in index.text
+    for src in re.findall(r'<(?:script src|link rel="stylesheet" href)="([^"]+)"', index.text):
+        assert client.get(f"/v2/{src}").status_code == 200, src
+
+
+def test_v2_calls_the_api_of_the_server_root() -> None:
+    # v2 lives under /v2/, the API under /api/: every API URL in v2 goes up one level
+    for path in V2_DIR.glob("*.js"):
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"[\"'`]api/", text), path.name
+
+
+def test_v2_links_back_to_v1() -> None:
+    assert 'href="../"' in (V2_DIR / "index.html").read_text(encoding="utf-8")
+
+
+def test_v2_loads_nothing_from_elsewhere() -> None:
+    # Like v1: works offline, the only URL is the SVG namespace
+    for path in V2_DIR.glob("*.*"):
+        if path.suffix not in {".html", ".css", ".js"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        urls = set(re.findall(r"https?://[^\s\"'`)]+", text))
+        assert urls <= {"http://www.w3.org/2000/svg"}, (path.name, urls)
+        assert "@import" not in text, path.name
+
+
+# ------------------------------------------------------------ helpers (lib.js), run in Node
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js to run lib.js")
+
+_LIB_SCRIPT = """
+const lib = require(process.argv[1]);
+const calls = JSON.parse(require("fs").readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify(calls.map(([name, args]) => lib[name](...args))));
+"""
+
+
+def _lib(*calls: Tuple[str, List[Any]]) -> List[Any]:
+    """Each (function, arguments) of lib.js called in Node, its results."""
+    done = subprocess.run(
+        ["node", "-e", _LIB_SCRIPT, str(V2_DIR / "lib.js")],
+        input=json.dumps(calls),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)  # type: ignore[no-any-return]
+
+
+NOW = 1_800_000_000_000  # ms
+HOUR = 3600 * 1000
+
+
+def _iso(ms_before_now: float) -> str:
+    return datetime.fromtimestamp((NOW - ms_before_now) / 1000, tz=timezone.utc).isoformat()
+
+
+@needs_node
+def test_ago_says_how_long_ago_in_words() -> None:
+    cases = [0, 59_000, 5 * 60_000, 3 * HOUR, 30 * HOUR, 4 * 24 * HOUR]
+    assert _lib(*[("ago", [_iso(before), NOW]) for before in cases]) == [
+        "just now",
+        "just now",
+        "5 min ago",
+        "3 h ago",
+        "yesterday",
+        "4 d ago",
+    ]
+    assert _lib(("ago", [None, NOW])) == [""]
+
+
+def _run(status: str, before_ms: float = HOUR, tags: Any = (), ms: Any = 1000) -> Dict[str, Any]:
+    return {"status": status, "started_at": _iso(before_ms), "tags": list(tags), "duration_ms": ms}
+
+
+RUNS = [
+    _run("running"),
+    _run("queued"),
+    _run("suspended"),
+    _run("failed", ms=4000),
+    _run("abandoned"),
+    _run("succeeded", ms=1000),
+    _run("succeeded", ms=2000),
+    _run("succeeded", tags=["dry-run"], ms=10),
+    _run("cancelled"),
+    _run("succeeded", before_ms=48 * HOUR, ms=99_000),  # older than a day
+]
+
+
+@needs_node
+def test_status_chips_group_and_count_runs() -> None:
+    counts, failed, dry_hidden = _lib(
+        ("statusCounts", [RUNS]),
+        ("filterRuns", [RUNS, "failed"]),
+        ("filterRuns", [RUNS, "succeeded", True]),
+    )
+    assert counts == {"all": 10, "running": 2, "waiting": 1, "failed": 2, "succeeded": 4, "cancelled": 1}
+    assert [run["status"] for run in failed] == ["failed", "abandoned"]
+    assert len(dry_hidden) == 3
+
+
+@needs_node
+def test_overview_covers_the_last_day_without_dry_runs() -> None:
+    (summary,) = _lib(("overview", [RUNS, NOW]))
+    # 9 recent runs, one of them a dry run; finished: failed (4 s), succeeded (1 s, 2 s)
+    assert summary == {"runs": 8, "success_rate": 2 / 3, "p95_ms": 4000, "waiting": 1}
+    (empty,) = _lib(("overview", [[], NOW]))
+    assert empty == {"runs": 0, "success_rate": None, "p95_ms": None, "waiting": 0}
+
+
+@needs_node
+def test_trigger_names_how_a_run_started() -> None:
+    runs = [{"tags": []}, {"tags": ["scheduled"]}, {"tags": ["dry-run"]}, {"tags": ["dry-run", "draft"]}, {}]
+    assert _lib(*[("trigger", [run]) for run in runs]) == [
+        "manual",
+        "scheduled",
+        "dry run",
+        "dry run · draft",
+        "manual",
+    ]
+
+
+# ------------------------------------------------------------ app bar
+
+
+def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
+    index = (V2_DIR / "index.html").read_text(encoding="utf-8")
+    nav = re.search(r"<nav[^>]*>(.*?)</nav>", index, re.S)
+    assert nav is not None
+    sections = re.findall(r'data-section="([a-z]+)"', nav.group(1))
+    assert sections == ["runs", "workflows", "inbox", "analytics", "schedules", "schemas", "settings"]
+    assert re.search(r'<details class="more"', nav.group(1))  # schemas and settings are under More
+    assert re.search(r'<a [^>]*class="new-workflow[^"]*"[^>]*href="#/create"', index)
+    assert '<script src="lib.js" defer>' in index
