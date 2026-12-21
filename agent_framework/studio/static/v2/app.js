@@ -31,6 +31,7 @@ let shownGraph = null; // the graph drawing on screen, kept while only statuses 
 let graphColour = "run"; // what a run's graph colours: this run's statuses, or a KPI (KPI_COLOURS)
 let selectionListener = null; // v2: the current page's reaction to a selected node (the run page's node panel)
 let runTab = "graph"; // v2: the run page's open tab, kept across runs
+let createJsonOpen = false; // v2: whether the Create page shows the JSON drawer
 
 // A DOM element; string and number children become text, never HTML.
 function el(tag, attrs = {}, ...children) {
@@ -1309,19 +1310,6 @@ function requirements(node, key) {
   return el("div", { class: "json json-inline" }, jsonTree(required, key, 0, null, 0));
 }
 
-// The header of the Workflow and Create pages: back link, title, tabs, intro, then one row of
-// action groups (change, JSON, history) and the message the actions leave
-function workflowHeader({ back = null, title, tabs = null, intro = null, actions, message = null }) {
-  return [
-    back,
-    el("h2", {}, title),
-    tabs,
-    intro ? el("p", { class: "muted" }, intro) : null,
-    el("div", { class: "create-actions" }, actions),
-    message,
-  ];
-}
-
 // The workflow page (v2): a head with what it is and how it has run, its actions, then tabs:
 // Overview (graph and checks beside the Run panel), Nodes, Plan, Definition, Runs, Analytics
 async function renderWorkflow(detail, params = new URLSearchParams()) {
@@ -1401,22 +1389,23 @@ const inputViews = new Map(); // workflow file -> "form" | "json"
 const prefilled = new Set(); // "<file>:<run_id>": a past run's input loaded once, not again on redraws
 function runPanel(detail, params) {
   const run = detail.run;
-  const file = detail.file;
+  const file = detail.file ?? null; // none: the Create page's draft, which runs only as a dry run
+  const key = file ?? "draft";
   const definition = detail.definition || {};
   const examples = Array.isArray(definition.workflow_input?.examples) ? definition.workflow_input.examples : [];
   const schema = detail.input_schema;
   const formable = Boolean(schema && (schema.properties || schema.type === "object"));
-  const mode = runModes.get(file) || (run.available && !prefs().dryRunFirst ? "real" : "dry");
-  const inputView = formable ? (inputViews.get(file) || "form") : "json";
-  const text = () => runInputs.get(file) ?? JSON.stringify(run.input ?? {}, null, 2);
+  const mode = !file ? "dry" : runModes.get(key) || (run.available && !prefs().dryRunFirst ? "real" : "dry");
+  const inputView = formable ? (inputViews.get(key) || "form") : "json";
+  const text = () => runInputs.get(key) ?? JSON.stringify(run.input ?? {}, null, 2);
   const message = el("div", {});
   const panel = el("aside", { class: "run-panel", "aria-label": "Run this workflow" });
   const redraw = () => panel.replaceWith(runPanel(detail, params));
-  const setText = (value) => { runInputs.set(file, value); redraw(); };
+  const setText = (value) => { runInputs.set(key, value); redraw(); };
 
   const fromRun = params.get("from_run");
-  if (fromRun && !prefilled.has(`${file}:${fromRun}`)) {
-    prefilled.add(`${file}:${fromRun}`);
+  if (fromRun && !prefilled.has(`${key}:${fromRun}`)) {
+    prefilled.add(`${key}:${fromRun}`);
     fetchJson(`../api/runs/${encodeURIComponent(fromRun)}`).then((past) => {
       const input = (past.payloads || []).find((payload) => payload.kind === "input");
       if (input && !input.truncated && input.data !== undefined) setText(JSON.stringify(input.data, null, 2));
@@ -1431,18 +1420,18 @@ function runPanel(detail, params) {
     try { value = JSON.parse(text()); } catch { value = {}; }
     const state = { value };
     const form = schemaForm(schema, state);
-    form.addEventListener("input", () => runInputs.set(file, JSON.stringify(state.value ?? {}, null, 2)));
-    form.addEventListener("change", () => runInputs.set(file, JSON.stringify(state.value ?? {}, null, 2)));
+    form.addEventListener("input", () => runInputs.set(key, JSON.stringify(state.value ?? {}, null, 2)));
+    form.addEventListener("change", () => runInputs.set(key, JSON.stringify(state.value ?? {}, null, 2)));
     editor = el("div", { class: "run-input-form" }, form);
   } else {
     const box = el("textarea", { class: "draft run-input", rows: "10", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
     box.value = text();
-    box.addEventListener("input", () => runInputs.set(file, box.value));
+    box.addEventListener("input", () => runInputs.set(key, box.value));
     editor = el("div", {},
       jsonActions("Workflow input", {
         text: () => box.value,
         filename: `${definition.workflow_id || "workflow"}_input.json`,
-        set: (value) => { box.value = value; runInputs.set(file, value); },
+        set: (value) => { box.value = value; runInputs.set(key, value); },
         box,
       }),
       box);
@@ -1459,7 +1448,7 @@ function runPanel(detail, params) {
   }
   recentRuns.addEventListener("change", () => {
     if (!recentRuns.value) return;
-    prefilled.delete(`${file}:${recentRuns.value}`);
+    prefilled.delete(`${key}:${recentRuns.value}`);
     redrawFrom(recentRuns.value);
   });
   const redrawFrom = (runId) => {
@@ -1483,7 +1472,8 @@ function runPanel(detail, params) {
       const response = await fetch("../api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file, input: workflowInput, dry_run: !real }),
+        body: JSON.stringify(file ? { file, input: workflowInput, dry_run: !real }
+          : { definition, input: workflowInput, dry_run: true }),
       });
       const body = await response.json();
       if (response.status === 202) {
@@ -1503,16 +1493,18 @@ function runPanel(detail, params) {
 
   const segment = (key, label) => el("button", {
     type: "button", role: "radio", "aria-checked": String(mode === key), class: mode === key ? "seg on" : "seg",
-    onclick: () => { runModes.set(file, key); redraw(); },
+    onclick: () => { runModes.set(key, key); redraw(); },
   }, label);
   const viewToggle = (key, label) => el("button", {
     type: "button", class: inputView === key ? "chip on" : "chip", "aria-pressed": String(inputView === key),
-    onclick: () => { inputViews.set(file, key); redraw(); },
+    onclick: () => { inputViews.set(key, key); redraw(); },
   }, label);
 
   fill(panel,
-    el("h3", {}, "Run this workflow"),
-    el("div", { class: "segmented", role: "radiogroup", "aria-label": "Run mode" }, segment("real", "Real run"), segment("dry", "Dry run")),
+    el("h3", {}, file ? "Run this workflow" : "Dry run this draft"),
+    file
+      ? el("div", { class: "segmented", role: "radiogroup", "aria-label": "Run mode" }, segment("real", "Real run"), segment("dry", "Dry run"))
+      : el("p", { class: "muted small" }, "A draft runs as a dry run; save it to run it with a model."),
     real && !run.available
       ? el("p", { class: "notice warning" }, "No model is set up, so only dry runs can start. ",
         el("a", { href: "#/settings" }, "Set up a model in Settings →"))
@@ -1536,79 +1528,6 @@ function runPanel(detail, params) {
     cta,
     message);
   return panel;
-}
-
-// Starts a run of a saved workflow, or a dry run of the Create page's draft (no file:
-// POST /api/runs with its definition), and opens its live run page
-function runForm(detail) {
-  const run = detail.run;
-  const isDraft = !detail.file;
-  const inputKey = detail.file ?? "draft";
-  const input = el("textarea", {
-    class: "draft run-input",
-    rows: "6",
-    spellcheck: "false",
-    "aria-label": "Workflow input (JSON)",
-  });
-  input.value = runInputs.get(inputKey) ?? JSON.stringify(run.input ?? {}, null, 2);
-  input.addEventListener("input", () => runInputs.set(inputKey, input.value));
-  const inputActions = jsonActions("Workflow input", {
-    text: () => input.value,
-    filename: `${detail.definition?.workflow_id || "workflow"}_input.json`,
-    set: (text) => { input.value = text; runInputs.set(inputKey, text); },
-    box: input,
-  });
-  const message = el("div", {});
-  const buttons = [];
-  const start = async (dryRun) => {
-    let workflowInput;
-    try {
-      workflowInput = JSON.parse(input.value);
-    } catch (error) {
-      fill(message, el("p", { class: "error" }, `The input is not JSON: ${error.message}`));
-      return;
-    }
-    for (const button of buttons) button.disabled = true;
-    fill(message, el("p", { class: "muted" }, "Starting…"));
-    try {
-      const response = await fetch("../api/runs", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(isDraft
-          ? { definition: detail.definition, input: workflowInput, dry_run: true }
-          : { file: detail.file, input: workflowInput, dry_run: dryRun }),
-      });
-      const body = await response.json();
-      if (response.status === 202) {
-        location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
-        return;
-      }
-      fill(message, el("p", { class: "error" }, body.error),
-        body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);
-    } catch (error) {
-      fill(message, el("p", { class: "error" }, error.message));
-    }
-    for (const button of buttons) button.disabled = button.dataset.real !== undefined && !run.available;
-  };
-  if (!isDraft) {
-    buttons.push(el("button", { "data-real": "", onclick: () => start(false), ...(run.available ? {} : { disabled: "" }) },
-      icon("play"), run.model ? `Run with ${run.model}` : "Run"));
-  }
-  buttons.push(el("button", { onclick: () => start(true) }, icon("flask"), "Dry run"));
-  return el("details", { class: "run-form", open: "" },
-    el("summary", {}, "Run"),
-    el("p", { class: "muted" },
-      isDraft
-        ? "A draft runs only as a dry run; save it to run it with a model."
-        : run.available
-          ? "Runs with the studio's model, in the background; the run page shows it live."
-          : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
-      " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
-    run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
-    inputActions,
-    input,
-    el("div", { class: "create-actions" }, group("Start a run", prefs().dryRunFirst ? [...buttons].reverse() : buttons)),
-    message);
 }
 
 // The sections of a workflow page for a describe() response (GET /api/workflows/{file},
@@ -1943,6 +1862,24 @@ function memoryForm(definition, commit, state) {
   return el("div", { class: "node-forms" }, details);
 }
 
+// v2: the inspector's card when no node is selected: the workflow's own fields
+function workflowCard(definition, commit) {
+  const field = (label, key, attrs = {}) => {
+    const input = el(attrs.rows ? "textarea" : "input", { type: "text", class: attrs.mono ? "mono" : "", ...(attrs.rows ? { rows: attrs.rows } : {}) });
+    input.value = definition[key] ?? "";
+    input.addEventListener("change", () => {
+      if (input.value.trim()) definition[key] = input.value.trim(); else delete definition[key];
+      commit({ redraw: true });
+    });
+    return el("label", { class: "field" }, el("span", {}, label), input);
+  };
+  return el("div", { class: "node-forms" }, el("div", { class: "node-card workflow-card" },
+    field("Workflow ID (workflow_id)", "workflow_id", { mono: true }),
+    field("Version", "version", { mono: true }),
+    field("Description", "description", { rows: "3" }),
+    el("p", { class: "muted small" }, `${(definition.nodes || []).length} nodes. Inputs and outputs (workflow_input, workflow_output) are edited in the JSON.`)));
+}
+
 function nodeForms(definition, commit, openCards) {
   const nodes = definition.nodes.filter((node) => node && typeof node === "object");
   const ids = nodes.map((node) => node.node_id);
@@ -2095,11 +2032,11 @@ function nodeForms(definition, commit, openCards) {
     }
     if (type === "human") {
       fields.push(el("p", { class: "muted" },
-        "Question and actions (human_config): edit them in the JSON above."));
+        "Question and actions (human_config): edit them in the JSON."));
     }
     if (type === "conditional" || type === "switch") {
       fields.push(el("p", { class: "muted" },
-        `Branches (${type}_config): edit the condition and targets in the JSON above.`));
+        `Branches (${type}_config): edit the condition and targets in the JSON.`));
     }
     const details = el("details", {
       class: "node-card", "data-node": node.node_id, ...(openCards.has(node.node_id) ? { open: "" } : {}),
@@ -2197,7 +2134,10 @@ function renderCreate(data) {
       if (redraw) drawForms();
       check({ forms: false });
     };
-    fill(forms, nodeForms(definition, commit, openCards), memoryForm(definition, commit, memoryCard));
+    fill(forms, workflowCard(definition, commit), nodeForms(definition, commit, openCards),
+      memoryForm(definition, commit, memoryCard));
+    if (document.activeElement !== nameInput) nameInput.value = definition.workflow_name ?? "";
+    showInspector();
   }
 
   const draftActions = jsonActions("Draft JSON", {
@@ -2391,6 +2331,8 @@ function renderCreate(data) {
     if (redrawForms) drawForms();
     const current = ++checks;
     if (!textarea.value.trim()) {
+      lastBody = null;
+      showStatus(null, "The draft is empty.");
       fill(result);
       fill(canvas);
       return;
@@ -2398,8 +2340,10 @@ function renderCreate(data) {
     const { response, body } = await post("../api/validate");
     if (current !== checks) return;
     if (!response.ok) {
-      fill(result, el("p", { class: "error" }, body.error));
-      fill(canvas, el("p", { class: "muted" }, "The canvas appears once the JSON parses."));
+      lastBody = null;
+      showStatus(null, body.error);
+      fill(result);
+      fill(canvas, el("p", { class: "muted canvas-empty" }, "The canvas appears once the JSON parses: open the JSON to fix it."));
       return;
     }
     fill(canvas, Array.isArray(body.definition?.nodes)
@@ -2411,13 +2355,11 @@ function renderCreate(data) {
       draft.name = `${workflowId}.json`;
       storeDraft();
     }
+    lastBody = body;
+    showStatus(body);
     const sections = await workflowSections(body);
     if (current !== checks) return;
-    fill(result,
-      el("h3", {}, body.definition?.workflow_name || workflowId || "Result"),
-      body.valid ? runForm(body) : null,
-      body.valid ? saveForm() : null,
-      sections);
+    fill(result, sections);
   }
 
   function saveForm() {
@@ -2451,45 +2393,193 @@ function renderCreate(data) {
       message);
   }
 
-  const startNew = async () => {
-    openDraft(await fetchJson("new_workflow.json"), "");
-  };
+  // v2: a canvas-first editor. A top bar (name, problems, history, JSON, Dry run, Save as);
+  // the palette, the canvas (with the JSON in a drawer over it) and an inspector showing the
+  // selected node's form (none: the workflow's) above the problems; the plan, schemas and
+  // all checks fold away below.
+  let lastBody = null; // the latest check's result (POST /api/validate)
+  const nameInput = el("input", { class: "draft-name", type: "text", "aria-label": "Workflow name", placeholder: "Untitled workflow" });
+  nameInput.addEventListener("change", () => edit((d) => { d.workflow_name = nameInput.value.trim(); }));
+  const status = el("span", { class: "draft-status" });
+  const problemList = el("div", { class: "problem-list" });
+  const inspectorHead = el("div", { class: "inspector-head" });
+  const dryRunButton = el("button", { type: "button", onclick: () => dialog("Dry run", runPanel(lastBody, new URLSearchParams())) },
+    icon("flask"), "Dry run");
+  const saveButton = el("button", { type: "button", class: "primary", onclick: () => dialog("Save as", saveForm()) },
+    icon("save"), "Save as…");
+  const jsonButton = el("button", { type: "button", "aria-pressed": String(createJsonOpen), title: "Show the definition as JSON" },
+    el("span", { class: "mono" }, "{ }"), "JSON");
+  const drawer = el("section", { class: "json-drawer", "aria-label": "Definition (JSON)" },
+    el("div", { class: "drawer-head" }, el("h3", {}, "Definition"), draftActions), textarea);
+  drawer.hidden = !createJsonOpen;
+  jsonButton.addEventListener("click", () => {
+    createJsonOpen = !createJsonOpen;
+    drawer.hidden = !createJsonOpen;
+    jsonButton.setAttribute("aria-pressed", String(createJsonOpen));
+    if (createJsonOpen) textarea.focus();
+  });
+
+  // The check's verdict: in the top bar, and as a list whose node problems select the node
+  function showStatus(body, error = null) {
+    const errors = body ? body.errors || [] : [error];
+    const count = errors.length;
+    fill(status, body?.valid ? badge("good", "valid") : badge("bad", body ? `${count} problem${count === 1 ? "" : "s"}` : "not checked"));
+    dryRunButton.disabled = saveButton.disabled = !body?.valid;
+    dryRunButton.title = saveButton.title = body?.valid ? "" : "Fix the problems first";
+    const ids = (body?.definition?.nodes || []).filter((n) => n && typeof n === "object").map((n) => n.node_id);
+    const where = body ? WorkflowEdit.problems(errors, ids).nodes : new Map();
+    const nodeOf = (problem) => [...where].find(([, list]) => list.includes(problem))?.[0] ?? null;
+    fill(problemList,
+      el("h3", {}, count ? `Problems (${count})` : "Problems"),
+      count
+        ? errors.map((problem) => {
+          const id = nodeOf(problem);
+          return id === null
+            ? el("p", { class: "problem" }, problem)
+            : el("button", { type: "button", class: "problem", title: `Select ${id}`, onclick: () => selectNode(id) }, problem);
+        })
+        : el("p", { class: "muted small" }, "None: the engine's validation passes."));
+  }
+
+  // The inspector shows the selected node's card, or the workflow's when none is selected
+  function showInspector() {
+    const cards = [...forms.querySelectorAll(".node-card[data-node]")];
+    const shown = cards.find((card) => card.dataset.node === selectedNode) || null;
+    for (const card of cards) {
+      card.hidden = card !== shown;
+      if (card === shown) card.open = true;
+    }
+    for (const card of forms.querySelectorAll(".workflow-card, .memory-card")) card.hidden = Boolean(shown);
+    const type = shown?.querySelector("summary .muted")?.textContent;
+    fill(inspectorHead, shown
+      ? [el("span", { class: "eyebrow" }, `${type || "task"} node`),
+        el("button", { type: "button", class: "link", onclick: () => selectNode(null) }, "Workflow settings")]
+      : [el("span", { class: "eyebrow" }, "Workflow"),
+        el("span", { class: "muted small" }, "Select a node on the canvas to edit it.")]);
+  }
+  selectionListener = showInspector;
+
+  // A modal for the Dry run and Save forms
+  function dialog(title, content) {
+    const box = el("dialog", { class: "picker create-dialog" },
+      el("div", { class: "dialog-head" }, el("h3", {}, title),
+        el("button", { type: "button", class: "icon", "aria-label": "Close", title: "Close", onclick: () => box.close() }, icon("close"))),
+      content);
+    box.addEventListener("close", () => box.remove());
+    document.body.append(box);
+    box.showModal();
+  }
+
+  const nodeLabels = { task: "Task (LLM)", group: "Group", loop: "Loop", conditional: "Conditional", switch: "Switch",
+    aggregator: "Aggregator", human: "Human" };
+  for (const button of palette.querySelectorAll("button")) {
+    const type = button.textContent;
+    fill(button, icon("plus"), nodeLabels[type] || type);
+  }
 
   show(
-    ...workflowHeader({
-      title: "Create",
-      intro: "Write or edit a workflow definition: it is checked with the engine's validation as you type; " +
-        "a valid one can be dry-run, and saved into the workflows folder as a new file. " +
-        "To change a saved workflow, use Edit (next version) or Duplicate on its page. " +
-        "The draft is kept in this browser.",
-      actions: [
-        group("Change the draft",
-          el("button", { onclick: startNew }, icon("file"), "New"),
-          el("button", { onclick: () => check() }, icon("validate"), "Check")),
-        draftActions,
-        group("History", undoButton, redoButton),
-      ],
-    }),
-    textarea,
-    // The toolbar spans both panels, so the canvas and the node forms start on one line
-    el("div", { class: "editor" },
-      el("div", { class: "editor-toolbar" },
-        el("h3", {}, "Editor"),
+    el("div", { class: "editor-bar" },
+      el("a", { class: "button icon", href: "#/create?start", title: "Start over: a template, a blank canvas or JSON", "aria-label": "Back to the start" }, "←"),
+      nameInput,
+      status,
+      el("span", { class: "muted small" }, "Draft · kept in this browser"),
+      el("span", { class: "spacer" }),
+      undoButton, redoButton, jsonButton, dryRunButton, saveButton),
+    el("div", { class: "studio-editor" },
+      el("nav", { class: "editor-palette", "aria-label": "Add a node" },
+        el("span", { class: "eyebrow" }, "Add a node"),
         palette,
+        el("span", { class: "eyebrow" }, "Reuse"),
         copyFrom,
         copyNote,
-        el("p", { class: "muted" },
-          "Drag from one node onto another to make the second depend on the first; " +
-          "onto a group or loop to move it in, onto the empty canvas to take it out. " +
-          "A node added or copied follows the selected node. " +
-          "Click a node to open its form; click a line or a node and press Delete to remove it. " +
-          "The forms beside the canvas write into the JSON above; renaming a node updates the references to it. " +
-          "Branch targets and mappings are edited in the forms or the JSON."),
-        canvasMessage),
-      el("section", { class: "canvas-pane panel", "aria-label": "Canvas" }, canvas),
-      el("section", { class: "forms-pane panel", "aria-label": "Node forms" }, forms)),
-    result);
+        el("details", { class: "editor-help" }, el("summary", {}, "How to edit"),
+          el("p", { class: "muted small" },
+            "A node is added after the selected one. Drag from one node onto another to make the second depend on the first; " +
+            "onto a group or loop to move it in, onto the empty canvas to take it out. " +
+            "Click a line or a node and press Delete to remove it. Renaming a node updates the references to it; " +
+            "branch targets and mappings are edited in the forms or the JSON. Ctrl+Z undoes."))),
+      el("section", { class: "editor-canvas", "aria-label": "Canvas" }, canvas, canvasMessage, drawer),
+      el("aside", { class: "inspector", "aria-label": "Inspector" }, inspectorHead, forms, problemList)),
+    el("details", { class: "create-details" }, el("summary", {}, "Plan, schemas and all checks"), result));
+  view.classList.add("wide");
   if (draft.text.trim()) check(); else drawForms();
+}
+
+// v2: how to start a workflow: describe it to the builder, a template, a blank canvas or JSON;
+// an unsaved draft can be resumed (or discarded)
+function renderCreateStart(data) {
+  const workflows = data.workflows || [];
+  const builder = workflows.find((w) => w.file === "prebuilt:build_a_workflow.json");
+  const templates = workflows.filter((w) => !/^prebuilt:(build_a_workflow|workflow_builder)\.json$/.test(w.file));
+  const card = (attrs, title, text, note = null) => el(attrs.href ? "a" : "button",
+    { class: attrs.recommended ? "start-card recommended" : "start-card", ...(attrs.href ? {} : { type: "button" }),
+      ...Object.fromEntries(Object.entries(attrs).filter(([k]) => k !== "recommended")) },
+    el("span", { class: "start-title" }, title), el("span", { class: "start-text" }, text),
+    note ? el("span", { class: "start-note" }, note) : null);
+  const more = el("div", { class: "start-more" });
+
+  const useTemplate = async (file) => {
+    duplicate(await fetchJson(`../api/workflows/${workflowPath(file)}`));
+  };
+  const showTemplates = () => fill(more,
+    el("h3", {}, "Start from a template"),
+    el("p", { class: "muted small" }, "A copy with a new workflow_id opens in the editor; the original stays as it is."),
+    templates.length
+      ? el("div", { class: "template-list" }, templates.map((w) => el("button", { type: "button", class: "template", onclick: () => useTemplate(w.file) },
+        el("strong", {}, w.workflow_name || w.workflow_id || w.file),
+        el("span", { class: "muted small" }, `${w.node_count ?? "?"} nodes${w.prebuilt ? " · prebuilt" : ""}`),
+        w.description ? el("span", { class: "muted small template-text" }, w.description) : null)))
+      : el("p", { class: "muted" }, "No workflows to start from yet."));
+
+  const showImport = () => {
+    const box = el("textarea", { class: "draft", rows: "10", spellcheck: "false", "aria-label": "Workflow definition (JSON)",
+      placeholder: "Paste a workflow definition (JSON), open a file, or drop a .json file here." });
+    const message = el("p", { class: "error", role: "status" });
+    const open = () => {
+      try {
+        openDraft(JSON.parse(box.value), "");
+      } catch (error) {
+        message.textContent = `That is not JSON: ${error.message}`;
+      }
+    };
+    fill(more, el("h3", {}, "Import JSON"),
+      jsonActions("Definition", { text: () => box.value, filename: "workflow.json", set: (text) => { box.value = text; }, box }),
+      box, message,
+      el("button", { type: "button", class: "primary", onclick: open }, "Open in the editor"));
+    box.focus();
+  };
+
+  let resume = null;
+  if (draft.text.trim()) {
+    let definition = null;
+    try { definition = JSON.parse(draft.text); } catch { /* shown as unreadable */ }
+    const name = definition?.workflow_name || definition?.workflow_id || draft.name || "Untitled workflow";
+    const nodes = Array.isArray(definition?.nodes) ? `${definition.nodes.length} nodes` : "JSON that doesn't parse";
+    resume = el("div", { class: "resume" },
+      el("span", {}, "Unsaved draft: ", el("strong", {}, name), el("span", { class: "muted" }, ` (${nodes})`)),
+      el("span", { class: "page-actions" },
+        el("button", { type: "button", onclick: () => {
+          if (!confirm("Discard the draft? It is not saved.")) return;
+          draft.text = draft.name = "";
+          storeDraft();
+          route();
+        } }, "Discard"),
+        linkButton("#/create", "Resume draft", { primary: true })));
+  }
+
+  show(
+    pageHead("New workflow", "Every change is checked with the engine's validation as you go; you can switch to the JSON at any time."),
+    resume,
+    el("div", { class: "start-grid" },
+      builder
+        ? card({ href: `#/workflows/${workflowPath(builder.file)}`, recommended: true }, "✦ Describe it",
+          "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.", "Recommended")
+        : null,
+      card({ onclick: showTemplates }, "Start from a template", `Copy one of ${templates.length} workflows, yours and the prebuilt ones, and adapt it.`),
+      card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "Blank canvas",
+        "One task node to build on, with its input and output schemas set up."),
+      card({ onclick: showImport }, "Import JSON", "Paste a definition, open a file or drop one.")),
+    more);
 }
 
 // ------------------------------------------------------------ Inbox (escalations, #173)
@@ -3009,7 +3099,7 @@ async function route() {
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
   const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
   const analyticsMatch = hash.match(/^\/analytics\/([^?]+)(?:\?(.*))?$/);
-  const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create"
+  const section = hash.startsWith("/workflows") ? "workflows" : hash.startsWith("/create") ? "create"
     : hash.startsWith("/analytics") ? "analytics"
     : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
     : hash === "/schedules" ? "schedules"
@@ -3069,9 +3159,11 @@ async function route() {
     page = { url: "../api/schedules", render: renderSchedules, interval: () => null }; // a form: rendered after changes
   } else if (hash === "/settings") {
     page = { url: "../api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
-  } else if (hash === "/create") {
-    // Rendered once (the draft is the user's); the workflows list says where saves go
-    page = { url: "../api/workflows", render: renderCreate, interval: () => null };
+  } else if (hash === "/create" || hash === "/create?start") {
+    // Rendered once (the draft is the user's); the workflows list says where saves go.
+    // v2: the start chooser first, unless there is a draft to edit
+    const start = hash === "/create?start" || !draft.text.trim();
+    page = { url: "../api/workflows", render: start ? renderCreateStart : renderCreate, interval: () => null };
   } else if (hash === "/workflows") {
     page = { url: "../api/workflows", render: renderWorkflows, interval: () => listRefreshMs() };
   } else if (match) {
