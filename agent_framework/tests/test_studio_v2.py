@@ -270,3 +270,22 @@ def test_headline_names_the_node_a_run_failed_at() -> None:
 def test_tokens_add_up_the_node_executions() -> None:
     run = {"nodes": [{"total_tokens": 10}, {"total_tokens": 5}, {}]}
     assert _lib(("tokens", [run]), ("tokens", [{"nodes": [{}]}])) == [15, None]
+
+
+# ------------------------------------------------------------ workflow page helpers
+
+
+@needs_node
+def test_workflow_stats_summarise_the_recent_real_runs() -> None:
+    runs = [
+        _run("succeeded", tags=["dry-run"]),  # newest, but a dry run
+        _run("running"),
+        _run("failed", ms=3000),
+        _run("succeeded", ms=1000),
+        _run("succeeded", ms=2000),
+        _run("cancelled"),
+    ]
+    stats, empty = _lib(("workflowStats", [runs]), ("workflowStats", [[]]))
+    assert stats["last"]["status"] == "running"
+    assert (stats["finished"], stats["success_rate"], stats["p95_ms"]) == (3, 2 / 3, 3000)
+    assert empty == {"last": None, "finished": 0, "success_rate": None, "p95_ms": None}

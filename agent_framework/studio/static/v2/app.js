@@ -641,6 +641,45 @@ function tile(label, value, { href = null, tone = null, title = null, note = nul
   return href ? el("a", { ...attrs, href }, content) : el("div", attrs, content);
 }
 
+// A run's row in a run list (status, workflow, started, duration, nodes); longest: the
+// longest listed duration, which the duration bars are relative to
+function runRow(run, longest, { workflow = true } = {}) {
+  const lib = window.studioLib;
+  const open = () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; };
+  return el("tr", {
+    class: "clickable",
+    tabindex: "0",
+    onclick: open,
+    onkeydown: (event) => { if (event.key === "Enter") open(); },
+  },
+  el("td", {}, badge(run.status)),
+  el("td", { class: "run-name" },
+    workflow
+      ? el("a", { href: `#/runs/${encodeURIComponent(run.run_id)}`, onclick: (event) => event.stopPropagation() },
+        run.workflow_name || run.workflow_id)
+      : null,
+    el("div", { class: workflow ? "run-meta" : "run-meta solo" },
+      run.version ? `v${run.version}` : null, run.version ? " · " : null, lib.trigger(run),
+      run.error ? el("span", { class: "run-error", title: run.error }, ` · ${run.error}`) : null)),
+  el("td", {}, el("span", { title: time(run.started_at) }, lib.ago(run.started_at))),
+  el("td", { class: "num" },
+    el("span", { class: "duration" },
+      run.duration_ms ? el("span", { class: "duration-bar", "aria-hidden": "true" },
+        el("span", { style: `width:${Math.max(3, (run.duration_ms / longest) * 100)}%` })) : null,
+      duration(run.duration_ms) || "–")),
+  el("td", { class: "num" }, run.nodes_executed ?? "",
+    run.nodes_failed ? el("span", { class: "nodes-failed" }, ` · ${run.nodes_failed} failed`) : null));
+}
+
+function runTable(rows, { workflow = true } = {}) {
+  return el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+    el("thead", {}, el("tr", {},
+      el("th", { style: "width:14%" }, "Status"), el("th", {}, workflow ? "Workflow" : "Run"),
+      el("th", { style: "width:13%" }, "Started"),
+      el("th", { class: "num", style: "width:16%" }, "Duration"), el("th", { class: "num", style: "width:12%" }, "Nodes"))),
+    el("tbody", {}, rows)));
+}
+
 const STATUS_CHIPS = [["all", "All"], ["running", "Running"], ["waiting", "Waiting"], ["failed", "Failed"],
   ["succeeded", "Succeeded"], ["cancelled", "Cancelled"]];
 
@@ -678,29 +717,7 @@ function renderList(data, params) {
     return option;
   }));
 
-  const open = (run) => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; };
-  const rows = runs.map((run) =>
-    el("tr", {
-      class: "clickable",
-      tabindex: "0",
-      onclick: () => open(run),
-      onkeydown: (event) => { if (event.key === "Enter") open(run); },
-    },
-    el("td", {}, badge(run.status)),
-    el("td", { class: "run-name" },
-      el("a", { href: `#/runs/${encodeURIComponent(run.run_id)}`, onclick: (event) => event.stopPropagation() },
-        run.workflow_name || run.workflow_id),
-      el("div", { class: "run-meta" },
-        run.version ? `v${run.version}` : null, run.version ? " · " : null, lib.trigger(run),
-        run.error ? el("span", { class: "run-error", title: run.error }, ` · ${run.error}`) : null)),
-    el("td", {}, el("span", { title: time(run.started_at) }, lib.ago(run.started_at))),
-    el("td", { class: "num" },
-      el("span", { class: "duration" },
-        run.duration_ms ? el("span", { class: "duration-bar", "aria-hidden": "true" },
-          el("span", { style: `width:${Math.max(3, (run.duration_ms / longest) * 100)}%` })) : null,
-        duration(run.duration_ms) || "–")),
-    el("td", { class: "num" }, run.nodes_executed ?? "",
-      run.nodes_failed ? el("span", { class: "nodes-failed" }, ` · ${run.nodes_failed} failed`) : null)));
+  const rows = runs.map((run) => runRow(run, longest));
 
   const filtered = group !== "all" || hideDry || params.get("workflow_id");
   show(
@@ -724,11 +741,7 @@ function renderList(data, params) {
         }), "Hide dry runs"),
       workflowSelect),
     rows.length
-      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
-        el("thead", {}, el("tr", {},
-          el("th", { style: "width:14%" }, "Status"), el("th", {}, "Workflow"), el("th", { style: "width:13%" }, "Started"),
-          el("th", { class: "num", style: "width:16%" }, "Duration"), el("th", { class: "num", style: "width:12%" }, "Nodes"))),
-        el("tbody", {}, rows)))
+      ? runTable(rows)
       : el("div", { class: "empty" },
         filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
           : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
@@ -1309,29 +1322,220 @@ function workflowHeader({ back = null, title, tabs = null, intro = null, actions
   ];
 }
 
-// Both pages: header, graph (the Create page: JSON box and canvas), Run (and Save), sections
-async function renderWorkflow(detail) {
+// The workflow page (v2): a head with what it is and how it has run, its actions, then tabs:
+// Overview (graph and checks beside the Run panel), Nodes, Plan, Definition, Runs, Analytics
+async function renderWorkflow(detail, params = new URLSearchParams()) {
+  const lib = window.studioLib;
+  const definition = detail.definition && typeof detail.definition === "object" ? detail.definition : {};
+  const tab = ["nodes", "plan", "definition", "runs"].includes(params.get("tab")) ? params.get("tab") : "overview";
+  const name = definition.workflow_name || detail.file;
   const downloadMessage = el("div", {});
+  const recent = definition.workflow_id
+    ? await fetchJson(`../api/runs?${new URLSearchParams({ workflow_id: definition.workflow_id, limit: "50" })}`)
+      .then((data) => data.runs, () => [])
+    : [];
+  const stats = lib.workflowStats(recent);
+  const nodeCount = Array.isArray(definition.nodes) ? definition.nodes.length : 0;
+  const sections = await workflowSections(detail);
+  const [, errors, unchecked, schemas, , planSection, nodesSection, definitionSection] = sections; // the head has the summary
+
+  const content = {
+    overview: el("div", { class: "workflow-layout" },
+      el("div", { class: "workflow-main" },
+        errors,
+        el("div", { class: "card-section" },
+          graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram }),
+          detail.graph ? el("details", { class: "legend-help" }, el("summary", {}, "Legend"),
+            el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.")) : null),
+        unchecked, schemas),
+      detail.valid
+        ? runPanel(detail, params)
+        : el("aside", { class: "run-panel" }, el("h3", {}, "Run this workflow"),
+          el("p", { class: "muted" }, "Fix the validation errors to run it: Edit opens a copy to fix on the Create page."))),
+    nodes: nodesSection || el("p", { class: "empty" }, "No nodes."),
+    plan: [el("h3", {}, "Execution plan"), planSection],
+    definition: definitionSection,
+    runs: recent.length
+      ? [runTable(recent.map((run) => runRow(run, Math.max(1, ...recent.map((r) => r.duration_ms || 0)), { workflow: false })),
+        { workflow: false }),
+      el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` }, "All runs of this workflow →"))]
+      : el("p", { class: "empty" }, "No runs of this workflow yet."),
+  }[tab];
+
   show(
-    ...workflowHeader({
-      back: el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
-      title: (detail.definition || {}).workflow_name || detail.file,
-      tabs: detail.definition?.workflow_id ? workflowTabs(detail.definition.workflow_id, detail.file, "definition") : null,
-      actions: [
-        detail.definition && typeof detail.definition === "object"
+    el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" }, el("a", { href: "#/workflows" }, "Workflows"),
+      el("span", { "aria-hidden": "true" }, "/"), el("span", { class: "mono" }, detail.file)),
+    el("div", { class: "page-head" },
+      el("div", { class: "page-title" },
+        el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
+          detail.prebuilt ? badge("unset", "prebuilt") : null,
+          el("span", { class: "muted" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
+            `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "))),
+        definition.description ? el("p", { class: "workflow-description" }, definition.description) : null,
+        el("p", { class: "muted workflow-stats" },
+          stats.last
+            ? ["Last run ", el("a", { href: `#/runs/${encodeURIComponent(stats.last.run_id)}` }, lib.ago(stats.last.started_at)),
+              " (", stats.last.status, ")",
+              stats.finished ? [` · ${percent(stats.success_rate)} of the last ${stats.finished} finished runs succeeded`,
+                stats.p95_ms !== null ? ` · p95 ${duration(stats.p95_ms)}` : ""] : ""]
+            : "Not run yet (dry runs don't count).")),
+      el("div", { class: "page-actions" },
+        Object.keys(definition).length
           ? group("Change this workflow",
-            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
+            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
+              detail.prebuilt ? "Edit a copy" : "Edit as new version"),
             el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
           : null,
-        workflowDownloads(detail.file, downloadMessage),
-      ],
-      message: downloadMessage,
-    }),
-    el("h3", {}, "Graph"),
-    graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram }),
-    detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
-    detail.valid ? runForm(detail) : null,
-    await workflowSections(detail));
+        workflowDownloads(detail.file, downloadMessage))),
+    downloadMessage,
+    workflowTabs(definition.workflow_id, detail.file, tab),
+    content);
+}
+
+// v2: the Run panel of a workflow page. Real run or dry run (a real run needs a model: the
+// panel says so and links to Settings); the input as a form generated from the input schema
+// or as JSON (the same value, kept across redraws); filled from an example, a past run's
+// captured input (?from_run=<run_id>: Re-run on a run page) or a file
+const runModes = new Map(); // workflow file -> "real" | "dry"
+const inputViews = new Map(); // workflow file -> "form" | "json"
+const prefilled = new Set(); // "<file>:<run_id>": a past run's input loaded once, not again on redraws
+function runPanel(detail, params) {
+  const run = detail.run;
+  const file = detail.file;
+  const definition = detail.definition || {};
+  const examples = Array.isArray(definition.workflow_input?.examples) ? definition.workflow_input.examples : [];
+  const schema = detail.input_schema;
+  const formable = Boolean(schema && (schema.properties || schema.type === "object"));
+  const mode = runModes.get(file) || (run.available && !prefs().dryRunFirst ? "real" : "dry");
+  const inputView = formable ? (inputViews.get(file) || "form") : "json";
+  const text = () => runInputs.get(file) ?? JSON.stringify(run.input ?? {}, null, 2);
+  const message = el("div", {});
+  const panel = el("aside", { class: "run-panel", "aria-label": "Run this workflow" });
+  const redraw = () => panel.replaceWith(runPanel(detail, params));
+  const setText = (value) => { runInputs.set(file, value); redraw(); };
+
+  const fromRun = params.get("from_run");
+  if (fromRun && !prefilled.has(`${file}:${fromRun}`)) {
+    prefilled.add(`${file}:${fromRun}`);
+    fetchJson(`../api/runs/${encodeURIComponent(fromRun)}`).then((past) => {
+      const input = (past.payloads || []).find((payload) => payload.kind === "input");
+      if (input && !input.truncated && input.data !== undefined) setText(JSON.stringify(input.data, null, 2));
+      else fill(message, el("p", { class: "muted" }, "That run's input wasn't captured, so the input is the example."));
+    }, () => fill(message, el("p", { class: "error" }, "Can't load the run to re-run.")));
+  }
+
+  // The input: a schema form (its value written back as JSON text) or the JSON itself
+  let editor;
+  if (inputView === "form") {
+    let value;
+    try { value = JSON.parse(text()); } catch { value = {}; }
+    const state = { value };
+    const form = schemaForm(schema, state);
+    form.addEventListener("input", () => runInputs.set(file, JSON.stringify(state.value ?? {}, null, 2)));
+    form.addEventListener("change", () => runInputs.set(file, JSON.stringify(state.value ?? {}, null, 2)));
+    editor = el("div", { class: "run-input-form" }, form);
+  } else {
+    const box = el("textarea", { class: "draft run-input", rows: "10", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
+    box.value = text();
+    box.addEventListener("input", () => runInputs.set(file, box.value));
+    editor = el("div", {},
+      jsonActions("Workflow input", {
+        text: () => box.value,
+        filename: `${definition.workflow_id || "workflow"}_input.json`,
+        set: (value) => { box.value = value; runInputs.set(file, value); },
+        box,
+      }),
+      box);
+  }
+
+  const recentRuns = el("select", { "aria-label": "Load the input of a past run" }, el("option", { value: "" }, "From a past run…"));
+  if (definition.workflow_id) {
+    fetchJson(`../api/runs?${new URLSearchParams({ workflow_id: definition.workflow_id, limit: "10" })}`).then((data) => {
+      for (const past of data.runs) {
+        recentRuns.append(el("option", { value: past.run_id },
+          `${window.studioLib.ago(past.started_at)} · ${past.status}${window.studioLib.isDryRun(past) ? " · dry run" : ""}`));
+      }
+    }, () => {});
+  }
+  recentRuns.addEventListener("change", () => {
+    if (!recentRuns.value) return;
+    prefilled.delete(`${file}:${recentRuns.value}`);
+    redrawFrom(recentRuns.value);
+  });
+  const redrawFrom = (runId) => {
+    const next = new URLSearchParams(params);
+    next.set("from_run", runId);
+    panel.replaceWith(runPanel(detail, next));
+  };
+
+  const real = mode === "real";
+  const start = async () => {
+    let workflowInput;
+    try {
+      workflowInput = JSON.parse(text());
+    } catch (error) {
+      fill(message, el("p", { class: "error" }, `The input is not JSON: ${error.message}`));
+      return;
+    }
+    cta.disabled = true;
+    fill(message, el("p", { class: "muted" }, "Starting…"));
+    try {
+      const response = await fetch("../api/runs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ file, input: workflowInput, dry_run: !real }),
+      });
+      const body = await response.json();
+      if (response.status === 202) {
+        location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
+        return;
+      }
+      fill(message, problems(body));
+    } catch (error) {
+      fill(message, el("p", { class: "error" }, error.message));
+    }
+    cta.disabled = false;
+  };
+  const cta = el("button", { type: "button", class: "primary run-cta", onclick: start,
+    ...(real && !run.available ? { disabled: "" } : {}) },
+  icon(real ? "play" : "flask"),
+  real ? (run.available ? `Run${run.model ? ` with ${run.model}` : ""}` : "Run (needs a model)") : "Start dry run");
+
+  const segment = (key, label) => el("button", {
+    type: "button", role: "radio", "aria-checked": String(mode === key), class: mode === key ? "seg on" : "seg",
+    onclick: () => { runModes.set(file, key); redraw(); },
+  }, label);
+  const viewToggle = (key, label) => el("button", {
+    type: "button", class: inputView === key ? "chip on" : "chip", "aria-pressed": String(inputView === key),
+    onclick: () => { inputViews.set(file, key); redraw(); },
+  }, label);
+
+  fill(panel,
+    el("h3", {}, "Run this workflow"),
+    el("div", { class: "segmented", role: "radiogroup", "aria-label": "Run mode" }, segment("real", "Real run"), segment("dry", "Dry run")),
+    real && !run.available
+      ? el("p", { class: "notice warning" }, "No model is set up, so only dry runs can start. ",
+        el("a", { href: "#/settings" }, "Set up a model in Settings →"))
+      : real
+        ? el("p", { class: "muted small" }, `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`)
+        : el("p", { class: "muted small" }, "Each task node answers with the smallest valid output for its schema: " +
+          "check which nodes run and where data routing fails, without a model. Branches follow those placeholders."),
+    run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
+    el("div", { class: "run-input-head" }, el("span", {}, "Input"),
+      formable ? el("div", { class: "chips" }, viewToggle("form", "Form"), viewToggle("json", "JSON")) : null),
+    editor,
+    el("div", { class: "run-load" },
+      examples.length > 1
+        ? choice("", [["", "Example…"], ...examples.map((_, i) => [String(i), `Example ${i + 1}`])], (value) => {
+          if (value !== "") setText(JSON.stringify(examples[Number(value)], null, 2));
+        })
+        : examples.length
+          ? el("button", { type: "button", onclick: () => setText(JSON.stringify(examples[0], null, 2)) }, "Example")
+          : null,
+      recentRuns),
+    cta,
+    message);
+  return panel;
 }
 
 // Starts a run of a saved workflow, or a dry run of the Create page's draft (no file:
@@ -1488,6 +1692,8 @@ async function workflowSections(detail) {
     if (extra) tbody.append(extra);
   }
 
+  // [summary, errors, unchecked, schemas, plan heading, plan, nodes, definition, runs link]:
+  // the Create page shows them in order, the workflow page places each
   return [
     summary,
     detail.errors.length
@@ -2830,10 +3036,12 @@ async function route() {
   } else if (hash === "/analytics") {
     page = { url: "../api/analytics/workflows", render: renderAnalyticsOverview, interval: () => listRefreshMs() };
   } else if (workflowMatch) {
-    const file = workflowMatch[1].split("/").map(decodeURIComponent).join("/");
+    const [path, query] = workflowMatch[1].split("?");
+    const file = path.split("/").map(decodeURIComponent).join("/");
+    const params = new URLSearchParams(query || "");
     page = {
       url: `../api/workflows/${workflowPath(file)}`,
-      render: renderWorkflow,
+      render: (detail) => renderWorkflow(detail, params),
       interval: () => listRefreshMs(),
     };
   } else if (schemaMatch) {
