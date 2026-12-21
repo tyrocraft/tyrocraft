@@ -348,3 +348,25 @@ def test_filter_workflows_by_kind_and_words() -> None:
     assert files("TRIAGE") == ["triage.json"]  # case ignored
     assert files("meeting summarise") == ["notes.json"]  # every word, in any field
     assert files("build", "yours") == []
+
+
+def test_cron_text_puts_common_expressions_in_words() -> None:
+    cases = {
+        "0 9 * * 1-5": "At 09:00 on weekdays",
+        "30 8,17 * * *": "At 08:30, 17:30 every day",
+        "*/15 * * * *": "Every 15 minutes",
+        "* * * * *": "Every minute",
+        "5 * * * *": "Every hour at :05",
+        "0 */6 * * *": "Every 6 hours at :00",
+        "0 7 * * 0,6": "At 07:00 on weekends",
+        "0 7 * * 1,3": "At 07:00 on Mon, Wed",
+        "0 7 * * 2-4": "At 07:00 on Tue–Thu",
+        "0 0 1 * *": "At 00:00 on day 1 of the month",
+        "0 0 1 1,7 *": "At 00:00 on day 1 of the month in Jan, Jul",
+        "0 9 * * MON": None,  # names: left to the cron itself
+        "0 9 * *": None,
+        "61 9 * * *": None,
+        "": None,
+    }
+    got = _lib(*[("cronText", [expression]) for expression in cases])
+    assert dict(zip(cases, got)) == cases
