@@ -423,3 +423,20 @@ def test_dry_run_header_says_dry_run_once() -> None:
     run_page = app.split("// A dry run says so once", 1)[1].split("show(", 1)[0]
     assert 'model !== "dry-run"' in run_page
     assert "lib.trigger(run)" in run_page.split("dry ?", 1)[1]
+
+
+def test_side_column_is_shared_by_actions_tiles_and_panel() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    # The run and workflow pages mark their actions and the run's tiles for the side column
+    assert app.count('class: "page-actions side-actions"') == 2
+    assert 'class: "tiles side-tiles"' in app
+    # One width for all of them, so their edges line up
+    assert "--side-w: 340px;" in css
+    for rule in (
+        ".panel-slot { flex: 0 0 var(--side-w); max-width: var(--side-w);",
+        ".workflow-layout > .run-panel { flex: 0 0 var(--side-w); max-width: var(--side-w); }",
+        ".page-actions.side-actions { flex: 0 0 var(--side-w);",
+        "grid-template-columns: repeat(3, minmax(0, 1fr)) var(--side-w); gap: var(--layout-gap);",
+    ):
+        assert rule in css, rule
