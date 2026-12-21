@@ -370,3 +370,19 @@ def test_cron_text_puts_common_expressions_in_words() -> None:
     }
     got = _lib(*[("cronText", [expression]) for expression in cases])
     assert dict(zip(cases, got, strict=True)) == cases
+
+
+def test_analytics_overview_cells_are_labelled_for_phone_cards() -> None:
+    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
+    overview = analytics.split("function renderAnalyticsOverview", 1)[1].split("\nfunction ", 1)[0]
+    for label in (
+        "Runs",
+        "Success",
+        "Duration",
+        "Tokens",
+        "Last run",
+        "Degrading",
+        "Recommendations",
+    ):
+        assert f'"data-label": "{label}"' in overview
+    assert 'class: "workflow-cell"' in overview

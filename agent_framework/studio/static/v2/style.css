@@ -514,7 +514,7 @@ ul.history { padding-left: 18px; color: var(--muted); font-size: 13px; }
 }
 
 /* Settings page */
-.settings { display: grid; gap: 20px; max-width: 760px; }
+.settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; max-width: 760px; }
 .settings-card {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); box-shadow: var(--shadow); padding: 4px 20px 16px;
@@ -536,6 +536,7 @@ ul.history { padding-left: 18px; color: var(--muted); font-size: 13px; }
 .settings-facts { display: grid; grid-template-columns: 180px 1fr; gap: 6px 16px; margin: 8px 0; }
 .settings-facts dt { color: var(--muted); }
 .settings-facts dd { margin: 0; overflow-wrap: anywhere; }
+.settings-card > p code { overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .setting, .settings-facts { grid-template-columns: 1fr; }
   .setting-hint { grid-column: 1; }

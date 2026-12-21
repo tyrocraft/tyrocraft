@@ -97,16 +97,16 @@ function renderAnalyticsOverview(data) {
       onclick: open,
       onkeydown: (event) => { if (event.key === "Enter") open(); },
     },
-    el("td", {}, w.workflow_name || w.workflow_id, el("div", { class: "muted" }, w.workflow_id)),
-    el("td", { class: "num" }, `${w.runs}`),
-    el("td", { class: "num" }, percent(w.success_rate), trendArrow(w.trend, "success_rate")),
-    el("td", { class: "num" }, spread(w.duration_ms, duration)),
-    el("td", { class: "num" }, spread(w.tokens, String)),
-    el("td", {}, time(w.last_run_at)),
-    el("td", {}, w.degrading_nodes.length
+    el("td", { class: "workflow-cell" }, el("div", { class: "run-name" }, el("a", { href: `#/analytics/${encodeURIComponent(w.workflow_id)}`, onclick: (event) => event.stopPropagation() }, w.workflow_name || w.workflow_id)), el("div", { class: "muted small" }, w.workflow_id)),
+    el("td", { class: "num", "data-label": "Runs" }, `${w.runs}`),
+    el("td", { class: "num", "data-label": "Success" }, percent(w.success_rate), trendArrow(w.trend, "success_rate")),
+    el("td", { class: "num", "data-label": "Duration" }, spread(w.duration_ms, duration)),
+    el("td", { class: "num", "data-label": "Tokens" }, spread(w.tokens, String)),
+    el("td", { "data-label": "Last run" }, el("span", { title: time(w.last_run_at) }, window.studioLib.ago(w.last_run_at))),
+    el("td", { "data-label": "Degrading" }, w.degrading_nodes.length
       ? el("span", { class: "trend worse" }, `↓ ${w.degrading_nodes.join(", ")}`)
       : el("span", { class: "muted" }, "–")),
-    el("td", { class: "num" }, w.recommendations ? el("strong", {}, `${w.recommendations}`) : el("span", { class: "muted" }, "–")));
+    el("td", { class: "num", "data-label": "Recommendations" }, w.recommendations ? el("strong", {}, `${w.recommendations}`) : el("span", { class: "muted" }, "–")));
   });
   show(
     pageHead("Analytics", rows.length
