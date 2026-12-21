@@ -1216,6 +1216,7 @@ async function renderRun(run) {
   // The note when there is no p95 / p50 to compare with, as the Workflow success card says it
   const noComparison = analytics?.runs ? `too few of the last ${analytics.runs} runs to compare` : "no finished runs to compare yet";
   const tokensP50 = analytics?.runs ? analytics.workflow.tokens.p50 : null;
+  const restoreChat = keepChat();
   show(
     crumbs(["#/", "Runs"], run.workflow_file ? [`#/workflows/${workflowPath(run.workflow_file)}`, name] : name),
     el("section", { class: `run-hero ${head.tone}` },
@@ -1315,6 +1316,7 @@ async function renderRun(run) {
           history.replaceState(null, "", `#/runs/${encodeURIComponent(run.run_id)}${query}`);
         })),
       panelSlot));
+  restoreChat();
 }
 
 // The run's log records, those below the level chosen (a preference) hidden
@@ -3247,13 +3249,18 @@ function chatPanel(run, chat, open) {
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) submit();
       },
     });
+    box.dataset.escalation = open.escalation_id;
     box.value = chatDrafts.get(open.escalation_id) || "";
     const submit = async () => {
       const text = box.value.trim();
       if (!text || !send) return;
       if (await act("resolve", {
         action: send.action.id, response: { [send.field]: text }, idempotency_key: crypto.randomUUID(),
-      })) chatDrafts.delete(open.escalation_id);
+      })) {
+        chatDrafts.delete(open.escalation_id);
+        const thread = view.querySelector(".thread");
+        if (thread) thread.scrollTop = thread.scrollHeight; // follow your own message
+      }
     };
     const progress = typeof open.context?.progress === "number"
       ? el("div", { class: "progress", title: "How clear the task is" },
@@ -3275,8 +3282,30 @@ function chatPanel(run, chat, open) {
   }
   return el("section", { class: "chat" },
     el("h3", {}, "Conversation"),
-    el("div", { class: "thread" }, bubbles),
+    el("div", { class: "thread", "data-run": run.run_id }, bubbles),
     composer);
+}
+
+// Call before a redraw of the run page; the returned function, called after it, puts the
+// chat back as it was: the thread's scroll position (at its end if it was there, or for
+// another run) and, while the same question is open, the message box's focus and selection
+function keepChat() {
+  const thread = view.querySelector(".thread");
+  const top = thread && thread.scrollHeight - thread.scrollTop - thread.clientHeight > 8 ? thread.scrollTop : null;
+  const box = document.activeElement?.closest(".composer textarea");
+  const boxTop = box?.scrollTop;
+  return () => {
+    const newThread = view.querySelector(".thread");
+    if (newThread) {
+      const keep = top !== null && newThread.dataset.run === thread.dataset.run;
+      newThread.scrollTop = keep ? top : newThread.scrollHeight;
+    }
+    const newBox = box && view.querySelector(".composer textarea");
+    if (!newBox || newBox.dataset.escalation !== box.dataset.escalation) return;
+    newBox.focus({ preventScroll: true });
+    newBox.setSelectionRange(box.selectionStart, box.selectionEnd, box.selectionDirection);
+    newBox.scrollTop = boxTop;
+  };
 }
 
 // The task the assistant proposes: its name and description (a task specification)
@@ -3435,7 +3464,7 @@ async function route() {
     };
   }
 
-  let shown = null; // the JSON on screen
+  let shown = null; // the fingerprint of the data on screen
   const refresh = async () => {
     clearTimeout(timer);
     if (current !== generation || document.hidden) return; // resumed on visibilitychange
@@ -3443,7 +3472,7 @@ async function route() {
     try {
       const data = await fetchJson(page.url);
       if (current !== generation) return;
-      const text = JSON.stringify(data);
+      const text = window.studioLib.fingerprint(data);
       if (text !== shown) {
         await page.render(data);
         showSelection();

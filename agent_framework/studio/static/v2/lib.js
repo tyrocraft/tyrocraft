@@ -19,6 +19,12 @@
     return new Date(then).toLocaleDateString();
   }
 
+  // A page's data as text, to redraw only when it changed: without heartbeat_at, which a
+  // waiting run renews every few seconds and no page shows
+  function fingerprint(data) {
+    return JSON.stringify(data, (key, value) => (key === "heartbeat_at" ? undefined : value));
+  }
+
   // The run list's status chips: each groups the run statuses it shows
   const STATUS_GROUPS = {
     running: ["queued", "running"],
@@ -220,7 +226,7 @@
   }
 
   const api = { cronText, filterWorkflows, statsByWorkflow, ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
-    nodeTree, timeline, failedNode, headline, tokens, workflowStats };
+    nodeTree, timeline, failedNode, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);

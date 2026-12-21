@@ -488,7 +488,8 @@ fieldset.schema-object { border: 1px solid var(--border); border-radius: var(--r
 ul.history { padding-left: 18px; color: var(--muted); font-size: 13px; }
 
 /* ── Chat (#186) ─────────────────────────────────────────────────────── */
-.thread { display: flex; flex-direction: column; gap: 10px; max-width: 760px; }
+.chat > :is(h3, .thread, .composer) { max-width: 760px; margin-inline: auto; }
+.thread { display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; }
 .bubble { padding: 10px 14px; border-radius: 16px; max-width: 80%; white-space: pre-wrap; line-height: 1.5; }
 .bubble.assistant { align-self: flex-start; background: var(--surface-2); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
 .bubble.user { align-self: flex-end; background: var(--accent); color: var(--on-accent); border-bottom-right-radius: 4px; }
@@ -496,7 +497,7 @@ ul.history { padding-left: 18px; color: var(--muted); font-size: 13px; }
 .bubble .by { display: block; font-size: 11px; color: var(--muted); margin-top: 4px; text-align: right; }
 .bubble.thinking { color: var(--muted); font-style: italic; }
 .bubble.proposal p { margin: 0 0 4px; }
-.composer { max-width: 760px; margin-top: 14px; }
+.composer { margin-top: 14px; }
 .composer textarea { width: 100%; padding: 10px 12px; border-radius: var(--radius); }
 .composer .progress { margin-left: auto; color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 4px; }
 

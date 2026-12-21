@@ -541,3 +541,27 @@ def test_kpi_cards_are_consistent_across_pages() -> None:
     for label in ("Workflows", "Finished runs", "Getting worse", "Recommendations"):
         assert f'tile("{label}"' in overview
     assert "analyticsTiles(data.workflows)" in _function(analytics, "renderAnalyticsOverview")
+
+
+@needs_node
+def test_fingerprint_ignores_heartbeats() -> None:
+    def run(beat: str, status: str = "suspended") -> Dict[str, Any]:
+        return {"status": status, "heartbeat_at": beat, "children": [{"heartbeat_at": beat}]}
+
+    first, beat, changed = _lib(
+        ("fingerprint", [run("1")]),
+        ("fingerprint", [run("2")]),
+        ("fingerprint", [run("2", "running")]),
+    )
+    assert first == beat != changed
+
+
+def test_chat_is_centered_scrolls_and_survives_redraws() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".chat > :is(h3, .thread, .composer) { max-width: 760px; margin-inline: auto; }" in css
+    assert re.search(r"\.thread \{[^}]*max-height: 60vh; overflow-y: auto;", css)
+    # Pages redraw only on a real change, and the run page puts the chat back after it
+    assert "studioLib.fingerprint(data)" in _function(app, "route")
+    run = _function(app, "renderRun")
+    assert run.index("keepChat()") < run.index("  show(") < run.index("restoreChat()")
