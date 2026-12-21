@@ -192,6 +192,18 @@ def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
     assert '<script src="lib.js" defer>' in index
 
 
+def test_create_start_points_to_the_prebuilt_builders() -> None:
+    # The start chooser links "Describe it" to the builder and leaves both builders out of
+    # the templates, by their prebuilt file names
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    prebuilt = STATIC_DIR.parents[1] / "workflows"
+    named = set(re.findall(r"prebuilt:\(?([a-z_|]+)\)?\\?\.json", app))
+    files = {name for group in named for name in group.split("|")}
+    assert {"build_a_workflow", "workflow_builder"} <= files
+    for name in files:
+        assert (prebuilt / f"{name}.json").is_file(), name
+
+
 # ------------------------------------------------------------ run page helpers
 
 
