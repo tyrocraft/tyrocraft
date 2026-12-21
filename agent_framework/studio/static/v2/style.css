@@ -714,7 +714,7 @@ button.chip.on:not(.link) { background: var(--accent-soft); border-color: color-
 /* Run list */
 .table-scroll { overflow-x: auto; border-radius: var(--radius); }
 table.runs td { vertical-align: middle; }
-.run-name > a { color: var(--fg); font-weight: 600; }
+.run-name > a, span.run-name { color: var(--fg); font-weight: 600; }
 .run-meta { color: var(--muted); font-size: 12.5px; max-width: min(560px, 42vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .run-error { color: var(--muted); }
 .duration { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
@@ -785,6 +785,7 @@ nav.breadcrumb a:hover { background: none; text-decoration: underline; }
   .side-actions > a.button { grid-column: 1 / -1; }
   .side-actions > .btn-group { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; }
   .side-actions :is(button, a.button) { width: 100%; min-width: 0; justify-content: center; }
+  .side-actions > .btn-group > :is(button, a.button) + :is(button, a.button) { width: calc(100% + 1px); } /* makes up for the joined border's -1px */
   .tiles.side-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)) var(--side-w); gap: var(--layout-gap); }
 }
 
@@ -846,6 +847,7 @@ button.seg.on:not(.link) { background: var(--surface); color: var(--fg); box-sha
 .segmented.compact { display: inline-flex; padding: 2px; gap: 2px; }
 .segmented.compact button.seg:not(.link) { flex: none; height: 26px; padding: 0 12px; font-size: 12.5px; }
 .notice { margin: 0; padding: 10px 12px; border-radius: var(--radius-sm); font-size: 13px; }
+main > .notice:not(:last-child) { margin-bottom: 14px; }
 .notice.warning { background: var(--wait-bg); color: var(--wait); }
 .notice.warning a { color: inherit; font-weight: 600; text-decoration: underline; }
 .run-input-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 13px; }
@@ -993,7 +995,7 @@ input.list-search { flex: 0 1 320px; min-width: 180px; }
   color: var(--fg); opacity: 0.8; font-size: 13px; max-width: 620px; margin: 2px 0;
 }
 td.row-action { text-align: right; white-space: nowrap; }
-td.row-action a.button { height: 30px; padding: 0 12px; }
+td.row-action :is(a.button, button:not(.link)) { height: 30px; padding: 0 12px; }
 a.chip {
   display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px;
   border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: var(--control-font);
@@ -1009,7 +1011,8 @@ td[data-label="Last run"] { white-space: nowrap; }
 
 /* ---- Studio v2: Settings ---- */
 .settings-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 24px; align-items: start; }
-.settings-nav { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 2px; }
+/* Its labels in line with the page's edge; the hover background reaches into the margin */
+.settings-nav { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 2px; margin-left: -10px; }
 .settings-nav button.link {
   text-align: left; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--fg); font-weight: 600; text-decoration: none;
 }
@@ -1094,6 +1097,7 @@ td[data-label="Last run"] { white-space: nowrap; }
   table.workflows td[data-label="Last run"] { white-space: normal; }
   .workflow-cell .run-name { white-space: normal; }
 }
+@media (max-width: 640px) { .workflow-cell .run-meta { max-width: 100%; } } /* a card's full width, not a column's */
 
 /* ---- Studio v2: the Create editor on phones ---- */
 .sheet-close { display: none; }

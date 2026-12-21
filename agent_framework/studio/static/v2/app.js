@@ -634,6 +634,13 @@ function pageHead(title, subtitle, ...actions) {
     actions.length ? el("div", { class: "page-actions" }, actions) : null);
 }
 
+// A page's breadcrumb (v2): its section, then the page; each crumb a [href, label] link or a label
+function crumbs(...items) {
+  return el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" }, items.map((item, i) => [
+    i ? el("span", { "aria-hidden": "true" }, "/") : null,
+    Array.isArray(item) ? el("a", { href: item[0] }, item[1]) : el("span", {}, item)]));
+}
+
 // A link styled as a button (v2): navigation, not an action on the page
 function linkButton(href, label, { primary = false, iconName = null, title = null } = {}) {
   return el("a", { href, class: primary ? "button primary" : "button", ...(title ? { title } : {}) },
@@ -1154,8 +1161,7 @@ async function renderRun(run) {
   const durationP95 = analytics?.runs ? analytics.workflow.duration_ms.p95 : null;
   const tokensP50 = analytics?.runs ? analytics.workflow.tokens.p50 : null;
   show(
-    el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" }, el("a", { href: "#/" }, "Runs"), el("span", { "aria-hidden": "true" }, "/"),
-      run.workflow_file ? el("a", { href: `#/workflows/${workflowPath(run.workflow_file)}` }, name) : el("span", {}, name)),
+    crumbs(["#/", "Runs"], run.workflow_file ? [`#/workflows/${workflowPath(run.workflow_file)}`, name] : name),
     el("section", { class: `run-hero ${head.tone}` },
       el("div", { class: "hero-mark", "aria-hidden": "true" }),
       el("div", { class: "hero-text" },
@@ -1412,8 +1418,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
 
   view.classList.add("wide");
   show(
-    el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" }, el("a", { href: "#/workflows" }, "Workflows"),
-      el("span", { "aria-hidden": "true" }, "/"), el("span", {}, name)),
+    crumbs(["#/workflows", "Workflows"], name),
     el("div", { class: "page-head" },
       el("div", { class: "page-title" },
         el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
@@ -1776,12 +1781,11 @@ function renderSchemas(data) {
   }
 
   show(
-    pageHead("Schemas", null),
-    el("p", { class: "muted" },
+    pageHead("Schemas", [
       "The JSON Schemas workflows refer to by file name, looked up in this order (the first match wins): ",
       data.directories.map((d, i) => [i ? ", then " : "", el("span", { class: "mono" }, d.path),
         d.source === "bundled" ? " (the package's)" : ""]),
-      ". Start the studio with --schemas DIR to add your own."),
+      ". Start the studio with --schemas DIR to add your own."]),
     el("div", { class: "toolbar" }, search, chips),
     body);
   draw();
@@ -1803,8 +1807,8 @@ function renderSchema(schema) {
     return t ?? (property.enum ? "enum" : property.oneOf || property.anyOf ? "one of" : "");
   };
   show(
-    el("p", {}, el("a", { href: "#/schemas" }, "← All schemas")),
-    el("h2", { class: "mono" }, schema.name),
+    crumbs(["#/schemas", "Schemas"], schema.name),
+    el("div", { class: "page-head" }, el("div", { class: "page-title" }, el("h2", { class: "mono" }, schema.name))),
     facts(
       [
         ["File", el("span", { class: "mono" }, schema.path)],
@@ -2972,8 +2976,8 @@ function renderEscalation(e) {
   const graph = graphElement(e.graph, "No definition of this run's workflow version in the workflows directory.", { diagram: e.diagram });
   const run = e.run;
   show(
-    el("p", {}, el("a", { href: "#/inbox" }, "← Inbox")),
-    el("h2", {}, e.title),
+    crumbs(["#/inbox", "Inbox"], e.title),
+    pageHead(e.title, null),
     facts([
       ["Status", [badge(e.status), " ", badge(`severity-${e.severity}`, e.severity)]],
       ["Kind", e.kind.replace("_", " ")],
@@ -3324,9 +3328,8 @@ async function route() {
       if (shown === null) {
         setLive(null);
         const home = document.querySelector(`nav a[data-section="${section}"]`);
-        show(el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" },
-          el("a", { href: home ? home.getAttribute("href") : "#/" },
-            home ? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs")),
+        show(crumbs([home ? home.getAttribute("href") : "#/",
+          home ? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs"]),
         el("p", { class: "error" }, error.message));
         return;
       }

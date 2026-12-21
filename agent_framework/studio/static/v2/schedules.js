@@ -49,26 +49,30 @@ async function renderSchedules(data) {
     const { response, body: answer } = await sendSchedule(method, `../api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body);
     if (response.ok) route(); else fill(message, ...problems(answer));
   };
+  // Each schedule's workflow as in the other lists: its name in bold, its file below
+  const names = new Map(workflows.map((w) => [w.file, w.workflow_name || w.workflow_id]));
   const rows = data.schedules.map((s) => el("tr", {},
-    el("td", {}, el("a", { href: `#/workflows/${workflowPath(s.workflow_file)}` }, s.workflow_file),
-      el("div", { class: "muted" }, s.workflow_id || "")),
+    el("td", { class: "workflow-cell" },
+      el("div", { class: "run-name" }, el("a", { href: `#/workflows/${workflowPath(s.workflow_file)}` },
+        names.get(s.workflow_file) || s.workflow_id || s.workflow_file)),
+      el("div", { class: "run-meta mono" }, s.workflow_file.replace(/^prebuilt:/, ""))),
     el("td", {}, window.studioLib.cronText(s.cron) ?? el("code", { class: "nowrap" }, s.cron),
       el("div", { class: "muted" }, window.studioLib.cronText(s.cron) ? el("code", {}, s.cron) : null, " ", s.timezone)),
-    el("td", {}, s.enabled ? time(s.next_run_at) : el("span", { class: "muted" }, "paused")),
-    el("td", {}, lastRun(s)),
+    el("td", { "data-label": "Next run" }, s.enabled ? time(s.next_run_at) : el("span", { class: "muted" }, "paused")),
+    el("td", { "data-label": "Last run" }, lastRun(s)),
     el("td", {}, OVERLAP_LABELS[s.overlap] || s.overlap),
     el("td", {},
       el("label", { class: "toggle-label" },
         toggle(s.enabled, `Enabled: ${s.workflow_file} (${s.cron})`, (event) => act("PUT", s, { enabled: event.target.checked })),
         s.enabled ? "On" : el("span", { class: "muted" }, "Off"))),
-    el("td", { class: "nowrap" },
+    el("td", { class: "row-action" }, group("This schedule",
       el("button", { onclick: () => {
         fill(form, scheduleForm(workflows, data.timezone, s));
         form.scrollIntoView({ behavior: "smooth", block: "start" });
-      } }, "Edit"), " ",
+      } }, icon("edit"), "Edit"),
       el("button", {
         onclick: () => { if (confirm(`Delete the schedule of ${s.workflow_file} (${s.cron})?`)) act("DELETE", s); },
-      }, "Delete"))));
+      }, icon("close"), "Delete")))));
   // v2: the form opens from the page head (and is open when there is no schedule yet)
   const newSchedule = () => {
     fill(form, scheduleForm(workflows, data.timezone));
