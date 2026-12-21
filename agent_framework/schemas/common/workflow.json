@@ -486,6 +486,10 @@
           "$ref": "#/$defs/function_config",
           "description": "The function to call when node_type is 'function'"
         },
+        "workflow_config": {
+          "$ref": "#/$defs/workflow_config",
+          "description": "The workflow to run when node_type is 'workflow'"
+        },
         "error_handling": {
           "$ref": "orchestration.json#/$defs/error_handling_config",
           "description": "Node-specific error handling override"
@@ -519,6 +523,24 @@
         "output_schema": {
           "$ref": "#/$defs/schema_source",
           "description": "Optional schema the function's result must satisfy"
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_config": {
+      "type": "object",
+      "description": "A workflow run as a node: its mapped input (input_mapping) is the workflow's input and the workflow's output the node's; it runs as its own run, linked to this one (see agent_framework.core.subworkflows)",
+      "required": ["workflow"],
+      "properties": {
+        "workflow": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The workflow file: 'prebuilt:<file>' for a prebuilt workflow, else a file in the engine's workflows directory (WorkflowEngine(workflows_dir=...))"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The version the workflow must have; another version fails the run before it starts"
         }
       },
       "additionalProperties": false

@@ -1440,7 +1440,7 @@ function duplicate(detail) {
 }
 
 let nodeTemplates = null; // node_templates.json, fetched on first use
-const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function"];
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function", "workflow"];
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
 // The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.

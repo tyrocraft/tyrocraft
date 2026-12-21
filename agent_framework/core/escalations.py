@@ -574,7 +574,8 @@ class EscalationStore:
 
         Args:
             resumable: Runs for which it returns True are left alone: a worker
-                will resume them (e.g. their job is not done)
+                will resume them (e.g. their job is not done); a workflow node's
+                child run goes with the run at the top of its parent runs
         """
         cutoff = (_now() - timedelta(seconds=max_heartbeat_age_seconds)).isoformat()
         abandoned: List[str] = []
@@ -582,7 +583,7 @@ class EscalationStore:
             for run in self.store.find(self.runs_collection, {"status": SUSPENDED}):
                 if (run.get("heartbeat_at") or run.get("started_at") or "") >= cutoff:
                     continue
-                if resumable is not None and resumable(run["run_id"]):
+                if resumable is not None and resumable(self._root_run_id(run)):
                     continue
                 self.store.update(
                     self.runs_collection,
@@ -597,6 +598,17 @@ class EscalationStore:
                 self._cancel_escalations(run["run_id"], "abandoned")
                 abandoned.append(run["run_id"])
         return abandoned
+
+    def _root_run_id(self, run: Dict[str, Any]) -> str:
+        """The run at the top of a run's parent runs (workflow nodes' child runs)."""
+        seen = {run["run_id"]}
+        while (parent_id := run.get("parent_run_id")) and parent_id not in seen:
+            parent = self.store.find_one(self.runs_collection, {"run_id": parent_id})
+            if parent is None:
+                break
+            run = parent
+            seen.add(parent_id)
+        return str(run["run_id"])
 
     # ------------------------------------------------------------------ wait
 

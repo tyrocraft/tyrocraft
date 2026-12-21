@@ -15,7 +15,7 @@ import time
 import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from jsonschema import Draft7Validator
 
@@ -84,11 +84,14 @@ class RunLogger(WorkflowStatusLogger):
         super().__init__(store=store, capture_payloads=True)
         self.on_start: Callable[[str], None] = on_start or (lambda run_id: None)
 
-    def workflow_started(self, run_id: str, workflow_definition: Record) -> None:
+    def workflow_started(
+        self, run_id: str, workflow_definition: Record, parent: Optional[Tuple[str, str]] = None
+    ) -> None:
         try:
-            super().workflow_started(run_id, workflow_definition)
+            super().workflow_started(run_id, workflow_definition, parent)
         finally:
-            self.on_start(run_id)
+            if parent is None:  # a workflow node's child run is not the run started
+                self.on_start(run_id)
 
 
 def _now() -> str:
@@ -409,7 +412,16 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             )
             for node in record.nodes
         ]
-        escalations = EscalationStore(status_logger.store).query(run_id=run_id)
+        children = status_logger.child_runs(run_id)
+        # The run's questions, then those its child runs (and theirs) wait for
+        descendants, pending = [], list(children)
+        while pending:
+            descendants.append(child := pending.pop(0))
+            pending += status_logger.child_runs(child.run_id)
+        escalation_store = EscalationStore(status_logger.store)
+        escalations = escalation_store.query(run_id=run_id) + [
+            e for child in descendants for e in escalation_store.query(run_id=child.run_id)
+        ]
         build = status_logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
         if build is not None:
             build.pop("task", None)  # kept for a re-claimed job only
@@ -431,6 +443,7 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
                 e.model_copy(update={"presentation": asks.get(e.node_id or "", "form")})
                 for e in escalations
             ],
+            "children": children,
             "build": build,
             "analytics": analytics,
             "workflow_file": entry["file"] if entry else None,
@@ -484,6 +497,7 @@ def engine(
         assets=(assets := ctx.catalog()),
         schema_dirs=None if assets else ctx.schema_dirs,
         prompt_dirs=None if assets else ctx.prompt_dirs,
+        workflows_dir=None if assets else ctx.workflows_dir,
         escalations=EscalationStore(ctx.run_store()),
         mcp_servers=ctx.mcp_servers,
         model_registry_path=str(ctx.model_registry_path) if ctx.model_registry_path else None,

@@ -72,5 +72,11 @@
     "dependencies": [],
     "input_mapping": {},
     "function_config": { "function": "my_function" }
+  },
+  "workflow": {
+    "node_type": "workflow",
+    "dependencies": [],
+    "input_mapping": {},
+    "workflow_config": { "workflow": "prebuilt:clarify_task.json" }
   }
 }

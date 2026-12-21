@@ -512,7 +512,12 @@ class Run(RunSummary):
     tool_calls: List[ToolCall]
     logs: List[LogRecord]
     payloads: List[Payload] = Field(description="The run's own payloads (a node's: on the node)")
-    escalations: List[Escalation]
+    escalations: List[Escalation] = Field(
+        description="The run's escalations, then those of the runs its workflow nodes run"
+    )
+    children: List[RunSummary] = Field(
+        default_factory=list, description="The runs its workflow nodes run (parent_run_id)"
+    )
     build: Optional[BuildRecord] = Field(description="The build record of a build run")
     analytics: WorkflowAnalytics
     workflow_file: Optional[str] = Field(description="None when not in the catalog")

@@ -209,9 +209,23 @@ class WorkflowStatusLogger:
             )
             record_event(self.store, "run", run_id, QUEUED)
 
-    def workflow_started(self, run_id: str, workflow_definition: Dict[str, Any]) -> None:
-        """Record the start of a workflow run (a queued run's record is updated)."""
+    def workflow_started(
+        self,
+        run_id: str,
+        workflow_definition: Dict[str, Any],
+        parent: Optional[Tuple[str, str]] = None,
+    ) -> None:
+        """Record the start of a workflow run (a queued run's record is updated).
+
+        ``parent``: the run and node ID of the workflow node that runs it, kept as
+        ``parent_run_id`` and ``parent_node_id``; the run also gets the parent
+        run's tags (how it was started, e.g. ``dry-run``).
+        """
         record = self._run_record(run_id, workflow_definition)
+        if parent is not None:
+            record["parent_run_id"], record["parent_node_id"] = parent
+            inherited = self._run(parent[0]).get("tags") or []
+            record["tags"] += [tag for tag in inherited if tag not in record["tags"]]
         with self.store.transaction():
             if not self.store.update(self.runs_collection, {"run_id": run_id}, record):
                 self.store.insert(self.runs_collection, record)
@@ -319,6 +333,23 @@ class WorkflowStatusLogger:
             self.store.update(self.runs_collection, {"run_id": run_id}, {"status": RUNNING})
             record_event(self.store, "run", run_id, RUNNING)
         self._emit(logging.INFO, "Workflow %s run %s resumed", self._run(run_id))
+
+    def has_suspended_child(self, run_id: str) -> bool:
+        """Whether a run that a workflow node of ``run_id`` runs is suspended."""
+        query = {"parent_run_id": run_id, "status": SUSPENDED}
+        return self.store.find_one(self.runs_collection, query) is not None
+
+    def child_runs(self, run_id: str) -> List[RunSummary]:
+        """The runs that workflow nodes of ``run_id`` run, oldest first."""
+        runs = [
+            RunSummary.model_validate(_public(r))
+            for r in self.store.find(self.runs_collection, {"parent_run_id": run_id})
+        ]
+        return sorted(runs, key=lambda r: r.started_at or "")
+
+    def node_child_run(self, node_run_id: str, child_run_id: str) -> None:
+        """Record the run a workflow node execution runs, as its ``child_run_id``."""
+        self._node_status(node_run_id, {"status": RUNNING, "child_run_id": child_run_id})
 
     def node_waiting(self, node_run_id: str, escalation_id: str) -> None:
         """Record that a node execution waits for a person (until node_finished)."""

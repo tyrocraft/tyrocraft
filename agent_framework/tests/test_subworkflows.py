@@ -1,0 +1,343 @@
+"""Workflow nodes: a workflow that runs another workflow as a node (#256)."""
+
+import json
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pytest
+
+from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core.escalations import EscalationStore
+from agent_framework.core.functions import FunctionContext
+from agent_framework.core.nosql_engine import TinyDBEngine
+from agent_framework.core.subworkflows import child_run_id, load_workflow_file
+from agent_framework.core.workflow_exceptions import WorkflowError
+from agent_framework.core.workflow_validator import WorkflowValidator
+from agent_framework.dry_run import DryRunClient
+from agent_framework.tests.records import plain
+
+
+def _schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    return {"source_type": "inline", "inline": schema}
+
+
+def _workflow(workflow_id: str, *nodes: Dict[str, Any], version: str = "1.0.0") -> Dict[str, Any]:
+    return {
+        "workflow_id": workflow_id,
+        "workflow_name": workflow_id.capitalize(),
+        "version": version,
+        "execution_strategy": "sequential",
+        "workflow_input": {"schema": _schema({"type": "object"})},
+        "workflow_output": {
+            "schema": _schema({"type": "object"}),
+            "source_nodes": [nodes[-1]["node_id"]],
+        },
+        "nodes": list(nodes),
+    }
+
+
+def _double(**extra: Any) -> Dict[str, Any]:
+    return {
+        "node_id": "double",
+        "node_type": "function",
+        "dependencies": [],
+        "input_mapping": {"x": {"from": "workflow_input.x"}},
+        "function_config": {"function": "double"},
+        **extra,
+    }
+
+
+def _call(file: str, node_id: str = "call", **config: Any) -> Dict[str, Any]:
+    return {
+        "node_id": node_id,
+        "node_type": "workflow",
+        "dependencies": [],
+        "input_mapping": {"x": {"from": "workflow_input.n"}},
+        "workflow_config": {"workflow": file, **config},
+    }
+
+
+def double(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+    if data["x"] < 0:
+        raise ValueError("negative")
+    return {"y": data["x"] * 2}
+
+
+class Client:
+    """A dry run's answers, but a real client to the engine: human nodes ask people."""
+
+    def __init__(self) -> None:
+        self.chat = DryRunClient().chat
+
+
+class Setup:
+    """A workflows directory with a child workflow, and an engine with a status logger."""
+
+    def __init__(self, tmp_path: Path, *children: Dict[str, Any]):
+        self.dir = tmp_path / "workflows"
+        self.dir.mkdir()
+        for child in children or (_workflow("child", _double()),):
+            self.save(child)
+        self.store = TinyDBEngine(":memory:")
+        self.escalations = EscalationStore(self.store, poll_seconds=0.02)
+        self.status = WorkflowStatusLogger(store=self.store)
+        self.engine = WorkflowEngine(
+            llm_client=Client(),
+            status_logger=self.status,
+            escalations=self.escalations,
+            workflows_dir=self.dir,
+        )
+        self.engine.register_function("double", double)
+
+    def save(self, definition: Dict[str, Any]) -> None:
+        (self.dir / f"{definition['workflow_id']}.json").write_text(json.dumps(definition))
+
+    def run(self, parent: Dict[str, Any], n: int = 3, run_id: str = "parent") -> Any:
+        return self.engine.execute(parent, {"n": n}, run_id=run_id)
+
+    def runs(self) -> Dict[str, Dict[str, Any]]:
+        return {run["run_id"]: run for run in plain(self.status.query())}
+
+
+def test_a_workflow_node_runs_the_workflow_as_a_linked_child_run(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+
+    result = setup.run(_workflow("parent", _call("child.json")))
+
+    assert result.success, result.error
+    assert result.output == {"y": 6}
+    child_id = child_run_id("parent", "call")
+    child = setup.runs()[child_id]
+    assert (child["workflow_id"], child["status"]) == ("child", "succeeded")
+    assert (child["parent_run_id"], child["parent_node_id"]) == ("parent", "call")
+    node = plain(setup.status.get_node_runs("parent"))[0]
+    assert (node["node_type"], node["child_run_id"]) == ("workflow", child_id)
+    assert result.node_results["call"].metadata["child_run_id"] == child_id
+    # The child's nodes are its own, not nested in the workflow node
+    child_nodes = plain(setup.status.get_node_runs(child_id))
+    assert [(n["node_id"], n["parent_node_id"]) for n in child_nodes] == [("double", None)]
+
+
+def test_the_pinned_version_must_match(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    parent = _workflow("parent", _call("child.json", version="2.0.0"))
+
+    valid, errors = setup.engine.validate(parent)
+    result = setup.run(parent)
+
+    assert not valid
+    assert errors == [
+        "Node 'call': Workflow 'child.json' is version '1.0.0', not the pinned '2.0.0'"
+    ]
+    assert not result.success
+    assert "not the pinned '2.0.0'" in str(result.error)
+    assert child_run_id("parent", "call") not in setup.runs()
+
+
+def test_a_workflow_must_not_call_itself(tmp_path: Path) -> None:
+    loop = _workflow("loop", _call("loop.json"))
+    alpha, beta = _workflow("alpha", _call("beta.json")), _workflow("beta", _call("alpha.json"))
+    setup = Setup(tmp_path, loop, alpha, beta)
+
+    assert setup.engine.validate(loop)[1] == [
+        "Node 'call' workflow 'loop.json' (loop) calls loop: a workflow must not call itself"
+    ]
+    assert setup.engine.validate(alpha)[1] == [
+        "Node 'call' workflow 'beta.json': Node 'call' workflow 'alpha.json' (alpha) calls "
+        "alpha -> beta: a workflow must not call itself"
+    ]
+    assert not setup.run(loop).success
+
+
+def test_validation_reports_the_child_workflows_problems(tmp_path: Path) -> None:
+    broken = _workflow("child", _double(function_config={"function": "missing"}))
+    setup = Setup(tmp_path, broken)
+
+    errors = setup.engine.validate(_workflow("parent", _call("child.json")))[1]
+
+    assert errors == [
+        "Node 'call' workflow 'child.json': Node 'double' references unknown function "
+        "'missing' (register it with register_function)"
+    ]
+
+
+def test_a_failed_child_run_fails_the_node(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+
+    call = _call("child.json", node_id="call")
+    call["error_handling"] = {"strategy": "fail"}
+    result = setup.run(_workflow("parent", call), n=-1)
+
+    assert not result.success
+    child_id = child_run_id("parent", "call")
+    error = result.node_results["call"].error
+    assert f"Workflow 'child.json' (run {child_id}) failed" in error
+    assert setup.runs()[child_id]["status"] == "failed"
+    assert setup.runs()["parent"]["status"] == "failed"
+
+
+def test_an_unknown_workflow_file_is_reported(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+
+    errors = setup.engine.validate(_workflow("parent", _call("nope.json")))[1]
+
+    assert errors == ["Node 'call': Cannot load workflow 'nope.json': no such workflow"]
+
+
+def test_workflow_files_load_from_prebuilt_and_the_directory_only(tmp_path: Path) -> None:
+    assert load_workflow_file("prebuilt:clarify_task.json")["workflow_id"] == "clarify_task"
+    (tmp_path / "w").mkdir()
+    (tmp_path / "outside.json").write_text('{"workflow_id": "x"}')
+    with pytest.raises(WorkflowError, match="inside the workflows directory"):
+        load_workflow_file("../outside.json", tmp_path / "w")
+    with pytest.raises(WorkflowError, match="no workflows directory"):
+        load_workflow_file("child.json")
+    with pytest.raises(WorkflowError, match="not a workflow definition"):
+        (tmp_path / "w" / "list.json").write_text("[]")
+        load_workflow_file("list.json", tmp_path / "w")
+
+
+def test_only_workflow_nodes_have_a_workflow_config() -> None:
+    validator = WorkflowValidator()
+    missing = _call("child.json")
+    del missing["workflow_config"]
+    stray = _double(workflow_config={"workflow": "child.json"})
+
+    assert validator.validate_workflow_nodes(_workflow("p", missing))[1] == [
+        "Workflow node 'call' is missing workflow_config"
+    ]
+    assert validator.validate_workflow_nodes(_workflow("p", stray))[1] == [
+        "Node 'double' has a workflow_config but is not a workflow node"
+    ]
+
+
+def _human(**extra: Any) -> Dict[str, Any]:
+    return {
+        "node_id": "ask",
+        "node_type": "human",
+        "dependencies": ["double"],
+        "input_mapping": {"y": {"from": "double.output.y"}},
+        "human_config": {
+            "title": "Check the result",
+            "actions": [{"id": "ok", "label": "OK", "outcome": "continue"}],
+        },
+        **extra,
+    }
+
+
+def test_a_waiting_child_suspends_its_parent_until_it_is_answered(tmp_path: Path) -> None:
+    setup = Setup(tmp_path, _workflow("child", _double(), _human()))
+    child_id = child_run_id("parent", "call")
+    seen: List[Dict[str, Optional[str]]] = []
+
+    def person() -> None:
+        deadline = time.time() + 10
+        while not setup.escalations.query(status="open"):
+            assert time.time() < deadline, "no escalation was opened"
+            time.sleep(0.01)
+        escalation = plain(setup.escalations.query(status="open"))[0]
+        # The escalation opens just before the runs are recorded as suspended
+        while setup.runs()["parent"]["status"] != "suspended":
+            assert time.time() < deadline, "the parent run was not suspended"
+            time.sleep(0.01)
+        runs = setup.runs()
+        seen.append({"escalation_run": escalation["run_id"], "parent": runs["parent"]["status"]})
+        seen.append({"child": runs[child_id]["status"]})
+        setup.escalations.resolve(escalation["escalation_id"], "ok", None, responder="alex")
+
+    thread = threading.Thread(target=person, daemon=True)
+    thread.start()
+    result = setup.run(_workflow("parent", _call("child.json")))
+    thread.join(5)
+
+    assert result.success, result.error
+    assert result.output["action"] == "ok"
+    assert seen == [
+        {"escalation_run": child_id, "parent": "suspended"},
+        {"child": "suspended"},
+    ]
+    runs = setup.runs()
+    assert (runs["parent"]["status"], runs[child_id]["status"]) == ("succeeded", "succeeded")
+
+
+def test_a_rerun_node_starts_a_new_child_run(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    parent = _workflow("parent", _call("child.json"))
+    first = setup.run(parent)
+    # The same run ID again (e.g. re-run by hand): the finished child run is kept
+    second = setup.run(parent)
+
+    first_child = first.node_results["call"].metadata["child_run_id"]
+    second_child = second.node_results["call"].metadata["child_run_id"]
+    assert first_child == child_run_id("parent", "call")
+    assert second_child != first_child
+
+
+def test_the_run_page_lists_child_runs_and_their_questions(tmp_path: Path) -> None:
+    from agent_framework.application import runs
+    from agent_framework.application.context import AppContext
+
+    setup = Setup(tmp_path, _workflow("child", _double(), _human()))
+    setup.save(parent := _workflow("parent", _call("child.json")))
+    ctx = AppContext.from_settings(tmp_path / "status.json", workflows_dir=setup.dir)
+    store = ctx.run_store()
+    started: List[str] = []
+    engine = WorkflowEngine(
+        llm_client=Client(),
+        status_logger=runs.RunLogger(store, on_start=started.append),
+        escalations=(escalations := EscalationStore(store, poll_seconds=0.02)),
+        workflows_dir=setup.dir,
+    )
+    engine.register_function("double", double)
+    shown: List[Any] = []
+
+    def person() -> None:
+        deadline = time.time() + 10
+        while not escalations.query(status="open"):
+            assert time.time() < deadline, "no escalation was opened"
+            time.sleep(0.01)
+        shown.append(runs.get_run(ctx, "parent"))
+        escalation = escalations.query(status="open")[0]
+        escalations.resolve(escalation.escalation_id, "ok", None, responder="alex")
+
+    thread = threading.Thread(target=person, daemon=True)
+    thread.start()
+    assert engine.execute(parent, {"n": 1}, run_id="parent").success
+    thread.join(5)
+
+    child_id = child_run_id("parent", "call")
+    assert started == ["parent"]  # a child run is not reported as the run started
+    run = shown[0]
+    assert [(c.run_id, c.parent_node_id) for c in run.children] == [(child_id, "call")]
+    assert [(e.run_id, e.node_id) for e in run.escalations] == [(child_id, "ask")]
+    assert runs.get_run(ctx, child_id).parent_run_id == "parent"
+
+
+def test_a_child_run_has_its_parent_runs_tags(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    parent = _workflow("parent", _call("child.json"))
+    parent["tags"] = ["dry-run"]
+
+    setup.run(parent)
+
+    assert setup.runs()[child_run_id("parent", "call")]["tags"] == ["dry-run"]
+
+
+def test_a_suspended_child_run_is_abandoned_only_with_its_parent(tmp_path: Path) -> None:
+    store = TinyDBEngine(":memory:")
+    escalations = EscalationStore(store)
+    old = "2000-01-01T00:00:00+00:00"
+    for run_id, parent in (("top", None), ("mid", "top"), ("leaf", "mid")):
+        store.insert(
+            "workflow_runs",
+            {"run_id": run_id, "status": "suspended", "heartbeat_at": old, "parent_run_id": parent},
+        )
+
+    assert escalations.mark_abandoned(resumable=lambda run_id: run_id == "top") == []
+    assert sorted(escalations.mark_abandoned(resumable=lambda run_id: False)) == [
+        "leaf",
+        "mid",
+        "top",
+    ]

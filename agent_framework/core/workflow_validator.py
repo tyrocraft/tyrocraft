@@ -121,6 +121,7 @@ class WorkflowValidator:
             self.validate_loop_nodes,
             self.validate_human_nodes,
             self.validate_function_nodes,
+            self.validate_workflow_nodes,
             self.validate_wait_for_human,
             self.validate_single_task,
             self.validate_orchestration_hints,
@@ -601,15 +602,14 @@ class WorkflowValidator:
     ) -> Tuple[bool, List[str]]:
         """Check that every function node has a function_config and only function
         nodes do (which functions exist is the engine's to check)."""
-        errors: List[str] = []
-        for node in workflow_definition.get("nodes", []):
-            node_id = node.get("node_id", "unknown")
-            has_config = isinstance(node.get("function_config"), dict)
-            if node.get("node_type") == "function" and not has_config:
-                errors.append(f"Function node '{node_id}' is missing function_config")
-            elif node.get("node_type") != "function" and "function_config" in node:
-                errors.append(f"Node '{node_id}' has a function_config but is not a function node")
-        return not errors, errors
+        return _config_errors(workflow_definition, "function")
+
+    def validate_workflow_nodes(
+        self, workflow_definition: Dict[str, Any]
+    ) -> Tuple[bool, List[str]]:
+        """Check that every workflow node has a workflow_config and only workflow
+        nodes do (whether its workflow can be loaded is the engine's to check)."""
+        return _config_errors(workflow_definition, "workflow")
 
     def validate_human_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Validate the human_config of human nodes.
@@ -912,3 +912,17 @@ class WorkflowValidator:
                 workflow_id=self.get_workflow_id(workflow_definition),
                 workflow_definition=workflow_definition,
             )
+
+
+def _config_errors(workflow_definition: Dict[str, Any], node_type: str) -> Tuple[bool, List[str]]:
+    """Nodes of ``node_type`` without a ``<node_type>_config``, and other nodes with one."""
+    key = f"{node_type}_config"
+    errors: List[str] = []
+    for node in workflow_definition.get("nodes", []):
+        node_id = node.get("node_id", "unknown")
+        has_config = isinstance(node.get(key), dict)
+        if node.get("node_type") == node_type and not has_config:
+            errors.append(f"{node_type.capitalize()} node '{node_id}' is missing {key}")
+        elif node.get("node_type") != node_type and key in node:
+            errors.append(f"Node '{node_id}' has a {key} but is not a {node_type} node")
+    return not errors, errors

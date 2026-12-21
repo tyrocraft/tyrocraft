@@ -925,6 +925,23 @@ function timelineChart(run) {
 // over the last runs, and captured input / output and lessons
 const panelExecution = new Map(); // node_id -> the node_run_id chosen in the panel
 const shownRunIds = new Set(); // runs whose page was drawn: a failed run selects its failed node once
+// A workflow node's child run (#256): its status and a link to its page
+function childRunLink(run, childRunId) {
+  const child = (run.children || []).find((c) => c.run_id === childRunId);
+  return el("p", { class: "child-run" }, child ? [badge(child.status), " "] : null,
+    el("a", { href: `#/runs/${encodeURIComponent(childRunId)}` },
+      `Open the run of ${child?.workflow_name || child?.workflow_id || "its workflow"}`));
+}
+
+// A workflow node's status in the graph is its child run's, once it has one (#256)
+function withChildStatuses(run, graph) {
+  if (!graph || !(run.children || []).length) return graph;
+  const childStatus = Object.fromEntries(run.children.map((c) => [c.run_id, c.status]));
+  const status = {};
+  for (const node of run.nodes) if (childStatus[node.child_run_id]) status[node.node_id] = childStatus[node.child_run_id];
+  return { ...graph, nodes: graph.nodes.map((n) => (status[n.node_id] ? { ...n, status: status[n.node_id] } : n)) };
+}
+
 function nodePanel(run, nodeId) {
   const panel = el("aside", { class: "node-panel", "aria-label": "Selected node" });
   if (!nodeId) {
@@ -972,6 +989,7 @@ function nodePanel(run, nodeId) {
         ["Memory", chosen.memory ? memoryCounts(chosen.memory.used, chosen.memory.learned) : null]]
         .filter(([, value]) => value !== null && value !== undefined && value !== "")
         .map(([term, value]) => el("div", {}, el("dt", {}, term), el("dd", {}, value)))),
+    chosen.child_run_id ? childRunLink(run, chosen.child_run_id) : null,
     chosen.error ? el("p", { class: "error" }, chosen.error) : null,
     kpis ? el("p", { class: "muted panel-kpis", title: kpiLines(kpis, run.analytics) },
       `Last ${run.analytics.runs} runs: failed ${percent(kpis.failure_rate)}`,
@@ -1032,7 +1050,7 @@ async function renderRun(run) {
       }),
       edges: run.graph.edges.map((e) => ({ ...e, status: null })),
     }
-    : run.graph;
+    : withChildStatuses(run, run.graph);
   const kpiDescribe = (nodeId) => (analytics.nodes[nodeId] ? kpiLines(analytics.nodes[nodeId], analytics) : "not run in the last runs");
   const graph = graphElement(shown,
     `No definition of ${run.workflow_id} version ${run.version} in the workflows directory, ` +
@@ -1186,6 +1204,10 @@ async function renderRun(run) {
     shownModels.length ? shownModels.join(", ") : null,
     totalTokens !== null ? `${totalTokens.toLocaleString()} tokens` : null,
     el("span", { class: "mono", title: "Run ID" }, run.run_id),
+    run.parent_run_id
+      ? el("a", { href: `#/runs/${encodeURIComponent(run.parent_run_id)}`, title: "The run whose workflow node runs this one" },
+        `run by node ${run.parent_node_id} of run ${run.parent_run_id.slice(0, 8)}`)
+      : null,
   ].filter(Boolean);
   const success = analytics?.runs ? analytics.workflow.success_rate : null;
   const durationP95 = analytics?.runs ? analytics.workflow.duration_ms.p95 : null;
@@ -1966,7 +1988,7 @@ function duplicate(detail) {
 }
 
 let nodeTemplates = null; // node_templates.json, fetched on first use
-const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function"];
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function", "workflow"];
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
 // The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.

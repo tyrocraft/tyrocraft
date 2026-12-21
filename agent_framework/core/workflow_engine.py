@@ -5,6 +5,7 @@ This module provides the main workflow orchestration engine.
 
 import asyncio
 import contextvars
+import copy
 import functools
 import logging
 import time
@@ -71,7 +72,16 @@ from .result_aggregator import ResultAggregator
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
-from .status_logger import WorkflowStatusLogger, current_run_id, report_status_async
+from .status_logger import (
+    QUEUED,
+    RUNNING,
+    SUSPENDED,
+    WorkflowStatusLogger,
+    current_node_run_id,
+    current_run_id,
+    report_status_async,
+)
+from .subworkflows import ChildRunError, child_run_id, load_workflow_file
 from .workflow_exceptions import (
     TokenBudgetExhaustedError,
     WorkflowCancelledError,
@@ -175,6 +185,7 @@ class WorkflowEngine:
         assets: Optional[AssetCatalog] = None,
         recommendations: Union[bool, Mapping[str, Any]] = True,
         checkpoints: Optional[CheckpointStore] = None,
+        workflows_dir: Optional[Union[str, Path]] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -235,6 +246,10 @@ class WorkflowEngine:
                 group or loop body member; a run executed again under its run ID
                 (re-claimed by a worker) restores them and skips those nodes (see
                 ``agent_framework.core.checkpoints``)
+            workflows_dir: The directory of the workflow files that ``workflow``
+                nodes name (with ``assets``, its workflows are used instead;
+                ``prebuilt:<file>`` names a prebuilt workflow either way; see
+                ``agent_framework.core.subworkflows``)
 
         Raises:
             TypeError: If llm_client or a model_endpoints client lacks a callable
@@ -328,6 +343,12 @@ class WorkflowEngine:
             raise ValueError("Pass assets or the loaders and directories, not both")
         self._schema_loader = schema_loader or SchemaLoader(schema_dirs, assets=assets)
         self._prompt_loader = prompt_loader or PromptLoader(prompt_dirs, assets=assets)
+        self._assets = assets
+        self._workflows_dir = workflows_dir
+        #: The run and node ID of the workflow node running this engine's run (a child run)
+        self._parent: Optional[Tuple[str, str]] = None
+        #: The runs whose workflow nodes run this one, nearest first
+        self._ancestors: Tuple[str, ...] = ()
         self._max_parallel = max_parallel
         #: The running run's event loop (nested parallel groups run on it)
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -405,6 +426,7 @@ class WorkflowEngine:
         """
         is_valid, errors = self._validator.validate(workflow_definition)
         function_errors = self._function_reference_errors(workflow_definition)
+        function_errors += self._workflow_node_errors(workflow_definition, check_children=True)
         return is_valid and not function_errors, errors + function_errors
 
     def preflight(
@@ -717,7 +739,11 @@ class WorkflowEngine:
         status = self._status_logger
         capture = bool(status and status.capture_payloads)
         if status:
-            await report_status_async(status.workflow_started, run_id, workflow_definition)
+            # Only a child run passes its parent (status loggers may predate it)
+            parent = {"parent": self._parent} if self._parent else {}
+            await report_status_async(
+                status.workflow_started, run_id, workflow_definition, **parent
+            )
             if status.record_assets:
                 await report_status_async(self._record_assets, status, run_id, workflow_definition)
             if capture:
@@ -811,6 +837,8 @@ class WorkflowEngine:
             self._validate_workflow(workflow_definition)
             self._validate_tool_servers(workflow_definition)
             self._validate_escalations(workflow_definition)
+            if workflow_errors := self._workflow_node_errors(workflow_definition):
+                raise WorkflowValidationError(workflow_errors, workflow_id)
             # The models and tools the run chooses from, kept with it (x-available)
             self._schema_resolver.available = await self._run_available(
                 workflow_definition, available
@@ -991,6 +1019,58 @@ class WorkflowEngine:
         """
         self._validator.validate_and_raise(workflow_definition)
 
+    def _workflow_node_errors(
+        self,
+        workflow_definition: Dict[str, Any],
+        check_children: bool = False,
+        calling: Tuple[str, ...] = (),
+    ) -> List[str]:
+        """Workflow nodes' workflows that can't be loaded, aren't the pinned version
+        or call the workflow (directly or through others); with ``check_children``,
+        also the validation errors of the workflows they run."""
+        calling = (*calling, str(workflow_definition.get("workflow_id")))
+        errors: List[str] = []
+        for node in workflow_definition.get("nodes", []):
+            config = node.get("workflow_config") if isinstance(node, dict) else None
+            if not isinstance(config, dict) or not isinstance(config.get("workflow"), str):
+                continue
+            file = config["workflow"]
+            where = f"Node '{node.get('node_id')}' workflow '{file}'"
+            try:
+                child = self._load_workflow(file, config.get("version"))
+            except WorkflowError as e:
+                errors.append(f"Node '{node.get('node_id')}': {e}")
+                continue
+            if child["workflow_id"] in calling:
+                errors.append(
+                    f"{where} ({child['workflow_id']}) calls "
+                    f"{' -> '.join(calling)}: a workflow must not call itself"
+                )
+                continue
+            child_errors = self._workflow_node_errors(child, check_children, calling)
+            if check_children:
+                child_errors = (
+                    self._validator.validate(child)[1]
+                    + self._function_reference_errors(child)
+                    + child_errors
+                )
+            errors.extend(f"{where}: {error}" for error in child_errors)
+        return errors
+
+    def _load_workflow(self, file: str, version: Optional[str] = None) -> Dict[str, Any]:
+        """The workflow definition of a workflow node's file, of the pinned ``version``.
+
+        Raises:
+            WorkflowError: It can't be loaded or has another version
+        """
+        definition = load_workflow_file(file, self._workflows_dir, self._assets)
+        if version is not None and definition.get("version") != version:
+            raise WorkflowError(
+                f"Workflow '{file}' is version '{definition.get('version')}', "
+                f"not the pinned '{version}'"
+            )
+        return definition
+
     def _validate_tool_servers(self, workflow_definition: Dict[str, Any]) -> None:
         """Check that every MCP server the nodes' tools name is configured.
 
@@ -1151,11 +1231,13 @@ class WorkflowEngine:
             workflow_version=workflow_definition.get("version"),
             escalations=self._escalations,
             functions=self._functions,
+            ancestors=self._ancestors,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
         self._executor.set_node_executor_callback(self._execute_single_node)
         self._executor.set_branch_runner(self._run_branch)
+        self._executor.set_workflow_runner(self._run_workflow)
         self._executor.set_upstream_resolver(self._upstream_nodes)
         # The run's LLM requests and tool calls wait in the executor's scope
         self._scope_token = request_scope.set(self._executor.requests)
@@ -1465,6 +1547,65 @@ class WorkflowEngine:
         await self._save_checkpoint(result, key)
         return result
 
+    # ------------------------------------------------------------ workflow nodes
+
+    async def _run_workflow(
+        self, node_id: str, config: Dict[str, Any], workflow_input: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], str]:
+        """Run a workflow node's workflow as a child run (see
+        :mod:`~agent_framework.core.subworkflows`).
+
+        The child runs on a copy of this engine, with its own run state and
+        status record; this run's clock stops meanwhile (the child keeps its
+        own timeout). While it waits for a person, this run is suspended too.
+
+        Returns:
+            The child run's output and its run ID
+        Raises:
+            ChildRunError: The child run failed (or couldn't start)
+        """
+        file = str(config.get("workflow"))
+        definition = await asyncio.to_thread(self._load_workflow, file, config.get("version"))
+        run_id = await asyncio.to_thread(
+            self._child_run_id, "/".join(current_path.get()) or node_id
+        )
+        status = self._status_logger
+        node_run_id = current_node_run_id.get()
+        if status is not None and node_run_id:
+            await report_status_async(status.node_child_run, node_run_id, run_id)
+        child = copy.copy(self)
+        child._schema_resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
+        child._restored, child._choices = {}, {}
+        child._parent = (self._run_id, node_id)
+        child._ancestors = (self._run_id, *self._ancestors)
+        run = child.execute_async(
+            definition, workflow_input, run_id=run_id, available=self._schema_resolver.available
+        )
+        try:
+            with self._executor.clock.paused():
+                # A fresh context: the child's nodes are not nested in this node
+                result = await asyncio.create_task(run, context=contextvars.Context())
+        except WorkflowError as e:
+            raise ChildRunError(f"Workflow '{file}' (run {run_id}) failed: {e}", run_id) from e
+        finally:
+            await self._executor.resume_if_idle((self._run_id, *self._ancestors))
+        if not result.success:
+            raise ChildRunError(
+                f"Workflow '{file}' (run {run_id}) failed: {result.error}", run_id, result.output
+            )
+        return result.output, run_id
+
+    def _child_run_id(self, path: str) -> str:
+        """The run ID for the workflow node at ``path``: derived from this run's, so a
+        resumed run resumes its child run; a new one if that run already finished
+        (e.g. the node is retried)."""
+        run_id = child_run_id(self._run_id, path)
+        status = self._status_logger
+        record = status.get_run(run_id, include_nodes=False) if status is not None else None
+        if record is not None and record.status not in (QUEUED, RUNNING, SUSPENDED):
+            return uuid.uuid4().hex
+        return run_id
+
     # ------------------------------------------------------------ checkpoints
 
     async def _restore_checkpoints(self) -> bool:
@@ -1584,8 +1725,12 @@ class WorkflowEngine:
                 node_type=self._graph.get_node_type(node_id),
                 success=False,
                 error=str(e),
-                # A function's failure may keep an output to inspect (FunctionError)
-                output=(cause.output or {}) if isinstance(cause, FunctionError) else {},
+                # A function's or child run's failure may keep an output to inspect
+                output=(
+                    (cause.output or {})
+                    if isinstance(cause, (FunctionError, ChildRunError))
+                    else {}
+                ),
             )
         result.metadata["can_fail_gracefully"] = self._is_graceful_failure(node_id)
         return result

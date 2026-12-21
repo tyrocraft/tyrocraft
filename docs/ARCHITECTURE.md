@@ -96,6 +96,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `schema_utils.py`: Schema utilities shared by the schema classes: field paths, types and traversal.
   - `schema_validator.py`: SchemaValidator: validation, and extraction of constraints, required fields and types.
   - `status_logger.py`: Workflow status logging.
+  - `subworkflows.py`: Workflow nodes: a node that runs another workflow (#256).
   - `workflow_assembly.py`: Deterministic assembly of a workflow definition from the workflow builder's outputs.
   - `workflow_engine.py`: WorkflowEngine: validates, builds and executes workflows.
   - `workflow_exceptions.py`: Exceptions of the workflow engine.

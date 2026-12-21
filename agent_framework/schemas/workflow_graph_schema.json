@@ -37,8 +37,8 @@
           "type": "string"
         },
         "marker": {
-          "description": "Σ aggregator, ↻ loop, 👤 human task, ƒ function, × exclusive gateway, + parallel gateway",
-          "enum": ["Σ", "↻", "👤", "ƒ", "×", "+", null]
+          "description": "Σ aggregator, ↻ loop, 👤 human task, ƒ function, ⧉ workflow, × exclusive gateway, + parallel gateway",
+          "enum": ["Σ", "↻", "👤", "ƒ", "⧉", "×", "+", null]
         },
         "node_id": {
           "description": "The workflow node the element belongs to (an end event: its output node; a join: its group); null for the start event",

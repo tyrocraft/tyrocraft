@@ -14,7 +14,7 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 
 <!-- BEGIN GENERATED: schema-enums -->
 - **4 Execution Strategies**: `sequential`, `parallel`, `dag`, `single_task`
-- **8 Node Types**: `task`, `group`, `aggregator`, `conditional`, `loop`, `switch`, `human`, `function`
+- **9 Node Types**: `task`, `group`, `aggregator`, `conditional`, `loop`, `switch`, `human`, `function`, `workflow`
 <!-- END GENERATED: schema-enums -->
 - **Intelligent Model Selection**: Capability-based model matching with fallback strategies, plus model recommender nodes whose choice is injected into (or templated into) downstream tasks
 - **Graceful Degradation**: Nodes marked `can_fail_gracefully` (and not `critical_for_success`) may fail without failing the workflow

@@ -1237,7 +1237,17 @@ def _with_template(node_type: str) -> Dict[str, Any]:
 
 @pytest.mark.parametrize(
     "node_type",
-    ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function"],
+    [
+        "task",
+        "group",
+        "loop",
+        "conditional",
+        "switch",
+        "aggregator",
+        "human",
+        "function",
+        "workflow",
+    ],
 )
 def test_node_templates_are_valid_once_members_are_chosen(node_type: str) -> None:
     from agent_framework.dry_run import DryRunClient
@@ -1258,6 +1268,7 @@ def test_serves_the_skeleton_and_node_templates(client: TestClient) -> None:
         "aggregator",
         "human",
         "function",
+        "workflow",
     }
 
 

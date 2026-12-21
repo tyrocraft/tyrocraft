@@ -60,6 +60,7 @@ from .result_aggregator import ResultAggregator
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
 from .status_logger import (
+    SUSPENDED,
     WorkflowStatusLogger,
     current_loop_iteration,
     current_node_run_id,
@@ -320,6 +321,10 @@ BranchRunner = Callable[
     [Callable[[], Dict[str, Any]]],
     Awaitable[Tuple[Dict[str, Any], Optional[NodeExecutionResult]]],
 ]
+#: Runs a workflow node's workflow (node ID, workflow_config, input): its output and run ID
+WorkflowRunner = Callable[
+    [str, Dict[str, Any], Dict[str, Any]], Awaitable[Tuple[Dict[str, Any], str]]
+]
 
 
 class NodeExecutor:
@@ -374,6 +379,7 @@ class NodeExecutor:
         workflow_version: Optional[str] = None,
         escalations: Optional[EscalationStore] = None,
         functions: Optional[Dict[str, NodeFunction]] = None,
+        ancestors: Tuple[str, ...] = (),
     ):
         """Initialize the NodeExecutor.
 
@@ -408,6 +414,8 @@ class NodeExecutor:
                 also checked for cancel requests before each node starts
             functions: Registered functions for function nodes, by name (they
                 win over the built-ins, see :mod:`~agent_framework.core.functions`)
+            ancestors: The runs whose workflow nodes run this one, nearest
+                first; suspended while it waits for a person
         """
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -444,6 +452,7 @@ class NodeExecutor:
         self._workflow_version = workflow_version
         self._escalations = escalations
         self._functions = functions if functions is not None else {}
+        self._ancestors = ancestors
         #: Set by cancel() (the async run's task was cancelled, or a cancel request)
         self.cancelled_by: Optional[str] = None
         # The tasks running nodes (each registered by its outermost node), their
@@ -466,6 +475,7 @@ class NodeExecutor:
         self._group_executor: Optional[Callable] = None
         self._node_executor_callback: Optional[Callable] = None
         self._branch_runner: Optional[BranchRunner] = None
+        self._workflow_runner: Optional[WorkflowRunner] = None
         self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
 
     def set_workflow_deadline(self, timeout: float, start_time: float) -> None:
@@ -563,6 +573,10 @@ class NodeExecutor:
         node executor callback.
         """
         self._branch_runner = runner
+
+    def set_workflow_runner(self, runner: WorkflowRunner) -> None:
+        """Set the callback that runs a workflow node's workflow as a child run."""
+        self._workflow_runner = runner
 
     def set_upstream_resolver(self, resolver: Callable[[str], List[str]]) -> None:
         """Set the callback that lists a node's upstream nodes, nearest first.
@@ -1197,6 +1211,8 @@ class NodeExecutor:
                 result = await self._execute_human_node(node)
             elif node_type == "function":
                 result = await self._execute_function_node(node)
+            elif node_type == "workflow":
+                result = await self._execute_workflow_node(node)
             else:
                 raise NodeExecutionError(
                     node_id=node_id,
@@ -2370,6 +2386,25 @@ class NodeExecutor:
             current_path.reset(path_token)
             current_loop_iteration.reset(token)
 
+    async def _execute_workflow_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """Run the node's workflow (``workflow_config``) as a child run on the node's
+        mapped input; its output is the node's (see
+        :mod:`~agent_framework.core.subworkflows`)."""
+        node_id = node.get("node_id", "unknown")
+        if self._workflow_runner is None:
+            raise ValueError("Workflow nodes need the engine's workflow runner")
+        config = node.get("workflow_config") or {}
+        input_data = self._data_router.route_input(node.get("input_mapping", {}), node_id)
+        await asyncio.to_thread(self._record_input, node_id, input_data)
+        output, run_id = await self._workflow_runner(node_id, config, input_data)
+        return NodeExecutionResult(
+            node_id=node_id,
+            node_type="workflow",
+            output=output,
+            success=True,
+            metadata={"workflow": config.get("workflow"), "child_run_id": run_id},
+        )
+
     async def _execute_function_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """Call the node's function on its mapped input (see
         :mod:`~agent_framework.core.functions`); its result, checked against
@@ -2535,16 +2570,22 @@ class NodeExecutor:
         escalation_id = escalation.escalation_id
         status = self._status_logger if escalation.status in ACTIVE else None
         if status is not None:
-            await _status(status.run_suspended, self._run_id)
+            for run_id in (self._run_id, *self._ancestors):  # a child run suspends its parents
+                await _status(status.run_suspended, run_id)
             if node_run_id:
                 await _status(status.node_waiting, node_run_id, escalation_id)
+
+        def heartbeat() -> None:
+            for run_id in (self._run_id, *self._ancestors):  # parent runs wait too
+                store.heartbeat(run_id)
+
         interrupted = False
         try:
             with self.clock.paused():
                 resolution = await store.wait_async(
                     escalation_id,
                     heartbeat_seconds=store.poll_seconds * 5,
-                    on_heartbeat=lambda: store.heartbeat(self._run_id),
+                    on_heartbeat=heartbeat,
                     cancelled=lambda: self.cancelled_by,
                 )
         except asyncio.CancelledError:
@@ -2555,11 +2596,25 @@ class NodeExecutor:
             if status is not None and self.cancelled_by is None and not interrupted:
                 if node_run_id:
                     await _status(status.node_resumed, node_run_id)
-                if not await asyncio.to_thread(store.query, status=ACTIVE, run_id=self._run_id):
-                    await _status(status.run_resumed, self._run_id)
+                await self.resume_if_idle((self._run_id, *self._ancestors))
         if self.cancelled_by is not None:  # e.g. the worker lost the run meanwhile
             raise WorkflowCancelledError(self._workflow_id, self.cancelled_by)
         return resolution, escalation_id
+
+    async def resume_if_idle(self, run_ids: Tuple[str, ...]) -> None:
+        """Resume suspended runs (a run, then the runs whose workflow nodes run it) up
+        to the first that still waits: for its own escalation or a suspended child run."""
+        store, status = self._escalations, self._status_logger
+        if store is None or status is None:
+            return
+        for run_id in run_ids:
+            if await asyncio.to_thread(store.query, status=ACTIVE, run_id=run_id) or (
+                await _status(status.has_suspended_child, run_id)
+            ):
+                return
+            run = await _status(status.get_run, run_id, include_nodes=False)
+            if run is not None and run.status == SUSPENDED:
+                await _status(status.run_resumed, run_id)
 
     async def _approve_tool_call(self, call: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         """Ask a person to approve a side-effecting tool call (the toolbox's approval handler).

@@ -23,7 +23,6 @@ This package provides the foundational components for building LLM-based agents:
 """
 
 import json
-from pathlib import Path
 from typing import Optional, cast
 
 from .agent_component import AgentComponent, ChatCompletionsClient
@@ -64,6 +63,7 @@ from .schema_loader import SchemaLoader, SchemaReferenceError
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
 from .status_logger import WorkflowStatusLogger
+from .subworkflows import PREBUILT_WORKFLOWS_DIR
 from .workflow_engine import WorkflowEngine, WorkflowExecutionResult
 
 # Workflow engine components
@@ -83,9 +83,6 @@ from .workflow_exceptions import (
     WorkflowValidationError,
 )
 from .workflow_validator import WorkflowValidator
-
-#: The package's prebuilt workflow definitions (the studio lists them as ``prebuilt:<file>``)
-PREBUILT_WORKFLOWS_DIR = Path(__file__).resolve().parent.parent / "workflows"
 
 
 def _load_workflow_builder_definition() -> dict:

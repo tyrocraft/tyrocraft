@@ -174,6 +174,10 @@ class RunSummary(Record):
     nodes_failed: Optional[int] = None
     error: Optional[str] = None
     assets: Optional[List[AssetRef]] = None
+    parent_run_id: Optional[str] = Field(
+        default=None, description="The run whose workflow node runs this one"
+    )
+    parent_node_id: Optional[str] = None
 
 
 class Payload(Record):
@@ -239,6 +243,7 @@ class RunNode(Record):
     model: Optional[str] = None
     total_tokens: Optional[int] = None
     escalation_id: Optional[str] = None
+    child_run_id: Optional[str] = Field(default=None, description="A workflow node's run")
     payloads: List[Payload] = Field(default_factory=list)
 
 

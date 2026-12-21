@@ -24,6 +24,7 @@ This page is the field reference, and says how the engine treats each field. How
   - [Switch Node](#switch-node)
   - [Human Node](#human-node)
   - [Function Node](#function-node)
+  - [Workflow Node](#workflow-node)
 - [Data Flow](#data-flow)
   - [Input Mapping](#input-mapping)
   - [Available Models and Tools](#available-models-and-tools)
@@ -423,6 +424,31 @@ Built-in functions (`agent_framework/core/functions.py`):
 
 - `assemble_workflow`: assembles a workflow definition from the [workflow builder's](../../docs/guide/building-workflows.md) outputs (`task_clarifier_output`, `decomposition`, `contracts`, `subtask_results`), validates it and checks its tools; returns `workflow_definition` and `validation` (`is_valid`, `errors`). An invalid definition fails the node with both kept.
 
+### Workflow Node
+
+Runs another workflow, e.g. one prebuilt workflow after another:
+
+```json
+{
+  "node_id": "clarify",
+  "node_type": "workflow",
+  "dependencies": [],
+  "input_mapping": { "message": { "from": "workflow_input.message" } },
+  "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.0.0" }
+}
+```
+
+`workflow_config.workflow` names the workflow file: `prebuilt:<file>` for a prebuilt workflow, else a file of the engine's workflows (`WorkflowEngine(workflows_dir=...)`, or its asset catalog's; the studio and CLI pass their `--workflows`). `version`, if set, must be the workflow's version. The node's mapped input is the workflow's input, and the workflow's output the node's.
+
+The workflow runs as its own run (`agent_framework/core/subworkflows.py`):
+
+- Its run record has `parent_run_id` and `parent_node_id`, and the node's execution record its `child_run_id`. Its run ID derives from the parent run's ID and the node's path, so a parent run that a worker resumes from its checkpoints ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) resumes the child run too; a node run again (a retry) starts a new child run.
+- It uses the engine's settings (models, MCP servers, registered functions and hooks, escalation store) and its own timeout; the parent run's clock stops while it runs.
+- While a human node of the child waits for a person, the parent run is `suspended` too; the answer resumes both.
+- A failed child run fails the node (`Workflow '<file>' (run <id>) failed: ...`), keeping the child's output; cancelling the parent run cancels the child run.
+
+Validation loads each referenced workflow and reports one that can't be loaded or isn't the pinned version, one that calls the workflow itself (directly or through others: `... calls a -> b: a workflow must not call itself`) and, from `engine.validate()`, the referenced workflow's own problems. A run with such a reference fails before its first node.
+
 ## Data Flow
 
 ### Input Mapping
@@ -712,6 +738,7 @@ The example workflows, one per feature, are listed in the [Quick Start](../../RE
 - **Component schemas**: agent component `input_schema`/`output_schema` sources are complete and inline schemas are valid JSON Schemas
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
 - **Function nodes**: function nodes and only they have a `function_config`; that it names a function the engine knows is checked by the engine
+- **Workflow nodes**: workflow nodes and only they have a `workflow_config`; the engine checks the workflows they name (see [Workflow Node](#workflow-node))
 - **`single_task`**: the workflow has at most one top-level node
 - **Orchestration hints**: no node sets both `can_fail_gracefully` and `critical_for_success` to `true`, e.g. `Node 'fetch' sets both orchestration_hints can_fail_gracefully and critical_for_success to true; a critical node cannot fail gracefully, so set at most one of them`
 - **MCP tools**: nodes only name servers the engine has (checked by the engine)
@@ -736,7 +763,7 @@ The `validation` block switches groups of these checks off; a missing flag (or b
 | `validate_data_flow` | **Data flow** and **Config templates** |
 | `validate_schemas` | **Component schemas**: each agent component `input_schema`/`output_schema` has the field its `source_type` needs (`inline`, `file_path` or `reference`) and an inline schema is a valid draft-07 JSON Schema |
 
-The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **Function nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
+The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **Function nodes**, **Workflow nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
 
 Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 
