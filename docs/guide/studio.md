@@ -24,6 +24,8 @@ agent-framework studio --store ./data/workflow_status.json --workflows ./workflo
     --model-registry ./data/models.db
 ```
 
+A redesigned UI, [Studio v2](studio-v2.md), is served beside this one at `/v2/` as a preview.
+
 **Workers.** Starting a run records it as `queued` together with a durable job in the store; a worker claims the job with a lease (renewed while it works), executes the run and marks the job done. The studio runs one worker in its own process (so do the CLI and the MCP server when they work in-process), and a run starts as soon as it is queued. To execute runs in separate processes instead, start the studio with `--no-worker` and run any number of workers on the same store, which must then be SQLite (WAL mode shares it between processes):
 
 ```bash

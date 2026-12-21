@@ -681,7 +681,7 @@ nav details.more.active > summary { color: var(--accent); background: var(--acce
 .page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* Overview tiles */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
 .tile {
   display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; color: var(--fg);
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm);
