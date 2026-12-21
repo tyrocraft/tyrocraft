@@ -1165,7 +1165,7 @@ async function renderRun(run) {
         el("p", { class: "hero-name" }, name),
         run.error ? el("p", { class: "hero-error" }, run.error) : null,
         el("p", { class: "hero-meta" }, meta.map((item, i) => [i ? " · " : "", item]))),
-      el("div", { class: "page-actions" },
+      el("div", { class: "page-actions side-actions" },
         run.workflow_file
           ? linkButton(`#/workflows/${workflowPath(run.workflow_file)}?from_run=${encodeURIComponent(run.run_id)}`, "Re-run",
             { primary: run.status === "failed", iconName: "play", title: "Open the workflow's Run form with this run's input" })
@@ -1175,7 +1175,7 @@ async function renderRun(run) {
     runEscalations(run),
     answerPanel(run),
     buildPanel(run),
-    el("section", { class: "tiles", "aria-label": "This run against the workflow's last runs" },
+    el("section", { class: "tiles side-tiles", "aria-label": "This run against the workflow's last runs" },
       tile("Duration", duration(run.duration_ms) || "–", {
         tone: marks.includes("duration_ms") ? "warning" : null,
         note: durationP95 !== null ? `p95 of last ${analytics.runs}: ${duration(durationP95)}` : null,
@@ -1429,7 +1429,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
               stats.finished ? [` · ${percent(stats.success_rate)} of the last ${stats.finished} finished runs succeeded`,
                 stats.p95_ms !== null ? ` · p95 ${duration(stats.p95_ms)}` : ""] : ""]
             : "Not run yet (dry runs don't count).")),
-      el("div", { class: "page-actions" },
+      el("div", { class: "page-actions side-actions" },
         Object.keys(definition).length
           ? group("Change this workflow",
             el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),

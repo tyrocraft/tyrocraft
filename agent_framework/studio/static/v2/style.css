@@ -38,6 +38,8 @@
   --control-font: 13px;
   --page-w: 1180px;
   --gap: 16px;
+  --side-w: 340px;   /* the side column of the run and workflow pages: panel, actions, last tile */
+  --layout-gap: 20px;
   --control-min-w: 84px; /* buttons share a width unless their label needs more */
   --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
   --shadow: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
@@ -759,9 +761,9 @@ nav.breadcrumb a:hover { background: none; text-decoration: underline; }
 .tile.bad .tile-value { color: var(--bad); }
 
 /* Tabs beside the node panel; the panel goes below on narrow windows */
-.run-layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
+.run-layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--layout-gap); }
 .run-main { flex: 999 1 640px; min-width: 0; }
-.panel-slot { flex: 1 1 340px; max-width: 460px; min-width: 0; position: sticky; top: 72px; }
+.panel-slot { flex: 0 0 var(--side-w); max-width: var(--side-w); min-width: 0; position: sticky; top: 72px; }
 .node-panel {
   display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; max-height: calc(100vh - 96px); overflow: auto;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);
@@ -776,7 +778,15 @@ nav.breadcrumb a:hover { background: none; text-decoration: underline; }
 .panel-facts dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
 .panel-kpis { font-size: 12.5px; margin: 0; }
 .panel-data { display: flex; flex-direction: column; gap: 12px; }
-@media (max-width: 1100px) { .panel-slot { position: static; max-width: none; } .node-panel { max-height: none; } }
+@media (max-width: 1100px) { .panel-slot { position: static; flex-basis: 100%; max-width: none; } .node-panel { max-height: none; } }
+/* Wide windows: the page's actions (two rows), the last tile and the side panel share one column */
+@media (min-width: 1101px) {
+  .page-actions.side-actions { flex: 0 0 var(--side-w); display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .side-actions > a.button { grid-column: 1 / -1; }
+  .side-actions > .btn-group { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; }
+  .side-actions :is(button, a.button) { width: 100%; min-width: 0; justify-content: center; }
+  .tiles.side-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)) var(--side-w); gap: var(--layout-gap); }
+}
 
 /* Timeline: one row per node execution on the run's time axis */
 .timeline {
@@ -817,7 +827,7 @@ button.timeline-bar.skipped:not(.link) { background: var(--warn-bg); }
 .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .workflow-description { margin: 6px 0 0; max-width: 820px; }
 .workflow-stats { margin: 6px 0 0; font-size: 13px; }
-.workflow-layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
+.workflow-layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--layout-gap); }
 .workflow-main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .workflow-main > h3 { margin: 8px 0 0; }
 .card-section > .diagram { margin: 0; }
@@ -850,6 +860,8 @@ button.seg.on:not(.link) { background: var(--surface); color: var(--fg); box-sha
 .run-load { display: flex; flex-wrap: wrap; gap: 8px; }
 .run-load select { flex: 1; min-width: 150px; }
 button.run-cta:not(.link) { width: 100%; height: 40px; font-size: 14px; }
+.workflow-layout > .run-panel { flex: 0 0 var(--side-w); max-width: var(--side-w); }
+@media (max-width: 1100px) { .workflow-layout > .run-panel { flex-basis: 100%; max-width: none; } }
 @media (max-width: 1000px) { .run-panel { max-width: none; } }
 /* Text fields grow with their text: one line for a short value */
 .run-input-form textarea { font-family: var(--font); font-size: 13px; field-sizing: content; min-height: var(--control-h); max-height: 240px; padding: 7px 10px; resize: vertical; }
