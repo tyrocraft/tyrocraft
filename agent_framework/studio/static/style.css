@@ -401,24 +401,39 @@ textarea.invalid, textarea.invalid:focus { border-color: var(--bad-line); box-sh
 .node-card .source { display: flex; gap: 6px; flex: 1; align-items: flex-start; flex-wrap: wrap; }
 .node-card .source :is(textarea, input) { flex: 1 1 200px; min-width: 0; }
 .node-card textarea { width: 100%; }
-.create-actions.add-node { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
 .node-card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
 /* The Create page's canvas (#190): beside the node forms on wide screens */
-.editor { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: start; margin: 20px 0; }
-.editor .canvas-pane { position: sticky; top: 72px; }
-.editor h3, .editor .node-forms { margin-top: 0; }
-.editor .node-forms { margin-bottom: 0; }
-@media (max-width: 900px) { .editor { grid-template-columns: minmax(0, 1fr); } .editor .canvas-pane { position: static; } }
-.palette { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+/* Editor: a toolbar across both columns, then two panels of equal height (canvas, node forms);
+   the forms scroll inside theirs */
+.editor { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px 20px; align-items: stretch; margin: 20px 0; }
+.editor-toolbar { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; row-gap: 8px; }
+.editor-toolbar > :not(.palette) { grid-column: 1 / -1; }
+.editor-toolbar > * { margin: 0; }
+.editor .panel { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+/* The canvas sets the panels' height: the forms panel's content is out of the flow */
+.editor .forms-pane { position: relative; min-height: 320px; padding: 0; }
+.editor .forms-pane > div { position: absolute; inset: 0; overflow: auto; padding: 12px; }
+/* The canvas panel is the graph's frame; the first card starts at the panels' top */
+.editor .canvas-pane { padding: 0; overflow: hidden; }
+.editor .canvas-pane .diagram { border: 0; border-radius: 0; box-shadow: none; height: 100%; }
+.editor .node-card:first-child { margin-top: 0; }
+.editor .node-forms { margin: 0 0 8px; }
+.editor .node-forms:last-child { margin-bottom: 0; }
+@media (max-width: 900px) {
+  .editor, .editor-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .editor .forms-pane { min-height: 0; padding: 12px; }
+  .editor .forms-pane > div { position: static; padding: 0; }
+}
+.palette { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 /* Node types stretch to fill the pane's width */
 .palette .palette-label { display: none; } /* the + icons and the toolbar's label say it */
 .palette[role="toolbar"] > button:not(.link) { flex: 1 1 auto; min-width: 0; padding: 0 8px; gap: 4px; }
 .palette[role="toolbar"] svg.i { width: 13px; height: 13px; opacity: 0.7; }
 .palette.copy-from { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.6fr) auto; }
 .palette.copy-from select { min-width: 0; width: 100%; }
-.canvas-pane p.muted { font-size: 12.5px; margin: 6px 0; }
-.canvas-pane p.error:empty { display: none; }
+.editor-toolbar p.muted { font-size: 12.5px; }
+.editor-toolbar p:empty { display: none; }
 svg.graph .edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
 svg.graph .edge-hit:focus { outline: none; stroke: var(--accent-ring); }
 svg.graph line.connecting { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }

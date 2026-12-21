@@ -1594,20 +1594,8 @@ function nodeForms(definition, commit, openCards) {
     return details;
   };
 
-  const newType = el("select", {}, NODE_TYPES.map((type) => el("option", { value: type }, type)));
-  const add = async () => {
-    nodeTemplates ??= await fetchJson("node_templates.json");
-    openCards.add(WorkflowEdit.addNode(definition, newType.value, nodeTemplates[newType.value]));
-    commit({ redraw: true });
-  };
-
-  return el("div", { class: "node-forms" },
-    el("h3", {}, "Nodes"),
-    el("p", { class: "muted" },
-      "Edits here are written into the JSON above. Renaming a node updates the references to it."),
-    nodes.map(card),
-    el("div", { class: "create-actions add-node" }, newType, el("button", { onclick: add }, icon("plus"), "Add node")),
-    message);
+  // Nodes are added from the editor's toolbar, which also says how the forms work
+  return el("div", { class: "node-forms" }, nodes.map(card), message);
 }
 
 // A small menu at a pointer event's position: choices are [label, action]; Escape, a click
@@ -1632,7 +1620,7 @@ function dropMenu(event, choices) {
 
 function renderCreate(data) {
   const result = el("div", { class: "create-result" });
-  const forms = el("div", { class: "forms-pane" });
+  const forms = el("div", {});
   const canvas = el("div", {}, el("p", { class: "muted" }, "The canvas appears once the JSON is checked."));
   const canvasMessage = el("p", { class: "error", role: "status" });
   const openCards = new Set(); // node IDs whose form is open
@@ -1676,7 +1664,7 @@ function renderCreate(data) {
       if (redraw) drawForms();
       check({ forms: false });
     };
-    fill(forms, memoryForm(definition, commit, memoryCard), nodeForms(definition, commit, openCards));
+    fill(forms, nodeForms(definition, commit, openCards), memoryForm(definition, commit, memoryCard));
   }
 
   const draftActions = jsonActions("Draft JSON", {
@@ -1950,9 +1938,10 @@ function renderCreate(data) {
       ],
     }),
     textarea,
+    // The toolbar spans both panels, so the canvas and the node forms start on one line
     el("div", { class: "editor" },
-      el("section", { class: "canvas-pane", "aria-label": "Canvas" },
-        el("h3", {}, "Canvas"),
+      el("div", { class: "editor-toolbar" },
+        el("h3", {}, "Editor"),
         palette,
         copyFrom,
         copyNote,
@@ -1961,10 +1950,11 @@ function renderCreate(data) {
           "onto a group or loop to move it in, onto the empty canvas to take it out. " +
           "A node added or copied follows the selected node. " +
           "Click a node to open its form; click a line or a node and press Delete to remove it. " +
+          "The forms beside the canvas write into the JSON above; renaming a node updates the references to it. " +
           "Branch targets and mappings are edited in the forms or the JSON."),
-        canvasMessage,
-        canvas),
-      forms),
+        canvasMessage),
+      el("section", { class: "canvas-pane panel", "aria-label": "Canvas" }, canvas),
+      el("section", { class: "forms-pane panel", "aria-label": "Node forms" }, forms)),
     result);
   if (draft.text.trim()) check(); else drawForms();
 }
