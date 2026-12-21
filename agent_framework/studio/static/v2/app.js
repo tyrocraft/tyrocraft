@@ -668,7 +668,7 @@ function runRow(run, longest, { workflow = true } = {}) {
       run.duration_ms ? el("span", { class: "duration-bar", "aria-hidden": "true" },
         el("span", { style: `width:${Math.max(3, (run.duration_ms / longest) * 100)}%` })) : null,
       duration(run.duration_ms) || "–")),
-  el("td", { class: "num" }, run.nodes_executed ?? "",
+  el("td", { class: "num", "data-label": "Nodes" }, run.nodes_executed ?? "",
     run.nodes_failed ? el("span", { class: "nodes-failed" }, ` · ${run.nodes_failed} failed`) : null));
 }
 
