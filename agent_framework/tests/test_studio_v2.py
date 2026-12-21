@@ -386,3 +386,40 @@ def test_analytics_overview_cells_are_labelled_for_phone_cards() -> None:
     ):
         assert f'"data-label": "{label}"' in overview
     assert 'class: "workflow-cell"' in overview
+
+
+def _function(source: str, name: str) -> str:
+    return source.split(f"function {name}(", 1)[1].split("\nfunction ", 1)[0]
+
+
+def test_run_panel_choices_are_segmented_and_kept_per_workflow() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    panel = app.split("const runModes = new Map()", 1)[1].split("\n}\n", 1)[0]
+    # The choice is stored under the workflow's key, not under the choice itself
+    assert "choices.set(key, value)" in panel
+    assert "runModes.set(key, key)" not in panel and "inputViews.set(key, key)" not in panel
+    assert panel.count('class: "segmented') == 2
+    assert '"chip on"' not in panel
+
+
+def test_page_frame_is_shared() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    index = (V2_DIR / "index.html").read_text(encoding="utf-8")
+    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    # The connection state always shows, so the top bar never shifts
+    assert 'idle: "Idle"' in _function(app, "setLive")
+    assert 'class="live idle"' in index
+    # Each page's own main action is the only filled button
+    assert 'class="new-workflow button"' in index
+    # An error page links back to its section, not always to the runs
+    assert "← All runs" not in app
+    assert 'nav a[data-section="${section}"]' in app
+    # The values typed into the run form are not bold like their labels
+    assert ".run-input-form :is(input, select, textarea) { font-weight: 400; }" in css
+
+
+def test_dry_run_header_says_dry_run_once() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    run_page = app.split("// A dry run says so once", 1)[1].split("show(", 1)[0]
+    assert 'model !== "dry-run"' in run_page
+    assert "lib.trigger(run)" in run_page.split("dry ?", 1)[1]

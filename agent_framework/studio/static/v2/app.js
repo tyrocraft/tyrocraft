@@ -617,9 +617,14 @@ function show(...children) {
   fill(view, ...children);
 }
 
+// The connection state, always shown so the header never shifts: live (the page updates
+// itself), reconnecting, or idle (a page that doesn't update itself)
 function setLive(state) {
-  liveIndicator.className = state ? `live ${state}` : "live";
-  liveIndicator.textContent = { on: "Live", offline: "Reconnecting…" }[state] || "";
+  const shown = state || "idle";
+  liveIndicator.className = `live ${shown}`;
+  liveIndicator.textContent = { on: "Live", offline: "Reconnecting…", idle: "Idle" }[shown];
+  liveIndicator.title = { on: "This page updates as runs change", offline: "Lost the connection; retrying",
+    idle: "This page doesn't update by itself" }[shown];
 }
 
 // A page's head: its title, a line on what it shows and its main actions (v2)
@@ -1133,12 +1138,15 @@ async function renderRun(run) {
   const panelSlot = el("div", { class: "panel-slot" }, nodePanel(run, selectedNode));
   selectionListener = (nodeId) => fill(panelSlot, nodePanel(run, nodeId));
   view.classList.add("wide");
+  // A dry run says so once, in its badge: not again as its trigger or its "dry-run" model
+  const dry = lib.isDryRun(run);
+  const shownModels = dry ? models.filter((model) => model !== "dry-run") : models;
   const meta = [
     run.version ? `v${run.version}` : null,
-    lib.trigger(run),
+    dry ? ((run.tags || []).includes("draft") ? "draft" : null) : lib.trigger(run),
     el("span", { title: time(run.started_at) }, `started ${lib.ago(run.started_at)}`),
     run.duration_ms ? duration(run.duration_ms) : null,
-    models.length ? models.join(", ") : null,
+    shownModels.length ? shownModels.join(", ") : null,
     totalTokens !== null ? `${totalTokens.toLocaleString()} tokens` : null,
     el("span", { class: "mono", title: "Run ID" }, run.run_id),
   ].filter(Boolean);
@@ -1402,15 +1410,17 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
       : el("p", { class: "empty" }, "No runs of this workflow yet."),
   }[tab];
 
+  view.classList.add("wide");
   show(
     el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" }, el("a", { href: "#/workflows" }, "Workflows"),
-      el("span", { "aria-hidden": "true" }, "/"), el("span", { class: "mono" }, detail.file)),
+      el("span", { "aria-hidden": "true" }, "/"), el("span", {}, name)),
     el("div", { class: "page-head" },
       el("div", { class: "page-title" },
         el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
-          detail.prebuilt ? badge("unset", "prebuilt") : null,
-          el("span", { class: "muted" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
-            `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "))),
+          detail.prebuilt ? badge("unset", "prebuilt") : null),
+        el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
+          `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
+          el("span", { class: "mono", title: "Workflow file" }, detail.file)),
         definition.description ? el("p", { class: "workflow-description" }, definition.description) : null,
         el("p", { class: "muted workflow-stats" },
           stats.last
@@ -1543,19 +1553,17 @@ function runPanel(detail, params) {
   icon(real ? "play" : "flask"),
   real ? (run.available ? `Run${run.model ? ` with ${run.model}` : ""}` : "Run (needs a model)") : "Start dry run");
 
-  const segment = (key, label) => el("button", {
-    type: "button", role: "radio", "aria-checked": String(mode === key), class: mode === key ? "seg on" : "seg",
-    onclick: () => { runModes.set(key, key); redraw(); },
-  }, label);
-  const viewToggle = (key, label) => el("button", {
-    type: "button", class: inputView === key ? "chip on" : "chip", "aria-pressed": String(inputView === key),
-    onclick: () => { inputViews.set(key, key); redraw(); },
+  // Either/or choices are segmented controls; each remembers its choice per workflow (key)
+  const segment = (current, choices, value, label) => el("button", {
+    type: "button", role: "radio", "aria-checked": String(current === value), class: current === value ? "seg on" : "seg",
+    onclick: () => { choices.set(key, value); redraw(); },
   }, label);
 
   fill(panel,
     el("h3", {}, file ? "Run this workflow" : "Dry run this draft"),
     file
-      ? el("div", { class: "segmented", role: "radiogroup", "aria-label": "Run mode" }, segment("real", "Real run"), segment("dry", "Dry run"))
+      ? el("div", { class: "segmented", role: "radiogroup", "aria-label": "Run mode" },
+        segment(mode, runModes, "real", "Real run"), segment(mode, runModes, "dry", "Dry run"))
       : el("p", { class: "muted small" }, "A draft runs as a dry run; save it to run it with a model."),
     real && !run.available
       ? el("p", { class: "notice warning" }, "No model is set up, so only dry runs can start. ",
@@ -1566,7 +1574,8 @@ function runPanel(detail, params) {
           "check which nodes run and where data routing fails, without a model. Branches follow those placeholders."),
     run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
     el("div", { class: "run-input-head" }, el("span", {}, "Input"),
-      formable ? el("div", { class: "chips" }, viewToggle("form", "Form"), viewToggle("json", "JSON")) : null),
+      formable ? el("div", { class: "segmented compact", role: "radiogroup", "aria-label": "Input as" },
+        segment(inputView, inputViews, "form", "Form"), segment(inputView, inputViews, "json", "JSON")) : null),
     editor,
     el("div", { class: "run-load" },
       examples.length > 1
@@ -2605,11 +2614,13 @@ function renderCreateStart(data) {
   const workflows = data.workflows || [];
   const builder = workflows.find((w) => w.file === "prebuilt:build_a_workflow.json");
   const templates = workflows.filter((w) => !/^prebuilt:(build_a_workflow|workflow_builder)\.json$/.test(w.file));
-  const card = (attrs, title, text, note = null) => el(attrs.href ? "a" : "button",
+  // One way to start: its icon, its title (the recommended one with a badge) and a line on it
+  const card = (attrs, iconName, title, text) => el(attrs.href ? "a" : "button",
     { class: attrs.recommended ? "start-card recommended" : "start-card", ...(attrs.href ? {} : { type: "button" }),
       ...Object.fromEntries(Object.entries(attrs).filter(([k]) => k !== "recommended")) },
-    el("span", { class: "start-title" }, title), el("span", { class: "start-text" }, text),
-    note ? el("span", { class: "start-note" }, note) : null);
+    el("span", { class: "start-icon" }, icon(iconName)),
+    el("span", { class: "start-title" }, title, attrs.recommended ? badge("recommended", "Recommended") : null),
+    el("span", { class: "start-text" }, text));
   const more = el("div", { class: "start-more" });
 
   const useTemplate = async (file) => {
@@ -2666,13 +2677,14 @@ function renderCreateStart(data) {
     resume,
     el("div", { class: "start-grid" },
       builder
-        ? card({ href: `#/workflows/${workflowPath(builder.file)}`, recommended: true }, "✦ Describe it",
-          "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.", "Recommended")
+        ? card({ href: `#/workflows/${workflowPath(builder.file)}`, recommended: true }, "sparkles", "Describe it",
+          "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.")
         : null,
-      card({ onclick: showTemplates }, "Start from a template", `Copy one of ${templates.length} workflows, yours and the prebuilt ones, and adapt it.`),
-      card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "Blank canvas",
+      card({ onclick: showTemplates }, "copy", "Start from a template",
+        `Copy one of ${templates.length} workflows, yours and the prebuilt ones, and adapt it.`),
+      card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
         "One task node to build on, with its input and output schemas set up."),
-      card({ onclick: showImport }, "Import JSON", "Paste a definition, open a file or drop one.")),
+      card({ onclick: showImport }, "file", "Import JSON", "Paste a definition, open a file or drop one.")),
     more);
 }
 
@@ -3311,7 +3323,11 @@ async function route() {
       if (current !== generation) return;
       if (shown === null) {
         setLive(null);
-        show(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("p", { class: "error" }, error.message));
+        const home = document.querySelector(`nav a[data-section="${section}"]`);
+        show(el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" },
+          el("a", { href: home ? home.getAttribute("href") : "#/" },
+            home ? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs")),
+        el("p", { class: "error" }, error.message));
         return;
       }
       interval = listRefreshMs(); // keep what is shown, retry (e.g. the server restarts)
