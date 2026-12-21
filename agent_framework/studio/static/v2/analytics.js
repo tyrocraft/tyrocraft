@@ -260,7 +260,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
     recommendationsSection(workflowId, file, last, () => renderWorkflowAnalytics(history, workflowId, last)),
     el("div", { class: "log-heading" }, el("h3", {}, "Workflow"), range),
     // KPI cards in the charts' columns: what the charts cover, and the nodes getting worse
-    el("section", { class: "tiles chart-columns", "aria-label": "What the charts cover" },
+    el("section", { class: "tiles chart-columns side-columns", "aria-label": "What the charts cover" },
       tile("Finished runs", history.runs, { note: history.last ? `the last ${history.last} at most` : null }),
       tile("Each point", `${history.window} runs`, { note: "the runs up to it" }),
       tile("Version", versions.length ? versions[versions.length - 1].version : "–", {
@@ -273,7 +273,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
         note: worse === null ? null : worse.length ? worse.map((id, i) => [i ? ", " : "", toNode(id)])
           : "failure and first-pass rates holding",
       })),
-    el("div", { class: "chart-grid" },
+    el("div", { class: "chart-grid side-columns" },
       lineChart(history.workflow, "success_rate", { title: "Success rate", format: percent, max: 1, versions }),
       lineChart(history.workflow, "first_pass_rate", { title: "First-pass rate", format: percent, max: 1, versions }),
       lineChart(history.workflow, "duration_p95", { title: "Duration p95", format: duration, versions }),

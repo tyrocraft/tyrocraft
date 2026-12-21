@@ -790,6 +790,7 @@ nav.breadcrumb a:hover { background: none; text-decoration: underline; }
   .side-actions :is(button, a.button) { width: 100%; min-width: 0; justify-content: center; }
   .side-actions > .btn-group > :is(button, a.button) + :is(button, a.button) { width: calc(100% + 1px); } /* makes up for the joined border's -1px */
   .tiles.side-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)) var(--side-w); gap: var(--layout-gap); }
+  :is(.tiles, .chart-grid).side-columns { grid-template-columns: repeat(3, minmax(0, 1fr)) var(--side-w); } /* Analytics tab: KPI cards and charts under the actions */
 }
 
 /* Timeline: one row per node execution on the run's time axis */
