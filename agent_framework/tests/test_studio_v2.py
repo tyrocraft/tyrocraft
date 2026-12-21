@@ -452,10 +452,10 @@ def test_detail_pages_use_the_shared_breadcrumb() -> None:
     assert not re.search(r'"← (All |Inbox|Analytics)', every)
     for crumb in (
         'crumbs(["#/", "Runs"]',
-        'crumbs(["#/workflows", "Workflows"]',
+        'section = ["#/workflows", "Workflows"]',  # workflowHead's crumb
         'crumbs(["#/schemas", "Schemas"]',
         'crumbs(["#/inbox", "Inbox"]',
-        'crumbs(["#/analytics", "Analytics"]',
+        'const crumb = ["#/analytics", "Analytics"]',
     ):
         assert crumb in every, crumb
     # The workflow's Analytics tab is as wide as the workflow page's other tabs
@@ -470,3 +470,28 @@ def test_schedules_list_workflows_like_the_other_lists() -> None:
     assert 'class: "row-action" }, group(' in schedules
     for label in ("Next run", "Last run"):
         assert f'"data-label": "{label}"' in schedules
+
+
+def test_workflow_analytics_tab_has_the_workflow_page_head() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
+    # One head for every tab of the workflow page
+    assert "workflowHead(detail, recent, downloadMessage)" in _function(app, "renderWorkflow")
+    tab = _function(analytics, "renderWorkflowAnalytics")
+    assert "workflowHead(detail, recent, downloadMessage, crumb)" in tab
+    assert "workflowRecentRuns(workflowId)" in tab
+
+
+def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
+    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
+    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    tab = _function(analytics, "renderWorkflowAnalytics")
+    # KPI cards, the last naming the nodes getting worse
+    assert 'class: "tiles chart-columns"' in tab
+    for label in ("Finished runs", "Each point", "Version", "Nodes getting worse"):
+        assert f'tile("{label}"' in tab
+    assert 't.direction === "worse"' in tab
+    # The cards take the chart grid's columns
+    grid = "grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));"
+    assert f".chart-grid {{ display: grid; {grid}" in css
+    assert f".tiles.chart-columns {{ {grid}" in css

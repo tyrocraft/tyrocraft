@@ -587,7 +587,10 @@ td.baseline .above { font-size: 12px; }
 .subtabs .tab.active, .subtabs .tab.active:hover { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .subtabs .tab.disabled { opacity: 0.5; cursor: not-allowed; }
 .chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin: 8px 0 16px; }
-.chart { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; }
+/* KPI cards above a chart grid: the same columns, so each card sits over a chart */
+.tiles.chart-columns { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); margin: 8px 0 12px; }
+/* A chart card: the KPI tiles' card (padding, shadow), so the two line up where they meet */
+.chart { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; box-shadow: var(--shadow-sm); }
 .chart h4 { margin: 0 0 4px; font-size: 13px; }
 .chart p { margin: 8px 0; font-size: 12px; }
 svg.line-chart { width: 100%; height: auto; display: block; overflow: visible; }

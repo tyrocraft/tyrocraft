@@ -1378,18 +1378,55 @@ function requirements(node, key) {
 
 // The workflow page (v2): a head with what it is and how it has run, its actions, then tabs:
 // Overview (graph and checks beside the Run panel), Nodes, Plan, Definition, Runs, Analytics
-async function renderWorkflow(detail, params = new URLSearchParams()) {
+// A workflow's last 50 runs, newest first (none without a workflow_id or when they can't be read)
+async function workflowRecentRuns(workflowId) {
+  return workflowId
+    ? fetchJson(`../api/runs?${new URLSearchParams({ workflow_id: workflowId, limit: "50" })}`).then((data) => data.runs, () => [])
+    : [];
+}
+
+// The workflow page's head, the same on each of its tabs (Analytics too): the breadcrumb (from
+// section), name, validity, facts, description, how it has run (from recent, its last runs),
+// and its actions, which report into downloadMessage
+function workflowHead(detail, recent, downloadMessage, section = ["#/workflows", "Workflows"]) {
   const lib = window.studioLib;
   const definition = detail.definition && typeof detail.definition === "object" ? detail.definition : {};
-  const tab = ["nodes", "plan", "definition", "runs"].includes(params.get("tab")) ? params.get("tab") : "overview";
   const name = definition.workflow_name || detail.file;
-  const downloadMessage = el("div", {});
-  const recent = definition.workflow_id
-    ? await fetchJson(`../api/runs?${new URLSearchParams({ workflow_id: definition.workflow_id, limit: "50" })}`)
-      .then((data) => data.runs, () => [])
-    : [];
   const stats = lib.workflowStats(recent);
   const nodeCount = Array.isArray(definition.nodes) ? definition.nodes.length : 0;
+  return [
+    crumbs(section, name),
+    el("div", { class: "page-head" },
+      el("div", { class: "page-title" },
+        el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
+          detail.prebuilt ? badge("unset", "prebuilt") : null),
+        el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
+          `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
+          el("span", { class: "mono", title: "Workflow file" }, detail.file)),
+        definition.description ? el("p", { class: "workflow-description" }, definition.description) : null,
+        el("p", { class: "muted workflow-stats" },
+          stats.last
+            ? ["Last run ", el("a", { href: `#/runs/${encodeURIComponent(stats.last.run_id)}` }, lib.ago(stats.last.started_at)),
+              " (", stats.last.status, ")",
+              stats.finished ? [` · ${percent(stats.success_rate)} of the last ${stats.finished} finished runs succeeded`,
+                stats.p95_ms !== null ? ` · p95 ${duration(stats.p95_ms)}` : ""] : ""]
+            : "Not run yet (dry runs don't count).")),
+      el("div", { class: "page-actions side-actions" },
+        Object.keys(definition).length
+          ? group("Change this workflow",
+            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
+              detail.prebuilt ? "Edit a copy" : "Edit as new version"),
+            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
+          : null,
+        workflowDownloads(detail.file, downloadMessage))),
+  ];
+}
+
+async function renderWorkflow(detail, params = new URLSearchParams()) {
+  const definition = detail.definition && typeof detail.definition === "object" ? detail.definition : {};
+  const tab = ["nodes", "plan", "definition", "runs"].includes(params.get("tab")) ? params.get("tab") : "overview";
+  const downloadMessage = el("div", {});
+  const recent = await workflowRecentRuns(definition.workflow_id);
   const sections = await workflowSections(detail);
   const [, errors, unchecked, schemas, , planSection, nodesSection, definitionSection] = sections; // the head has the summary
 
@@ -1418,30 +1455,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
 
   view.classList.add("wide");
   show(
-    crumbs(["#/workflows", "Workflows"], name),
-    el("div", { class: "page-head" },
-      el("div", { class: "page-title" },
-        el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
-          detail.prebuilt ? badge("unset", "prebuilt") : null),
-        el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
-          `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
-          el("span", { class: "mono", title: "Workflow file" }, detail.file)),
-        definition.description ? el("p", { class: "workflow-description" }, definition.description) : null,
-        el("p", { class: "muted workflow-stats" },
-          stats.last
-            ? ["Last run ", el("a", { href: `#/runs/${encodeURIComponent(stats.last.run_id)}` }, lib.ago(stats.last.started_at)),
-              " (", stats.last.status, ")",
-              stats.finished ? [` · ${percent(stats.success_rate)} of the last ${stats.finished} finished runs succeeded`,
-                stats.p95_ms !== null ? ` · p95 ${duration(stats.p95_ms)}` : ""] : ""]
-            : "Not run yet (dry runs don't count).")),
-      el("div", { class: "page-actions side-actions" },
-        Object.keys(definition).length
-          ? group("Change this workflow",
-            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
-              detail.prebuilt ? "Edit a copy" : "Edit as new version"),
-            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
-          : null,
-        workflowDownloads(detail.file, downloadMessage))),
+    workflowHead(detail, recent, downloadMessage),
     downloadMessage,
     workflowTabs(definition.workflow_id, detail.file, tab),
     content);
