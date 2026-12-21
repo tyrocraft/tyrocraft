@@ -724,7 +724,7 @@ function renderList(data, params) {
   const filtered = group !== "all" || hideDry || params.get("workflow_id");
   show(
     pageHead("Runs", "Everything your workflows did, newest first.",
-      linkButton("#/workflows", "Start a run", { iconName: "play" })),
+      linkButton("#/workflows", "Start a run", { primary: true, iconName: "play" })),
     el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
       tile("Runs · 24 h", summary.runs),
       tile("Success rate · 24 h", summary.success_rate === null ? "–" : `${Math.round(summary.success_rate * 100)}%`,
