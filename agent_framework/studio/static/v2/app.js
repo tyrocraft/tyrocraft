@@ -1877,7 +1877,7 @@ function workflowCard(definition, commit) {
     field("Workflow ID (workflow_id)", "workflow_id", { mono: true }),
     field("Version", "version", { mono: true }),
     field("Description", "description", { rows: "3" }),
-    el("p", { class: "muted small" }, `${(definition.nodes || []).length} nodes. Inputs and outputs (workflow_input, workflow_output) are edited in the JSON.`)));
+    el("p", { class: "muted small" }, `${(definition.nodes || []).length} node${(definition.nodes || []).length === 1 ? "" : "s"}. Inputs and outputs (workflow_input, workflow_output) are edited in the JSON.`)));
 }
 
 function nodeForms(definition, commit, openCards) {
@@ -2423,7 +2423,7 @@ function renderCreate(data) {
   function showStatus(body, error = null) {
     const errors = body ? body.errors || [] : [error];
     const count = errors.length;
-    fill(status, body?.valid ? badge("good", "valid") : badge("bad", body ? `${count} problem${count === 1 ? "" : "s"}` : "not checked"));
+    fill(status, body?.valid ? badge("succeeded", "valid") : badge("failed", body ? `${count} problem${count === 1 ? "" : "s"}` : "not checked"));
     dryRunButton.disabled = saveButton.disabled = !body?.valid;
     dryRunButton.title = saveButton.title = body?.valid ? "" : "Fix the problems first";
     const ids = (body?.definition?.nodes || []).filter((n) => n && typeof n === "object").map((n) => n.node_id);
@@ -2466,6 +2466,7 @@ function renderCreate(data) {
         el("button", { type: "button", class: "icon", "aria-label": "Close", title: "Close", onclick: () => box.close() }, icon("close"))),
       content);
     box.addEventListener("close", () => box.remove());
+    window.addEventListener("hashchange", () => box.close(), { once: true }); // a started run or a saved file's link
     document.body.append(box);
     box.showModal();
   }
