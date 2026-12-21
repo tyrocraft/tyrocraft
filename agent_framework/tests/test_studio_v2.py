@@ -188,8 +188,15 @@ def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
         "settings",
     ]
     assert re.search(r'<details class="more"', nav.group(1))  # schemas and settings are under More
-    assert re.search(r'<a [^>]*class="new-workflow[^"]*"[^>]*href="#/create"', index)
+    assert re.search(r'<a [^>]*class="new-workflow[^"]*"[^>]*href="#/create\?start"', index)
     assert '<script src="lib.js" defer>' in index
+
+
+def test_new_workflow_links_open_the_start_page() -> None:
+    # Only resuming the draft links to the editor; every other link asks how to start
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    links = re.findall(r'(?:href: |linkButton\()"#/create"[^\n]*', app)
+    assert len(links) == 1 and "Resume draft" in links[0]
 
 
 def test_create_start_points_to_the_prebuilt_builders() -> None:

@@ -789,7 +789,7 @@ function renderList(data, params) {
       : el("div", { class: "empty" },
         filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
           : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
-            el("a", { href: "#/create" }, "create a workflow"), "."]));
+            el("a", { href: "#/create?start" }, "create a workflow"), "."]));
 }
 
 // Analytics: KPIs of the run's workflow over its last runs (run.analytics, from
@@ -1411,7 +1411,7 @@ function renderWorkflows(data) {
           workflowFilter.kind = "all";
           draw();
         } }, "Clear filters"))
-        : el("p", { class: "empty" }, "No workflows yet. ", el("a", { href: "#/create" }, "Create one"), "."));
+        : el("p", { class: "empty" }, "No workflows yet. ", el("a", { href: "#/create?start" }, "Create one"), "."));
   }
 
   show(
@@ -1421,7 +1421,7 @@ function renderWorkflows(data) {
         : data.directory
           ? `Definitions in ${data.directory}: add or change a file there and it shows up here. Prebuilt workflows come with the package.`
           : "Prebuilt workflows only: start the studio with --workflows DIR to see your own.",
-      linkButton("#/create", "New workflow", { primary: true, iconName: "plus" })),
+      linkButton("#/create?start", "New workflow", { primary: true, iconName: "plus" })),
     el("div", { class: "toolbar" }, search, chips),
     body);
   draw();
