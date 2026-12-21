@@ -3172,6 +3172,7 @@ function runEscalations(run) {
 // ------------------------------------------------------------ answering on the run page (#186)
 
 const BUILD_PENDING = ["building"];
+let chatSentIn = null; // the run a message was just sent in: its next message box takes the focus
 const chatDrafts = new Map(); // escalation ID -> the message being typed (kept across redraws)
 
 // The run's open question, answered right here in one step (no claim): as a chat for a
@@ -3258,6 +3259,7 @@ function chatPanel(run, chat, open) {
         action: send.action.id, response: { [send.field]: text }, idempotency_key: crypto.randomUUID(),
       })) {
         chatDrafts.delete(open.escalation_id);
+        chatSentIn = run.run_id;
         const thread = view.querySelector(".thread");
         if (thread) thread.scrollTop = thread.scrollHeight; // follow your own message
       }
@@ -3288,7 +3290,8 @@ function chatPanel(run, chat, open) {
 
 // Call before a redraw of the run page; the returned function, called after it, puts the
 // chat back as it was: the thread's scroll position (at its end if it was there, or for
-// another run) and, while the same question is open, the message box's focus and selection
+// another run) and, while the same question is open, the message box's focus and selection.
+// The question after a message you sent takes the focus, unless you focused something else
 function keepChat() {
   const thread = view.querySelector(".thread");
   const top = thread && thread.scrollHeight - thread.scrollTop - thread.clientHeight > 8 ? thread.scrollTop : null;
@@ -3300,8 +3303,14 @@ function keepChat() {
       const keep = top !== null && newThread.dataset.run === thread.dataset.run;
       newThread.scrollTop = keep ? top : newThread.scrollHeight;
     }
-    const newBox = box && view.querySelector(".composer textarea");
-    if (!newBox || newBox.dataset.escalation !== box.dataset.escalation) return;
+    const newBox = view.querySelector(".composer textarea");
+    if (!newBox) return;
+    const sent = chatSentIn === newThread.dataset.run;
+    chatSentIn = null;
+    if (newBox.dataset.escalation !== box?.dataset.escalation) {
+      if (sent && document.activeElement === document.body) newBox.focus({ preventScroll: true });
+      return;
+    }
     newBox.focus({ preventScroll: true });
     newBox.setSelectionRange(box.selectionStart, box.selectionEnd, box.selectionDirection);
     newBox.scrollTop = boxTop;

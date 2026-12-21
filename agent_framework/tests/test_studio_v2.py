@@ -565,3 +565,6 @@ def test_chat_is_centered_scrolls_and_survives_redraws() -> None:
     assert "studioLib.fingerprint(data)" in _function(app, "route")
     run = _function(app, "renderRun")
     assert run.index("keepChat()") < run.index("  show(") < run.index("restoreChat()")
+    # After a message is sent, the next question's message box takes the focus
+    assert "chatSentIn = run.run_id" in _function(app, "chatPanel")
+    assert "chatSentIn === newThread.dataset.run" in _function(app, "keepChat")
