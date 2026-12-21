@@ -116,6 +116,7 @@ function renderAnalyticsOverview(data) {
       ? `Each workflow over its last ${data.workflows[0]?.last ?? "N"} finished runs (dry, cancelled and running runs don't count). ` +
         "Workflows with a node or success rate that got worse in the newest 10 runs come first."
       : null),
+    rows.length ? analyticsTiles(data.workflows) : null,
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         el("thead", {}, el("tr", {},
@@ -128,6 +129,25 @@ function renderAnalyticsOverview(data) {
         el("p", { class: "muted" }, "Success rates, durations, tokens, degrading nodes and recommendations show up here " +
           "once a workflow has finished real runs (dry runs don't count)."),
         el("p", {}, linkButton("#/workflows", "Run a workflow", { primary: true, iconName: "play" }))));
+}
+
+// The Analytics list's KPI cards: workflows, finished runs, workflows getting worse, recommendations
+function analyticsTiles(workflows) {
+  const worse = workflows.filter((w) => w.degrading_nodes.length > 0 || w.trend.some((t) => t.direction === "worse"));
+  const recommendations = workflows.reduce((sum, w) => sum + (w.recommendations || 0), 0);
+  const toWorkflow = (w) => el("a", { href: `#/analytics/${encodeURIComponent(w.workflow_id)}` }, w.workflow_name || w.workflow_id);
+  return el("section", { class: "tiles", "aria-label": "All workflows" },
+    tile("Workflows", workflows.length, { note: "with finished runs" }),
+    tile("Finished runs", workflows.reduce((sum, w) => sum + w.runs, 0), { note: `the last ${workflows[0]?.last ?? "N"} per workflow at most` }),
+    tile("Getting worse", worse.length, {
+      tone: worse.length ? "bad" : null,
+      note: worse.length ? worse.map((w, i) => [i ? ", " : "", toWorkflow(w)]) : "success and node rates holding",
+    }),
+    tile("Recommendations", recommendations ? `${recommendations} →` : "0", {
+      href: recommendations ? "#/inbox" : null,
+      tone: recommendations ? "attention" : null,
+      note: recommendations ? "new, in the Inbox" : "nothing new to change",
+    }));
 }
 
 // What a comparison kept equal, in words
@@ -219,9 +239,8 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
   } catch { /* the tab stays disabled */ }
   // The workflow page's head, as on its other tabs (a plain title when its file can't be found)
   const downloadMessage = el("div", {});
-  const [detail, recent, summary] = await Promise.all([
+  const [detail, summary] = await Promise.all([
     file ? fetchJson(`../api/workflows/${workflowPath(file)}`).catch(() => null) : null,
-    workflowRecentRuns(workflowId),
     fetchJson(`../api/analytics/workflows/${encodeURIComponent(workflowId)}?last=${last}`).catch(() => null)]);
   // Nodes whose failure or first-pass rate got worse in the newest runs, as on the Analytics list
   const worse = summary ? Object.entries(summary.nodes || {})
@@ -229,7 +248,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
   const toNode = (id) => el("button", { type: "button", class: "link", title: "Show its charts",
     onclick: () => document.getElementById(`node-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }) }, id);
   const crumb = ["#/analytics", "Analytics"];
-  const head = detail ? workflowHead(detail, recent, downloadMessage, crumb)
+  const head = detail ? workflowHead(detail, downloadMessage, crumb)
     : [crumbs(crumb, history.workflow_name || workflowId), pageHead(history.workflow_name || workflowId, null)];
   const versions = history.versions;
   const range = choice(last, ANALYTICS_RANGES, (value) => { location.hash = `#/analytics/${encodeURIComponent(workflowId)}?last=${value}`; });
