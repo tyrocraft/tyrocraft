@@ -161,6 +161,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Serving LLMs with vLLM and SGlang](docs/guide/serving-models.md) | The framework integrates with LLM serving engines through OpenAI-compatible APIs. |
 | [Workflow Status Logging](docs/guide/status-logging.md) | A `WorkflowStatusLogger` records the status of every run and every node execution, including nodes run inside groups, loops, switches and conditionals. |
 | [Stores](docs/guide/stores.md) | Everything that keeps documents (the status logger, escalations, node memory, the model registry, the studio) does so through a `NoSQLEngine`. |
+| [Workflow Studio v2 (preview)](docs/guide/studio-v2.md) | Studio v2 is a redesigned copy of the Workflow Studio UI, served by the same server at `/v2/` (such as http://127.0.0.1:8765/v2/) so both can be compared; it uses the same API, store and settings, and only how pages look and flow differs. |
 | [Workflow Studio](docs/guide/studio.md) | The Workflow Studio is a local web view of the runs a status logger recorded in a file and of the workflow definitions in a directory, from which you can also start runs. |
 | [Workflow Visualization](docs/guide/visualization.md) | `to_mermaid` renders a workflow definition as a Mermaid flowchart, which GitHub, many editors and the browser render without extra dependencies. |
 
