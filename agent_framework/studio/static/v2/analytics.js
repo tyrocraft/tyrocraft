@@ -109,18 +109,22 @@ function renderAnalyticsOverview(data) {
     el("td", { class: "num" }, w.recommendations ? el("strong", {}, `${w.recommendations}`) : el("span", { class: "muted" }, "–")));
   });
   show(
-    el("h2", {}, "Analytics"),
-    el("p", { class: "muted" },
-      `Each workflow over its last ${data.workflows[0]?.last ?? "N"} finished runs (dry, cancelled and running runs don't count). ` +
-      "Workflows with a node or success rate that got worse in the newest 10 runs come first."),
+    pageHead("Analytics", rows.length
+      ? `Each workflow over its last ${data.workflows[0]?.last ?? "N"} finished runs (dry, cancelled and running runs don't count). ` +
+        "Workflows with a node or success rate that got worse in the newest 10 runs come first."
+      : null),
     rows.length
-      ? el("table", {},
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", { class: "num" }, "Runs"), el("th", { class: "num" }, "Success rate"),
           el("th", { class: "num" }, "Duration p50 / p95"), el("th", { class: "num" }, "Tokens p50 / p95"),
           el("th", {}, "Last run"), el("th", {}, "Degrading nodes"), el("th", { class: "num" }, "Recommendations"))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" }, "No finished runs yet."));
+        el("tbody", {}, rows)))
+      : el("div", { class: "empty" },
+        el("p", {}, el("strong", {}, "No finished runs to analyse yet.")),
+        el("p", { class: "muted" }, "Success rates, durations, tokens, degrading nodes and recommendations show up here " +
+          "once a workflow has finished real runs (dry runs don't count)."),
+        el("p", {}, linkButton("#/workflows", "Run a workflow", { primary: true, iconName: "play" }))));
 }
 
 // What a comparison kept equal, in words

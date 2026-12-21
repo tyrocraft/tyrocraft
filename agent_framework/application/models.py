@@ -552,6 +552,7 @@ class WorkflowSummary(Record):
     file: str
     workflow_id: Optional[str] = None
     workflow_name: Optional[str] = None
+    description: Optional[str] = None
     version: Optional[str] = None
     prebuilt: bool = False
     revision: Optional[int] = None

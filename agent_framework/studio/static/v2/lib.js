@@ -158,7 +158,68 @@
     };
   }
 
-  const api = { ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  // The Workflows list: kind "all" | "yours" | "prebuilt", then a search in names, IDs, files
+  // and descriptions (case ignored; every word must match)
+  function filterWorkflows(workflows, query = "", kind = "all") {
+    const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+    return workflows.filter((w) => {
+      if (kind === "yours" && w.prebuilt) return false;
+      if (kind === "prebuilt" && !w.prebuilt) return false;
+      const text = [w.workflow_name, w.workflow_id, w.file, w.description].filter(Boolean).join(" ").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  }
+
+  // workflowStats of each workflow_id among runs (newest first): {workflow_id: stats}
+  function statsByWorkflow(runs) {
+    const groups = new Map();
+    for (const run of runs) {
+      if (!groups.has(run.workflow_id)) groups.set(run.workflow_id, []);
+      groups.get(run.workflow_id).push(run);
+    }
+    return Object.fromEntries([...groups].map(([id, list]) => [id, workflowStats(list)]));
+  }
+
+  // A 5-field cron expression in words ("At 09:00 on weekdays"), for the common shapes;
+  // null for one it can't put in words (or that isn't 5 fields)
+  const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function cronText(expression) {
+    const fields = String(expression ?? "").trim().split(/\s+/);
+    if (fields.length !== 5) return null;
+    const [minute, hour, dom, month, dow] = fields;
+    const num = (text, max) => /^\d+$/.test(text) && Number(text) <= max;
+    const list = (text, max) => text.split(",").every((part) => num(part, max)) ? text.split(",").map(Number) : null;
+    const every = (text) => /^\*\/(\d+)$/.exec(text)?.[1];
+    const pad = (n) => String(n).padStart(2, "0");
+    let time = null;
+    if (minute === "*" && hour === "*") time = "Every minute";
+    else if (every(minute) && hour === "*") time = `Every ${every(minute)} minutes`;
+    else if (num(minute, 59) && hour === "*") time = `Every hour at :${pad(minute)}`;
+    else if (num(minute, 59) && every(hour)) time = `Every ${every(hour)} hours at :${pad(minute)}`;
+    else if (num(minute, 59) && list(hour, 23)) time = `At ${list(hour, 23).map((h) => `${pad(h)}:${pad(minute)}`).join(", ")}`;
+    if (time === null) return null;
+
+    const days = (() => {
+      if (dow === "*") return null;
+      if (dow === "1-5") return "on weekdays";
+      if (["0,6", "6,0", "6,7", "6-7"].includes(dow)) return "on weekends";
+      const range = /^(\d)-(\d)$/.exec(dow);
+      if (range && Number(range[1]) < Number(range[2]) && Number(range[2]) <= 7) {
+        return `${DAYS[Number(range[1]) % 7]}–${DAYS[Number(range[2]) % 7]}`.replace(/^/, "on ");
+      }
+      const each = list(dow, 7);
+      return each ? `on ${each.map((d) => DAYS[d % 7]).join(", ")}` : undefined;
+    })();
+    const dates = dom === "*" ? null : list(dom, 31) ? `on day ${list(dom, 31).join(", ")} of the month` : undefined;
+    const months = month === "*" ? null : list(month, 12)?.every((m) => m >= 1)
+      ? `in ${list(month, 12).map((m) => MONTHS[m - 1]).join(", ")}` : undefined;
+    if ([days, dates, months].includes(undefined)) return null;
+    const when = [dates, days && dates ? days.replace(/^on /, "or on ") : days, months].filter(Boolean);
+    return [time, ...(when.length ? when : time.startsWith("At") ? ["every day"] : [])].join(" ");
+  }
+
+  const api = { cronText, filterWorkflows, statsByWorkflow, ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, failedNode, headline, tokens, workflowStats };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
