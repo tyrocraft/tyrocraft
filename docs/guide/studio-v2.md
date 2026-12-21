@@ -1,6 +1,6 @@
 # Workflow Studio v2 (preview)
 
-Studio v2 is a redesigned copy of the [Workflow Studio](studio.md) UI, served by the same server at `/v2/` (e.g. http://127.0.0.1:8765/v2/) so both can be compared; it uses the same API, store and settings, and only how pages look and flow differs.
+Studio v2 is a redesigned copy of the [Workflow Studio](studio.md) UI, served by the same server at `/v2/` (such as http://127.0.0.1:8765/v2/) so both can be compared; it uses the same API, store and settings, and only how pages look and flow differs.
 
 It lives in `agent_framework/studio/static/v2/`, a full copy of `static/`: v1 is unchanged, and either version can be removed by deleting its files. Its API calls go to `../api/`. The name, theme, draft and other browser preferences are shared with v1 (same `localStorage` keys). The **v1** link at the right of the header goes back to the current Studio.
 

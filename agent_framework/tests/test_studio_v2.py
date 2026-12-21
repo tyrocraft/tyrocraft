@@ -6,7 +6,7 @@ import json
 import re
 import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
 
@@ -89,7 +89,7 @@ HOUR = 3600 * 1000
 
 
 def _iso(ms_before_now: float) -> str:
-    return datetime.fromtimestamp((NOW - ms_before_now) / 1000, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp((NOW - ms_before_now) / 1000, tz=UTC).isoformat()
 
 
 @needs_node
@@ -131,7 +131,14 @@ def test_status_chips_group_and_count_runs() -> None:
         ("filterRuns", [RUNS, "failed"]),
         ("filterRuns", [RUNS, "succeeded", True]),
     )
-    assert counts == {"all": 10, "running": 2, "waiting": 1, "failed": 2, "succeeded": 4, "cancelled": 1}
+    assert counts == {
+        "all": 10,
+        "running": 2,
+        "waiting": 1,
+        "failed": 2,
+        "succeeded": 4,
+        "cancelled": 1,
+    }
     assert [run["status"] for run in failed] == ["failed", "abandoned"]
     assert len(dry_hidden) == 3
 
@@ -147,7 +154,13 @@ def test_overview_covers_the_last_day_without_dry_runs() -> None:
 
 @needs_node
 def test_trigger_names_how_a_run_started() -> None:
-    runs = [{"tags": []}, {"tags": ["scheduled"]}, {"tags": ["dry-run"]}, {"tags": ["dry-run", "draft"]}, {}]
+    runs = [
+        {"tags": []},
+        {"tags": ["scheduled"]},
+        {"tags": ["dry-run"]},
+        {"tags": ["dry-run", "draft"]},
+        {},
+    ]
     assert _lib(*[("trigger", [run]) for run in runs]) == [
         "manual",
         "scheduled",
@@ -165,7 +178,15 @@ def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
     nav = re.search(r"<nav[^>]*>(.*?)</nav>", index, re.S)
     assert nav is not None
     sections = re.findall(r'data-section="([a-z]+)"', nav.group(1))
-    assert sections == ["runs", "workflows", "inbox", "analytics", "schedules", "schemas", "settings"]
+    assert sections == [
+        "runs",
+        "workflows",
+        "inbox",
+        "analytics",
+        "schedules",
+        "schemas",
+        "settings",
+    ]
     assert re.search(r'<details class="more"', nav.group(1))  # schemas and settings are under More
     assert re.search(r'<a [^>]*class="new-workflow[^"]*"[^>]*href="#/create"', index)
     assert '<script src="lib.js" defer>' in index
