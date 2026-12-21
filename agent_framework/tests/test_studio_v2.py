@@ -369,4 +369,4 @@ def test_cron_text_puts_common_expressions_in_words() -> None:
         "": None,
     }
     got = _lib(*[("cronText", [expression]) for expression in cases])
-    assert dict(zip(cases, got)) == cases
+    assert dict(zip(cases, got, strict=True)) == cases

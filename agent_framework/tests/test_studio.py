@@ -402,7 +402,9 @@ def test_lists_every_bundled_example_as_valid(client: TestClient) -> None:
         "revision": None,
         "workflow_id": "support_ticket_triage",
         "workflow_name": "Support Ticket Triage",
-        "description": json.loads((EXAMPLES_DIR / "support_ticket_triage.json").read_text())["description"],
+        "description": json.loads((EXAMPLES_DIR / "support_ticket_triage.json").read_text())[
+            "description"
+        ],
         "version": "1.0.0",
         "node_count": 15,
         "valid": True,
