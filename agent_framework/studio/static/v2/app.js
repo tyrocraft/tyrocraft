@@ -617,56 +617,118 @@ function setLive(state) {
   liveIndicator.textContent = { on: "Live", offline: "Reconnecting…" }[state] || "";
 }
 
-function renderList(data, params) {
-  const filter = (name, label, options) =>
-    el("label", {}, label,
-      el("select", {
-        name,
-        onchange: (event) => {
-          if (event.target.value) params.set(name, event.target.value);
-          else params.delete(name);
-          location.hash = `#/?${params}`;
-        },
-      },
-      el("option", { value: "" }, "all"),
-      options.map((value) => {
-        const option = el("option", { value }, value);
-        if (params.get(name) === value) option.selected = true;
-        return option;
-      })));
+// A page's head: its title, a line on what it shows and its main actions (v2)
+function pageHead(title, subtitle, ...actions) {
+  return el("div", { class: "page-head" },
+    el("div", { class: "page-title" }, el("h2", {}, title), subtitle ? el("p", { class: "muted" }, subtitle) : null),
+    actions.length ? el("div", { class: "page-actions" }, actions) : null);
+}
 
-  const rows = data.runs.map((run) =>
+// A link styled as a button (v2): navigation, not an action on the page
+function linkButton(href, label, { primary = false, iconName = null, title = null } = {}) {
+  return el("a", { href, class: primary ? "button primary" : "button", ...(title ? { title } : {}) },
+    iconName ? icon(iconName) : null, label);
+}
+
+// One overview tile: a label and a value, optionally a link
+function tile(label, value, { href = null, tone = null, title = null } = {}) {
+  const attrs = { class: tone ? `tile ${tone}` : "tile", ...(title ? { title } : {}) };
+  const content = [el("span", { class: "tile-label" }, label), el("span", { class: "tile-value" }, value)];
+  return href ? el("a", { ...attrs, href }, content) : el("div", attrs, content);
+}
+
+const STATUS_CHIPS = [["all", "All"], ["running", "Running"], ["waiting", "Waiting"], ["failed", "Failed"],
+  ["succeeded", "Succeeded"], ["cancelled", "Cancelled"]];
+
+// The run list: the last day at a glance, status chips with counts (filtered here, so
+// every chip can count), dry runs optionally hidden, then the runs, status first
+function renderList(data, params) {
+  const lib = window.studioLib;
+  const go = () => { location.hash = `#/?${params}`; };
+  const hideDry = params.get("hide_dry") === "1";
+  const group = lib.STATUS_GROUPS[params.get("status")] ? params.get("status") : "all";
+  const pool = lib.filterRuns(data.runs, "all", hideDry);
+  const counts = lib.statusCounts(pool);
+  const runs = lib.filterRuns(pool, group);
+  const summary = lib.overview(data.runs);
+  const longest = Math.max(1, ...runs.map((run) => run.duration_ms || 0));
+
+  const chip = ([key, label]) => (key === "cancelled" && !counts.cancelled && group !== key ? null
+    : el("button", {
+      type: "button",
+      class: key === group ? "chip on" : "chip",
+      "aria-pressed": String(key === group),
+      onclick: () => { if (key === "all") params.delete("status"); else params.set("status", key); go(); },
+    }, label, el("span", { class: "chip-count" }, counts[key])));
+
+  const workflows = [...new Set([...data.workflow_ids, params.get("workflow_id")].filter(Boolean))].sort();
+  const workflowSelect = el("select", {
+    "aria-label": "Workflow",
+    onchange: (event) => {
+      if (event.target.value) params.set("workflow_id", event.target.value); else params.delete("workflow_id");
+      go();
+    },
+  }, el("option", { value: "" }, "All workflows"), workflows.map((id) => {
+    const option = el("option", { value: id }, id);
+    if (params.get("workflow_id") === id) option.selected = true;
+    return option;
+  }));
+
+  const open = (run) => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; };
+  const rows = runs.map((run) =>
     el("tr", {
       class: "clickable",
       tabindex: "0",
-      onclick: () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; },
-      onkeydown: (event) => {
-        if (event.key === "Enter") location.hash = `#/runs/${encodeURIComponent(run.run_id)}`;
-      },
+      onclick: () => open(run),
+      onkeydown: (event) => { if (event.key === "Enter") open(run); },
     },
-    el("td", {}, run.workflow_name || run.workflow_id, el("div", { class: "muted" }, run.workflow_id)),
-    el("td", {}, run.version ?? ""),
-    el("td", {}, badge(run.status), dryRunBadge(run)),
-    el("td", {}, time(run.started_at)),
-    el("td", { class: "num" }, duration(run.duration_ms)),
-    el("td", { class: "num" }, run.nodes_executed ?? ""),
-    el("td", { class: "num" }, run.nodes_failed ?? "")));
+    el("td", {}, badge(run.status)),
+    el("td", { class: "run-name" },
+      el("a", { href: `#/runs/${encodeURIComponent(run.run_id)}`, onclick: (event) => event.stopPropagation() },
+        run.workflow_name || run.workflow_id),
+      el("div", { class: "run-meta" },
+        run.version ? `v${run.version}` : null, run.version ? " · " : null, lib.trigger(run),
+        run.error ? el("span", { class: "run-error", title: run.error }, ` · ${run.error}`) : null)),
+    el("td", {}, el("span", { title: time(run.started_at) }, lib.ago(run.started_at))),
+    el("td", { class: "num" },
+      el("span", { class: "duration" },
+        run.duration_ms ? el("span", { class: "duration-bar", "aria-hidden": "true" },
+          el("span", { style: `width:${Math.max(3, (run.duration_ms / longest) * 100)}%` })) : null,
+        duration(run.duration_ms) || "–")),
+    el("td", { class: "num" }, run.nodes_executed ?? "",
+      run.nodes_failed ? el("span", { class: "nodes-failed" }, ` · ${run.nodes_failed} failed`) : null)));
 
+  const filtered = group !== "all" || hideDry || params.get("workflow_id");
   show(
-    el("h2", {}, "Runs"),
-    el("div", { class: "filters" },
-      // keep a selected workflow that has no runs (e.g. linked from its page) selectable
-      filter("workflow_id", "Workflow", [...new Set([...data.workflow_ids, params.get("workflow_id")].filter(Boolean))].sort()),
-      filter("status", "Status", RUN_STATUSES)),
+    pageHead("Runs", "Everything your workflows did, newest first.",
+      linkButton("#/workflows", "Start a run", { iconName: "play" })),
+    el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
+      tile("Runs · 24 h", summary.runs),
+      tile("Success rate · 24 h", summary.success_rate === null ? "–" : `${Math.round(summary.success_rate * 100)}%`,
+        { title: "Succeeded of the runs that finished (succeeded or failed)" }),
+      tile("Waiting on you", summary.waiting ? `${summary.waiting} →` : "0",
+        { href: "#/inbox", tone: summary.waiting ? "attention" : null }),
+      tile("p95 duration · 24 h", summary.p95_ms === null ? "–" : duration(summary.p95_ms))),
+    el("div", { class: "toolbar" },
+      el("div", { class: "chips", role: "group", "aria-label": "Status" }, STATUS_CHIPS.map(chip)),
+      el("span", { class: "spacer" }),
+      el("label", { class: "switch-label" },
+        el("input", {
+          type: "checkbox",
+          ...(hideDry ? { checked: "" } : {}),
+          onchange: (event) => { if (event.target.checked) params.set("hide_dry", "1"); else params.delete("hide_dry"); go(); },
+        }), "Hide dry runs"),
+      workflowSelect),
     rows.length
-      ? el("table", {},
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         el("thead", {}, el("tr", {},
-          el("th", {}, "Workflow"), el("th", {}, "Version"), el("th", {}, "Status"),
-          el("th", {}, "Started"), el("th", { class: "num" }, "Duration"),
-          el("th", { class: "num" }, "Nodes executed"), el("th", { class: "num" }, "Nodes failed"))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" },
-        params.get("workflow_id") || params.get("status") ? "No runs match these filters." : "No runs recorded yet."));
+          el("th", { style: "width:14%" }, "Status"), el("th", {}, "Workflow"), el("th", { style: "width:13%" }, "Started"),
+          el("th", { class: "num", style: "width:16%" }, "Duration"), el("th", { class: "num", style: "width:12%" }, "Nodes"))),
+        el("tbody", {}, rows)))
+      : el("div", { class: "empty" },
+        filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
+          : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
+            el("a", { href: "#/create" }, "create a workflow"), "."]));
 }
 
 // Analytics: KPIs of the run's workflow over its last runs (run.analytics, from
@@ -2057,7 +2119,13 @@ function responder() {
 // The header shows the name; it is edited in Settings only
 function showResponder() {
   const header = document.getElementById("responder");
-  if (header) header.textContent = responder() || "Set your name";
+  if (!header) return;
+  const name = responder();
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
+  header.classList.toggle("unset", !name);
+  header.title = name ? `You are ${name} (change in Settings)` : "Set your name in Settings";
+  fill(header, name ? [el("span", { class: "avatar", "aria-hidden": "true" }, initials), el("span", { class: "name" }, name)]
+    : "Set your name");
 }
 
 function needName(message) {
@@ -2554,6 +2622,11 @@ async function route() {
   for (const link of document.querySelectorAll("nav a")) {
     link.classList.toggle("active", link.dataset.section === section);
   }
+  const more = document.querySelector("nav details.more");
+  if (more) {
+    more.classList.toggle("active", Boolean(more.querySelector("a.active")));
+    more.open = false;
+  }
   let page;
   if (analyticsMatch) {
     const workflowId = decodeURIComponent(analyticsMatch[1]);
@@ -2614,7 +2687,7 @@ async function route() {
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");
     const query = new URLSearchParams();
-    for (const key of ["workflow_id", "status"]) if (params.get(key)) query.set(key, params.get(key));
+    if (params.get("workflow_id")) query.set("workflow_id", params.get("workflow_id")); // status: filtered here
     if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
     page = {
       url: `../api/runs?${query}`,
@@ -2679,6 +2752,15 @@ function closeStream() {
 
 showResponder();
 window.addEventListener("hashchange", route);
+// The header's More menu closes on a click elsewhere or Escape
+document.addEventListener("click", (event) => {
+  const more = document.querySelector("nav details.more");
+  if (more?.open && !more.contains(event.target)) more.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  const more = document.querySelector("nav details.more");
+  if (event.key === "Escape" && more?.open) { more.open = false; more.querySelector("summary").focus(); }
+});
 setInterval(() => { if (prefs().notify) updateInboxCount(); }, 15000); // notifications while on any page
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();
