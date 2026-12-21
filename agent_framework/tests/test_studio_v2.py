@@ -443,15 +443,25 @@ def test_side_column_is_shared_by_actions_tiles_and_panel() -> None:
 
 
 def test_detail_pages_use_the_shared_breadcrumb() -> None:
-    sources = {name: (V2_DIR / name).read_text(encoding="utf-8") for name in ("app.js", "analytics.js", "schedules.js")}
+    sources = {
+        name: (V2_DIR / name).read_text(encoding="utf-8")
+        for name in ("app.js", "analytics.js", "schedules.js")
+    }
     every = "\n".join(sources.values())
     # No page keeps the old "← Section" back link; each uses crumbs()
     assert not re.search(r'"← (All |Inbox|Analytics)', every)
-    for crumb in ('crumbs(["#/", "Runs"]', 'crumbs(["#/workflows", "Workflows"]', 'crumbs(["#/schemas", "Schemas"]',
-                  'crumbs(["#/inbox", "Inbox"]', 'crumbs(["#/analytics", "Analytics"]'):
+    for crumb in (
+        'crumbs(["#/", "Runs"]',
+        'crumbs(["#/workflows", "Workflows"]',
+        'crumbs(["#/schemas", "Schemas"]',
+        'crumbs(["#/inbox", "Inbox"]',
+        'crumbs(["#/analytics", "Analytics"]',
+    ):
         assert crumb in every, crumb
     # The workflow's Analytics tab is as wide as the workflow page's other tabs
-    assert 'view.classList.add("wide")' in _function(sources["analytics.js"], "renderWorkflowAnalytics")
+    assert 'view.classList.add("wide")' in _function(
+        sources["analytics.js"], "renderWorkflowAnalytics"
+    )
 
 
 def test_schedules_list_workflows_like_the_other_lists() -> None:
