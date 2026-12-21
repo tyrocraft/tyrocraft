@@ -13,13 +13,11 @@ of runs that are kept (still going); the ``seq`` counter is untouched, so
 numbering continues and cursors stay valid (a cursor before the pruned events
 just skips them).
 
-An event: ``{"seq", "kind" ("run" | "node" | "escalation" | "build"), "run_id",
+An event: ``{"seq", "kind" ("run" | "node" | "escalation"), "run_id",
 "status", "at", ...}``; node events add ``node_run_id`` and ``node_id``, escalation
 events ``escalation_id`` and ``event`` (created, claimed, released, resolved,
 expired, cancelled). A cancel request is a run event with ``event``
-``cancel_requested`` and ``cancelled_by`` (``status``: the run's, unchanged); a
-build event (the run's build record changed) has the record's ``status`` and,
-once the build runs, ``build_run_id``.
+``cancel_requested`` and ``cancelled_by`` (``status``: the run's, unchanged).
 """
 
 from datetime import UTC, datetime

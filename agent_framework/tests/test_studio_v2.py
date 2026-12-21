@@ -199,7 +199,7 @@ def test_create_start_points_to_the_prebuilt_builders() -> None:
     prebuilt = STATIC_DIR.parents[1] / "workflows"
     named = set(re.findall(r"prebuilt:\(?([a-z_|]+)\)?\\?\.json", app))
     files = {name for group in named for name in group.split("|")}
-    assert {"clarify_task", "workflow_builder"} <= files
+    assert {"clarify_and_build", "clarify_task", "workflow_builder"} <= files
     for name in files:
         assert (prebuilt / f"{name}.json").is_file(), name
 

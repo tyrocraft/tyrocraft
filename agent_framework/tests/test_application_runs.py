@@ -1,6 +1,5 @@
 """The run use cases: start (dry runs, refusals), read and cancel runs."""
 
-import asyncio
 import shutil
 import time
 from pathlib import Path
@@ -12,8 +11,6 @@ from agent_framework.application import runs as uc
 from agent_framework.application import workflows as workflows_uc
 from agent_framework.application.context import AppContext
 from agent_framework.application.errors import Conflict, Invalid, NotFound, Unavailable
-from agent_framework.application.models import dump
-from agent_framework.core.status_logger import WorkflowStatusLogger
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "workflows"
 FILE = "single_task_summary.json"
@@ -81,34 +78,3 @@ def test_cancelling_a_finished_run_is_a_conflict(ctx: AppContext) -> None:
         uc.cancel_run(ctx, "no-such-run", "ana")
     with pytest.raises(NotFound):
         uc.get_run(ctx, "no-such-run")
-
-
-def test_a_reclaimed_finished_conversation_only_builds_again(
-    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#261: its worker stopped during the chained build; the next one builds again."""
-    store = ctx.run_store()
-    status = WorkflowStatusLogger(store=store)
-    definition = {"workflow_id": "clarify_task", "nodes": []}
-    status.workflow_queued("r1", definition)
-    status.workflow_started("r1", definition)
-    status.workflow_finished("r1", True)
-    task = {"task": "summarize"}
-    store.insert(uc.BUILDS_COLLECTION, {"run_id": "r1", "status": "building", "task": task})
-    built = []
-
-    def build(engine: Any, clarified: Any, models: Any, run_id: Any = None) -> Dict[str, Any]:
-        built.append((clarified, models))
-        return {"status": "succeeded", "error": None}
-
-    monkeypatch.setattr(uc, "_build", build)
-    spec = {"definition": definition, "workflow_input": {}, "models": [], "dry_run": True}
-    asyncio.run(uc.execute_job(ctx, {"run_id": "r1", "kind": "run", "spec": spec}))
-
-    assert built == [(task, [])]
-    run = uc.get_run(ctx, "r1")
-    assert run.status == "succeeded" and run.nodes == []  # not executed again
-    assert run.build.status == "succeeded" and "task" not in dump(run.build)
-    # Without a build in progress (or for a run that builds nothing) nothing happens
-    asyncio.run(uc.execute_job(ctx, {"run_id": "r1", "kind": "run", "spec": spec}))
-    assert len(built) == 1

@@ -282,7 +282,7 @@ class Schedule(Record):
 
 
 class Event(Record):
-    """An event-log entry; ``kind`` run, node, escalation or build add their fields."""
+    """An event-log entry; ``kind`` run, node or escalation add their fields."""
 
     seq: int
     kind: str

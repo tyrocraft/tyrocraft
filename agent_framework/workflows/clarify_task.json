@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "workflow_id": "clarify_task",
   "workflow_name": "Clarify a task",
-  "description": "Describe a task in a conversation: the task clarifier asks until it is clear and you confirm with Build. Its output is the clarified task (task clarifier output), the input of the prebuilt workflow builder; in the studio a build of a workflow from it follows (tag builds-workflow).",
+  "description": "Describe a task in a conversation: the task clarifier asks until it is clear and you confirm with Build. Its output is the clarified task (task clarifier output), the input of the prebuilt workflow builder; the prebuilt Clarify and build a workflow runs both.",
   "version": "2.0.0",
   "execution_strategy": "dag",
   "tags": [
@@ -30,7 +30,7 @@
     "source_nodes": [
       "task_specification"
     ],
-    "description": "The clarified task; a studio run of this prebuilt workflow then builds a workflow from it"
+    "description": "The clarified task (the input of the prebuilt workflow builder)"
   },
   "nodes": [
     {

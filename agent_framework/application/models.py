@@ -492,10 +492,10 @@ class RunList(Model):
 
 
 class BuildRecord(Record):
-    """The build record of a build run (``builds-workflow``)."""
+    """The workflow a run builds: its workflow builder run's outcome (``GET /api/runs/{run_id}``)."""
 
     run_id: str
-    status: str = Field(description="waiting, building, succeeded or failed")
+    status: str = Field(description="building, succeeded or failed")
     build_run_id: Optional[str] = None
     started_at: Optional[str] = None
     finished_at: Optional[str] = None

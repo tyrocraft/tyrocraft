@@ -33,6 +33,7 @@ from ..core.status_logger import (
     FAILED,
     QUEUED,
     RUNNING,
+    SUCCEEDED,
     SUSPENDED,
     WAITING,
     WorkflowStatusLogger,
@@ -43,7 +44,17 @@ from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
 from .errors import Conflict, Invalid, NotFound, Unavailable
-from .models import Lessons, NodeRun, Payload, Run, RunCancelled, RunList, RunRecord, dump
+from .models import (
+    Lessons,
+    NodeRun,
+    Payload,
+    Run,
+    RunCancelled,
+    RunList,
+    RunRecord,
+    RunSummary,
+    dump,
+)
 from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
@@ -53,10 +64,9 @@ if TYPE_CHECKING:
 RUN_START_TIMEOUT_SECONDS = 30
 #: The status logger's node executions (a lost worker's are closed)
 NODES_COLLECTION = "workflow_node_runs"
-#: Tag of the prebuilt workflows whose successful run builds a workflow
-BUILDS_WORKFLOW_TAG = "builds-workflow"
-#: Where builds are recorded, by the run ID of the run that builds
-BUILDS_COLLECTION = "studio_builds"
+#: The prebuilt workflow builder's workflow ID: a run of it, or a run whose workflow
+#: node runs it (e.g. ``prebuilt:clarify_and_build.json``), builds a workflow
+BUILDER_WORKFLOW_ID = "workflow_builder"
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +84,7 @@ def presentations(definition: Record) -> Dict[str, str]:
 
 
 class RunLogger(WorkflowStatusLogger):
-    """Records a run, with payloads, and reports each run ID once recorded.
-
-    ``on_start`` may be set between runs of the same engine (the chained
-    build of a ``builds-workflow`` run).
-    """
+    """Records a run, with payloads, and reports its run ID once recorded."""
 
     def __init__(self, store: NoSQLEngine, on_start: Optional[Callable[[str], None]] = None):
         super().__init__(store=store, capture_payloads=True)
@@ -106,10 +112,10 @@ _current_run: ContextVar[Optional[object]] = ContextVar("studio_run", default=No
 async def _execute(
     run: Callable[[], Awaitable[None]], store: NoSQLEngine, log_level: Optional[str] = None
 ) -> None:
-    """Await ``run()`` (``_execute_run`` or ``_execute_build``) in this task's context.
+    """Await ``run()`` (``_execute_run``) in this task's context.
 
     With ``log_level``, the run's log records from that level up, of any logger,
-    are stored with it (``StoreLogHandler``), as are those of the build that follows.
+    are stored with it (``StoreLogHandler``).
     """
     if log_level is None:
         return await run()
@@ -133,10 +139,9 @@ def launch(
     kind: str,
     spec: Record,
     definition: Record,
-    build: Optional[Record] = None,
 ) -> None:
-    """Queue a run: its record (``queued``), its job and its ``build`` record, in one
-    transaction (the one place that starts execution).
+    """Queue a run: its record (``queued``) and its job, in one transaction (the one
+    place that starts execution).
 
     A worker executes the job (:func:`execute_job`); the context's own worker is
     started and woken unless ``ctx.run_worker`` is off.
@@ -144,9 +149,6 @@ def launch(
     store = ctx.run_store()
     with store.transaction():
         WorkflowStatusLogger(store=store).workflow_queued(run_id, definition)
-        if build is not None:
-            store.insert(BUILDS_COLLECTION, {"run_id": run_id, **build})
-            record_event(store, "build", run_id, build.get("status"))
         JobQueue(store).enqueue(run_id, kind, spec)
     if ctx.run_worker:
         ctx.worker().wake()
@@ -214,8 +216,7 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     recorded as cancelled. A job claimed again after its worker stopped resumes
     its run under the same run ID: nodes that had finished are restored from
     their checkpoints, nodes that were running restart (a suspended human node
-    on its existing escalation, an answer given meanwhile included). A ``builds-workflow`` run that had finished while
-    its chained build was in progress only builds again (:func:`_resume_build`).
+    on its existing escalation, an answer given meanwhile included).
     """
     run_id, spec = job["run_id"], job["spec"]
     store = ctx.run_store()
@@ -223,8 +224,6 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
         WorkflowStatusLogger(store=store).get_run, run_id, include_nodes=False
     )
     if run is None or run.status not in (QUEUED, RUNNING, SUSPENDED):
-        if run is not None and job["kind"] != "build":
-            await _resume_build(ctx, run_id, spec)
         return
     cancelled_by = await asyncio.to_thread(EscalationStore(store).cancel_requested, run_id)
     if cancelled_by is not None:
@@ -243,17 +242,9 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
         run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger)
 
         async def run_it() -> None:
-            if job["kind"] == "build":
-                await _execute_build(run_engine, run_logger, run_id, spec["task"], spec["models"])
-            else:
-                await _execute_run(
-                    run_engine,
-                    run_logger,
-                    run_id,
-                    spec["definition"],
-                    spec["workflow_input"],
-                    spec.get("models"),
-                )
+            await _execute_run(
+                run_engine, run_logger, run_id, spec["definition"], spec["workflow_input"]
+            )
 
         await _execute(run_it, store, ctx.settings.log_level)
     except Exception as e:  # e.g. no model any more
@@ -267,109 +258,13 @@ async def _execute_run(
     run_id: str,
     definition: Record,
     workflow_input: Any,
-    build_models: Optional[List[Record]] = None,
 ) -> None:
-    """Run a workflow; the engine records the outcome.
-
-    With ``build_models`` (a prebuilt ``builds-workflow`` workflow), the run has
-    a record in ``BUILDS_COLLECTION`` (``waiting``). If it succeeds,
-    ``engine.build()`` of its output, the clarified task, follows as a run of its
-    own (``building``, then ``succeeded`` or ``failed``); otherwise the record
-    says why nothing was built (``skipped``). ``[]`` means the engine's models
-    (its registry's and its server's, else its default model).
-    """
-    store = run_logger.store
-    error: Optional[str] = None
+    """Run a workflow; the engine records the outcome."""
     try:
-        result = await engine.execute_async(definition, workflow_input, run_id=run_id)
+        await engine.execute_async(definition, workflow_input, run_id=run_id)
     except Exception as e:  # recorded as a failed run by the engine's status logger
         logger.exception("Studio run of workflow %s failed", definition.get("workflow_id"))
-        result = None
-        error = str(e)
-        _fail_if_queued(store, run_id, error)
-    if build_models is None:
-        return
-
-    def record(update: Record) -> None:
-        _update_build(store, run_id, update)
-
-    if result is None or not result.success:
-        reason = error if result is None else result.error
-        record({"status": "skipped", "error": f"Nothing was built: the run failed ({reason})"})
-        return
-    # The clarified task is kept: a worker that re-claims the job builds again
-    record({"status": "building", "started_at": _now(), "task": result.output})
-    run_logger.on_start = lambda build_run_id: record({"build_run_id": build_run_id})
-    outcome = await asyncio.to_thread(_build, engine, result.output, build_models)
-    record({**outcome, "finished_at": _now()})
-
-
-async def _resume_build(ctx: "AppContext", run_id: str, spec: Record) -> None:
-    """Build again for a ``builds-workflow`` run that finished while its chained
-    build was in progress (its worker stopped): from the clarified task in the
-    run's build record; the conversation is not repeated, the build starts over."""
-    store = ctx.run_store()
-    build = await asyncio.to_thread(
-        store.find_one, BUILDS_COLLECTION, {"run_id": run_id, "status": "building"}
-    )
-    if build is None or build.get("task") is None or spec.get("models") is None:
-        return
-    run_logger = RunLogger(store)
-    run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger)
-
-    def record(update: Record) -> None:
-        _update_build(store, run_id, update)
-
-    run_logger.on_start = lambda build_run_id: record({"build_run_id": build_run_id})
-    outcome = await asyncio.to_thread(_build, run_engine, build["task"], spec["models"])
-    await asyncio.to_thread(record, {**outcome, "finished_at": _now()})
-
-
-def _update_build(store: NoSQLEngine, run_id: str, update: Record) -> None:
-    """Change the run's ``BUILDS_COLLECTION`` record and log a ``build`` event
-    (the record's status, and ``build_run_id`` once the build runs)."""
-    with store.transaction():
-        store.update(BUILDS_COLLECTION, {"run_id": run_id}, update)
-        build = store.find_one(BUILDS_COLLECTION, {"run_id": run_id}) or {}
-        extra = {"build_run_id": build["build_run_id"]} if build.get("build_run_id") else {}
-        record_event(store, "build", run_id, build.get("status"), **extra)
-
-
-def _build(
-    engine: WorkflowEngine, task: Record, build_models: List[Record], run_id: Optional[str] = None
-) -> Record:
-    """``engine.build()`` of a clarified task: the outcome for its ``BUILDS_COLLECTION`` record."""
-    try:
-        built = engine.build(task, available_models=build_models or None, run_id=run_id)
-    except Exception as e:  # no models, unreachable MCP servers, ...
-        logger.exception("Studio build failed")
-        return {"status": "failed", "error": str(e)}
-    output = built.output or {}
-    return {
-        "status": "succeeded" if built.success else "failed",
-        "workflow_definition": output.get("workflow_definition"),
-        "validation": output.get("validation"),
-        "error": built.error,
-    }
-
-
-async def _execute_build(
-    engine: WorkflowEngine,
-    run_logger: "RunLogger",
-    run_id: str,
-    task: Record,
-    build_models: List[Record],
-) -> None:
-    """Build a workflow from a clarified task as the run ``run_id``.
-
-    The run's ``BUILDS_COLLECTION`` record (``building``) gets the outcome
-    (``succeeded`` or ``failed``). A build that fails before its run starts
-    (MCP servers, ...) fails the run too.
-    """
-    outcome = await asyncio.to_thread(_build, engine, task, build_models, run_id)
-    store = run_logger.store
-    _update_build(store, run_id, {**outcome, "finished_at": _now()})
-    _fail_if_queued(store, run_id, outcome.get("error") or "The build did not start")
+        _fail_if_queued(run_logger.store, run_id, str(e))
 
 
 def list_runs(
@@ -422,16 +317,19 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
         escalations = escalation_store.query(run_id=run_id) + [
             e for child in descendants for e in escalation_store.query(run_id=child.run_id)
         ]
-        build = status_logger.store.find_one(BUILDS_COLLECTION, {"run_id": run_id})
-        if build is not None:
-            build.pop("task", None)  # kept for a re-claimed job only
+        build = _build(status_logger, record, descendants)
         analytics = analytics_uc.kpis(ctx, status_logger, record.workflow_id, run_id)
-    entry = by_id_and_version(ctx.workflow_files()).get((record.workflow_id, str(record.version)))
+    definitions = by_id_and_version(ctx.workflow_files())
+    entry = definitions.get((record.workflow_id, str(record.version)))
     statuses, rejected = node_status(nodes), input_rejected(nodes)
-    asks = presentations(entry["definition"]) if entry else {}
-    built = (build or {}).get("workflow_definition")
-    if build is not None and built:
-        build["graph"] = graph(built)
+    # How each question is asked: at a human node of the run's workflow or a child run's
+    asks = {
+        run.run_id: presentations(found["definition"])
+        for run in [record, *descendants]
+        if (found := definitions.get((run.workflow_id, str(run.version))))
+    }
+    if build is not None and build.get("workflow_definition"):
+        build["graph"] = graph(build["workflow_definition"])
     return Run.model_validate(
         {
             **dump(record),
@@ -440,7 +338,9 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             "logs": logs,
             "payloads": [p for p in payloads if p.node_run_id is None],
             "escalations": [
-                e.model_copy(update={"presentation": asks.get(e.node_id or "", "form")})
+                e.model_copy(
+                    update={"presentation": asks.get(e.run_id, {}).get(e.node_id or "", "form")}
+                )
                 for e in escalations
             ],
             "children": children,
@@ -553,10 +453,7 @@ def start_run(
     run_engine = engine(ctx, dry_run)
     entry = checked_workflow(ctx, file, workflow_input, run_engine)
     definition = entry["definition"]
-    build_models: Optional[List[Record]] = None
-    if entry.get("prebuilt") and BUILDS_WORKFLOW_TAG in (definition.get("tags") or []):
-        build_models = []  # the engine's: registry, discovered, default model
-    return _queue_run(ctx, definition, workflow_input, dry_run, tags, build_models, wait)
+    return _queue_run(ctx, definition, workflow_input, dry_run, tags, wait)
 
 
 def start_draft_run(ctx: "AppContext", definition: Record, workflow_input: Record) -> str:
@@ -580,7 +477,6 @@ def _queue_run(
     workflow_input: Record,
     dry_run: bool,
     tags: Sequence[str] = (),
-    build_models: Optional[List[Record]] = None,
     wait: bool = True,
 ) -> str:
     """Launch a checked run of ``definition`` with ``tags`` added; its run ID."""
@@ -594,20 +490,18 @@ def _queue_run(
         "definition": definition,
         "workflow_input": workflow_input,
         "dry_run": dry_run,
-        "models": build_models,
     }
-    waiting = {"status": "waiting", "build_run_id": None}
-    launch(ctx, run_id, "run", spec, definition, None if build_models is None else waiting)
+    launch(ctx, run_id, "run", spec, definition)
     if wait:
         _wait_until_started(ctx, run_id)
     return run_id
 
 
 def start_build(ctx: "AppContext", task: Record, dry_run: bool = False) -> str:
-    """Queue a build of a workflow from a clarified task for a worker; its run ID.
+    """Queue a run of the prebuilt workflow builder on a clarified task; its run ID.
 
-    A build that fails before its run starts (MCP servers, ...) is a failed run
-    whose build failed; with this process's worker, that raises ``Invalid``.
+    A build that fails before its first node (no models, MCP servers, ...) is a
+    failed run; with this process's worker, that raises ``Invalid``.
 
     Raises:
         Invalid: Not task clarifier output (``errors``), or the build failed
@@ -627,19 +521,53 @@ def start_build(ctx: "AppContext", task: Record, dry_run: bool = False) -> str:
         dry_run or ctx.default_model or ctx.model_registry_path or client_endpoint(ctx.llm_client)
     ):
         raise Unavailable("No models to build with: set a model or a model registry")
-    build_models: List[Record] = []  # the engine's: registry, discovered, default model
-
-    run_id = uuid.uuid4().hex
-    builder = get_workflow_builder_definition()
-    building = {"status": "building", "build_run_id": run_id, "started_at": _now()}
-    spec = {"task": task, "dry_run": dry_run, "models": build_models}
-    launch(ctx, run_id, "build", spec, builder, building)
-    run = _wait_until_started(ctx, run_id)
+    run_id = _queue_run(
+        ctx, get_workflow_builder_definition(), {"task_clarifier_output": task}, dry_run
+    )
+    run = WorkflowStatusLogger(store=ctx.run_store()).get_run(run_id, include_nodes=False)
     if run is not None and run.status == FAILED and not run.nodes_executed:
-        build = ctx.run_store().find_one(BUILDS_COLLECTION, {"run_id": run_id}) or {}
-        if build.get("status") == "failed" and build.get("finished_at"):
-            raise Invalid(build.get("error") or "The build did not start")
+        raise Invalid(run.error or "The build did not start")
     return run_id
+
+
+def _build(
+    status: WorkflowStatusLogger, record: RunRecord, descendants: List[RunSummary]
+) -> Optional[Record]:
+    """The workflow a run builds (``GET /api/runs/{run_id}``'s ``build``): for a run of
+    the prebuilt workflow builder, or one whose workflow node runs it, the builder
+    run's status (``building``, ``succeeded`` or ``failed``) and, once it succeeded,
+    its output (``workflow_definition``, ``validation``)."""
+    builder: Optional[RunSummary] = (
+        record
+        if record.workflow_id == BUILDER_WORKFLOW_ID
+        else next((r for r in descendants if r.workflow_id == BUILDER_WORKFLOW_ID), None)
+    )
+    if builder is None:
+        return None
+    build: Record = {
+        "run_id": record.run_id,
+        "build_run_id": builder.run_id,
+        "started_at": builder.started_at,
+        "finished_at": builder.finished_at,
+        "status": "building" if builder.status in (QUEUED, RUNNING, SUSPENDED) else FAILED,
+        "error": builder.error,
+    }
+    if builder.status == SUCCEEDED:
+        output = next(
+            (
+                p.data
+                for p in status.get_payloads(builder.run_id)
+                if p.kind == "output" and p.node_run_id is None  # the run's own
+            ),
+            None,
+        )
+        if isinstance(output, dict):
+            build.update(
+                status=SUCCEEDED,
+                workflow_definition=output.get("workflow_definition"),
+                validation=output.get("validation"),
+            )
+    return build
 
 
 def cancel_run(ctx: "AppContext", run_id: str, responder: Any) -> RunCancelled:

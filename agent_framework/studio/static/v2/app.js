@@ -933,10 +933,12 @@ function childRunLink(run, childRunId) {
       `Open the run of ${child?.workflow_name || child?.workflow_id || "its workflow"}`));
 }
 
-// A workflow node's status in the graph is its child run's, once it has one (#256)
+// A workflow node's status in the graph is its child run's, once it has one (#256),
+// in the graph's node statuses
+const RUN_AS_NODE_STATUS = { queued: "running", suspended: "waiting", cancelled: "failed", abandoned: "failed" };
 function withChildStatuses(run, graph) {
   if (!graph || !(run.children || []).length) return graph;
-  const childStatus = Object.fromEntries(run.children.map((c) => [c.run_id, c.status]));
+  const childStatus = Object.fromEntries(run.children.map((c) => [c.run_id, RUN_AS_NODE_STATUS[c.status] || c.status]));
   const status = {};
   for (const node of run.nodes) if (childStatus[node.child_run_id]) status[node.node_id] = childStatus[node.child_run_id];
   return { ...graph, nodes: graph.nodes.map((n) => (status[n.node_id] ? { ...n, status: status[n.node_id] } : n)) };
@@ -2693,8 +2695,8 @@ function renderCreate(data) {
 // an unsaved draft can be resumed (or discarded)
 function renderCreateStart(data) {
   const workflows = data.workflows || [];
-  const builder = workflows.find((w) => w.file === "prebuilt:clarify_task.json");
-  const templates = workflows.filter((w) => !/^prebuilt:(clarify_task|workflow_builder)\.json$/.test(w.file));
+  const builder = workflows.find((w) => w.file === "prebuilt:clarify_and_build.json");
+  const templates = workflows.filter((w) => !/^prebuilt:(clarify_and_build|clarify_task|workflow_builder)\.json$/.test(w.file));
   // One way to start: its icon, its title (the recommended one with a badge) and a line on it
   const card = (attrs, iconName, title, text) => el(attrs.href ? "a" : "button",
     { class: attrs.recommended ? "start-card recommended" : "start-card", ...(attrs.href ? {} : { type: "button" }),
@@ -3167,7 +3169,7 @@ function runEscalations(run) {
 
 // ------------------------------------------------------------ answering on the run page (#186)
 
-const BUILD_PENDING = ["waiting", "building"];
+const BUILD_PENDING = ["building"];
 const chatDrafts = new Map(); // escalation ID -> the message being typed (kept across redraws)
 
 // The run's open question, answered right here in one step (no claim): as a chat for a
@@ -3285,10 +3287,11 @@ function proposalBubble(proposal) {
     proposal.task_description ? el("p", {}, proposal.task_description) : null);
 }
 
-// For a run followed by a build (Clarify a task): its progress, then the built workflow
+// For a run that builds a workflow (the workflow builder, Clarify and build a workflow):
+// its progress, then the built workflow
 function buildPanel(run) {
   const build = run.build;
-  if (!build || build.status === "waiting") return null;
+  if (!build) return null;
   const buildRun = build.build_run_id
     ? el("a", { href: `#/runs/${encodeURIComponent(build.build_run_id)}` }, "the builder's run") : "the builder's run";
   if (build.status === "building") {
@@ -3479,7 +3482,7 @@ function openStream(url, refresh) {
   stream = new EventSource(url);
   stream.onopen = () => { streaming = true; clearTimeout(timer); changed(); };
   stream.onerror = () => { streaming = false; clearTimeout(timer); timer = setTimeout(refresh, RUN_REFRESH_MS); };
-  for (const kind of ["run", "node", "escalation", "build"]) stream.addEventListener(kind, changed);
+  for (const kind of ["run", "node", "escalation"]) stream.addEventListener(kind, changed);
 }
 
 function closeStream() {

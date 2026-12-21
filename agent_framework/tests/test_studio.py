@@ -1659,7 +1659,9 @@ def test_cli_passes_the_mcp_configuration(
 
 # --------------------------------------------------------- Clarify a task (#180)
 
-BUILD = "prebuilt:clarify_task.json"
+#: Clarify a task, then build a workflow for it (#256): two linked child runs
+BUILD = "prebuilt:clarify_and_build.json"
+CLARIFY = "prebuilt:clarify_task.json"
 
 
 def _clarify_task_llm(questions: List[str]) -> Any:
@@ -1700,9 +1702,14 @@ def _clarify_task_llm(questions: List[str]) -> Any:
 
 
 def _open_escalation(client: TestClient, run_id: str) -> Dict[str, Any]:
+    """The open question the run page shows: the run's own or a child run's."""
     return _wait_for(
         lambda: next(
-            iter(client.get(f"/api/escalations?status=open&run_id={run_id}").json()["escalations"]),
+            (
+                e
+                for e in client.get(f"/api/runs/{run_id}").json()["escalations"]
+                if e["status"] == "open"
+            ),
             None,
         )
     )
@@ -1738,23 +1745,22 @@ def _say(
 
 
 def _built(client: TestClient, run_id: str) -> Dict[str, Any]:
-    """The run once its build (if any) has finished."""
+    """The run once it has finished (its build, if any, with it)."""
     return _wait_for(
         lambda: (
-            (run := client.get(f"/api/runs/{run_id}").json())["status"] != "running"
-            and run["status"] != "suspended"
-            and (run["build"] is None or run["build"]["status"] not in ("waiting", "building"))
+            (run := client.get(f"/api/runs/{run_id}").json())["status"]
+            not in ("queued", "running", "suspended")
             and run
         ),
         timeout=30,
     )
 
 
-def test_clarify_task_is_a_valid_prebuilt_workflow(client: TestClient) -> None:
-    detail = client.get(f"/api/workflows/{BUILD}").json()
+@pytest.mark.parametrize("file", [BUILD, CLARIFY])
+def test_clarify_and_build_are_valid_prebuilt_workflows(client: TestClient, file: str) -> None:
+    detail = client.get(f"/api/workflows/{file}").json()
 
     assert detail["prebuilt"] and detail["valid"], detail["errors"]
-    assert "builds-workflow" in detail["definition"]["tags"]
     assert detail["run"]["input"] == {}
 
 
@@ -1770,6 +1776,10 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
         build_run = client.get(f"/api/runs/{run['build']['build_run_id']}").json()
 
     assert run["status"] == "succeeded", run["error"]
+    clarify, builder = run["children"]
+    assert (clarify["workflow_id"], clarify["parent_node_id"]) == ("clarify_task", "clarify")
+    assert (builder["workflow_id"], builder["parent_node_id"]) == ("workflow_builder", "build")
+    assert {e["run_id"] for e in run["escalations"]} == {clarify["run_id"]}
     first, second = llm.clarifier_requests
     assert "Summarize support tickets" in first and "The team lead" in second
     assert "Who reads the summary?" in second  # the clarifier sees its own history
@@ -1781,7 +1791,9 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     assert build["validation"] == {"is_valid": True, "errors": []}
     assert WorkflowValidator().validate(build["workflow_definition"])[0]
     assert build_run["workflow_id"] == "workflow_builder" and build_run["status"] == "succeeded"
+    assert build["build_run_id"] == builder["run_id"]
     assert build["graph"]["nodes"]  # drawn for the run page
+    assert run["build"]["workflow_definition"] == build_run["build"]["workflow_definition"]
     # The run page shows each message as a chat, from the context's history, progress,
     # ready and proposal (none before the clarifier's first turn)
     assert [e["presentation"] for e in (greeting, question, proposal)] == ["chat"] * 3
@@ -1823,7 +1835,7 @@ def test_clarify_task_works_with_a_server_that_rejects_schema_keywords(
     assert run["build"]["status"] == "succeeded", run["build"]["error"]
 
 
-def test_a_dry_run_of_clarify_task_builds_end_to_end(run_store_path: Path) -> None:
+def test_a_dry_run_of_clarify_and_build_builds_end_to_end(run_store_path: Path) -> None:
     with TestClient(create_app(run_store_path)) as client:
         run = _built(client, _start(client, BUILD, dry_run=True).json()["run_id"])
 
@@ -1885,8 +1897,9 @@ def test_build_before_any_message_fails_without_building(run_store_path: Path) -
         _say(client, run_id, "build")
         run = _built(client, run_id)
 
-    assert run["status"] == "failed" and run["build"]["status"] == "skipped"
-    assert "Nothing was built" in run["build"]["error"]
+    assert run["status"] == "failed" and run["build"] is None
+    assert "Workflow 'prebuilt:clarify_task.json'" in run["error"]
+    assert [child["workflow_id"] for child in run["children"]] == ["clarify_task"]
 
 
 def test_cancelling_the_conversation_builds_nothing(run_store_path: Path) -> None:
@@ -1898,43 +1911,16 @@ def test_cancelling_the_conversation_builds_nothing(run_store_path: Path) -> Non
         run = _built(client, run_id)
 
     assert cancelled.status_code == 202
-    assert run["status"] == "cancelled" and run["build"]["status"] == "skipped"
+    assert run["status"] == "cancelled" and run["build"] is None
+    assert [child["status"] for child in run["children"]] == ["cancelled"]
 
 
-def test_the_builds_workflow_tag_counts_only_on_prebuilt_workflows(
-    run_store_path: Path, tmp_path: Path
-) -> None:
-    workflows = tmp_path / "workflows"
-    workflows.mkdir()
-    shutil.copy(PREBUILT_WORKFLOWS_DIR / "clarify_task.json", workflows / "mine.json")
-    with TestClient(create_app(run_store_path, workflows)) as client:
-        run = _built(client, _start(client, "mine.json", dry_run=True).json()["run_id"])
+def test_clarifying_a_task_alone_builds_nothing(run_store_path: Path) -> None:
+    with TestClient(create_app(run_store_path)) as client:
+        run = _built(client, _start(client, CLARIFY, dry_run=True).json()["run_id"])
 
     assert run["status"] == "succeeded" and run["build"] is None
-
-
-@pytest.mark.parametrize("registry", [False, True], ids=["studio model", "model registry"])
-def test_the_build_leaves_the_models_to_the_engine(
-    run_store_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: bool
-) -> None:
-    calls: List[Dict[str, Any]] = []
-
-    def stand_in_build(self: WorkflowEngine, output: Any, **kwargs: Any) -> Any:
-        calls.append(kwargs)
-        raise RuntimeError("stand-in build")
-
-    monkeypatch.setattr(WorkflowEngine, "build", stand_in_build)
-    path = tmp_path / "models.db" if registry else None
-    if path:
-        with ModelRegistry(db_path=str(path)) as models:
-            models.add_models([_registry_model("gpt-4o")])
-    app = create_app(run_store_path, model_registry_path=path)
-    with TestClient(app) as client:
-        run = _built(client, _start(client, BUILD, dry_run=True).json()["run_id"])
-
-    assert run["build"]["status"] == "failed" and run["build"]["error"] == "stand-in build"
-    [kwargs] = calls
-    assert kwargs["available_models"] is None  # registry, discovered, else default model
+    assert run["children"] == []
 
 
 def test_cli_passes_the_model_registry(

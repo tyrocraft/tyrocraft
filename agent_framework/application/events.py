@@ -26,8 +26,6 @@ EVENT_RETENTION_DAYS = 30
 #: The lease that lets one process at a time prune, at most every ``PRUNE_SECONDS``
 PRUNE_LEASE = "event-retention"
 PRUNE_SECONDS = 3600.0
-#: Build record statuses after which a ``builds-workflow`` run's build has ended
-_BUILD_PENDING = frozenset({"waiting", "building"})
 
 
 def latest_event(ctx: "AppContext") -> int:
@@ -50,25 +48,16 @@ def list_events(
 
 
 def run_finished(ctx: "AppContext", run_id: str) -> bool:
-    """Whether the run ended (no more events will follow): its status is final and
-    so is its chained build's, if any (a ``builds-workflow`` run's build events
-    come after the run's own end). An ``abandoned`` run builds nothing more.
+    """Whether the run ended (no more events will follow): its status is final.
 
     Raises:
         NotFound: No such run
     """
-    from .runs import BUILDS_COLLECTION  # runs imports much more than this module
-
     with ctx.status() as status:
         run = status.get_run(run_id, include_nodes=False)
     if run is None:
         raise NotFound(f"No run '{run_id}'")
-    if run.status not in FINISHED:
-        return False
-    if run.status == ABANDONED:
-        return True
-    build = ctx.run_store().find_one(BUILDS_COLLECTION, {"run_id": run_id})
-    return build is None or build.get("status") not in _BUILD_PENDING
+    return run.status in FINISHED
 
 
 def events(ctx: "AppContext", after: int = 0, limit: int = EVENTS_LIMIT) -> models.EventPage:

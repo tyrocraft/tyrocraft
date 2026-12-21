@@ -17,11 +17,11 @@ JSON API (``GET`` unless noted):
 - ``/api/runs?workflow_id=&status=&limit=``: runs, most recent first, and the
   workflow IDs of all runs (for filters)
 - ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``, ``build``
-  (for a prebuilt ``builds-workflow`` workflow such as *Clarify a task*: the
-  ``engine.build()`` that follows it, with ``status`` ``waiting``, ``building``,
-  ``succeeded``, ``failed`` or ``skipped``, ``build_run_id``,
+  (for a run of the prebuilt workflow builder, or of one whose workflow node runs
+  it such as *Clarify and build a workflow*: the builder run's ``status``
+  ``building``, ``succeeded`` or ``failed``, ``build_run_id``,
   ``workflow_definition`` with its ``graph``, ``validation`` and ``error``; else
-  ``null``), ``escalations`` (each with the ``presentation`` of its human node:
+  ``null``), ``children`` (the runs its workflow nodes run), ``escalations`` (each with the ``presentation`` of its human node:
   ``form`` or ``chat``),
   ``payloads`` (the run's captured input and output, if the status logger had
   ``capture_payloads`` on; each node lists its own as ``payloads``: ``kind``,
@@ -85,9 +85,8 @@ JSON API (``GET`` unless noted):
   ``input`` to start from (the first example input, else every property of
   the input schema with placeholder values).
 - ``POST /api/builds``: builds a workflow from a clarified task,
-  ``{"task": <task clarifier output>, "dry_run": false}``, with
-  :meth:`~agent_framework.core.WorkflowEngine.build` in a background thread, as
-  a recorded run of the prebuilt workflow builder: the response (202) has its
+  ``{"task": <task clarifier output>, "dry_run": false}``, as a run of the
+  prebuilt workflow builder (``{"task_clarifier_output": task}``): the response (202) has its
   ``run_id``, and ``/api/runs/{run_id}`` its ``build`` (``build_run_id`` is the
   run's own ID). 422 for a task that isn't task clarifier output or a build that
   fails before its run starts, 409 without a model to build with.
@@ -218,9 +217,10 @@ def create_app(
         default_model: The engine's ``default_model`` for those runs
         mcp_servers: MCP servers whose tools those runs may call (the engine's
             ``mcp_servers``); a person approves side-effecting calls in the Inbox
-        model_registry_path: Model registry the builder of a ``builds-workflow``
-            run (*Clarify a task*) chooses models from; without it, only
-            ``default_model``, assumed to call no tools
+        model_registry_path: Model registry the workflow builder (e.g. in
+            *Clarify and build a workflow*) chooses models from, with those
+            ``base_url`` serves; without either, only ``default_model``, assumed
+            to call no tools
         base_url: OpenAI-compatible endpoint to build the run client from, when
             ``llm_client`` is not given
         settings_path: The ``studio.json`` the Settings page reads and saves.

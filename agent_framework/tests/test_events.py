@@ -9,7 +9,6 @@ from typing import Any, Dict, Iterator, List
 
 import pytest
 
-from agent_framework.application.runs import BUILDS_COLLECTION, _update_build
 from agent_framework.core.escalations import EscalationStore
 from agent_framework.core.events import (
     EVENTS_COLLECTION,
@@ -107,16 +106,6 @@ def test_cancelling_a_run_logs_the_request_and_its_escalations(store: Any) -> No
         "escalation:cancelled:cancelled",
     ]
     assert events[2]["cancelled_by"] == "kim" and events[2]["run_id"] == "r1"
-
-
-def test_build_record_changes_are_logged(store: Any) -> None:
-    store.insert(BUILDS_COLLECTION, {"run_id": "r1", "status": "waiting"})
-    _update_build(store, "r1", {"status": "building", "task": {}})
-    _update_build(store, "r1", {"build_run_id": "r2"})
-    _update_build(store, "r1", {"status": "succeeded"})
-    events = plain(events_after(store, 0, "r1"))
-    assert _changes(events) == ["build:building", "build:building", "build:succeeded"]
-    assert [e.get("build_run_id") for e in events] == [None, "r2", "r2"]
 
 
 def test_the_limit_is_part_of_the_store_query(store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,53 +268,13 @@ def test_the_scheduler_leader_prunes_old_events_of_finished_runs(client: Any) ->
     assert _parse(client.get(f"/api/runs/{first}/events").text) == []  # pruned, run still there
 
 
-def _finished_run_with_build(ctx: Any, run_id: str, status: str = "waiting") -> None:
-    store = ctx.run_store()
-    logger = WorkflowStatusLogger(store=store)
-    logger.workflow_started(run_id, {"workflow_id": "wf"})
-    store.insert(BUILDS_COLLECTION, {"run_id": run_id, "status": status})
-    logger.workflow_finished(run_id, success=True)
-
-
-def test_a_run_with_a_chained_build_finishes_with_its_build(client: Any) -> None:
-    import threading
-
-    ctx = client.app.state.ctx
-    _finished_run_with_build(ctx, "b1")
-    page = client.get("/api/runs/b1/event-log").json()
-    assert page["finished"] is False and _changes(page["events"])[-1] == "run:succeeded"
-
-    streamed: List[Dict[str, Any]] = []
-    reader = threading.Thread(
-        target=lambda: streamed.extend(_parse(client.get("/api/runs/b1/events").text))
-    )
-    reader.start()
-    time.sleep(0.05)  # the stream has sent the run's end and goes on
-    _update_build(ctx.run_store(), "b1", {"status": "building"})
-    _update_build(ctx.run_store(), "b1", {"status": "succeeded"})
-    reader.join(5)
-    assert _changes(streamed)[-3:] == ["run:succeeded", "build:building", "build:succeeded"]
-    page = client.get("/api/runs/b1/event-log", params={"after": page["next_after"]}).json()
-    assert page["finished"] is True and _changes(page["events"]) == [
-        "build:building",
-        "build:succeeded",
-    ]
-
-
-def test_an_abandoned_run_builds_nothing_more(client: Any) -> None:
-    ctx = client.app.state.ctx
-    store = ctx.run_store()
-    WorkflowStatusLogger(store=store).workflow_started("b2", {"workflow_id": "wf"})
-    store.insert(BUILDS_COLLECTION, {"run_id": "b2", "status": "waiting"})
-    store.update("workflow_runs", {"run_id": "b2"}, {"status": "abandoned"})
-    assert client.get("/api/runs/b2/event-log").json()["finished"] is True
-
-
 def test_pruning_is_due_once_per_interval_for_all_processes(client: Any) -> None:
     from agent_framework.application import events as events_uc
 
     ctx = client.app.state.ctx
-    _finished_run_with_build(ctx, "old", status="skipped")
+    logger = WorkflowStatusLogger(store=ctx.run_store())
+    logger.workflow_started("old", {"workflow_id": "wf"})
+    logger.workflow_finished("old", success=True)
     ctx.run_store().update(EVENTS_COLLECTION, {}, {"at": OLD})
     assert events_uc.prune_events_due(ctx) == 2  # started, succeeded
     plain(record_event(ctx.run_store(), "run", "old", "succeeded"))

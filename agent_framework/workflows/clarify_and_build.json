@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "clarify_and_build",
+  "workflow_name": "Clarify and build a workflow",
+  "description": "Describe a task in a conversation, then get a validated workflow for it: runs the prebuilt Clarify a task (the task clarifier asks until the task is clear and you confirm with Build), then the prebuilt workflow builder on the clarified task. Each runs as its own run, linked to this one.",
+  "version": "1.0.0",
+  "execution_strategy": "sequential",
+  "tags": ["prebuilt"],
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    "examples": [{}]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": ["workflow_definition", "validation"],
+        "properties": {
+          "workflow_definition": { "type": "object" },
+          "validation": { "type": "object" }
+        }
+      }
+    },
+    "source_nodes": ["build"],
+    "description": "The built workflow definition and its validation (the workflow builder's output)"
+  },
+  "nodes": [
+    {
+      "node_id": "clarify",
+      "node_type": "workflow",
+      "name": "Clarify the task",
+      "description": "The conversation that clarifies the task",
+      "dependencies": [],
+      "input_mapping": {},
+      "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.0.0" },
+      "error_handling": { "strategy": "fail" },
+      "output_mapping": { "consumed_by": ["build"], "is_workflow_output": false }
+    },
+    {
+      "node_id": "build",
+      "node_type": "workflow",
+      "name": "Build the workflow",
+      "description": "The workflow builder, on the clarified task",
+      "dependencies": ["clarify"],
+      "input_mapping": { "task_clarifier_output": { "from": "clarify.output" } },
+      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.0.0" },
+      "error_handling": { "strategy": "fail" },
+      "output_mapping": { "is_workflow_output": true }
+    }
+  ]
+}
