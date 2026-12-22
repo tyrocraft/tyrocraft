@@ -2053,6 +2053,27 @@ function memoryForm(definition, commit, state) {
   return el("div", { class: "node-forms" }, details);
 }
 
+// A timeout as a number and its unit; empty: none, so the project's default applies if the
+// project has one for it (inSettings: workflows and task nodes), else no limit.
+// onchange gets {value, unit}, or null when emptied
+function timeoutField(label, spec, inSettings, onchange) {
+  const current = window.studioLib.timeoutOf(spec);
+  const value = el("input", { type: "number", min: "0", step: "any", placeholder: inSettings ? "project default" : "no limit", "aria-label": label });
+  const unit = el("select", { "aria-label": `${label}: unit` },
+    ["milliseconds", "seconds", "minutes", "hours"].map((name) => el("option", { value: name }, name)));
+  value.value = current?.value ?? "";
+  unit.value = current?.unit ?? "minutes";
+  const changed = () => {
+    const number = Number(value.value);
+    if (!(number > 0)) value.value = ""; // 0 and less set no timeout either
+    onchange(number > 0 ? { value: number, unit: unit.value } : null);
+  };
+  value.addEventListener("change", changed);
+  unit.addEventListener("change", () => { if (value.value) changed(); });
+  return el("div", { class: "field" }, el("span", {}, label), el("div", { class: "path-input" }, value, unit),
+    inSettings ? el("span", { class: "muted small" }, "An override in Settings replaces it.") : null);
+}
+
 // v2: the inspector's card when no node is selected: the workflow's own fields
 function workflowCard(definition, commit) {
   const field = (label, key, attrs = {}) => {
@@ -2068,6 +2089,12 @@ function workflowCard(definition, commit) {
     field("Workflow ID (workflow_id)", "workflow_id", { mono: true }),
     field("Version", "version", { mono: true }),
     field("Description", "description", { rows: "3" }),
+    timeoutField("Timeout of the whole run (workflow_timeout)", definition.global_config?.workflow_timeout, true, (timeout) => {
+      const config = definition.global_config ?? (definition.global_config = {});
+      if (timeout) config.workflow_timeout = timeout; else delete config.workflow_timeout;
+      if (!Object.keys(config).length) delete definition.global_config;
+      commit();
+    }),
     el("p", { class: "muted small" }, `${(definition.nodes || []).length} node${(definition.nodes || []).length === 1 ? "" : "s"}. Inputs and outputs (workflow_input, workflow_output) are edited in the JSON.`)));
 }
 
@@ -2220,6 +2247,14 @@ function nodeForms(definition, commit, openCards) {
         mode.value = node.group_execution || "sequential";
         fields.push(el("label", { class: "field" }, el("span", {}, "Execution"), mode));
       }
+    }
+    // A human node's own limit is human_config.timeout_seconds: waiting doesn't count here
+    if (type !== "human") {
+      fields.push(timeoutField(type === "task" ? "Timeout per attempt (timeout)" : "Timeout per attempt, all its steps (timeout)",
+        node.timeout, type === "task", (timeout) => {
+          if (timeout) node.timeout = timeout; else delete node.timeout;
+          commit();
+        }));
     }
     if (type === "human") {
       fields.push(el("p", { class: "muted" },

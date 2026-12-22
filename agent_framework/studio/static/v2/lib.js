@@ -25,6 +25,13 @@
     return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
   }
 
+  // A definition's timeout ({value, unit}, unit default seconds; a workflow's may be
+  // {timeout_seconds}, which wins as in the engine) as {value, unit}; null if it sets none
+  function timeoutOf(spec) {
+    if (spec?.timeout_seconds) return { value: spec.timeout_seconds, unit: "seconds" };
+    return spec?.value ? { value: spec.value, unit: spec.unit || "seconds" } : null;
+  }
+
   // A page's data as text, to redraw only when it changed: without heartbeat_at, which a
   // waiting run renews every few seconds and no page shows
   function fingerprint(data) {
@@ -231,7 +238,7 @@
     return [time, ...(when.length ? when : time.startsWith("At") ? ["every day"] : [])].join(" ");
   }
 
-  const api = { cronText, filterWorkflows, statsByWorkflow, ago, elapsed, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  const api = { cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, failedNode, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;

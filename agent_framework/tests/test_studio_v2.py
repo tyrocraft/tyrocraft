@@ -116,6 +116,26 @@ def test_elapsed_counts_whole_seconds() -> None:
 
 
 @needs_node
+def test_timeout_of_a_definition() -> None:
+    cases: List[Any] = [
+        None,
+        {},
+        {"value": 0},
+        {"value": 90},
+        {"value": 5, "unit": "minutes"},
+        {"timeout_seconds": 120, "value": 5, "unit": "minutes"},
+    ]
+    assert _lib(*[("timeoutOf", [spec]) for spec in cases]) == [
+        None,
+        None,
+        None,
+        {"value": 90, "unit": "seconds"},
+        {"value": 5, "unit": "minutes"},
+        {"value": 120, "unit": "seconds"},
+    ]
+
+
+@needs_node
 def test_ago_says_how_long_ago_in_words() -> None:
     cases = [0, 59_000, 5 * 60_000, 3 * HOUR, 30 * HOUR, 4 * 24 * HOUR]
     assert _lib(*[("ago", [_iso(before), NOW]) for before in cases]) == [
@@ -607,6 +627,12 @@ def test_thinking_bubble_moves_and_counts() -> None:
     assert "thinkingBubble(" in _function(app, "buildPanel")
     assert "setInterval(tickElapsed, 1000)" in app
     assert "@keyframes dot" in css and "prefers-reduced-motion" in css
+
+
+def test_editor_has_timeout_fields_for_the_workflow_and_its_nodes() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    assert "config.workflow_timeout = timeout" in _function(app, "workflowCard")
+    assert "node.timeout = timeout" in _function(app, "nodeForms")
 
 
 _GRAPH_SCRIPT = r"""
