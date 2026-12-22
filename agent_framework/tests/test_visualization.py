@@ -214,6 +214,26 @@ def test_node_status_takes_the_worst_execution() -> None:
     }
 
 
+def test_node_status_ignores_executions_lost_with_their_worker_once_run_again() -> None:
+    lost = {"status": "failed", "error_cause": "WorkerStopped"}
+    runs = [
+        {"node_id": "review", **lost},
+        {"node_id": "review", **lost},
+        {"node_id": "review", "status": "waiting"},
+        {"node_id": "loop_body", "status": "failed", "error_cause": "ValueError"},
+        {"node_id": "loop_body", **lost},
+        {"node_id": "loop_body", "status": "succeeded"},
+        {"node_id": "last", "status": "succeeded"},
+        {"node_id": "last", **lost},
+    ]
+
+    assert node_status(runs) == {
+        "review": "waiting",
+        "loop_body": "failed",  # a real failure stays
+        "last": "failed",  # not run again
+    }
+
+
 def test_status_colours_a_recorded_run() -> None:
     workflow = _load(EXAMPLES_DIR / "support_ticket_triage.json")
     status = WorkflowStatusLogger()

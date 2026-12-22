@@ -265,6 +265,10 @@ def test_a_run_whose_worker_was_killed_resumes_in_another_worker(
     # The lost attempt's human node was closed, then it ran again on the same escalation
     human = [n for n in nodes if n["node_type"] == "human"]
     assert [n["status"] for n in human] == ["failed", "succeeded"]
+    assert human[0]["error_cause"] == "WorkerStopped"
+    assert run.graph is not None
+    drawn = {n["node_id"]: n["status"] for n in plain(run.graph)["nodes"]}
+    assert drawn["review_reply"] == "succeeded"
     escalation = escalations_uc.get_escalation(ctx, lost[0].escalation_id)
     assert escalation.status == "resolved"
     assert escalation.node_run_id == human[1]["node_run_id"]

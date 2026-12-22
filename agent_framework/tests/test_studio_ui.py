@@ -273,6 +273,21 @@ def test_timeline_places_executions_on_the_run_axis() -> None:
 
 
 @needs_node
+def test_executions_lost_with_their_worker_give_way_to_later_ones() -> None:
+    lost = {"node_id": "review", "status": "failed", "error_cause": "WorkerStopped"}
+    again = {"node_id": "review", "status": "succeeded"}
+    broken = {"node_id": "send", "status": "failed", "error_cause": "ValueError"}
+    current, only_lost, headline = _lib(
+        ("currentExecutions", [[lost, again, broken]]),
+        ("currentExecutions", [[lost]]),
+        ("headline", [{"status": "failed", "nodes": [lost, again, broken]}]),
+    )
+    assert current == [again, broken]
+    assert only_lost == [lost]
+    assert headline["node_id"] == "send"
+
+
+@needs_node
 def test_headline_names_the_node_a_run_failed_at() -> None:
     failed = {
         "status": "failed",

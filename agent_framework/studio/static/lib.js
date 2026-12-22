@@ -139,9 +139,16 @@
     };
   }
 
+  // Node executions without those lost with their worker whose node ran again (as node_status
+  // in visualization.py)
+  function currentExecutions(nodes) {
+    return nodes.filter((node, i) => node.error_cause !== "WorkerStopped"
+      || !nodes.slice(i + 1).some((later) => later.node_id === node.node_id));
+  }
+
   // Where a failed run failed: its first failed node execution that no failed one ran under
   function failedNode(run) {
-    const failed = (run.nodes || []).filter((node) => node.status === "failed");
+    const failed = currentExecutions(run.nodes || []).filter((node) => node.status === "failed");
     const parents = new Set(failed.map((node) => node.parent_node_id).filter(Boolean));
     return failed.find((node) => !parents.has(node.node_id)) || null;
   }
@@ -263,7 +270,7 @@
   }
 
   const api = { logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
-    nodeTree, timeline, failedNode, headline, tokens, workflowStats, fingerprint };
+    nodeTree, timeline, currentExecutions, failedNode, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);

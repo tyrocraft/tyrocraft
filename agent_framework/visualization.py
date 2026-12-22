@@ -34,7 +34,7 @@ recorded, which cover nested nodes and loop iterations too:
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Union
 
 from .core.dependency_graph import DependencyGraph, collect_child_node_ids
-from .core.records import RunNode, dump
+from .core.records import WORKER_STOPPED, RunNode, dump
 
 #: A node execution record, as a model or as a document
 NodeRunRecord = Union[RunNode, Mapping[str, Any]]
@@ -102,17 +102,22 @@ def node_status(node_runs: Iterable[NodeRunRecord]) -> Dict[str, str]:
 
     Args:
         node_runs: Node execution records, e.g. ``WorkflowStatusLogger.get_node_runs``
-            (each with ``node_id`` and ``status``)
+            (each with ``node_id`` and ``status``), in start order
 
     Returns:
         Node ID -> status; a node with several executions (loop iterations)
         takes the first of ``failed``, ``waiting`` (for a person),
         ``running``, ``skipped``, ``succeeded``
-        that any of them has
+        that any of them has. An execution lost with its worker doesn't count
+        once the node ran again
     """
     statuses: Dict[str, str] = {}
-    for run in _documents(node_runs):
+    ran_later: Set[Any] = set()
+    for run in reversed(_documents(node_runs)):
         node_id, status = run.get("node_id"), run.get("status")
+        if run.get("error_cause") == WORKER_STOPPED and node_id in ran_later:
+            continue
+        ran_later.add(node_id)
         if not isinstance(node_id, str) or status not in STATUS_PRIORITY:
             continue
         current = statuses.get(node_id)

@@ -947,7 +947,7 @@ function nodePanel(run, nodeId) {
     return panel;
   }
   const chosen = executions.find((node) => node.node_run_id === panelExecution.get(nodeId))
-    || executions.find((node) => node.status === "failed") || executions[executions.length - 1];
+    || window.studioLib.currentExecutions(executions).find((node) => node.status === "failed") || executions[executions.length - 1];
   const kpis = run.analytics?.nodes?.[nodeId];
   const data = el("div", { class: "panel-data" });
   const entry = nodeDetail(run, chosen);

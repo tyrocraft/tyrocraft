@@ -31,6 +31,9 @@ Object = Dict[str, Any]
 #: A JSON number: whole numbers stay ``int``
 Number = Union[int, float]
 
+#: ``error_cause`` of a node execution lost when its worker stopped (the run goes on in another)
+WORKER_STOPPED = "WorkerStopped"
+
 
 class Model(BaseModel):
     """A model that serializes its keys in the order it was built with."""

@@ -38,6 +38,7 @@ from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED, load_mcp_config
 from ..core.model_discovery import client_endpoint
 from ..core.nosql_engine import NoSQLEngine
+from ..core.records import WORKER_STOPPED
 from ..core.resume import Plan
 from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import (
@@ -194,6 +195,7 @@ def _forget_lost_attempt(store: NoSQLEngine, run_id: str) -> None:
                 {
                     "status": FAILED,
                     "error": "The worker running the run stopped",
+                    "error_cause": WORKER_STOPPED,
                     "finished_at": _now(),
                 },
             )
