@@ -7,7 +7,8 @@
 const ANALYTICS_RANGES = [["50", "50 runs"], ["200", "200 runs"], ["1000", "1000 runs"], ["all", "All runs"]];
 const SEGMENT_LABELS = { model: "Model", system_prompt: "System prompt", capped: "Capped max_tokens", lessons: "Lessons used" };
 const ERROR_SOURCES = { response: "last response", correction: "correction prompt", failure: "failure" };
-const openAnalyticsNodes = new Set(); // node ids whose segments and errors are open
+const asNumber = (digits) => (v) => (v === null || v === undefined ? "–" : Number(v).toFixed(digits));
+const openAnalyticsNodes = new Set(); // node ids whose charts, errors and segments are open
 const nodeAnalyses = new Map(); // "workflow|node|last" -> fetch promise of the node's analysis
 
 function svgNode(tag, attrs = {}, ...children) {
@@ -17,6 +18,40 @@ function svgNode(tag, attrs = {}, ...children) {
     if (child !== null && child !== undefined) node.append(child);
   }
   return node;
+}
+
+// points[key] as lines ("x,y" each point) with gaps where it is null
+function lineSegments(points, key, x, y) {
+  const lines = [];
+  let run = [];
+  for (const point of points) {
+    const value = point[key];
+    if (value === null || value === undefined) {
+      if (run.length) lines.push(run);
+      run = [];
+    } else {
+      run.push(`${x(point.index).toFixed(1)},${y(value).toFixed(1)}`);
+    }
+  }
+  if (run.length) lines.push(run);
+  return lines;
+}
+
+// points[key] as a line in a table row: no axes, a dot at the newest value; muted if it never changed
+function sparkline(points, key, max = null) {
+  const measured = points.filter((p) => (p[key] ?? null) !== null);
+  if (!measured.length) return null;
+  const [W, H, pad] = [96, 24, 3];
+  const first = points[0].index;
+  const span = points[points.length - 1].index - first || 1;
+  const values = measured.map((p) => p[key]);
+  const highest = max ?? (Math.max(...values) * 1.1 || 1);
+  const x = (index) => pad + ((index - first) / span) * (W - 2 * pad);
+  const y = (value) => pad + (1 - value / highest) * (H - 2 * pad);
+  const newest = measured[measured.length - 1];
+  return svgNode("svg", { viewBox: `0 0 ${W} ${H}`, class: values.every((v) => v === values[0]) ? "sparkline flat" : "sparkline", "aria-hidden": "true" },
+    lineSegments(points, key, x, y).map((line) => svgNode("polyline", { points: line.join(" ") })),
+    svgNode("circle", { cx: x(newest.index), cy: y(newest[key]), r: 2.5 }));
 }
 
 // A small line chart of points[key] over the run index, with gaps where it is null and a
@@ -38,18 +73,7 @@ function lineChart(points, key, { title, format, max = null, versions = [] }) {
   const highest = max ?? (Math.max(...values) * 1.1 || 1);
   const x = (index) => left + ((index - first) / (last - first || 1)) * (W - left - right);
   const y = (value) => top + (1 - value / highest) * (H - top - bottom);
-  const lines = [];
-  let run = [];
-  for (const point of points) {
-    const value = point[key];
-    if (value === null || value === undefined) {
-      if (run.length) lines.push(run);
-      run = [];
-    } else {
-      run.push(`${x(point.index).toFixed(1)},${y(value).toFixed(1)}`);
-    }
-  }
-  if (run.length) lines.push(run);
+  const lines = lineSegments(points, key, x, y);
   const markers = versions.filter((v) => v.index > first && v.index <= last).map((v) => svgNode("g", { class: "version" },
     svgNode("line", { x1: x(v.index), x2: x(v.index), y1: top, y2: H - bottom }),
     svgNode("text", { x: x(v.index) + 3, y: top + 9 }, v.version)));
@@ -68,7 +92,6 @@ function lineChart(points, key, { title, format, max = null, versions = [] }) {
       dots));
 }
 
-const asNumber = (digits) => (v) => (v === null || v === undefined ? "–" : Number(v).toFixed(digits));
 
 // Definition | Analytics, on a workflow's page and on its analytics page
 function workflowTabs(workflowId, file, active) {
@@ -168,9 +191,6 @@ function segmentSection(name, segments) {
   const unmatched = segments.not_comparable
     ? ` ${segments.not_comparable} execution${segments.not_comparable === 1 ? " has" : "s have"} no other ${label.toLowerCase()} value with the same other settings.`
     : "";
-  if (!segments.comparisons.length) {
-    return [el("h5", {}, label), el("p", { class: "muted" }, `Nothing to compare: no executions differ only in this.${unmatched}`)];
-  }
   return [
     el("h5", {}, label),
     segments.comparisons.map((comparison) => [
@@ -201,14 +221,14 @@ function errorTable(analysis) {
     el("thead", {}, el("tr", {},
       el("th", {}, "Source"), el("th", {}, "Field"), el("th", {}, "Rule"), el("th", { class: "num" }, "Executions"),
       el("th", { class: "num" }, "Share"), el("th", {}, "Last seen"), el("th", {}, "Example"))),
-    el("tbody", {}, analysis.errors.map((e) => el("tr", {},
+    el("tbody", {}, analysis.errors.map((e) => ({ ...e, cause: window.studioLib.errorCause(e.example) })).map((e) => el("tr", {},
       el("td", {}, ERROR_SOURCES[e.source] || e.source),
       el("td", { class: "mono" }, e.field || "–"),
       el("td", { class: "mono" }, e.rule),
       el("td", { class: "num" }, `${e.executions}`),
       el("td", { class: "num" }, percent(e.share)),
       el("td", {}, time(e.last_seen)),
-      el("td", { class: "example", title: e.example }, e.example.length > 160 ? `${e.example.slice(0, 160)}…` : e.example)))));
+      el("td", { class: "example", title: e.example }, e.cause.length > 160 ? `${e.cause.slice(0, 160)}…` : e.cause)))));
 }
 
 function nodeAnalysisPanel(workflowId, nodeId, last) {
@@ -218,18 +238,68 @@ function nodeAnalysisPanel(workflowId, nodeId, last) {
     nodeAnalyses.set(key, fetchJson(url));
   }
   const panel = el("div", { class: "node-analysis" }, el("p", { class: "muted" }, "Loading…"));
-  nodeAnalyses.get(key).then((analysis) => fill(panel,
-    el("h4", {}, "Segments"),
-    el("p", { class: "muted" },
-      "Each comparison holds the other recorded settings equal (model, system prompt, LLM parameters but max_tokens, " +
-      "tool definitions), so a difference comes from the segment, not from another change."),
-    Object.keys(SEGMENT_LABELS).map((name) => segmentSection(name, analysis.segments[name])),
-    el("h4", {}, `Top errors (${analysis.executions} executions)`),
-    errorTable(analysis)),
+  nodeAnalyses.get(key).then((analysis) => {
+    const names = Object.keys(SEGMENT_LABELS);
+    const compared = names.filter((name) => analysis.segments[name].comparisons.length);
+    const others = names.filter((name) => !compared.includes(name)).map((name) => SEGMENT_LABELS[name].toLowerCase());
+    fill(panel,
+      el("h4", {}, `Top errors (${analysis.executions} executions)`),
+      errorTable(analysis),
+      el("h4", {}, "Segments"),
+      compared.length ? el("p", { class: "muted" },
+        "Each comparison holds the other recorded settings equal (model, system prompt, LLM parameters but max_tokens, " +
+        "tool definitions), so a difference comes from the segment, not from another change.") : null,
+      compared.map((name) => segmentSection(name, analysis.segments[name])),
+      others.length ? el("p", { class: "muted" }, `Nothing to compare by ${others.join(", ")}: no executions differ only in ${others.length > 1 ? "one of these" : "this"}.`) : null);
+  },
   (error) => fill(panel, el("p", { class: "error" }, `Can't load the node's analysis: ${error.message}`)));
   return panel;
 }
 
+// A node's KPIs: a table column with a sparkline each, and a chart each when the node is open
+const NODE_METRICS = [
+  { key: "failure_rate", title: "Failure rate", format: (rate) => percent(rate), max: 1 },
+  { key: "first_pass_rate", title: "First-pass rate", format: (rate) => percent(rate), max: 1 },
+  { key: "mean_llm_attempts", title: "LLM attempts (mean)", format: asNumber(1) },
+  { key: "mean_lessons_used", title: "Lessons used (mean)", format: asNumber(1), zeroIsNone: true },
+];
+
+// One row per node, those getting worse and failing most first; a click opens its charts,
+// top errors and segments below it. kpis: the nodes' KPIs over the runs shown, or null
+function nodeTable(history, kpis, workflowId, last, redraw) {
+  const { latestValue, worstFirst } = window.studioLib;
+  // Without a column for what no node has (e.g. lessons while memory is off; a rate of 0 is a value)
+  const has = (value, m) => (m.zeroIsNone ? value > 0 : (value ?? null) !== null);
+  const metrics = NODE_METRICS.filter((m) => history.nodes.some((node) => node.points.some((p) => has(p[m.key], m))));
+  const rows = worstFirst(history.nodes, kpis).map((node) => {
+    const id = node.node_id;
+    const open = openAnalyticsNodes.has(id);
+    const trend = kpis?.[id]?.trend || [];
+    const toggle = (event) => {
+      if (event.target.closest("a, button") && event.target.closest("button") !== name) return;
+      if (open) openAnalyticsNodes.delete(id); else openAnalyticsNodes.add(id);
+      redraw();
+      document.querySelector(`[id="node-${CSS.escape(id)}"] button`)?.focus({ preventScroll: true });
+    };
+    const name = el("button", { type: "button", class: "link mono", "aria-expanded": String(open) }, `${open ? "▾" : "▸"} ${id}`);
+    const row = el("tr", { id: `node-${id}`, class: trend.some((t) => t.direction === "worse") ? "clickable degrading" : "clickable", onclick: toggle },
+      el("td", { class: "workflow-cell" }, name),
+      el("td", { class: "num", "data-label": "Executions" }, kpis?.[id] ? `${kpis[id].executions}` : "–"),
+      metrics.map((m) => el("td", { class: "metric", "data-label": m.title },
+        el("div", {}, el("span", {}, m.format(latestValue(node.points, m.key)), trendArrow(trend, m.key)), sparkline(node.points, m.key, m.max)))));
+    if (!open) return row;
+    const charts = metrics.filter((m) => latestValue(node.points, m.key) !== null);
+    return [row, el("tr", { class: "node-details" }, el("td", { colspan: metrics.length + 2 },
+      charts.length
+        ? el("div", { class: "chart-grid" }, charts.map((m) => lineChart(node.points, m.key, { ...m, versions: history.versions })))
+        : el("p", { class: "muted" }, "Too few executions per window to chart."),
+      nodeAnalysisPanel(workflowId, id, last)))];
+  });
+  return el("div", { class: "table-scroll" }, el("table", { class: "runs analytics-nodes" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", { class: "num" }, "Executions"),
+      metrics.map((m) => el("th", { title: `Its newest value, over a window of ${history.window} runs, and its course over the runs shown` }, m.title)))),
+    el("tbody", {}, rows)));
+}
 
 async function renderWorkflowAnalytics(history, workflowId, last) {
   let file = null;
@@ -245,8 +315,12 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
   // Nodes whose failure or first-pass rate got worse in the newest runs, as on the Analytics list
   const worse = summary ? Object.entries(summary.nodes || {})
     .filter(([, node]) => (node.trend || []).some((t) => t.direction === "worse")).map(([id]) => id).sort() : null;
-  const toNode = (id) => el("button", { type: "button", class: "link", title: "Show its charts",
-    onclick: () => document.getElementById(`node-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }) }, id);
+  const toNode = (id) => el("button", { type: "button", class: "link", title: "Open its charts",
+    onclick: () => {
+      openAnalyticsNodes.add(id);
+      drawNodes();
+      document.getElementById(`node-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } }, id);
   const crumb = ["#/analytics", "Analytics"];
   const head = detail ? workflowHead(detail, downloadMessage, crumb)
     : [crumbs(crumb, history.workflow_name || workflowId), pageHead(history.workflow_name || workflowId, null)];
@@ -254,25 +328,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
   const range = choice(last, ANALYTICS_RANGES, (value) => { location.hash = `#/analytics/${encodeURIComponent(workflowId)}?last=${value}`; });
   range.setAttribute("aria-label", "Runs shown");
   const nodes = el("div", {});
-  const drawNodes = () => fill(nodes, history.nodes.map((node) => {
-    const open = openAnalyticsNodes.has(node.node_id);
-    return el("section", { class: "node-card analytics-node", id: `node-${node.node_id}` },
-      el("div", { class: "log-heading" }, el("h4", {}, node.node_id),
-        el("button", {
-          class: "link",
-          "aria-expanded": String(open),
-          onclick: () => {
-            if (open) openAnalyticsNodes.delete(node.node_id); else openAnalyticsNodes.add(node.node_id);
-            drawNodes();
-          },
-        }, `Segments and errors ${open ? "▾" : "▸"}`)),
-      el("div", { class: "chart-grid" },
-        lineChart(node.points, "failure_rate", { title: "Failure rate", format: percent, max: 1, versions }),
-        lineChart(node.points, "first_pass_rate", { title: "First-pass rate", format: percent, max: 1, versions }),
-        lineChart(node.points, "mean_llm_attempts", { title: "LLM attempts (mean)", format: asNumber(1), versions }),
-        lineChart(node.points, "mean_lessons_used", { title: "Lessons used (mean)", format: asNumber(1), versions })),
-      open ? nodeAnalysisPanel(workflowId, node.node_id, last) : null);
-  }));
+  const drawNodes = () => fill(nodes, nodeTable(history, summary?.nodes || null, workflowId, last, drawNodes));
   drawNodes();
   show(
     head,

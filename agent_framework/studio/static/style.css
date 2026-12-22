@@ -599,10 +599,20 @@ svg.line-chart polyline { fill: none; stroke: var(--accent); stroke-width: 1.75;
 svg.line-chart circle { fill: var(--accent); opacity: 0; }
 svg.line-chart circle:hover { opacity: 1; }
 svg.line-chart .axis { stroke: var(--border-strong); }
-svg.line-chart .tick, svg.line-chart .version text { fill: var(--muted); font-size: 9px; }
+svg.line-chart .tick, svg.line-chart .version text { fill: var(--muted); font-size: 11px; }
 svg.line-chart .version line { stroke: var(--subtle); stroke-dasharray: 3 3; }
-.analytics-node .log-heading { margin: 4px 0 0; }
-.analytics-node .log-heading h4 { margin: 0; }
+/* The nodes' table: each KPI's newest value beside its sparkline; an open node's charts below its row */
+.analytics-nodes td.metric > div { display: flex; align-items: center; gap: 12px; min-height: 24px; }
+.analytics-nodes td.metric > div > span { min-width: 48px; font-variant-numeric: tabular-nums; }
+svg.sparkline { width: 96px; height: 24px; flex: none; }
+svg.sparkline polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+svg.sparkline circle { fill: var(--accent); }
+svg.sparkline.flat polyline { stroke: var(--border-strong); }
+svg.sparkline.flat circle { fill: var(--subtle); }
+tr.degrading svg.sparkline:not(.flat) polyline { stroke: var(--bad); }
+tr.degrading svg.sparkline:not(.flat) circle { fill: var(--bad); }
+.analytics-nodes tr[id] { scroll-margin-top: 72px; }
+tr.node-details > td { padding: 8px 16px 16px; background: var(--surface-2); }
 .node-analysis h4 { margin: 16px 0 4px; }
 .node-analysis h5 { margin: 12px 0 4px; font-size: 13px; }
 .node-analysis td.example { max-width: 420px; overflow-wrap: anywhere; }
@@ -1091,6 +1101,12 @@ td[data-label="Last run"] { white-space: nowrap; }
   table.runs td:empty { display: none; } /* its label too */
   table.runs td.row-action { margin-left: auto; }
   table.runs .duration-bar { display: none; }
+  /* A node's two rates side by side; its other KPIs show in its charts */
+  table.analytics-nodes td:is([data-label="Executions"], [data-label^="LLM"], [data-label^="Lessons"]) { display: none; }
+  table.analytics-nodes td.metric { flex: 1 1 40%; }
+  tr.degrading > td:first-child { box-shadow: none; }
+  tr.degrading { box-shadow: inset 3px 0 0 var(--bad-line); }
+  table.runs tr.node-details > td { flex: 1 1 100%; min-width: 0; background: none; }
   .run-meta { max-width: 100%; }
   .subtabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .subtabs > * { flex: none; }

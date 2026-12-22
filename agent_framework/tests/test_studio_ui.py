@@ -319,6 +319,43 @@ def test_answer_forms_start_from_the_context_fields_of_the_same_name_and_type() 
 
 
 @needs_node
+def test_nodes_to_look_at_come_first() -> None:
+    def node(node_id: str, failed: Any, first_pass: Any = None) -> Dict[str, Any]:
+        older = {"failure_rate": 0.9, "first_pass_rate": 0.1}
+        newest = {"failure_rate": failed, "first_pass_rate": first_pass}
+        return {"node_id": node_id, "points": [older, newest]}
+
+    unmeasured = {"node_id": "unmeasured", "points": [{"failure_rate": None}]}
+    nodes = [
+        node("fine", 0, 1),
+        unmeasured,
+        node("retries", 0, 0.5),
+        node("fails", 0.4, 0.6),
+        node("worse", 0.1, 0.9),
+        node("better", 0, 1),
+    ]
+    kpis = {
+        "worse": {"trend": [{"metric": "failure_rate", "direction": "worse"}]},
+        "better": {"trend": [{"metric": "failure_rate", "direction": "better"}]},
+    }
+    ranked, unranked, gap = _lib(
+        ("worstFirst", [nodes, kpis]),
+        ("worstFirst", [nodes, None]),
+        ("latestValue", [[{"a": 0}, {"a": None}, {}], "a"]),
+    )
+    assert [n["node_id"] for n in ranked] == [
+        "worse",
+        "fails",
+        "retries",
+        "fine",
+        "unmeasured",
+        "better",
+    ]
+    assert [n["node_id"] for n in unranked][:3] == ["fails", "worse", "retries"]
+    assert gap == 0
+
+
+@needs_node
 def test_errors_lead_with_their_cause() -> None:
     overloaded = (
         "Node 'find' (task) execution failed: LLM call failed: Error code: 503 - "
@@ -939,6 +976,72 @@ def test_page_layouts(tmp_path: Path) -> None:
     editor = layout["editor"]
     assert editor["textarea"] == editor["input"]
     assert all(label[0].isupper() for label in editor["types"])
+
+
+_ANALYTICS_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(String(error)));
+  await page.goto(`${url}/#/analytics/single_task_summary`);
+  const row = page.locator(".analytics-nodes tbody tr").first();
+  const name = row.locator("button");
+  await name.waitFor();
+  out.columns = await page.locator(".analytics-nodes thead th").allTextContents();
+  out.cells = await row.locator("td").allTextContents();
+  out.lines = await row.locator("svg.sparkline").count();
+  out.closed = await page.locator(".node-details").count();
+  await name.press("Enter");
+  await page.locator(".node-analysis table.errors").waitFor();
+  out.open = await name.getAttribute("aria-expanded");
+  out.focused = await name.evaluate((e) => e === document.activeElement);
+  out.charts = await page.locator(".node-details .tile-label").allTextContents();
+  out.example = await page.locator(".node-analysis td.example").first().textContent();
+  await row.locator("td.metric").first().click();
+  out.closedAgain = await page.locator(".node-details").count();
+  await page.setViewportSize({ width: 390, height: 844 });
+  out.overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_analytics_has_a_row_per_node_that_opens_its_charts(tmp_path: Path) -> None:
+    app = create_app(
+        tmp_path / "status.json", EXAMPLES_DIR, llm_client=_FailingClient(), default_model="m"
+    )
+    workflow = json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text(encoding="utf-8"))
+    example = workflow["workflow_input"]["examples"][0]
+    with TestClient(app) as client:
+        for _ in range(10):  # a window
+            run_id = _start(client, "single_task_summary.json", input=example).json()["run_id"]
+            assert _finished(client, run_id, timeout=30)["status"] == "failed"
+        with _serving(app) as url:
+            done = subprocess.run(
+                ["node", "-e", _ANALYTICS_SCRIPT, url],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["errors"] == []
+    # No column for lessons: no node has any
+    assert out["columns"][:4] == ["Node", "Executions", "Failure rate", "First-pass rate"]
+    assert "Lessons used (mean)" not in out["columns"]
+    assert out["cells"][1:4] == ["10", "100%", "0%"]
+    assert out["lines"] >= 2
+    assert (out["closed"], out["open"], out["closedAgain"]) == (0, "true", 0)
+    assert out["focused"]
+    assert out["charts"][:2] == ["Failure rate", "First-pass rate"]
+    assert out["example"] == "the model is overloaded"
+    assert out["overflow"] <= 0
 
 
 _ANSWER_SCRIPT = r"""

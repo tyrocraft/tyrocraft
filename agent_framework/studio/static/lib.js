@@ -303,7 +303,25 @@
     return lines.slice(stack + 1).find((line) => /^\S/.test(line)) ?? lines[lines.length - 1];
   }
 
-  const api = { logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  // A metric's newest measured value in a history's points, or null
+  function latestValue(points, key) {
+    return [...points].reverse().find((point) => (point[key] ?? null) !== null)?.[key] ?? null;
+  }
+
+  // The nodes of a workflow's history, those to look at first: rates that got worse in the
+  // newest runs (kpis: its nodes' KPIs, or null), then the higher failure and the lower
+  // first-pass rate now; else in the workflow's order
+  function worstFirst(nodes, kpis) {
+    const rank = (node) => [
+      (kpis?.[node.node_id]?.trend || []).some((t) => t.direction === "worse") ? 0 : 1,
+      -(latestValue(node.points, "failure_rate") ?? 0),
+      latestValue(node.points, "first_pass_rate") ?? 1,
+    ];
+    return nodes.map((node) => [rank(node), node])
+      .sort(([a], [b]) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).map(([, node]) => node);
+  }
+
+  const api = { latestValue, worstFirst, logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, currentExecutions, failedNode, prefill, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
