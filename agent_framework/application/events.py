@@ -5,9 +5,11 @@ the ``Client`` protocol, page by page (:func:`events`, :func:`run_events`).
 """
 
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, List, Optional
 
 from ..core import events as event_log
+from ..core.checkpoints import CheckpointStore
 from ..core.events import Event, events_after, last_seq
 from ..core.leases import Lease, default_holder
 from ..core.status_logger import ABANDONED, CANCELLED, FAILED, SUCCEEDED
@@ -23,6 +25,8 @@ FINISHED = frozenset({SUCCEEDED, FAILED, CANCELLED, ABANDONED})
 EVENTS_LIMIT = 100
 #: Days the log keeps events by default (setting ``event_retention_days``)
 EVENT_RETENTION_DAYS = 30
+#: Days a run that didn't succeed can be resumed (setting ``checkpoint_retention_days``)
+CHECKPOINT_RETENTION_DAYS = 30
 #: The lease that lets one process at a time prune, at most every ``PRUNE_SECONDS``
 PRUNE_LEASE = "event-retention"
 PRUNE_SECONDS = 3600.0
@@ -94,24 +98,38 @@ def prune_events(ctx: "AppContext", days: Optional[int] = None) -> int:
     scheduler leader call it through :func:`prune_events_due`.
     """
     days = days or ctx.settings.event_retention_days or EVENT_RETENTION_DAYS
-    before = (datetime.now(UTC) - timedelta(days=days)).isoformat()
-
-    def going(run_id: Optional[str]) -> bool:
-        if run_id is None:
-            return False
-        try:
-            return not run_finished(ctx, run_id)
-        except NotFound:  # the run was deleted
-            return False
-
     store = ctx.run_store()
     store.refresh()
-    return event_log.prune_events(store, before, keep=going)
+    return event_log.prune_events(store, _days_ago(days), keep=partial(_going, ctx))
+
+
+def _prune_checkpoints(ctx: "AppContext") -> int:
+    """Delete the checkpoints of runs that ended longer ago than the setting
+    ``checkpoint_retention_days`` (else 30): they can't be resumed any more;
+    returns how many runs. Called through :func:`prune_events_due` too."""
+    days = ctx.settings.checkpoint_retention_days or CHECKPOINT_RETENTION_DAYS
+    store = ctx.run_store()
+    store.refresh()
+    return CheckpointStore(store).prune(_days_ago(days), keep=partial(_going, ctx))
+
+
+def _days_ago(days: int) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
+def _going(ctx: "AppContext", run_id: Optional[str]) -> bool:
+    """Whether the run has not ended (false for a deleted one)."""
+    if run_id is None:
+        return False
+    try:
+        return not run_finished(ctx, run_id)
+    except NotFound:
+        return False
 
 
 def prune_events_due(ctx: "AppContext", every: float = PRUNE_SECONDS) -> Optional[int]:
-    """:func:`prune_events` unless some process (worker or scheduler leader) did in
-    the last ``every`` seconds; how many it deleted, None if it was not due.
+    """Prune the checkpoints and the events (:func:`prune_events`) unless some process (worker or scheduler leader) did in
+    the last ``every`` seconds; how many events it deleted, None if it was not due.
 
     Whoever takes the store's ``PRUNE_LEASE`` prunes and keeps it until it expires
     (each call is a new holder), so one process at a time prunes, at most every
@@ -120,4 +138,5 @@ def prune_events_due(ctx: "AppContext", every: float = PRUNE_SECONDS) -> Optiona
     lease = Lease(ctx.run_store(), PRUNE_LEASE, default_holder("pruner"), every)
     if not lease.acquire():
         return None
+    _prune_checkpoints(ctx)
     return prune_events(ctx)

@@ -32,6 +32,7 @@ INT_SETTINGS = {
     "degradation_delta": 100,  # percentage points
     "degradation_min_executions": None,
     "event_retention_days": None,
+    "checkpoint_retention_days": None,
     "workflow_timeout_seconds": None,
     "node_timeout_seconds": None,
     "workflow_timeout_override_seconds": None,
@@ -73,6 +74,8 @@ class StudioSettings:
     degradation_min_executions: Optional[int] = None  # default 10
     # Days the event log keeps the events of finished runs (no flag); default 30
     event_retention_days: Optional[int] = None
+    # Days the checkpoints of a run that didn't succeed are kept to resume it (no flag); default 30
+    checkpoint_retention_days: Optional[int] = None
     # Time limits of runs (no flags). The defaults apply where a workflow or task node sets
     # none; the overrides replace what they set
     workflow_timeout_seconds: Optional[int] = None  # default 1800

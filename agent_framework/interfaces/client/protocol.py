@@ -344,6 +344,20 @@ class Operations:
 
     @operation
     @staticmethod
+    def resume_run(run_id: str) -> Call[models.RunResumed]:
+        """``POST /api/runs/{run_id}/resume``: ``{"run_id", "resumed_from", "warnings"}`` of
+        a new run that goes on where a failed, cancelled or abandoned one ended.
+        Raises ``NotFound``, ``Conflict``, ``Unavailable``, ``Invalid``."""
+        return Call(
+            lambda ctx: runs_uc.resume_run(ctx, run_id),
+            models.RunResumed,
+            "POST",
+            f"/api/runs/{_segment(run_id)}/resume",
+            body={},
+        )
+
+    @operation
+    @staticmethod
     def cancel_run(run_id: str, responder: Any) -> Call[models.RunCancelled]:
         """``POST /api/runs/{run_id}/cancel``. Raises ``NotFound``, ``Conflict``, ``Invalid``."""
         return Call(

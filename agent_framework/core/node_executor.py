@@ -497,6 +497,7 @@ class NodeExecutor:
         self._branch_runner: Optional[BranchRunner] = None
         self._workflow_runner: Optional[WorkflowRunner] = None
         self._upstream_resolver: Optional[Callable[[str], List[str]]] = None
+        self._retry_callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None
 
     def set_workflow_deadline(self, timeout: float, start_time: float) -> None:
         """Set the workflow's time budget: ``timeout`` seconds from ``start_time``.
@@ -597,6 +598,10 @@ class NodeExecutor:
     def set_workflow_runner(self, runner: WorkflowRunner) -> None:
         """Set the callback that runs a workflow node's workflow as a child run."""
         self._workflow_runner = runner
+
+    def set_retry_callback(self, callback: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+        """Set the callback awaited with the node before each retry of it."""
+        self._retry_callback = callback
 
     def set_upstream_resolver(self, resolver: Callable[[str], List[str]]) -> None:
         """Set the callback that lists a node's upstream nodes, nearest first.
@@ -1027,6 +1032,8 @@ class NodeExecutor:
             if attempt > 1:
                 await asyncio.sleep(RETRY_BACKOFF_SECONDS * (attempt - 1))  # cancel() ends it
                 await self._check_cancelled()
+                if self._retry_callback is not None:
+                    await self._retry_callback(node)
             self._check_deadline(node_id)
             deadline = self.clock.now() + limit if limit else None
             enclosing = _node_deadline.get()

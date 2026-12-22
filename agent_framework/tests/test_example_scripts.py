@@ -51,7 +51,8 @@ EXPECTED_OUTPUT = {
     ],
     "agent_framework_mcp_server.py --demo": [
         "Tools: get_workflows, get_workflow_definition, validate_workflow, save_workflow, "
-        "build_workflow, execute_workflow, get_execution_status, get_execution_events, cancel_execution",
+        "build_workflow, execute_workflow, get_execution_status, get_execution_events, resume_execution, "
+        "cancel_execution",
         '"file": "single_task_summary.json",\n    "schema": {',
         '"workflow_file": "single_task_summary.json",\n    "status": "succeeded"',
         "error: Error executing tool execute_workflow: No model configured",

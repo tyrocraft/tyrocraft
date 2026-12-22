@@ -200,13 +200,19 @@ class WorkflowStatusLogger:
 
     # ------------------------------------------------------------------ events
 
-    def workflow_queued(self, run_id: str, workflow_definition: Dict[str, Any]) -> None:
-        """Record a run that waits for a worker to start it (``workflow_started``)."""
+    def workflow_queued(
+        self,
+        run_id: str,
+        workflow_definition: Dict[str, Any],
+        resumed_from: Optional[str] = None,
+    ) -> None:
+        """Record a run that waits for a worker to start it (``workflow_started``);
+        ``resumed_from``: the run it resumes."""
+        record = {**self._run_record(run_id, workflow_definition), "status": QUEUED}
+        if resumed_from is not None:
+            record["resumed_from"] = resumed_from
         with self.store.transaction():
-            self.store.insert(
-                self.runs_collection,
-                {**self._run_record(run_id, workflow_definition), "status": QUEUED},
-            )
+            self.store.insert(self.runs_collection, record)
             record_event(self.store, "run", run_id, QUEUED)
 
     def workflow_started(

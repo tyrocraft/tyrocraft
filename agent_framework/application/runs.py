@@ -26,10 +26,13 @@ from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
 from ..core.events import record_event
 from ..core.log_handler import StoreLogHandler, log_records
+from ..core.mcp_tools import TOOL_DENIED, load_mcp_config
 from ..core.model_discovery import client_endpoint
 from ..core.nosql_engine import NoSQLEngine
 from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import (
+    ABANDONED,
+    CANCELLED,
     FAILED,
     QUEUED,
     RUNNING,
@@ -52,7 +55,9 @@ from .models import (
     RunCancelled,
     RunList,
     RunRecord,
+    RunResumed,
     RunSummary,
+    ToolCall,
     dump,
 )
 from .workflows import by_id_and_version, diagram, graph
@@ -139,16 +144,20 @@ def launch(
     kind: str,
     spec: Record,
     definition: Record,
+    resumed_from: Optional[str] = None,
 ) -> None:
     """Queue a run: its record (``queued``) and its job, in one transaction (the one
-    place that starts execution).
+    place that starts execution); with ``resumed_from``, also its copy of the
+    checkpoints of the run it resumes.
 
     A worker executes the job (:func:`execute_job`); the context's own worker is
     started and woken unless ``ctx.run_worker`` is off.
     """
     store = ctx.run_store()
     with store.transaction():
-        WorkflowStatusLogger(store=store).workflow_queued(run_id, definition)
+        WorkflowStatusLogger(store=store).workflow_queued(run_id, definition, resumed_from)
+        if resumed_from is not None:
+            CheckpointStore(store).resume(resumed_from, run_id)
         JobQueue(store).enqueue(run_id, kind, spec)
     if ctx.run_worker:
         ctx.worker().wake()
@@ -307,25 +316,46 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             )
             for node in record.nodes
         ]
-        children = status_logger.child_runs(run_id)
         # The run's questions, then those its child runs (and theirs) wait for
-        descendants, pending = [], list(children)
-        while pending:
-            descendants.append(child := pending.pop(0))
-            pending += status_logger.child_runs(child.run_id)
+        children, descendants = (
+            status_logger.child_runs(run_id),
+            _descendants(status_logger, run_id),
+        )
         escalation_store = EscalationStore(status_logger.store)
         escalations = escalation_store.query(run_id=run_id) + [
             e for child in descendants for e in escalation_store.query(run_id=child.run_id)
         ]
+        # What a resumed run restored: the answers and finished nodes of the runs it resumes
+        earlier = _resumed_runs(status_logger, record)
+        earlier_family = [
+            r for run in earlier for r in [run, *_descendants(status_logger, run.run_id)]
+        ]
+        escalations += [
+            e
+            for run in earlier_family
+            for e in escalation_store.query(run_id=run.run_id)
+            if e.resolution is not None
+        ]
+        restored = [
+            node
+            for run in earlier
+            for node in run.nodes
+            if node.status == SUCCEEDED and node.node_id not in {n.node_id for n in nodes}
+        ]
+        resumable = (
+            _not_resumable(record) is None
+            and _checkpointed_start(status_logger.store, run_id) is not None
+        )
+        warnings = _resume_warnings(ctx, status_logger, record) if resumable else []
         build = _build(status_logger, record, descendants)
         analytics = analytics_uc.kpis(ctx, status_logger, record.workflow_id, run_id)
     definitions = by_id_and_version(ctx.workflow_files())
     entry = definitions.get((record.workflow_id, str(record.version)))
-    statuses, rejected = node_status(nodes), input_rejected(nodes)
+    statuses, rejected = node_status([*nodes, *restored]), input_rejected(nodes)
     # How each question is asked: at a human node of the run's workflow or a child run's
     asks = {
         run.run_id: presentations(found["definition"])
-        for run in [record, *descendants]
+        for run in [record, *descendants, *earlier_family]
         if (found := definitions.get((run.workflow_id, str(run.version))))
     }
     if build is not None and build.get("workflow_definition"):
@@ -344,6 +374,8 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
                 for e in escalations
             ],
             "children": children,
+            "resumable": resumable,
+            "resume_warnings": warnings,
             "build": build,
             "analytics": analytics,
             "workflow_file": entry["file"] if entry else None,
@@ -351,6 +383,24 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             "graph": graph(entry["definition"], statuses, rejected) if entry else None,
         }
     )
+
+
+def _descendants(status: WorkflowStatusLogger, run_id: str) -> List[RunSummary]:
+    """The runs the run's workflow nodes run, and theirs."""
+    descendants, pending = [], status.child_runs(run_id)
+    while pending:
+        descendants.append(child := pending.pop(0))
+        pending += status.child_runs(child.run_id)
+    return descendants
+
+
+def _resumed_runs(status: WorkflowStatusLogger, record: RunSummary) -> List[RunRecord]:
+    """The run this one resumes, the one that resumed, and so on."""
+    runs: List[RunRecord] = []
+    while record.resumed_from and (run := status.get_run(record.resumed_from)) is not None:
+        runs.append(run)
+        record = run
+    return runs
 
 
 def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
@@ -497,6 +547,87 @@ def _queue_run(
     if wait:
         _wait_until_started(ctx, run_id)
     return run_id
+
+
+def _not_resumable(run: RunSummary) -> Optional[str]:
+    """Why the run can't be resumed whatever its checkpoints, if so."""
+    if run.status not in (FAILED, CANCELLED, ABANDONED):
+        return f"Run '{run.run_id}' is {run.status}: nothing to resume"
+    if run.parent_run_id:
+        return f"Run '{run.run_id}' is part of run '{run.parent_run_id}': resume that one"
+    return None
+
+
+def _checkpointed_start(store: NoSQLEngine, run_id: str) -> Optional[Record]:
+    """What the run ran (``definition``, ``workflow_input``), kept with its checkpoints."""
+    start = CheckpointStore(store).start(run_id)
+    return start if start and start.get("definition") else None
+
+
+def _resume_warnings(ctx: "AppContext", status: WorkflowStatusLogger, run: RunSummary) -> List[str]:
+    """The calls of tools with side effects made by node executions that didn't
+    succeed, in the run and its child runs: resuming the run may repeat them."""
+    calls: Dict[Tuple[str, str], int] = {}
+    servers = load_mcp_config(ctx.mcp_servers) if ctx.mcp_servers else {}
+
+    def repeated(call: ToolCall) -> bool:
+        server = servers.get(call.server or "")
+        return (
+            call.status != TOOL_DENIED
+            and server is not None
+            and server.has_side_effects(call.tool or "")
+        )
+
+    for run_id in [run.run_id, *(r.run_id for r in _descendants(status, run.run_id))]:
+        made = [c for c in status.get_tool_calls(run_id) if repeated(c)]
+        finished = {n.node_run_id for n in status.get_node_runs(run_id) if n.status == SUCCEEDED}
+        for call in made:
+            if call.node_run_id not in finished:
+                key = (str(call.node_id), f"{call.server}/{call.tool}")
+                calls[key] = calls.get(key, 0) + 1
+    return [
+        f"Node '{node_id}' runs again and may repeat what it already did with {tool} "
+        f"({count} call{'s' if count > 1 else ''})"
+        for (node_id, tool), count in calls.items()
+    ]
+
+
+def resume_run(ctx: "AppContext", run_id: str) -> RunResumed:
+    """Queue a new run that resumes a failed, cancelled or abandoned one: the same
+    definition and input, with the nodes that had finished restored from its
+    checkpoints (:meth:`~agent_framework.core.checkpoints.CheckpointStore.resume`)
+    and a fresh timeout and token budget. The original run stays as it is.
+
+    Raises:
+        NotFound: No such run
+        Conflict: It didn't end that way, is a workflow node's run, or has no checkpoints
+        Unavailable: No model (and not a dry run)
+        Invalid: Preflight problems
+    """
+    store = ctx.run_store()
+    store.refresh()
+    status = WorkflowStatusLogger(store=store)
+    run = status.get_run(run_id, include_nodes=False)
+    if run is None:
+        raise NotFound(f"No run '{run_id}'")
+    if problem := _not_resumable(run):
+        raise Conflict(problem)
+    start = _checkpointed_start(store, run_id)
+    if start is None:
+        raise Conflict(
+            f"Run '{run_id}' has no checkpoints to resume from: it ended before its first node, "
+            "or they were deleted (setting checkpoint_retention_days). Start a new run instead"
+        )
+    definition, workflow_input = start["definition"], start["workflow_input"]
+    dry_run = "dry-run" in run.tags
+    if errors := engine(ctx, dry_run).preflight(definition, workflow_input):
+        raise Invalid("The run can't resume", errors)
+    warnings = _resume_warnings(ctx, status, run)
+    new_run_id = uuid.uuid4().hex
+    spec = {"definition": definition, "workflow_input": workflow_input, "dry_run": dry_run}
+    launch(ctx, new_run_id, "run", spec, definition, resumed_from=run_id)
+    _wait_until_started(ctx, new_run_id)
+    return RunResumed(run_id=new_run_id, resumed_from=run_id, warnings=warnings)
 
 
 def start_build(ctx: "AppContext", task: Record, dry_run: bool = False) -> str:

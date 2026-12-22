@@ -84,6 +84,7 @@ def test_openapi_describes_every_request_body_with_a_model(tmp_path):
     [
         ("/api/runs/r1/cancel", {"responder": 5}, 422, "A responder name is required"),
         ("/api/runs/r1/cancel", [], 422, "A responder name is required"),
+        ("/api/runs/r1/resume", [], 400, "The request is not valid"),
         ("/api/schedules", {"cron": "* * * * *", "x": 1}, 400, "Send a JSON object with some"),
         ("/api/schedules", [], 400, "Send a JSON object with some"),
         ("/api/escalations/e1/claim", [], 400, "The request is not valid"),

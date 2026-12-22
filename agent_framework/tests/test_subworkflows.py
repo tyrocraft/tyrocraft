@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core.checkpoints import CheckpointStore
 from agent_framework.core.escalations import EscalationStore
 from agent_framework.core.functions import FunctionContext
 from agent_framework.core.nosql_engine import TinyDBEngine
@@ -341,3 +342,66 @@ def test_a_suspended_child_run_is_abandoned_only_with_its_parent(tmp_path: Path)
         "mid",
         "top",
     ]
+
+
+# ------------------------------------------------------- resuming a failed run (#355)
+
+
+def _resumable_setup(tmp_path: Path, down: List[bool]) -> tuple[Setup, List[str], Dict[str, Any]]:
+    """A parent whose child runs ``first``, then ``second`` (which fails while ``down``)."""
+
+    def step(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        calls.append(context.node_id)
+        if context.node_id == "second" and down[0]:
+            raise ValueError("down")
+        return {"y": data["x"]}
+
+    calls: List[str] = []
+    nodes = [
+        _double(node_id="first", function_config={"function": "step"}),
+        _double(node_id="second", dependencies=["first"], function_config={"function": "step"}),
+    ]
+    for node in nodes:
+        node["error_handling"] = {"strategy": "fail"}
+    setup = Setup(tmp_path, _workflow("child", *nodes))
+    setup.engine._checkpoints = CheckpointStore(setup.store)
+    setup.engine.register_function("step", step)
+    call = _call("child.json")
+    call["error_handling"] = {"strategy": "retry", "max_retries": 1}
+    return setup, calls, _workflow("parent", call)
+
+
+def test_a_resumed_run_resumes_its_failed_child_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agent_framework.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    setup, calls, parent = _resumable_setup(tmp_path, down := [True])
+    assert not setup.run(parent).success
+    assert calls == ["first", "second"] * 2  # the node was retried: a second child run
+    assert {child_run_id("parent", "call"), child_run_id("parent", "call", 2)} < set(setup.runs())
+
+    checkpoints = CheckpointStore(setup.store)
+    checkpoints.resume("parent", "again")
+    calls.clear()
+    assert not setup.run(parent, run_id="again").success  # still down
+    assert calls == ["second"] * 2
+
+    down[0] = False
+    checkpoints.resume("again", "third")
+    calls.clear()
+    result = setup.run(parent, run_id="third")
+    assert result.success, result.error
+    assert calls == ["second"]
+    assert result.output == {"y": 3}
+
+
+def test_a_changed_child_workflow_starts_from_its_first_node(tmp_path: Path) -> None:
+    setup, calls, parent = _resumable_setup(tmp_path, down := [True])
+    setup.run(parent)
+    child = json.loads((setup.dir / "child.json").read_text())
+    setup.save({**child, "workflow_name": "Fixed"})
+    down[0] = False
+    CheckpointStore(setup.store).resume("parent", "again")
+    calls.clear()
+    assert setup.run(parent, run_id="again").success
+    assert calls == ["first", "second"]

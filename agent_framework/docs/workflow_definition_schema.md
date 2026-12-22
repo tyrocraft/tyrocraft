@@ -442,7 +442,7 @@ Runs another workflow, e.g. one prebuilt workflow after another:
 
 The workflow runs as its own run (`agent_framework/core/subworkflows.py`):
 
-- Its run record has `parent_run_id` and `parent_node_id`, and the node's execution record its `child_run_id`. Its run ID derives from the parent run's ID and the node's path, so a parent run that a worker resumes from its checkpoints ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) resumes the child run too; a node run again (a retry) starts a new child run.
+- Its run record has `parent_run_id` and `parent_node_id`, and the node's execution record its `child_run_id`. Its run ID derives from the parent run's ID and the node's path, so a parent run that a worker resumes from its checkpoints ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) resumes the child run too, as does a new run that [resumes](../../docs/guide/studio.md) a failed one; a node run again (a retry) starts a new child run.
 - It uses the engine's settings (models, MCP servers, registered functions and hooks, escalation store) and its own timeout; the parent run's clock stops while it runs.
 - While a human node of the child waits for a person, the parent run is `suspended` too; the answer resumes both.
 - A failed child run fails the node (`Workflow '<file>' (run <id>) failed: ...`), keeping the child's output; cancelling the parent run cancels the child run.

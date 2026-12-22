@@ -10,10 +10,12 @@ from ...application.errors import BadRequest, Invalid
 from ...application.models import (
     CancelRequest,
     NodeRun,
+    ResumeRequest,
     Run,
     RunAccepted,
     RunCancelled,
     RunList,
+    RunResumed,
     StartBuildRequest,
     StartRunRequest,
 )
@@ -86,6 +88,18 @@ async def get_run(run_id: str, ctx: Ctx) -> Run:
 async def get_node_run(run_id: str, node_run_id: str, ctx: Ctx) -> NodeRun:
     """One node execution of the run with its payloads, tool calls and lessons."""
     return await run_in_threadpool(runs_uc.get_node_run, ctx, run_id, node_run_id)
+
+
+@router.post(
+    "/runs/{run_id}/resume",
+    status_code=202,
+    **returns(RunResumed),
+    openapi_extra=body(ResumeRequest),
+)
+async def resume_run(run_id: str, request: Request, ctx: Ctx) -> RunResumed:
+    """Resume a failed, cancelled or abandoned run from its last finished nodes, as a new run."""
+    await request_model(request, ResumeRequest)
+    return await run_in_threadpool(runs_uc.resume_run, ctx, run_id)
 
 
 @router.post(

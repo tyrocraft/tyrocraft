@@ -158,6 +158,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("runs", "get", "get_run"),
     Command("runs", "node", "get_node_run"),
     Command("runs", "start", "start_run"),
+    Command("runs", "resume", "resume_run"),
     Command("runs", "cancel", "cancel_run"),
     Command("runs", "events", "run_events"),
     Command("events", None, "events"),
@@ -184,7 +185,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("analytics", None, "analytics", positional=("workflow_id",), call=analytics),
 )
 #: Commands that start a run: ``--wait`` prints the finished run.
-STARTS = ("start_run", "start_build")
+STARTS = ("start_run", "start_build", "resume_run")
 
 
 def add_commands(
@@ -307,6 +308,8 @@ def run(client: Client, args: argparse.Namespace, local: bool) -> None:
             _follow(client, kwargs["run_id"], kwargs["after"], args.json)
             return
         result = getattr(client, command.method)(**command.fixed, **kwargs)
+        for warning in getattr(result, "warnings", []) if command.method in STARTS else []:
+            print(f"warning: {warning}", file=sys.stderr)
         if command.method in STARTS and (local or args.wait):
             result = _wait(client, result.run_id)
     except ApplicationError as e:

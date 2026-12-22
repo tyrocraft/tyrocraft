@@ -7,6 +7,8 @@ import asyncio
 import contextvars
 import copy
 import functools
+import itertools
+import json
 import logging
 import time
 import uuid
@@ -793,6 +795,10 @@ class WorkflowEngine:
                 await report_status_async(self._record_assets, status, run_id, workflow_definition)
             if capture:
                 await report_status_async(status.record_payload, run_id, "input", workflow_input)
+        if self._checkpoints is not None:
+            start = await report_status_async(self._checkpoints.start, run_id)
+            if start and start.get("finished"):  # executed again after it ended: start over
+                await report_status_async(self._checkpoints.clear, run_id)
         try:
             result = await self._execute(
                 workflow_definition, workflow_input, timeout_seconds, available
@@ -811,10 +817,10 @@ class WorkflowEngine:
                 )
             if not isinstance(e, asyncio.CancelledError):
                 # A cancelled task (e.g. its worker lost the job) may resume elsewhere
-                await self._clear_checkpoints(run_id)
+                await self._finish_checkpoints(run_id, success=False)
             raise
         result.metadata["run_id"] = run_id
-        await self._clear_checkpoints(run_id)
+        await self._finish_checkpoints(run_id, result.success)
         if status:
             if capture:
                 await report_status_async(status.record_payload, run_id, "output", result.output)
@@ -905,7 +911,7 @@ class WorkflowEngine:
                         "timestamp": time.time(),
                     },
                 )
-                await self._mark_started()
+                await self._mark_started(workflow_definition, workflow_input)
 
             # Step 4: Execute nodes based on strategy
             strategy = workflow_definition.get("execution_strategy", "sequential")
@@ -1290,6 +1296,7 @@ class WorkflowEngine:
         self._executor.set_branch_runner(self._run_branch)
         self._executor.set_workflow_runner(self._run_workflow)
         self._executor.set_upstream_resolver(self._upstream_nodes)
+        self._executor.set_retry_callback(self._set_attempt_aside)
         # The run's LLM requests and tool calls wait in the executor's scope
         self._scope_token = request_scope.set(self._executor.requests)
 
@@ -1617,9 +1624,9 @@ class WorkflowEngine:
         """
         file = str(config.get("workflow"))
         definition = await asyncio.to_thread(self._load_workflow, file, config.get("version"))
-        run_id = await asyncio.to_thread(
-            self._child_run_id, "/".join(current_path.get()) or node_id
-        )
+        path = path_key(current_path.get()) or node_id
+        run_id = await asyncio.to_thread(self._child_run_id, path)
+        await report_status_async(self._resume_child_run, run_id, path, definition, workflow_input)
         status = self._status_logger
         node_run_id = current_node_run_id.get()
         if status is not None and node_run_id:
@@ -1648,14 +1655,45 @@ class WorkflowEngine:
 
     def _child_run_id(self, path: str) -> str:
         """The run ID for the workflow node at ``path``: derived from this run's, so a
-        resumed run resumes its child run; a new one if that run already finished
+        resumed run resumes its child run; the next one if that run already finished
         (e.g. the node is retried)."""
-        run_id = child_run_id(self._run_id, path)
-        status = self._status_logger
-        record = status.get_run(run_id, include_nodes=False) if status is not None else None
-        if record is not None and record.status not in (QUEUED, RUNNING, SUSPENDED):
-            return uuid.uuid4().hex
+        for attempt in itertools.count(1):
+            run_id = child_run_id(self._run_id, path, attempt)
+            status = self._status_logger
+            record = status.get_run(run_id, include_nodes=False) if status is not None else None
+            if record is None or record.status in (QUEUED, RUNNING, SUSPENDED):
+                break
         return run_id
+
+    def _resume_child_run(
+        self, run_id: str, path: str, definition: Dict[str, Any], workflow_input: Dict[str, Any]
+    ) -> None:
+        """If this run resumes another one, let the child run of the workflow node at
+        ``path`` resume the one that got furthest there. Only one that ran the same
+        definition with the same input; else the child starts from its first node."""
+        checkpoints = self._checkpoints
+        if (
+            checkpoints is None
+            or checkpoints.started(run_id)
+            or checkpoints.resumed_from(run_id) is not None
+        ):
+            return
+        wanted = json.loads(json.dumps([definition, workflow_input], default=str))
+        resumed = checkpoints.resumed_from(self._run_id)
+        while resumed is not None:
+            children = []
+            for attempt in itertools.count(1):
+                child = child_run_id(resumed, path, attempt)
+                start = checkpoints.start(child)
+                if start and [start.get("definition"), start.get("workflow_input")] == wanted:
+                    children.append(child)
+                status = self._status_logger
+                if status is None or status.get_run(child, include_nodes=False) is None:
+                    break
+            if children:
+                checkpoints.resume(max(children, key=checkpoints.restorable), run_id)
+                return
+            resumed = checkpoints.resumed_from(resumed)
 
     # ------------------------------------------------------------ checkpoints
 
@@ -1678,10 +1716,25 @@ class WorkflowEngine:
             )
         return resumes
 
-    async def _mark_started(self) -> None:
-        """Checkpoint that the run started (its on_start hooks ran)."""
+    async def _mark_started(
+        self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
+    ) -> None:
+        """Checkpoint that the run started (its on_start hooks ran) and what it runs."""
         if self._checkpoints is not None:
-            await report_status_async(self._checkpoints.mark_started, self._run_id)
+            await report_status_async(
+                self._checkpoints.mark_started, self._run_id, workflow_definition, workflow_input
+            )
+
+    async def _set_attempt_aside(self, node: Dict[str, Any]) -> None:
+        """Before a container is retried: it runs its children again, so what its failed
+        attempt checkpointed is no longer the run's state."""
+        if self._checkpoints is None or not get_child_node_ids(node):
+            return
+        path = path_key(current_path.get())
+        for restored in (self._restored, self._choices):
+            for key in [k for k in restored if k == path or k.startswith(f"{path}/")]:
+                del restored[key]
+        await report_status_async(self._checkpoints.new_attempt, self._run_id, path)
 
     async def _save_checkpoint(self, result: NodeExecutionResult, path: str) -> None:
         """Checkpoint a finished node under its path: its result and the outputs it
@@ -1700,11 +1753,13 @@ class WorkflowEngine:
             self._checkpoints.save, self._run_id, result, outputs, self._executor.tokens_used, path
         )
 
-    async def _clear_checkpoints(self, run_id: str) -> None:
-        """Delete the checkpoints of a finished run, and cancel the escalations kept
-        for its resumed nodes that they didn't ask again."""
+    async def _finish_checkpoints(self, run_id: str, success: bool) -> None:
+        """Delete the checkpoints of a finished run (kept for a run that resumes it
+        unless it succeeded), and cancel the escalations kept for its resumed nodes
+        that they didn't ask again."""
         if self._checkpoints is not None:
-            await report_status_async(self._checkpoints.clear, run_id)
+            finish = self._checkpoints.clear if success else self._checkpoints.finish
+            await report_status_async(finish, run_id)
             if self._escalations is not None:
                 await report_status_async(self._escalations.drop_resumable, run_id)
 

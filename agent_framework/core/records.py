@@ -178,6 +178,9 @@ class RunSummary(Record):
         default=None, description="The run whose workflow node runs this one"
     )
     parent_node_id: Optional[str] = None
+    resumed_from: Optional[str] = Field(
+        default=None, description="The failed, cancelled or abandoned run this one resumes"
+    )
 
 
 class Payload(Record):

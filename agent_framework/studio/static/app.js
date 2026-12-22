@@ -751,6 +751,8 @@ async function renderRun(run) {
       ["Version", run.version ?? ""],
       ["Run ID", run.run_id],
       ["Status", [badge(run.status), dryRunBadge(run)]],
+      run.resumed_from
+        ? ["Resumes", el("a", { href: `#/runs/${encodeURIComponent(run.resumed_from)}` }, run.resumed_from)] : null,
       ["Started", time(run.started_at)],
       ["Finished", time(run.finished_at)],
       ["Duration", duration(run.duration_ms)],
@@ -2347,7 +2349,7 @@ function renderEscalation(e) {
   if (e.node_id) selectNode(e.node_id);
 }
 
-// The run page's part: what the run waits for, and Cancel
+// The run page's part: what the run waits for, Cancel, and Resume with what it may repeat
 function runEscalations(run) {
   const waiting = (run.escalations || []).filter((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
   const message = el("div", {});
@@ -2361,14 +2363,28 @@ function runEscalations(run) {
       },
     }, icon("stop"), "Cancel run")
     : null;
-  if (!waiting.length && !cancel) return null;
-  return el("div", { class: waiting.length ? "banner" : "" },
+  const resume = run.resumable
+    ? el("button", {
+      class: "primary",
+      title: "Start a new run that goes on where this one ended: its finished nodes don't run again",
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        const { response, body } = await postJson(`api/runs/${encodeURIComponent(run.run_id)}/resume`, {});
+        if (response.ok) location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
+        else { button.disabled = false; fill(message, problems(body)); }
+      },
+    }, icon("play"), "Resume")
+    : null;
+  if (!waiting.length && !cancel && !resume) return null;
+  return el("div", { class: waiting.length || run.resume_warnings?.length ? "banner" : "run-actions" },
     waiting.length
       ? el("p", {}, "Waiting for a person: ",
         waiting.map((e, i) => [i ? ", " : "",
           el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, e.title)]))
       : null,
-    cancel, message);
+    (run.resume_warnings || []).map((warning) => el("p", {}, warning)),
+    cancel, resume, message);
 }
 
 // ------------------------------------------------------------ answering on the run page (#186)

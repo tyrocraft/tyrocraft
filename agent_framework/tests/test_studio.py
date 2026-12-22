@@ -6,6 +6,7 @@ import re
 import shutil
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -1833,6 +1834,51 @@ def test_clarify_task_works_with_a_server_that_rejects_schema_keywords(
 
     assert rejected  # the decomposer's schema has uniqueItems
     assert run["build"]["status"] == "succeeded", run["build"]["error"]
+
+
+def test_a_conversation_that_timed_out_continues_with_its_history(run_store_path: Path) -> None:
+    llm = _clarify_task_llm(["Who reads the summary?"])
+    answer = llm.chat.completions.create.side_effect
+    slow = [False]
+
+    def create(**kwargs: Any) -> Any:
+        if slow[0]:
+            time.sleep(2.5)  # past the workflow's timeout, without an answer
+            raise RuntimeError("no answer")
+        return answer(**kwargs)
+
+    llm.chat.completions.create.side_effect = create
+    app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
+    ctx = app.state.ctx
+    with TestClient(app) as client:
+        ctx.settings = replace(ctx.settings, workflow_timeout_override_seconds=2)
+        run_id = _start(client, BUILD).json()["run_id"]
+        _say(client, run_id, "answer", "Summarize support tickets")
+        question = _open_escalation(client, run_id)
+        slow[0] = True
+        _say(client, run_id, "answer", "The team lead")
+        failed = _wait_for(
+            lambda: (r := client.get(f"/api/runs/{run_id}").json())["status"] == "failed" and r
+        )
+        slow[0] = False
+        ctx.settings = replace(ctx.settings, workflow_timeout_override_seconds=None)
+        llm.clarifier_requests.clear()
+
+        resumed = client.post(f"/api/runs/{run_id}/resume", json={}).json()
+        proposal = _open_escalation(client, resumed["run_id"])
+        page = client.get(f"/api/runs/{resumed['run_id']}").json()
+        _say(client, resumed["run_id"], "build")
+        run = _built(client, resumed["run_id"])
+
+    assert "timed out" in failed["error"] and failed["resumable"]
+    # Only the turn that timed out ran again, with the conversation so far
+    [request] = llm.clarifier_requests
+    assert "The team lead" in request and "Who reads the summary?" in request
+    assert proposal["context"]["ready"] is True
+    # The chat still shows the messages of the first run
+    assert question["escalation_id"] in {e["escalation_id"] for e in page["escalations"]}
+    assert {e["presentation"] for e in page["escalations"]} == {"chat"}
+    assert run["status"] == "succeeded" and run["build"]["status"] == "succeeded", run["error"]
 
 
 def test_a_dry_run_of_clarify_and_build_builds_end_to_end(run_store_path: Path) -> None:

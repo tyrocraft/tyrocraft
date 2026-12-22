@@ -105,6 +105,8 @@ __all__ = [
     "RunEventPage",
     "RunForm",
     "RunList",
+    "ResumeRequest",
+    "RunResumed",
     "RunMarks",
     "RunNode",
     "RunRecord",
@@ -172,6 +174,20 @@ class RunAccepted(Model):
     """The 202 answer to a started run or build."""
 
     run_id: str
+
+
+class RunResumed(RunAccepted):
+    """The 202 answer to a resumed run: the new run."""
+
+    resumed_from: str
+    warnings: List[str] = Field(
+        default_factory=list,
+        description="Tool calls with side effects that the resumed run may repeat",
+    )
+
+
+class ResumeRequest(Model):
+    """``POST /api/runs/{run_id}/resume``: an empty object."""
 
 
 class CancelRequest(Model):
@@ -513,10 +529,18 @@ class Run(RunSummary):
     logs: List[LogRecord]
     payloads: List[Payload] = Field(description="The run's own payloads (a node's: on the node)")
     escalations: List[Escalation] = Field(
-        description="The run's escalations, then those of the runs its workflow nodes run"
+        description="The run's escalations, then those of the runs its workflow nodes run "
+        "and the answered ones of the runs it resumes"
     )
     children: List[RunSummary] = Field(
         default_factory=list, description="The runs its workflow nodes run (parent_run_id)"
+    )
+    resumable: bool = Field(
+        False, description="Ended without success and its checkpoints are kept: it can be resumed"
+    )
+    resume_warnings: List[str] = Field(
+        default_factory=list,
+        description="Tool calls with side effects that resuming the run may repeat",
     )
     build: Optional[BuildRecord] = Field(description="The build record of a build run")
     analytics: WorkflowAnalytics

@@ -174,7 +174,9 @@ def test_without_checkpoints_nothing_is_saved(store: TinyDBEngine) -> None:
     assert store.find(CHECKPOINTS_COLLECTION) == []
 
 
-def test_a_failed_run_clears_its_checkpoints(store: TinyDBEngine) -> None:
+def test_a_failed_run_keeps_its_checkpoints_but_starts_over_under_its_own_id(
+    store: TinyDBEngine,
+) -> None:
     saved: List[str] = []
 
     class Watched(CheckpointStore):
@@ -207,6 +209,13 @@ def test_a_failed_run_clears_its_checkpoints(store: TinyDBEngine) -> None:
     )
     result = engine.execute(workflow, workflow["workflow_input"]["examples"][0], run_id="r1")
     assert not result.success and saved[:2] == ["extract_insights", "analyze_patterns"]
+    kept = CheckpointStore(store)
+    assert set(kept.load("r1")) >= {"extract_insights", "analyze_patterns"}
+    start = kept.start("r1")
+    assert start and start["finished"] and start["definition"] == workflow
+
+    again, client, _ = _execute(store, kept, workflow)
+    assert again.success and len(client.requests) == len(again.node_results)
     assert store.find(CHECKPOINTS_COLLECTION) == []
 
 
@@ -441,3 +450,153 @@ def test_a_run_lost_inside_a_chosen_branch_resumes_without_deciding_again(
     assert result.output == expected.output
     assert result.node_results["k"].output == expected.node_results["k"].output
     assert store.find(CHECKPOINTS_COLLECTION) == []
+
+
+# ------------------------------------------------- a new run resumes a failed one (#355)
+
+
+class FlakyClient(NodeClient):
+    """Fails every call from the ``fail_from``-th on."""
+
+    def __init__(self, fail_from: Optional[int] = None) -> None:
+        super().__init__()
+        self.fail_from = fail_from
+
+    async def create(self, **request: Any) -> Any:
+        if self.fail_from is not None and len(self.calls) + 1 >= self.fail_from:
+            self.calls.append("failed")
+            raise RuntimeError("down")
+        return await super().create(**request)
+
+
+def _strategy(workflow: Dict[str, Any], **error_handling: Any) -> Dict[str, Any]:
+    return {**workflow, "global_config": {"default_error_handling": error_handling}}
+
+
+def _resume(
+    tmp_path: Path, store: TinyDBEngine, workflow: Dict[str, Any], calls: List[str]
+) -> tuple[Any, List[str]]:
+    """Resume ``r1`` as ``r2``, its answers counted on from ``calls``; the result and new calls."""
+    client = NodeClient()
+    client.calls = list(calls)
+    checkpoints = CheckpointStore(store)
+    checkpoints.resume("r1", "r2")
+    assert checkpoints.resumed_from("r2") == "r1"
+    result = asyncio.run(_engine(tmp_path, client, store).execute_async(workflow, {}, run_id="r2"))
+    return result, client.calls[len(calls) :]
+
+
+@pytest.mark.parametrize("fail_from", [2, 5, 6, 7, 10])
+@pytest.mark.parametrize("retries", [0, 1])
+def test_a_new_run_resumes_a_failed_loop_in_its_failed_iteration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_from: int, retries: int
+) -> None:
+    monkeypatch.setattr("agent_framework.core.node_executor.RETRY_BACKOFF_SECONDS", 0)
+    # Retried: the loop starts over and fails at once, but its first attempt got further
+    workflow = _strategy(
+        _loop_workflow({"condition_type": "count", "count": 3}),
+        strategy="retry",
+        max_retries=retries,
+    )
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    client = FlakyClient(fail_from)
+    failed = asyncio.run(_engine(tmp_path, client, store).execute_async(workflow, {}, run_id="r1"))
+    assert not failed.success
+    full = ["a", "b", "c"] * 3 + ["z"]
+    done = full[: fail_from - 1]
+    assert client.calls[: fail_from - 1] == done
+
+    result, calls = _resume(tmp_path, store, workflow, done)
+
+    assert result.success, result.error
+    assert calls == full[fail_from - 1 :]
+    assert [i["a"]["call"] for i in result.node_results["l"].output["results"]] == [1, 2, 3]
+    # The failed run can be resumed again; the new one succeeded, so its checkpoints are gone
+    assert CheckpointStore(store).start("r1") is not None
+    assert store.find(CHECKPOINTS_COLLECTION, {"run_id": "r2"}) == []
+
+
+def test_a_worker_lost_in_a_containers_retry_resumes_that_attempt(store: TinyDBEngine) -> None:
+    checkpoints = CheckpointStore(store)
+
+    def save(path: str, call: int, success: bool = True, tokens: int = 0) -> None:
+        node = path.split("/")[-1]
+        result = NodeExecutionResult(node, "task", output={"call": call}, success=success)
+        checkpoints.save("r1", result, {}, tokens, path)
+
+    def restored(run_id: str) -> Dict[str, int]:
+        return {path: r.output["call"] for path, (r, _) in checkpoints.load(run_id).items()}
+
+    save("before", 0)
+    save("l/0/a", 1)
+    save("l/1/a", 2, tokens=70)
+    checkpoints.save_choice("r1", "l/1/k", {"branch": "x"})
+    checkpoints.new_attempt("r1", "l")
+    save("l/0/a", 3)
+    assert restored("r1") == {"before": 0, "l/0/a": 3}
+    assert checkpoints.choices("r1") == {}
+    assert checkpoints.tokens_used("r1") == 70  # the first attempt's tokens still count
+
+    checkpoints.new_attempt("r1", "l")  # got less far than the first: that one is kept
+    save("l/0/a", 4)
+    checkpoints.resume("r1", "r2")
+    assert restored("r2") == {"before": 0, "l/0/a": 1, "l/1/a": 2}
+    assert checkpoints.choices("r2") == {"l/1/k": {"branch": "x"}}
+    assert checkpoints.tokens_used("r2") == 0
+
+    save("l/1/a", 5)
+    save("l/2/a", 6)  # the current attempt got further
+    checkpoints.resume("r1", "r3")
+    assert restored("r3") == {"before": 0, "l/0/a": 4, "l/1/a": 5, "l/2/a": 6}
+
+
+def test_a_new_run_restores_a_failure_the_run_went_on_from(store: TinyDBEngine) -> None:
+    checkpoints = CheckpointStore(store)
+    for path, metadata in {
+        "graceful": {"can_fail_gracefully": True},
+        "budget": {"can_fail_gracefully": True, "token_budget_exhausted": True},
+        "critical": {"can_fail_gracefully": False},
+        "l/0/body": {},  # a loop goes on after a failed result
+        "g/member": {},  # a group fails with it
+    }.items():
+        node = path.split("/")[-1]
+        result = NodeExecutionResult(node, "group", success=False, error="x", metadata=metadata)
+        checkpoints.save("r1", result, {}, path=path)
+    checkpoints.resume("r1", "r2")
+    assert set(checkpoints.load("r2")) == {"graceful", "l/0/body"}
+
+
+def test_a_run_out_of_tokens_resumes_with_a_fresh_budget(tmp_path: Path) -> None:
+    workflow = _workflow_of_tasks("a", "b", "c")
+    workflow["inherited_constraints"] = {"token_budget": 2}
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    client = NodeClient()
+    failed = asyncio.run(_engine(tmp_path, client, store).execute_async(workflow, {}, run_id="r1"))
+    assert failed.metadata.get("token_budget_exhausted") and client.calls == ["a", "b"]
+
+    result, calls = _resume(tmp_path, store, workflow, client.calls)
+
+    assert result.success, result.error
+    assert calls == ["c"] and result.metadata["tokens_used"] == 1
+
+
+def _workflow_of_tasks(*node_ids: str) -> Dict[str, Any]:
+    workflow = _loop_workflow({})
+    workflow["nodes"] = [
+        _node(node_id, node_ids[max(0, i - 1) : i]) for i, node_id in enumerate(node_ids)
+    ]
+    return workflow
+
+
+def test_prune_deletes_old_checkpoints_of_ended_runs(store: TinyDBEngine) -> None:
+    checkpoints = CheckpointStore(store)
+    for run_id in ("old", "going", "new"):
+        checkpoints.mark_started(run_id, {}, {})
+        checkpoints.save(run_id, NodeExecutionResult("a", "task"), {})
+    store.update(CHECKPOINTS_COLLECTION, {"run_id": "old"}, {"saved_at": "2000-01-01"})
+    store.update(CHECKPOINTS_COLLECTION, {"run_id": "going"}, {"saved_at": "2000-01-01"})
+    store.update(
+        CHECKPOINTS_COLLECTION, {"run_id": "new", "node_id": "a"}, {"saved_at": "2000-01-01"}
+    )
+    assert checkpoints.prune("2001-01-01", keep=lambda run_id: run_id == "going") == 1
+    assert {d["run_id"] for d in store.find(CHECKPOINTS_COLLECTION)} == {"going", "new"}

@@ -1224,6 +1224,10 @@ async function renderRun(run) {
       ? el("a", { href: `#/runs/${encodeURIComponent(run.parent_run_id)}`, title: "The run whose workflow node runs this one" },
         `run by node ${run.parent_node_id} of run ${run.parent_run_id.slice(0, 8)}`)
       : null,
+    run.resumed_from
+      ? el("a", { href: `#/runs/${encodeURIComponent(run.resumed_from)}`, title: "The run this one goes on from: its finished nodes ran there" },
+        `resumes run ${run.resumed_from.slice(0, 8)}`)
+      : null,
   ].filter(Boolean);
   const success = analytics?.runs ? analytics.workflow.success_rate : null;
   const durationP95 = analytics?.runs ? analytics.workflow.duration_ms.p95 : null;
@@ -1245,7 +1249,7 @@ async function renderRun(run) {
       el("div", { class: "page-actions side-actions" },
         run.workflow_file
           ? linkButton(`#/workflows/${workflowPath(run.workflow_file)}?from_run=${encodeURIComponent(run.run_id)}`, "Re-run",
-            { primary: run.status === "failed", iconName: "play", title: "Open the workflow's Run form with this run's input" })
+            { primary: run.status === "failed" && !run.resumable, iconName: "play", title: "Open the workflow's Run form with this run's input" })
           : null,
         run.workflow_file ? workflowDownloads(run.workflow_file, downloadMessage) : null)),
     downloadMessage,
@@ -3219,7 +3223,7 @@ function renderEscalation(e) {
   if (e.node_id) selectNode(e.node_id);
 }
 
-// The run page's part: what the run waits for, and Cancel
+// The run page's part: what the run waits for, Cancel, and Resume with what it may repeat
 function runEscalations(run) {
   const waiting = (run.escalations || []).filter((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
   const message = el("div", {});
@@ -3233,14 +3237,28 @@ function runEscalations(run) {
       },
     }, icon("stop"), "Cancel run")
     : null;
-  if (!waiting.length && !cancel) return null;
-  return el("div", { class: waiting.length ? "banner" : "" },
+  const resume = run.resumable
+    ? el("button", {
+      class: "primary",
+      title: "Start a new run that goes on where this one ended: its finished nodes don't run again",
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        const { response, body } = await postJson(`../api/runs/${encodeURIComponent(run.run_id)}/resume`, {});
+        if (response.ok) location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
+        else { button.disabled = false; fill(message, problems(body)); }
+      },
+    }, icon("play"), "Resume")
+    : null;
+  if (!waiting.length && !cancel && !resume) return null;
+  return el("div", { class: waiting.length || run.resume_warnings?.length ? "banner" : "run-actions" },
     waiting.length
       ? el("p", {}, "Waiting for a person: ",
         waiting.map((e, i) => [i ? ", " : "",
           el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, e.title)]))
       : null,
-    cancel, message);
+    (run.resume_warnings || []).map((warning) => el("p", {}, warning)),
+    cancel, resume, message);
 }
 
 // ------------------------------------------------------------ answering on the run page (#186)

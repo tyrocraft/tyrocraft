@@ -50,7 +50,8 @@ from agent_framework.application.errors import (
 )
 from agent_framework.application.models import Run, ScheduleList, dump
 from agent_framework.application.project_settings import StudioSettings, save_settings
-from agent_framework.core import PREBUILT_WORKFLOWS_DIR
+from agent_framework.core import PREBUILT_WORKFLOWS_DIR, WorkflowStatusLogger
+from agent_framework.core.checkpoints import CheckpointStore
 from agent_framework.core.nosql_engine import open_store
 from agent_framework.core.recommendations import refresh_recommendations
 from agent_framework.interfaces.client import AsyncClient, Client
@@ -289,6 +290,28 @@ class ClientContract:
         assert run.workflow_id == "workflow_builder" and run.build is not None
         cancelled = client.cancel_run(RUNNING, "alex")
         assert (cancelled.run_id, cancelled.escalations_cancelled) == (RUNNING, 0)
+
+    def test_resume(self, client: Client, project: Project) -> None:
+        definition = json.loads((EXAMPLES / FILE).read_text())
+        with open_store(str(project.root / "status.db")) as store:
+            status = WorkflowStatusLogger(store=store)
+            status.workflow_started("failed", {**definition, "tags": ["dry-run"]})
+            status.workflow_finished("failed", False, error="down")
+            checkpoints = CheckpointStore(store)
+            checkpoints.mark_started("failed", definition, self._input(client))
+            checkpoints.finish("failed")
+        assert client.get_run("failed").resumable
+        resumed = client.resume_run("failed")
+        assert (resumed.resumed_from, resumed.warnings) == ("failed", [])
+        run = self._finished(client, resumed.run_id)
+        assert (run.status, run.resumed_from) == ("succeeded", "failed")
+        client.cancel_run(RUNNING, "alex")
+        with self.raises(Conflict):  # still running: the request waits for its worker
+            client.resume_run(RUNNING)
+        with self.raises(Conflict):  # recorded without checkpoints
+            client.resume_run("run0")
+        with self.raises(NotFound):
+            client.resume_run("nope")
 
     def test_run_errors(self, client: Client) -> None:
         with self.raises(NotFound):

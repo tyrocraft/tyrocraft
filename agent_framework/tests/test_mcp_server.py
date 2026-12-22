@@ -123,6 +123,7 @@ def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
             "execute_workflow",
             "get_execution_status",
             "get_execution_events",
+            "resume_execution",
             "cancel_execution",
         }
 

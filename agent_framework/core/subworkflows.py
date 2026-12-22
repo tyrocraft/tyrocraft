@@ -9,7 +9,9 @@ The node's mapped input is the child workflow's input, and the child's output
 is the node's output. The child is its own run, recorded with
 ``parent_run_id`` and ``parent_node_id``; the node's execution record has its
 ``child_run_id``. Its run ID derives from the parent run and the node's path,
-so a parent run resumed by a worker resumes the child run too.
+so a parent run resumed by a worker resumes the child run too. A new run that
+resumes a failed parent run (:mod:`~agent_framework.core.checkpoints`) also
+resumes its failed child run, if that ran the same definition and input.
 """
 
 import json
@@ -84,6 +86,8 @@ def _read(root: Path, file: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def child_run_id(parent_run_id: str, path: str) -> str:
-    """The run ID of the child run a workflow node at ``path`` of a run starts."""
-    return uuid.uuid5(uuid.NAMESPACE_URL, f"run:{parent_run_id}/{path}").hex
+def child_run_id(parent_run_id: str, path: str, attempt: int = 1) -> str:
+    """The run ID of the child run a workflow node at ``path`` of a run starts
+    (``attempt``: its first, or the n-th when the node is run again)."""
+    again = f"#{attempt}" if attempt > 1 else ""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"run:{parent_run_id}/{path}{again}").hex
