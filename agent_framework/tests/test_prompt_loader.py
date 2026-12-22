@@ -572,3 +572,13 @@ class TestPromptSearchPath:
 
         with pytest.raises(ValueError, match="outside the prompt directory"):
             PromptLoader(user_dir).load_prompt("../secret")
+
+
+def test_task_clarifier_knows_what_it_specifies() -> None:
+    """The clarifier must not ask for a platform, or where to fetch input and send output."""
+    prompt = PromptLoader().load_prompt("task_clarifier")
+    section = prompt.split("## What You Are Specifying")[1].split("\n## ")[0]
+    for expected in ("Agent Framework", "never ask which platform", "n8n"):
+        assert expected in section
+    assert '"workflow input"' in section and '"workflow output"' in section
+    assert "Where does this data come from?" not in prompt
