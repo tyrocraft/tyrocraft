@@ -81,6 +81,9 @@ def client_endpoint(llm_client: Any) -> Optional[Tuple[str, Optional[str]]]:
     return str(url), key if isinstance(key, str) else None
 
 
+# In a cached record: the output limit the server reported (max_tokens_limit may be assumed)
+_REPORTED_MAX_TOKENS = "_reported_max_tokens"
+
 _cache: Dict[Tuple[str, Optional[str]], Tuple[float, Optional[List[Record]], str]] = {}
 _cache_lock = threading.Lock()
 
@@ -111,6 +114,31 @@ def discover_models(
     Raises:
         ModelDiscoveryError: ``/models`` could not be read
     """
+    models = copy.deepcopy(_discover_cached(base_url, api_key, refresh, http, timeout))
+    for model in models:
+        model.pop(_REPORTED_MAX_TOKENS, None)
+    return models
+
+
+def reported_max_tokens(base_url: str, api_key: Optional[str], model_id: str) -> Optional[int]:
+    """The output limit the server at ``base_url`` reports for a model (cached as in
+    :func:`discover_models`); None if it reports none or can't be asked."""
+    try:
+        models = _discover_cached(base_url, api_key)
+    except ModelDiscoveryError as e:
+        logger.debug("Output limit of %s unknown: %s", model_id, e)
+        return None
+    return next((m.get(_REPORTED_MAX_TOKENS) for m in models if m["model_id"] == model_id), None)
+
+
+def _discover_cached(
+    base_url: str,
+    api_key: Optional[str],
+    refresh: bool = False,
+    http: Optional[httpx.Client] = None,
+    timeout: float = DISCOVERY_TIMEOUT,
+) -> List[Record]:
+    """The cached records themselves (see :func:`discover_models`): not to be changed."""
     base = base_url.rstrip("/")
     key = (base, api_key)
     with _cache_lock:
@@ -120,7 +148,7 @@ def discover_models(
         if time.monotonic() - at < (CACHE_SECONDS if models is not None else FAILURE_CACHE_SECONDS):
             if models is None:
                 raise ModelDiscoveryError(error)
-            return copy.deepcopy(models)
+            return models
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     client = http or httpx.Client(timeout=timeout)
     try:
@@ -134,7 +162,7 @@ def discover_models(
             client.close()
     with _cache_lock:
         _cache[key] = (time.monotonic(), models, "")
-    return copy.deepcopy(models)
+    return models
 
 
 def merge_models(registry: List[Record], discovered: List[Record]) -> List[Record]:
@@ -340,4 +368,4 @@ def _record(model_id: str, fields: Record) -> Record:
         quantization=fields.get("quantization"),
         parameter_count=fields.get("parameter_count"),
     )
-    return record
+    return _set(record, **{_REPORTED_MAX_TOKENS: fields.get("max_tokens_limit")})

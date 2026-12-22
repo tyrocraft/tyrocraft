@@ -20,6 +20,9 @@ from .schema_validator import SchemaValidator
 from .workflow_exceptions import WorkflowCancelledError
 
 #: Added to the instruction when the component may call tools
+# Starts the error of an unusable response that the token limit cut off
+CUT_OFF_ERROR = "LLM response cut off by the token limit"
+
 TOOL_INSTRUCTION = (
     "\n\n## Tools\n\nYou can call the provided tools to look things up or act before you "
     "answer (at most {budget} tool calls). When you have what you need, answer with the "
@@ -288,6 +291,8 @@ class AgentComponent:
         self._last_execution_metadata: ExecutionMetadata = ExecutionMetadata()
         # The API rejected the strict response format: requests go without it
         self._strict_rejected = False
+        # The last response ended at the token limit (finish_reason "length")
+        self._cut_off = False
 
     def _validate_input_schema(self) -> None:
         """Validate that input schema is a valid JSON schema.
@@ -378,7 +383,8 @@ class AgentComponent:
         if self.toolbox is not None:
             return (yield from self._tool_steps(instruction, use_strict_schema))
         message = yield self._request([{"role": "user", "content": instruction}], use_strict_schema)
-        return cast("str", message.content)
+        # None e.g. if the model's thinking used up max_tokens
+        return cast("str", message.content or "")
 
     def _request(
         self,
@@ -481,9 +487,18 @@ class AgentComponent:
         if isinstance(total_tokens, int):
             self._last_execution_metadata.total_tokens += total_tokens
         try:
-            return response.choices[0].message
+            choice = response.choices[0]
+            self._cut_off = getattr(choice, "finish_reason", None) == "length"
+            return choice.message
         except Exception as e:
             raise LLMError(f"LLM call failed: {e}", original_error=e) from e
+
+    def _cut_off_errors(self) -> List[str]:
+        """The error of an unusable response if the token limit cut it off, else none."""
+        if not self._cut_off:
+            return []
+        limit = self.llm_parameters.get("max_tokens", "not set")
+        return [f"{CUT_OFF_ERROR} (finish_reason: length, max_tokens: {limit})"]
 
     def _tool_steps(self, instruction: str, use_strict_schema: bool) -> "Steps[str]":
         """Let the model call tools until it answers, within the tool budget.
@@ -809,7 +824,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
             try:
                 output_data = self._parse_llm_response(response_text)
             except (json.JSONDecodeError, ValueError) as e:
-                errors = [f"Failed to parse LLM response as JSON: {e}"]
+                errors = self._cut_off_errors() or [f"Failed to parse LLM response as JSON: {e}"]
                 self._last_execution_metadata.response_errors = errors
                 all_validation_errors.append(errors)
                 self._last_execution_metadata.validation_errors.extend(errors)
@@ -817,6 +832,8 @@ Please provide a corrected response in valid JSON format that addresses all vali
 
             # Validate output with multi-step validation
             is_valid, errors = self._validate_output_data(output_data)
+            if not is_valid:
+                errors = self._cut_off_errors() + errors
             self._last_execution_metadata.response_errors = list(errors)
 
             if is_valid:

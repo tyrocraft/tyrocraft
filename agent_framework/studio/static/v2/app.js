@@ -2074,6 +2074,20 @@ function timeoutField(label, spec, inSettings, onchange) {
     inSettings ? el("span", { class: "muted small" }, "An override in Settings replaces it.") : null);
 }
 
+// A token limit; empty: none, so the project's default applies. A value that is no number
+// (a budget label, a template) shows as the placeholder. onchange gets the number, or null when emptied
+function tokenField(label, current, range, onchange) {
+  const input = el("input", { type: "number", step: "1", ...range, "aria-label": label,
+    placeholder: typeof current === "string" ? current : "project default" });
+  input.value = typeof current === "number" ? current : "";
+  input.addEventListener("change", () => {
+    if (!input.reportValidity()) return;
+    onchange(input.value ? Number(input.value) : null);
+  });
+  return el("label", { class: "field" }, el("span", {}, label), input,
+    el("span", { class: "muted small" }, "An override in Settings replaces it."));
+}
+
 // v2: the inspector's card when no node is selected: the workflow's own fields
 function workflowCard(definition, commit) {
   const field = (label, key, attrs = {}) => {
@@ -2093,6 +2107,11 @@ function workflowCard(definition, commit) {
       const config = definition.global_config ?? (definition.global_config = {});
       if (timeout) config.workflow_timeout = timeout; else delete config.workflow_timeout;
       if (!Object.keys(config).length) delete definition.global_config;
+      commit();
+    }),
+    tokenField("Token budget of the whole run (token_budget)", definition.inherited_constraints?.token_budget, { min: "1" }, (tokens) => {
+      // The schema wants every constraint named
+      definition.inherited_constraints = { domain: null, tone: null, audience: null, other_constraints: [], ...definition.inherited_constraints, token_budget: tokens };
       commit();
     }),
     el("p", { class: "muted small" }, `${(definition.nodes || []).length} node${(definition.nodes || []).length === 1 ? "" : "s"}. Inputs and outputs (workflow_input, workflow_output) are edited in the JSON.`)));
@@ -2237,7 +2256,13 @@ function nodeForms(definition, commit, openCards) {
         modelField(component),
         source("System prompt", component, "system_prompt", false),
         source("Input schema", component, "input_schema", true),
-        source("Output schema", component, "output_schema", true));
+        source("Output schema", component, "output_schema", true),
+        tokenField("Max tokens per request (max_tokens)", component.execution_config?.max_tokens, { min: "100", max: "100000" }, (tokens) => {
+          const config = component.execution_config ?? (component.execution_config = {});
+          if (tokens) config.max_tokens = tokens; else delete config.max_tokens;
+          if (!Object.keys(config).length) delete component.execution_config;
+          commit();
+        }));
     } else if (WorkflowEdit.MEMBER_LISTS[type]) {
       const members = WorkflowEdit.MEMBER_LISTS[type];
       fields.push(listField(members.label, node, members.get(node), (chosen) => members.set(node, chosen)));

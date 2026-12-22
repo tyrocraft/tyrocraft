@@ -40,6 +40,7 @@ from collections import defaultdict
 from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .agent_component import CUT_OFF_ERROR
 from .status_logger import ABANDONED, FAILED, SKIPPED, SUCCEEDED, WorkflowStatusLogger
 
 DEFAULT_LAST_RUNS = 50
@@ -526,6 +527,8 @@ def error_group(message: str) -> Tuple[str, str]:
         return derived[1], "empty"
     if message.startswith("Failed to parse LLM response as JSON"):
         return "", "json"
+    if message.startswith(CUT_OFF_ERROR):
+        return "", "cut off"
     return "", " ".join(_VALUES.sub("…", message).split())[:120]
 
 

@@ -330,6 +330,10 @@ class TestErrorGroup:
             ),
             ("Derived field 'summary' has empty value", ("summary", "empty")),
             ("Failed to parse LLM response as JSON: Expecting value: line 1", ("", "json")),
+            (
+                "LLM response cut off by the token limit (finish_reason: length, max_tokens: 9)",
+                ("", "cut off"),
+            ),
             ("Something 'odd' happened 3 times", ("", "Something … happened … times")),
         ],
     )

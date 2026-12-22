@@ -4553,6 +4553,126 @@ class TestConstraintEnforcement:
         assert "max_tokens" not in self._requests(client)[0]
         assert "tokens_used" not in result.metadata
 
+    @pytest.mark.parametrize(
+        ("options", "own", "expected"),
+        [
+            ({}, None, None),  # not sent
+            ({"default_max_tokens": 500}, None, 500),
+            ({"default_max_tokens": 500}, 900, 900),  # the node's own wins
+            ({"default_max_tokens": 500, "max_tokens_override": 700}, None, 700),
+            ({"max_tokens_override": 9000}, 900, 9000),  # higher
+            ({"max_tokens_override": 200}, 900, 200),  # or lower
+            ({"max_tokens_override": 9000, "token_budget_override": 1000}, 900, 1000),
+        ],
+    )
+    def test_max_tokens_precedence(self, client, options, own, expected):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, **options)
+        node = self._task("task1")
+        if own:
+            node["agent_component"]["execution_config"] = {"max_tokens": own}
+        assert engine.execute(self._workflow([node]), {}).success
+        assert self._requests(client)[0].get("max_tokens") == expected
+
+    def test_default_max_tokens_yields_to_the_global_config(self, client):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, default_max_tokens=500)
+        config = {"default_execution_config": {"max_tokens": 900}}
+        workflow = self._workflow([self._task("task1")], global_config=config)
+        assert engine.execute(workflow, {}).success
+        assert self._requests(client)[0]["max_tokens"] == 900
+
+    @pytest.mark.parametrize(
+        ("registered", "reported", "expected"),
+        [
+            (None, None, 9000),  # unknown: sent as set, not lowered to an assumed limit
+            (None, 6000, 6000),
+            (4000, 6000, 4000),  # the registry's wins
+            (20000, 6000, 9000),  # high enough
+        ],
+    )
+    def test_override_is_lowered_to_a_known_output_limit(
+        self, client, monkeypatch, tmp_path, registered, reported, expected
+    ):
+        from agent_framework.core import model_discovery
+        from agent_framework.core.model_registry import ModelRegistry
+        from agent_framework.tests.test_workflow_build import _registry_model
+
+        entry = {"id": "m"}
+        if reported:
+            entry["top_provider"] = {"max_completion_tokens": reported}
+        models = [model_discovery._record("m", model_discovery._openai_fields(entry))]
+        cache = {("http://llm/v1", "k"): (time.monotonic(), models, "")}
+        monkeypatch.setattr(model_discovery, "_cache", cache)
+        client.base_url, client.api_key = "http://llm/v1", "k"
+        options = {}
+        if registered:
+            options["model_registry_path"] = str(tmp_path / "registry.db")
+            model = _registry_model("m")
+            model["constraints"] = {**model.get("constraints", {}), "max_tokens_limit": registered}
+            with ModelRegistry(db_path=options["model_registry_path"]) as registry:
+                registry.add_models([model])
+        engine = WorkflowEngine(
+            default_model="m", llm_client=client, max_tokens_override=9000, **options
+        )
+        result = engine.execute(self._workflow([self._task("task1")]), {})
+        assert result.success, result.error
+        assert self._requests(client)[0]["max_tokens"] == expected
+
+    @pytest.mark.parametrize(
+        ("options", "own", "expected"),
+        [
+            ({"default_token_budget": 500}, None, 500),
+            ({"default_token_budget": 500}, "generous", 500),  # a label is no budget
+            ({"default_token_budget": 500}, 900, 900),
+            ({"default_token_budget": 500, "token_budget_override": 700}, None, 700),
+            ({"token_budget_override": 9000}, 900, 9000),
+            ({"token_budget_override": 200}, "tight", 200),
+        ],
+    )
+    def test_token_budget_precedence(self, client, options, own, expected):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, **options)
+        constraints = {**self.CONSTRAINTS, "token_budget": own}
+        workflow = self._workflow([self._task("task1")], inherited_constraints=constraints)
+        result = engine.execute(workflow, {})
+        assert result.success
+        assert self._requests(client)[0]["max_tokens"] == expected
+        assert result.metadata["tokens_used"] == 10
+
+    def test_token_overrides_reach_child_runs_each_with_its_own_budget(self, client, tmp_path):
+        child = {**self._workflow([self._task("inner")]), "workflow_id": "child"}
+        (tmp_path / "child.json").write_text(json.dumps(child), encoding="utf-8")
+        nodes = [
+            self._task("first"),
+            {
+                "node_id": "sub",
+                "node_type": "workflow",
+                "dependencies": ["first"],
+                "workflow_config": {"workflow": "child.json"},
+            },
+        ]
+        engine = WorkflowEngine(
+            default_model="gpt-4",
+            llm_client=client,
+            workflows_dir=tmp_path,
+            max_tokens_override=9000,
+            token_budget_override=1000,
+        )
+        result = engine.execute(self._workflow(nodes), {})
+        assert result.success, result.error
+        assert [r["max_tokens"] for r in self._requests(client)] == [1000, 1000]
+
+    @pytest.mark.parametrize(
+        "option",
+        [
+            "default_max_tokens",
+            "max_tokens_override",
+            "default_token_budget",
+            "token_budget_override",
+        ],
+    )
+    def test_token_options_are_positive(self, client, option):
+        with pytest.raises(AssertionError, match=option):
+            WorkflowEngine(llm_client=client, **{option: 0})
+
     @pytest.mark.parametrize("strategy", ["sequential", "dag"])
     def test_exhausted_budget_stops_scheduling_and_keeps_outputs(self, client, strategy):
         nodes = [self._task("task1"), self._task("task2", dependencies=["task1"])]

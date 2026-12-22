@@ -436,11 +436,35 @@ def test_runs_use_the_timeout_settings(client: TestClient) -> None:
         assert response.status_code >= 400 and name in response.json()["errors"]
 
 
+TOKEN_LIMITS = {
+    "default_max_tokens": 2000,
+    "max_tokens_override": 16000,
+    "default_token_budget": 50000,
+    "token_budget_override": 200000,
+}
+
+
+def test_runs_use_the_token_limit_settings(client: TestClient) -> None:
+    from agent_framework.application.runs import engine
+
+    def limits() -> dict[str, Any]:
+        e = engine(client.app.state.ctx, True)  # type: ignore[attr-defined]
+        return {name: getattr(e, f"_{name}") for name in TOKEN_LIMITS}
+
+    assert limits() == dict.fromkeys(TOKEN_LIMITS)
+    body = {"workflows": "flows", **TOKEN_LIMITS}
+    assert client.put("/api/settings", json=body).status_code == 200
+    assert limits() == TOKEN_LIMITS
+    for name in TOKEN_LIMITS:
+        response = client.put("/api/settings", json={"workflows": "flows", name: 0})
+        assert response.status_code >= 400 and name in response.json()["errors"]
+
+
 def test_v1_keeps_the_settings_only_v2_shows() -> None:
     v1 = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
     v2 = (STATIC_DIR / "v2" / "settings.js").read_text(encoding="utf-8")
     assert "const body = { ...data.settings };" in v1  # PUT replaces the whole object
-    for name in TIMEOUTS:
+    for name in [*TIMEOUTS, *TOKEN_LIMITS]:
         assert f'name: "{name}"' in v2 and name not in v1
 
 

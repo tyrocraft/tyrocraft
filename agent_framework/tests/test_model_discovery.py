@@ -15,6 +15,7 @@ from agent_framework.core.model_discovery import (
     client_endpoint,
     discover_models,
     merge_models,
+    reported_max_tokens,
 )
 from agent_framework.dry_run import DryRunClient
 
@@ -81,6 +82,25 @@ def test_openrouter_fields() -> None:
     assert model["context_window"] == 200000
     assert model["max_tokens_limit"] == 64000
     assert {"function_calling", "vision_understanding"} <= set(model["capabilities"])
+
+
+def test_reported_max_tokens_is_never_an_assumed_limit() -> None:
+    entries = [
+        {"id": "reported", "top_provider": {"max_completion_tokens": 64000}},
+        {"id": "assumed", "max_model_len": 4096},
+    ]
+    models = discover({"/v1/models": {"data": entries}})  # fills the cache
+
+    assert reported_max_tokens("http://host/v1", None, "reported") == 64000
+    assert reported_max_tokens("http://host/v1", None, "assumed") is None
+    assert reported_max_tokens("http://host/v1", None, "unlisted") is None
+    assert not [key for model in models for key in model if key.startswith("_")]
+
+
+def test_reported_max_tokens_of_an_unreachable_server_is_unknown() -> None:
+    with pytest.raises(ModelDiscoveryError):
+        discover({})
+    assert reported_max_tokens("http://host/v1", None, "m") is None
 
 
 def test_lmstudio_v1_details() -> None:

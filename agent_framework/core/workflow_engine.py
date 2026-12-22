@@ -189,6 +189,10 @@ class WorkflowEngine:
         default_node_timeout_seconds: Optional[int] = None,
         timeout_override_seconds: Optional[int] = None,
         node_timeout_override_seconds: Optional[int] = None,
+        default_max_tokens: Optional[int] = None,
+        max_tokens_override: Optional[int] = None,
+        default_token_budget: Optional[int] = None,
+        token_budget_override: Optional[int] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -213,6 +217,15 @@ class WorkflowEngine:
                 (``execute(timeout_seconds=...)`` still wins)
             node_timeout_override_seconds: Time limit per attempt of every task
                 node, whatever it or an inherited constraint sets
+            default_max_tokens: ``max_tokens`` of task nodes that end up with none
+                (default: not sent, the server decides)
+            max_tokens_override: ``max_tokens`` of every task node, whatever it
+                sets; lowered to the model's output limit if the model registry
+                or the server gives one
+            default_token_budget: Token budget of runs whose workflow sets no
+                integer ``inherited_constraints.token_budget`` (default: no limit)
+            token_budget_override: Token budget of every run, whatever its
+                workflow sets; a child run has its own
             model_registry_path: Optional path to model registry database
             status_logger: Optional WorkflowStatusLogger recording the status of
                 every run and node execution
@@ -295,6 +308,14 @@ class WorkflowEngine:
         ):
             if seconds is not None and (not isinstance(seconds, int) or seconds <= 0):
                 raise AssertionError(f"Invalid {name}: {seconds!r}. Must be positive int-type.")
+        for name, tokens in (
+            ("default_max_tokens", default_max_tokens),
+            ("max_tokens_override", max_tokens_override),
+            ("default_token_budget", default_token_budget),
+            ("token_budget_override", token_budget_override),
+        ):
+            if tokens is not None and (not isinstance(tokens, int) or tokens <= 0):
+                raise AssertionError(f"Invalid {name}: {tokens!r}. Must be positive int-type.")
         if model_registry_path is not None and (
             not isinstance(model_registry_path, str)
             or (isinstance(model_registry_path, str) and len(model_registry_path.strip()) == 0)
@@ -374,6 +395,10 @@ class WorkflowEngine:
         self._default_node_timeout_seconds = default_node_timeout_seconds
         self._timeout_override_seconds = timeout_override_seconds
         self._node_timeout_override_seconds = node_timeout_override_seconds
+        self._default_max_tokens = default_max_tokens
+        self._max_tokens_override = max_tokens_override
+        self._default_token_budget = default_token_budget
+        self._token_budget_override = token_budget_override
         self._model_registry_path = model_registry_path
         self._default_model = default_model
         self._model_endpoints = {
@@ -1254,6 +1279,10 @@ class WorkflowEngine:
             ancestors=self._ancestors,
             default_node_timeout=self._default_node_timeout_seconds,
             node_timeout_override=self._node_timeout_override_seconds,
+            default_max_tokens=self._default_max_tokens,
+            max_tokens_override=self._max_tokens_override,
+            default_token_budget=self._default_token_budget,
+            token_budget_override=self._token_budget_override,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)

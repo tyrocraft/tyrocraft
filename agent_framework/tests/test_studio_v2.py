@@ -635,6 +635,12 @@ def test_editor_has_timeout_fields_for_the_workflow_and_its_nodes() -> None:
     assert "node.timeout = timeout" in _function(app, "nodeForms")
 
 
+def test_editor_has_token_limit_fields_for_the_workflow_and_its_task_nodes() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    assert "token_budget: tokens" in _function(app, "workflowCard")
+    assert "config.max_tokens = tokens" in _function(app, "nodeForms")
+
+
 _GRAPH_SCRIPT = r"""
 const { chromium } = require("playwright");
 const [url, pages, definition, shots] = process.argv.slice(1);

@@ -54,6 +54,7 @@ from .mcp_tools import (
     MCPToolManager,
     NodeToolbox,
 )
+from .model_discovery import client_endpoint, reported_max_tokens
 from .model_registry import ModelRegistry
 from .records import Escalation, Resolution
 from .result_aggregator import ResultAggregator
@@ -382,6 +383,10 @@ class NodeExecutor:
         ancestors: Tuple[str, ...] = (),
         default_node_timeout: Optional[float] = None,
         node_timeout_override: Optional[float] = None,
+        default_max_tokens: Optional[int] = None,
+        max_tokens_override: Optional[int] = None,
+        default_token_budget: Optional[int] = None,
+        token_budget_override: Optional[int] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -421,7 +426,14 @@ class NodeExecutor:
             default_node_timeout: Seconds per attempt of task nodes with no limit
             node_timeout_override: Seconds per attempt of every task node,
                 whatever limit it has
+            default_max_tokens: ``max_tokens`` of task nodes that end up with none
+            max_tokens_override: ``max_tokens`` of every task node, whatever it
+                sets (at most the model's known output limit)
+            default_token_budget: Token budget if the workflow sets no integer one
+            token_budget_override: Token budget, whatever the workflow sets
         """
+        self._default_max_tokens = default_max_tokens
+        self._max_tokens_override = max_tokens_override
         self._default_node_timeout = default_node_timeout
         self._node_timeout_override = node_timeout_override
         self._schema_resolver = schema_resolver
@@ -435,11 +447,12 @@ class NodeExecutor:
         self._inherited_constraints = inherited_constraints or {}
         self._constraint_timeout = self._get_node_timeout_from_constraints()
         # Integer token_budget: tokens all task nodes of the run may use (labels
-        # such as "tight" are descriptive only)
+        # such as "tight" are descriptive only). The engine's override replaces it,
+        # its default applies without one
         budget = self._inherited_constraints.get("token_budget")
-        self._token_budget: Optional[int] = (
-            budget if isinstance(budget, int) and not isinstance(budget, bool) else None
-        )
+        if not isinstance(budget, int) or isinstance(budget, bool):
+            budget = default_token_budget
+        self._token_budget: Optional[int] = token_budget_override or budget
         self._tokens_used = 0
         self._token_lock = threading.Lock()
         # Set when a node was not started because the token budget was used up
@@ -1257,7 +1270,8 @@ class NodeExecutor:
 
     @property
     def token_budget(self) -> Optional[int]:
-        """The integer ``inherited_constraints.token_budget`` (None if not set)."""
+        """The run's token budget: the engine's override, the integer
+        ``inherited_constraints.token_budget`` or the engine's default (None: no limit)."""
         return self._token_budget
 
     def check_token_budget(self, node_id: str) -> Optional[int]:
@@ -1913,6 +1927,7 @@ class NodeExecutor:
         llm_parameters = self._build_llm_parameters(agent_config, resolved_config)
         # No tokens left: don't start the node. Otherwise cap max_tokens at them.
         remaining = self.check_token_budget(node_id)
+        self._apply_max_tokens_settings(llm_parameters, node_id)
         max_tokens = llm_parameters.get("max_tokens")
         if remaining is not None:
             llm_parameters["max_tokens"] = (
@@ -1928,6 +1943,35 @@ class NodeExecutor:
             remaining,
             max_tokens,
         )
+
+    def _apply_max_tokens_settings(self, llm_parameters: Dict[str, Any], node_id: str) -> None:
+        """Set ``max_tokens`` to the engine's override, at most the model's output
+        limit where one is known, or to its default if there is none (blocking)."""
+        if self._max_tokens_override:
+            limit = self._output_limit(llm_parameters.get("model"), node_id)
+            if limit and limit < self._max_tokens_override:
+                logger.info(
+                    f"Node {node_id}: max_tokens override {self._max_tokens_override} lowered "
+                    f"to the output limit of {llm_parameters['model']}, {limit}"
+                )
+            llm_parameters["max_tokens"] = min(
+                self._max_tokens_override, limit or self._max_tokens_override
+            )
+        elif self._default_max_tokens and llm_parameters.get("max_tokens") is None:
+            llm_parameters["max_tokens"] = self._default_max_tokens
+
+    def _output_limit(self, model_id: Optional[str], node_id: str) -> Optional[int]:
+        """The most output tokens of a model: the model registry's
+        ``constraints.max_tokens_limit``, else what its server reports; None if
+        neither says (never an assumed limit)."""
+        if not model_id:
+            return None
+        entry = self._model_registry.get_model(model_id) if self._model_registry else None
+        limit = ((entry or {}).get("constraints") or {}).get("max_tokens_limit")
+        if isinstance(limit, int) and limit > 0:
+            return limit
+        endpoint = client_endpoint(self._client_for_model(model_id, node_id))
+        return reported_max_tokens(*endpoint, model_id) if endpoint else None
 
     async def _node_toolbox(
         self, node_id: str, tools: List[Dict[str, Any]], agent_config: Dict[str, Any]

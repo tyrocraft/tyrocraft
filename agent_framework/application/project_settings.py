@@ -36,6 +36,10 @@ INT_SETTINGS = {
     "node_timeout_seconds": None,
     "workflow_timeout_override_seconds": None,
     "node_timeout_override_seconds": None,
+    "default_max_tokens": None,
+    "max_tokens_override": None,
+    "default_token_budget": None,
+    "token_budget_override": None,
 }
 
 
@@ -75,6 +79,11 @@ class StudioSettings:
     node_timeout_seconds: Optional[int] = None  # per attempt of a task node; default no limit
     workflow_timeout_override_seconds: Optional[int] = None
     node_timeout_override_seconds: Optional[int] = None
+    # Token limits of runs (no flags), likewise: per LLM request of a task node, and per run
+    default_max_tokens: Optional[int] = None  # default not sent: the server decides
+    max_tokens_override: Optional[int] = None
+    default_token_budget: Optional[int] = None  # default no limit
+    token_budget_override: Optional[int] = None
 
     def timeouts(self) -> Dict[str, Any]:
         """The time limits that are set, as ``WorkflowEngine`` arguments."""
@@ -85,6 +94,16 @@ class StudioSettings:
             "node_timeout_override_seconds": self.node_timeout_override_seconds,
         }
         return {name: seconds for name, seconds in limits.items() if seconds is not None}
+
+    def token_limits(self) -> Dict[str, Any]:
+        """The token limits that are set, as ``WorkflowEngine`` arguments."""
+        limits = {
+            "default_max_tokens": self.default_max_tokens,
+            "max_tokens_override": self.max_tokens_override,
+            "default_token_budget": self.default_token_budget,
+            "token_budget_override": self.token_budget_override,
+        }
+        return {name: tokens for name, tokens in limits.items() if tokens is not None}
 
     @classmethod
     def from_dict(cls, document: Any) -> "StudioSettings":

@@ -707,6 +707,24 @@ class TestLastRequest:
         assert node["llm_parameters"]["max_tokens"] == 1000
         assert node["max_tokens_configured"] == configured
 
+    @pytest.mark.parametrize(("budget", "capped"), [(None, False), (1000, True)])
+    def test_an_overridden_max_tokens_counts_as_capped_only_by_the_budget(
+        self, status: WorkflowStatusLogger, budget: Optional[int], capped: bool
+    ) -> None:
+        workflow = _two_step_workflow()
+        workflow["nodes"][0]["agent_component"]["execution_config"] = {"max_tokens": 5000}
+        engine = WorkflowEngine(
+            llm_client=_client(),
+            default_model="test-model",
+            status_logger=status,
+            max_tokens_override=3000,
+            token_budget_override=budget,
+        )
+        result = engine.execute(workflow, {"text": "hi"})
+        node = _first_node(status, result.metadata["run_id"])
+        assert node["llm_parameters"]["max_tokens"] == (budget or 3000)
+        assert node.get("max_tokens_configured") == (3000 if capped else None)
+
     def test_max_tokens_below_the_budget_is_not_capped(self, status: WorkflowStatusLogger) -> None:
         workflow = _two_step_workflow()
         workflow["inherited_constraints"] = {**BUDGET_CONSTRAINTS, "token_budget": 1000}

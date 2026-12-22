@@ -388,6 +388,35 @@ class TestLLMComponent:
         assert metadata.attempts == 2
         assert metadata.confidence == 0.8  # Second attempt: 1.0 - (2-1) * 0.2
 
+    @pytest.mark.parametrize(
+        "content",
+        ['{"result": "te', "", None, '{"result": "test"}'],
+        ids=["partial", "empty", "none", "incomplete"],
+    )
+    def test_cut_off_response_is_reported_as_such_and_retried(
+        self, simple_input_schema, simple_output_schema, mock_llm_client, content
+    ):
+        cut_off, complete = (Mock(choices=[Mock()], usage=Mock(total_tokens=1)) for _ in range(2))
+        cut_off.choices[0].finish_reason = "length"
+        cut_off.choices[0].message.content = content
+        complete.choices[0].finish_reason = "stop"
+        complete.choices[0].message.content = '{"result": "test", "confidence": 0.8}'
+        mock_llm_client.chat.completions.create.side_effect = [cut_off, complete]
+        component = AgentComponent(
+            input_schema=simple_input_schema,
+            output_schema=simple_output_schema,
+            system_prompt="Test",
+            llm_client=mock_llm_client,
+            llm_parameters={"model": "gpt-4", "max_tokens": 4000},
+        )
+
+        assert component.execute({"task": "test"})["confidence"] == 0.8
+        errors = component.get_execution_metadata().validation_errors
+        assert errors[0] == (
+            "LLM response cut off by the token limit (finish_reason: length, max_tokens: 4000)"
+        )
+        assert not any("JSON" in error for error in errors)
+
     def test_execute_max_retries_exceeded(
         self, simple_input_schema, simple_output_schema, mock_llm_client
     ):
