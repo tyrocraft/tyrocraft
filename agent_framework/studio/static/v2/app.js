@@ -3228,6 +3228,18 @@ function messageAction(e) {
   return null;
 }
 
+// The assistant at work: its text, moving dots and the time since iso (kept up to date by
+// tickElapsed; hidden from screen readers, which would read out each second)
+function thinkingBubble(since, ...text) {
+  return el("div", { class: "bubble assistant thinking" }, ...text,
+    el("span", { class: "dots", "aria-hidden": "true" }, el("i", {}), el("i", {}), el("i", {})),
+    since ? el("span", { class: "elapsed", "data-since": since, "aria-hidden": "true" }, window.studioLib.elapsed(since)) : null);
+}
+
+function tickElapsed() {
+  for (const e of view.querySelectorAll(".elapsed")) e.textContent = window.studioLib.elapsed(e.dataset.since);
+}
+
 // A conversation: each chat escalation of the run is the assistant's turn, its resolution
 // the person's; the context's history, progress, ready and proposal shape the open turn
 function chatPanel(run, chat, open) {
@@ -3243,8 +3255,9 @@ function chatPanel(run, chat, open) {
     bubbles.push(el("div", { class: "bubble user" }, text ?? label,
       el("span", { class: "by" }, resolution.responder)));
   }
-  const thinking = ACTIVE_RUN_STATUSES.includes(run.status) && !open;
-  if (thinking) bubbles.push(el("div", { class: "bubble assistant thinking" }, "Thinking…"));
+  // While it builds, the build panel says so
+  const thinking = ACTIVE_RUN_STATUSES.includes(run.status) && !open && run.build?.status !== "building";
+  if (thinking) bubbles.push(thinkingBubble(ordered[ordered.length - 1].resolution?.resolved_at || run.started_at, "Thinking"));
 
   const message = el("div", {});
   let composer = null;
@@ -3348,7 +3361,7 @@ function buildPanel(run) {
     ? el("a", { href: `#/runs/${encodeURIComponent(build.build_run_id)}` }, "the builder's run") : "the builder's run";
   if (build.status === "building") {
     return el("section", { class: "build" }, el("h3", {}, "Your workflow"),
-      el("p", { class: "bubble assistant thinking" }, "Building your workflow… (see ", buildRun, ")"));
+      thinkingBubble(build.started_at, "Building your workflow (see ", buildRun, ")"));
   }
   if (build.status !== "succeeded") {
     return el("section", { class: "build" }, el("h3", {}, "Your workflow"),
@@ -3558,6 +3571,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && more?.open) { more.open = false; more.querySelector("summary").focus(); }
 });
 setInterval(() => { if (prefs().notify) updateInboxCount(); }, 15000); // notifications while on any page
+setInterval(tickElapsed, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();
 });

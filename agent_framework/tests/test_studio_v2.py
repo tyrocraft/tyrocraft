@@ -104,6 +104,18 @@ def _iso(ms_before_now: float) -> str:
 
 
 @needs_node
+def test_elapsed_counts_whole_seconds() -> None:
+    cases = [-5_000, 0, 42_900, 60_000, 125_000]  # a server clock ahead counts from 0
+    assert _lib(*[("elapsed", [_iso(before), NOW]) for before in cases]) == [
+        "0 s",
+        "0 s",
+        "42 s",
+        "1 min 0 s",
+        "2 min 5 s",
+    ]
+
+
+@needs_node
 def test_ago_says_how_long_ago_in_words() -> None:
     cases = [0, 59_000, 5 * 60_000, 3 * HOUR, 30 * HOUR, 4 * 24 * HOUR]
     assert _lib(*[("ago", [_iso(before), NOW]) for before in cases]) == [
@@ -586,6 +598,15 @@ def test_chat_is_centered_scrolls_and_survives_redraws() -> None:
     # After a message is sent, the next question's message box takes the focus
     assert "chatSentIn = run.run_id" in _function(app, "chatPanel")
     assert "chatSentIn === newThread.dataset.run" in _function(app, "keepChat")
+
+
+def test_thinking_bubble_moves_and_counts() -> None:
+    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    assert "thinkingBubble(" in _function(app, "chatPanel")
+    assert "thinkingBubble(" in _function(app, "buildPanel")
+    assert "setInterval(tickElapsed, 1000)" in app
+    assert "@keyframes dot" in css and "prefers-reduced-motion" in css
 
 
 _GRAPH_SCRIPT = r"""

@@ -19,6 +19,12 @@
     return new Date(then).toLocaleDateString();
   }
 
+  // Whole seconds since iso, for a counter: "42 s", "1 min 5 s"
+  function elapsed(iso, now = Date.now()) {
+    const seconds = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 1000));
+    return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  }
+
   // A page's data as text, to redraw only when it changed: without heartbeat_at, which a
   // waiting run renews every few seconds and no page shows
   function fingerprint(data) {
@@ -225,7 +231,7 @@
     return [time, ...(when.length ? when : time.startsWith("At") ? ["every day"] : [])].join(" ");
   }
 
-  const api = { cronText, filterWorkflows, statsByWorkflow, ago, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  const api = { cronText, filterWorkflows, statsByWorkflow, ago, elapsed, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, failedNode, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
