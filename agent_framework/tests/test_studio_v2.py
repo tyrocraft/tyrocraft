@@ -54,8 +54,9 @@ def test_v2_calls_the_api_of_the_server_root() -> None:
         assert not re.search(r"[\"'`]api/", text), path.name
 
 
-def test_v2_links_back_to_v1() -> None:
-    assert 'href="../"' in (V2_DIR / "index.html").read_text(encoding="utf-8")
+def test_v1_and_v2_link_to_each_other() -> None:
+    assert 'class="version-switch" href="v2/"' in (STATIC_DIR / "index.html").read_text("utf-8")
+    assert 'class="version-switch" href="../"' in (V2_DIR / "index.html").read_text("utf-8")
 
 
 def test_v2_loads_nothing_from_elsewhere() -> None:
