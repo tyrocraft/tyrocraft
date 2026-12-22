@@ -10,6 +10,7 @@ Saves never overwrite a file; in the store they add a revision.
 """
 
 import json
+import logging
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
@@ -40,6 +41,8 @@ from .models import (
 
 if TYPE_CHECKING:
     from .context import AppContext
+
+logger = logging.getLogger(__name__)
 
 PREBUILT_PREFIX = "prebuilt:"
 
@@ -592,11 +595,13 @@ def save_workflow(ctx: "AppContext", file: str, body: bytes) -> SavedWorkflow:
             saved = assets.save("workflow", file, body.decode("utf-8"))
         except AssetError as e:
             raise BadRequest(str(e)) from e
+        logger.info("Workflow %s saved, revision %s", file, saved.revision)
         return SavedWorkflow.model_validate({"file": file, "revision": saved.revision, **detail})
     try:
         _create_file(target, body)
     except FileExistsError:
         raise Conflict(f"'{file}' already exists; the studio never overwrites files") from None
+    logger.info("Workflow %s saved", file)
     return SavedWorkflow.model_validate({"file": file, **detail})
 
 

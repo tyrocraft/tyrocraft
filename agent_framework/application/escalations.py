@@ -8,6 +8,7 @@ Reads first mark the escalations of suspended runs whose process stopped as
 abandoned, so nobody answers a question no run waits for.
 """
 
+import logging
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from ..core.escalations import (
@@ -25,6 +26,8 @@ from .workflows import by_id_and_version, diagram, graph
 
 if TYPE_CHECKING:
     from .context import AppContext
+
+logger = logging.getLogger(__name__)
 
 #: What :func:`act_on_escalation` can do
 VERBS = ("claim", "release", "resolve")
@@ -128,4 +131,12 @@ def act_on_escalation(
         raise Conflict(str(e)) from e
     except EscalationValidationError as e:
         raise Invalid(str(e), e.errors) from e
+    did = {"claim": "claimed", "release": "released", "resolve": "answered"}[verb]
+    logger.info(
+        "Inbox item %s %s by %s",
+        changed.title or escalation_id,
+        did,
+        responder,
+        extra={"status_event": {"run_id": changed.run_id, "node_run_id": changed.node_run_id}},
+    )
     return changed

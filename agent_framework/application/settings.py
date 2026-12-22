@@ -130,7 +130,10 @@ def save_settings(ctx: "AppContext", document: Any) -> SettingsView:
     except SettingsError as e:
         raise Invalid(str(e), e.errors) from e
     project_settings.save_settings(ctx.settings_path, settings)
+    before = ctx.settings.to_dict()
     ctx.apply(settings)
+    if changed := [name for name, value in settings.to_dict().items() if value != before[name]]:
+        logger.info("Settings changed: %s", ", ".join(changed))  # never their values
     ctx.overridden.clear()  # the file now holds what is in effect
     return get_settings(ctx)
 

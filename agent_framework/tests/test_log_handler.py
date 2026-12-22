@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -14,6 +15,7 @@ from agent_framework.core import (
     log_records,
     open_store,
 )
+from agent_framework.core.log_handler import QueuedLogHandler
 from agent_framework.core.nosql_engine import NoSQLEngine
 from agent_framework.core.status_logger import current_node_run_id, current_run_id
 from agent_framework.dry_run import DryRunClient
@@ -137,3 +139,60 @@ def test_a_runs_records_are_linked_to_it(store: NoSQLEngine) -> None:
     assert messages[0].endswith("started") and messages[-1].endswith("succeeded"), messages
     assert any(r["node_run_id"] for r in records)  # node records are linked to the node run
     assert current_run_id.get() is None  # reset after the run
+
+
+def test_a_queued_handler_stores_in_order_and_never_waits_for_the_store(
+    store: NoSQLEngine, log: logging.Logger
+) -> None:
+    handler = QueuedLogHandler(store)
+    log.addHandler(handler)
+    locked, release = threading.Event(), threading.Event()
+
+    def transaction() -> None:
+        with store.transaction():
+            locked.set()
+            release.wait(5)
+
+    blocker = threading.Thread(target=transaction)
+    blocker.start()
+    assert locked.wait(5)
+    token = current_run_id.set("run-1")
+    try:
+        for n in range(50):
+            log.info("message %d", n)  # returns although the store is locked
+    finally:
+        current_run_id.reset(token)
+        release.set()
+    blocker.join()
+    handler.flush()
+    assert [r.message for r in handler.records(run_id="run-1")] == [
+        f"message {n}" for n in range(50)
+    ]
+
+    log.info("last")
+    handler.close()  # stores what is left
+    handler.close()
+    handler.flush()  # returns at once
+    assert handler.records()[-1].message == "last"
+
+
+def test_a_queued_handler_survives_a_failing_store(
+    store: NoSQLEngine,
+    log: logging.Logger,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    handler = QueuedLogHandler(store)
+    log.addHandler(handler)
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "insert_many", broken)
+        log.info("lost")
+        handler.flush()
+    log.info("kept")
+    handler.close()
+    assert [r.message for r in handler.records()] == ["kept"]
+    assert "1 log records not stored: disk full" in capsys.readouterr().err

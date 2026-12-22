@@ -13,7 +13,7 @@ from ..core.checkpoints import CheckpointStore
 from ..core.events import Event, events_after, last_seq
 from ..core.leases import Lease, default_holder
 from ..core.status_logger import ABANDONED, CANCELLED, FAILED, SUCCEEDED
-from . import models
+from . import logs, models
 from .errors import NotFound
 
 if TYPE_CHECKING:
@@ -113,6 +113,14 @@ def _prune_checkpoints(ctx: "AppContext") -> int:
     return CheckpointStore(store).prune(_days_ago(days), keep=partial(_going, ctx))
 
 
+def _prune_logs(ctx: "AppContext") -> int:
+    """Delete the log records older than the setting ``log_retention_days`` (else 30),
+    also those of runs still going; returns how many. Called through
+    :func:`prune_events_due` too."""
+    days = ctx.settings.log_retention_days or logs.LOG_RETENTION_DAYS
+    return logs.prune(ctx.run_store(), _days_ago(days))
+
+
 def _days_ago(days: int) -> str:
     return (datetime.now(UTC) - timedelta(days=days)).isoformat()
 
@@ -128,7 +136,7 @@ def _going(ctx: "AppContext", run_id: Optional[str]) -> bool:
 
 
 def prune_events_due(ctx: "AppContext", every: float = PRUNE_SECONDS) -> Optional[int]:
-    """Prune the checkpoints and the events (:func:`prune_events`) unless some process (worker or scheduler leader) did in
+    """Prune the log records, the checkpoints and the events (:func:`prune_events`) unless some process (worker or scheduler leader) did in
     the last ``every`` seconds; how many events it deleted, None if it was not due.
 
     Whoever takes the store's ``PRUNE_LEASE`` prunes and keeps it until it expires
@@ -139,4 +147,5 @@ def prune_events_due(ctx: "AppContext", every: float = PRUNE_SECONDS) -> Optiona
     if not lease.acquire():
         return None
     _prune_checkpoints(ctx)
+    _prune_logs(ctx)
     return prune_events(ctx)

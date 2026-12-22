@@ -261,6 +261,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Opening the store and stopping threads block: keep them off the event loop
+        await run_in_threadpool(ctx.start_logs)
         scheduler = Scheduler(
             ScheduleStore(await run_in_threadpool(ctx.run_store)),
             partial(schedules_uc.launch_scheduled, ctx),

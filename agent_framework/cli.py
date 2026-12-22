@@ -284,7 +284,9 @@ def _studio_app(parser: argparse.ArgumentParser, args: argparse.Namespace) -> An
         from .studio import create_app
     except ImportError as e:
         parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[studio]"\n')
-    return _from_studio_options(parser, args, partial(create_app, run_worker=not args.no_worker))
+    app = _from_studio_options(parser, args, partial(create_app, run_worker=not args.no_worker))
+    app.state.ctx.terminal_logs = True
+    return app
 
 
 def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -295,6 +297,7 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
     from .application.context import AppContext
 
     ctx = _from_studio_options(parser, args, AppContext.from_settings)
+    ctx.terminal_logs = True
     worker = ctx.worker(lease_seconds=args.lease_seconds)
     print(f"Worker {worker.name} on {ctx.store}", flush=True)
     try:

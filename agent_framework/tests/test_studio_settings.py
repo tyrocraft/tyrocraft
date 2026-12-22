@@ -468,14 +468,15 @@ def test_settings_page_shows_every_project_setting() -> None:
         assert f'name: "{field.name}"' in page, field.name
 
 
-def test_log_level_is_a_logging_level(tmp_path: Path) -> None:
-    assert StudioSettings(log_level="INFO").problems(tmp_path) == {}
+def test_log_level_is_a_logging_level_or_off(tmp_path: Path) -> None:
+    for level, stored in ((None, "INFO"), ("DEBUG", "DEBUG"), ("OFF", None)):
+        settings = StudioSettings(log_level=level)
+        assert settings.problems(tmp_path) == {}
+        assert settings.stored_log_level() == stored
     assert "log_level" in StudioSettings(log_level="verbose").problems(tmp_path)
 
 
-def test_runs_started_here_store_their_log_from_the_log_level_up(
-    client: TestClient, project: Path
-) -> None:
+def test_a_runs_page_has_its_log_from_the_log_level_up(client: TestClient, project: Path) -> None:
     import logging
 
     from agent_framework.tests.test_studio import _finished, _load, _start
@@ -486,16 +487,12 @@ def test_runs_started_here_store_their_log_from_the_log_level_up(
     def logs(level: Any) -> list[dict[str, Any]]:
         client.put("/api/settings", json={"workflows": "flows", "log_level": level})
         run_id = _start(client, "single_task_summary.json", input=example, dry_run=True)
-        logging.getLogger("elsewhere").warning("not in a run")  # not stored with it
+        logging.getLogger("elsewhere").warning("not in a run")  # stored, but not the run's
         return list(_finished(client, run_id.json()["run_id"])["logs"])
 
-    root_level = logging.getLogger().level
-    try:
-        info = logs("INFO")
-        debug = logs("DEBUG")
-        assert logs(None) == []  # unset: nothing stored, as before
-    finally:
-        logging.getLogger().setLevel(root_level)
+    info = logs(None)  # the default
+    debug = logs("DEBUG")
+    assert logs("OFF") == []
     assert info and {r["level"] for r in info} <= {"INFO", "WARNING", "ERROR", "CRITICAL"}
     assert "DEBUG" in {r["level"] for r in debug}
     assert "not in a run" not in {r["message"] for r in info + debug}

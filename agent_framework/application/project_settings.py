@@ -24,14 +24,17 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 #: Where a project's workflows, schemas and prompts live: "files" (directories)
 #: or "store" (the status store, versioned)
 ASSET_MODES = ("files", "store")
-#: The levels ``log_level`` takes: runs started in the studio keep their log from it up
+#: The levels ``log_level`` takes: the project's log is stored from it up
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+#: The ``log_level`` that stores nothing, and the one used when it is unset
+LOG_OFF, DEFAULT_LOG_LEVEL = "OFF", "INFO"
 #: Integer settings and their largest value (unset: their defaults)
 INT_SETTINGS = {
     "analytics_last_runs": None,
     "degradation_delta": 100,  # percentage points
     "degradation_min_executions": None,
     "event_retention_days": None,
+    "log_retention_days": None,
     "checkpoint_retention_days": None,
     "workflow_timeout_seconds": None,
     "node_timeout_seconds": None,
@@ -66,7 +69,9 @@ class StudioSettings:
     base_url: Optional[str] = None  # --base-url
     model: Optional[str] = None  # --model
     api_key_env: str = "OPENAI_API_KEY"  # the variable the API key is read from, never the key
-    log_level: Optional[str] = None  # runs started here store log records from it up (no flag)
+    # The Studio and workers store their log from this level up, or "OFF" (no flag); default INFO
+    log_level: Optional[str] = None
+    log_retention_days: Optional[int] = None  # days log records are kept (no flag); default 30
     # Analytics on run pages (no flags): the last N finished runs, and how much a rate must
     # move between the newest 10 runs and the rest, with how many executions, to be a trend
     analytics_last_runs: Optional[int] = None  # default 50
@@ -87,6 +92,11 @@ class StudioSettings:
     max_tokens_override: Optional[int] = None
     default_token_budget: Optional[int] = None  # default no limit
     token_budget_override: Optional[int] = None
+
+    def stored_log_level(self) -> Optional[str]:
+        """The level the log is stored from, None if it isn't stored."""
+        level = self.log_level or DEFAULT_LOG_LEVEL
+        return None if level == LOG_OFF else level
 
     def timeouts(self) -> Dict[str, Any]:
         """The time limits that are set, as ``WorkflowEngine`` arguments."""
@@ -203,8 +213,8 @@ class StudioSettings:
                 errors[name] = f"no directory at {', '.join(missing)}"
         if self.assets not in (None, *ASSET_MODES):
             errors["assets"] = f"must be one of {', '.join(ASSET_MODES)}"
-        if self.log_level not in (None, *LOG_LEVELS):
-            errors["log_level"] = f"must be one of {', '.join(LOG_LEVELS)}"
+        if self.log_level not in (None, LOG_OFF, *LOG_LEVELS):
+            errors["log_level"] = f"must be one of {', '.join((LOG_OFF, *LOG_LEVELS))}"
         if self.model and not self.base_url:
             errors["model"] = "needs a base URL"
         if self.base_url and not re.match(r"^https?://", self.base_url):

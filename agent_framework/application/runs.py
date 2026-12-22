@@ -13,12 +13,10 @@ import asyncio
 import logging
 import time
 import uuid
-from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
     Any,
-    Awaitable,
     Callable,
     Dict,
     List,
@@ -36,7 +34,7 @@ from ..core.agent_memory import NodeMemory
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
 from ..core.events import record_event
-from ..core.log_handler import StoreLogHandler, log_records
+from ..core.log_handler import log_records
 from ..core.mcp_tools import TOOL_DENIED, load_mcp_config
 from ..core.model_discovery import client_endpoint
 from ..core.nosql_engine import NoSQLEngine
@@ -60,6 +58,7 @@ from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
 from .errors import Conflict, Invalid, NotFound, Unavailable
+from .logs import current_project
 from .models import (
     Lessons,
     NodeRun,
@@ -121,35 +120,6 @@ class RunLogger(WorkflowStatusLogger):
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-# The run executing in this context (parallel nodes copy it): a run's log
-# handler keeps only its own records while other runs execute in other tasks
-_current_run: ContextVar[Optional[object]] = ContextVar("studio_run", default=None)
-
-
-async def _execute(
-    run: Callable[[], Awaitable[None]], store: NoSQLEngine, log_level: Optional[str] = None
-) -> None:
-    """Await ``run()`` (``_execute_run``) in this task's context.
-
-    With ``log_level``, the run's log records from that level up, of any logger,
-    are stored with it (``StoreLogHandler``).
-    """
-    if log_level is None:
-        return await run()
-    marker = object()
-    _current_run.set(marker)
-    handler = StoreLogHandler(store, level=log_level)
-    handler.addFilter(lambda record: _current_run.get() is marker)
-    root = logging.getLogger()
-    if root.getEffectiveLevel() > handler.level:  # else the root logger drops them first
-        root.setLevel(handler.level)
-    root.addHandler(handler)
-    try:
-        await run()
-    finally:
-        root.removeHandler(handler)
 
 
 def launch(
@@ -246,6 +216,14 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
     their checkpoints, nodes that were running restart (a suspended human node
     on its existing escalation, an answer given meanwhile included).
     """
+    project = current_project.set(ctx)  # the run's log records are this project's
+    try:
+        await _execute_job(ctx, job)
+    finally:
+        current_project.reset(project)
+
+
+async def _execute_job(ctx: "AppContext", job: Record) -> None:
     run_id, spec = job["run_id"], job["spec"]
     store = ctx.run_store()
     run = await asyncio.to_thread(
@@ -269,12 +247,9 @@ async def execute_job(ctx: "AppContext", job: Record) -> None:
         run_logger = RunLogger(store)
         run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger)
 
-        async def run_it() -> None:
-            await _execute_run(
-                run_engine, run_logger, run_id, spec["definition"], spec["workflow_input"]
-            )
-
-        await _execute(run_it, store, ctx.settings.log_level)
+        await _execute_run(
+            run_engine, run_logger, run_id, spec["definition"], spec["workflow_input"]
+        )
     except Exception as e:  # e.g. no model any more
         await asyncio.to_thread(_fail_if_queued, store, run_id, str(e))
         raise
@@ -315,12 +290,13 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
     Raises:
         NotFound: No such run
     """
+    ctx.flush_logs()
     with ctx.status() as status_logger:
         record = status_logger.get_run(run_id)
         if record is None:
             raise NotFound(f"No run '{run_id}'")
         tool_calls = status_logger.get_tool_calls(run_id)
-        logs = log_records(status_logger.store, run_id)  # from a StoreLogHandler, if any
+        logs = log_records(status_logger.store, run_id)
         # The run's own payloads; a node's come with its node execution (kind and size only)
         payloads = status_logger.get_payloads(run_id)
         nodes = [

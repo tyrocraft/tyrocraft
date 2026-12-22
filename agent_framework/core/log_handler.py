@@ -12,6 +12,8 @@ in, if any), ``module``, ``line`` and ``exception`` (the traceback, if any).
 """
 
 import logging
+import queue
+import sys
 import threading
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Union
@@ -21,6 +23,8 @@ from .records import LogRecord
 from .status_logger import current_node_run_id, current_run_id
 
 DEFAULT_LOG_COLLECTION = "log_records"
+#: How long a QueuedLogHandler waits for its thread to store what was logged
+FLUSH_SECONDS = 5.0
 
 
 class StoreLogHandler(logging.Handler):
@@ -79,6 +83,73 @@ class StoreLogHandler(logging.Handler):
     ) -> List[LogRecord]:
         """The stored records, oldest first; of one run, and at ``level`` or above."""
         return log_records(self.store, run_id, level, self.collection)
+
+
+class QueuedLogHandler(StoreLogHandler):
+    """A :class:`StoreLogHandler` that stores records in batches from its own thread.
+
+    Logging never waits for the store, nor deadlocks with a transaction another
+    thread holds, and a record logged in a transaction outlives its rollback.
+    ``flush()`` waits until what was logged so far is stored; ``close()`` also
+    ends the thread.
+    """
+
+    def __init__(
+        self,
+        store: NoSQLEngine,
+        collection: str = DEFAULT_LOG_COLLECTION,
+        level: Union[int, str] = logging.NOTSET,
+    ):
+        super().__init__(store, collection, level)
+        # Documents to insert; an event to set once those before it are; None ends the thread
+        self._queue: queue.SimpleQueue[Union[Dict[str, Any], threading.Event, None]] = (
+            queue.SimpleQueue()
+        )
+        self._thread = threading.Thread(target=self._write, name="log-writer", daemon=True)
+        self._thread.start()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if getattr(self._emitting, "active", False):
+            return  # logged by the store while this handler's thread writes to it
+        try:
+            self._queue.put(self.document(record))
+        except Exception:
+            self.handleError(record)
+
+    def _write(self) -> None:
+        self._emitting.active = True
+        item: Union[Dict[str, Any], threading.Event, None] = self._queue.get()
+        while item is not None:
+            batch: List[Dict[str, Any]] = []
+            while isinstance(item, dict):
+                batch.append(item)
+                try:
+                    item = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+            if batch:
+                try:
+                    self.store.insert_many(self.collection, batch)
+                except Exception as e:
+                    if logging.raiseExceptions and sys.stderr:
+                        print(f"{len(batch)} log records not stored: {e}", file=sys.stderr)
+            if isinstance(item, threading.Event):
+                item.set()
+            if item is None:
+                return
+            item = self._queue.get()
+
+    def flush(self) -> None:
+        if self._thread.is_alive() and self._thread is not threading.current_thread():
+            written = threading.Event()
+            self._queue.put(written)
+            written.wait(FLUSH_SECONDS)
+
+    def close(self) -> None:
+        if self._thread.is_alive():
+            self._queue.put(None)
+            self._thread.join(FLUSH_SECONDS)
+        super().close()
 
 
 def log_records(

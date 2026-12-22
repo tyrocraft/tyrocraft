@@ -28,6 +28,7 @@ from ..core.schema_loader import SchemaLoader
 from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_validator import WorkflowValidator
 from . import workflows
+from .logs import ProjectLogs
 from .project_settings import SettingsError, StudioSettings, load_settings
 
 if TYPE_CHECKING:
@@ -81,6 +82,9 @@ class AppContext:
         #: off, runs wait for another process's (``agent-framework worker``)
         self.run_worker = True
         self._worker: Optional[Worker] = None
+        #: Whether the terminal shows the log from the level stored up (else warnings)
+        self.terminal_logs = False
+        self._logs: Optional[ProjectLogs] = None
         self.apply(settings, keep_client=llm_client is not None)
 
     @classmethod
@@ -168,6 +172,8 @@ class AppContext:
         self.default_model = settings.model
         self.validator = WorkflowValidator(SchemaLoader(self.schema_dirs))
         self.settings = settings
+        if self._logs is not None:
+            self._logs.set_level(settings.stored_log_level())
 
     def run_store(self) -> NoSQLEngine:
         """The store runs write to, opened on first use."""
@@ -176,10 +182,25 @@ class AppContext:
                 self._run_stores.append(open_store(self.store, auto_create_dir=False))
             return self._run_stores[0]
 
+    def start_logs(self) -> None:
+        """Store this process's log in the run store (:mod:`.logs`) until :meth:`close`."""
+        store = self.run_store()
+        with self._run_stores_guard:
+            if self._logs is None:
+                self._logs = ProjectLogs(
+                    self, store, self.settings.stored_log_level(), self.terminal_logs
+                )
+
+    def flush_logs(self) -> None:
+        """Wait until what this process logged so far is stored."""
+        if (logs := self._logs) is not None:
+            logs.flush()
+
     def worker(self, **options: Any) -> "Worker":
         """This process's worker on the run store, started on first use (with
         ``options``: :class:`~agent_framework.runtime.worker.Worker` arguments). Its
-        maintenance prunes the event log when due (``events.prune_events_due``).
+        maintenance prunes the event log and the log records when due
+        (``events.prune_events_due``). Starts the logs too (:meth:`start_logs`).
 
         The context is the composition root of the in-process worker until
         ``runtime/bootstrap.py`` exists (ADR 0001).
@@ -188,6 +209,7 @@ class AppContext:
         from .events import prune_events_due
         from .runs import execute_job
 
+        self.start_logs()
         store = self.run_store()
         with self._run_stores_guard:
             if self._worker is None:
@@ -197,12 +219,16 @@ class AppContext:
             return self._worker
 
     def close(self) -> None:
-        """Stop the worker claiming jobs and close the run store; both start again on
+        """Stop the worker claiming jobs and the logs, and close the run store; they start again on
         next use. Runs in progress go on in the worker's thread."""
         with self._run_stores_guard:
             worker, self._worker = self._worker, None
         if worker is not None:
             worker.stop()
+        with self._run_stores_guard:
+            logs, self._logs = self._logs, None
+        if logs is not None:
+            logs.stop()
         for store in self._run_stores:
             store.close()
         self._run_stores.clear()

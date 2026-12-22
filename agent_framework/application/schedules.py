@@ -10,6 +10,7 @@ app's :class:`~agent_framework.core.schedules.Scheduler` starts due schedules'
 runs through :func:`launch_scheduled` and asks :func:`run_active` about them.
 """
 
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -30,6 +31,8 @@ from .models import Deleted, SavedSchedule, Schedule, ScheduleCheck, ScheduleLis
 
 if TYPE_CHECKING:
     from .context import AppContext
+
+logger = logging.getLogger(__name__)
 
 #: Tag of the runs a schedule started
 SCHEDULED_TAG = "scheduled"
@@ -131,6 +134,10 @@ def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Saved
                 saved = schedules.create(**fields)
         except ScheduleError as e:
             raise Invalid(str(e)) from e
+    if schedule_id:
+        logger.info("Schedule of %s changed: %s", saved.workflow_file, ", ".join(document))
+    else:
+        logger.info("Schedule of %s created: %s", saved.workflow_file, saved.cron)
     return SavedSchedule.model_validate({**dump(saved), "check": check})
 
 
@@ -139,9 +146,12 @@ def delete_schedule(ctx: "AppContext", schedule_id: str) -> Deleted:
     store = ctx.run_store()
     with store.transaction():
         store.refresh()
-        deleted = ScheduleStore(store).delete(schedule_id)
-    if not deleted:
+        schedules = ScheduleStore(store)
+        schedule = schedules.get(schedule_id)
+        deleted = schedules.delete(schedule_id)
+    if schedule is None or not deleted:
         raise NotFound("No such schedule")
+    logger.info("Schedule of %s deleted: %s", schedule.workflow_file, schedule.cron)
     return Deleted(deleted=True)
 
 

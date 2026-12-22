@@ -5,6 +5,7 @@ take any :class:`StoreContext` (an :class:`~.context.AppContext` is one): the CL
 runs them without the Studio's settings.
 """
 
+import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
@@ -23,6 +24,8 @@ from ..core.nosql_engine import (
 from ..core.nosql_engine import copy_store as _copy_store
 from .errors import BadRequest, Invalid
 from .models import AssetsCopied, StoreCopied
+
+logger = logging.getLogger(__name__)
 
 KINDS = {"workflow": "workflows", "schema": "schemas", "prompt": "prompts"}
 
@@ -106,6 +109,9 @@ def copy_assets(
             copied = _copy(source, target, kinds, author=None if exporting else author)
     except AssetError as e:
         raise BadRequest(str(e)) from e
+    if not dry_run:
+        counts = ", ".join(f"{n} {KINDS[kind]}" for kind, n in copied.items())
+        logger.info("Assets %sed: %s", direction, counts)
     return AssetsCopied(
         direction=direction,
         dry_run=bool(dry_run),
@@ -156,4 +162,6 @@ def copy_store(ctx: StoreContext, target: Any, dry_run: bool = False) -> StoreCo
                 copied = _copy_store(source, new)
     except StoreNotEmpty as e:
         raise Invalid(str(e)) from e
+    if not dry_run:
+        logger.info("Store copied to %s: %d documents", location, sum(copied.values()))
     return StoreCopied(dry_run=bool(dry_run), copied=copied, source=ctx.store, target=location)
