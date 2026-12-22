@@ -344,31 +344,37 @@ class Operations:
 
     @operation
     @staticmethod
-    def resume_plan(run_id: str, file: Optional[str] = None) -> Call[models.ResumePlan]:
+    def resume_plan(
+        run_id: str, file: Optional[str] = None, from_node: Optional[str] = None
+    ) -> Call[models.ResumePlan]:
         """``GET /api/runs/{run_id}/resume``: what ``resume_run`` would reuse and run
-        again, and the workflow files it can go on with.
+        again, and the workflow files (``files``) and earlier nodes (``from_nodes``) it can
+        go on with.
         Raises ``NotFound``, ``Conflict``, ``Invalid``."""
         return Call(
-            lambda ctx: runs_uc.resume_plan(ctx, run_id, file),
+            lambda ctx: runs_uc.resume_plan(ctx, run_id, file, from_node),
             models.ResumePlan,
             "GET",
             f"/api/runs/{_segment(run_id)}/resume",
-            params={"file": file},
+            params={"file": file, "from_node": from_node},
         )
 
     @operation
     @staticmethod
-    def resume_run(run_id: str, file: Optional[str] = None) -> Call[models.RunResumed]:
+    def resume_run(
+        run_id: str, file: Optional[str] = None, from_node: Optional[str] = None
+    ) -> Call[models.RunResumed]:
         """``POST /api/runs/{run_id}/resume``: ``{"run_id", "resumed_from", "warnings"}`` of
         a new run that goes on where a failed, cancelled or abandoned one ended, with
-        the workflow it ran or a changed version of it (a listed ``file``).
+        the workflow it ran or a changed version of it (a listed ``file``);
+        ``from_node`` (one of the plan's ``from_nodes``) and everything after it run again.
         Raises ``NotFound``, ``Conflict``, ``Unavailable``, ``Invalid``."""
         return Call(
-            lambda ctx: runs_uc.resume_run(ctx, run_id, file),
+            lambda ctx: runs_uc.resume_run(ctx, run_id, file, from_node),
             models.RunResumed,
             "POST",
             f"/api/runs/{_segment(run_id)}/resume",
-            body={"file": file} if file else {},
+            body={k: v for k, v in (("file", file), ("from_node", from_node)) if v},
         )
 
     @operation

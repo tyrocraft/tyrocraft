@@ -13,6 +13,8 @@ whether the new run restores it:
   body, and goes on after them; a different body or list of items starts it over.
 - A workflow node that hadn't finished resumes its child run by the same rules. A
   finished one runs again if its child workflow changed.
+- A node chosen to resume from (#358) runs again as if it had changed. In a loop
+  that is one iteration's: those before it are kept, those after it run again.
 """
 
 import json
@@ -79,6 +81,8 @@ class Plan:
     #: Nodes that run again although they or their child run may have finished, by run
     #: ID (the run's and its resumed child runs')
     repeated: Dict[str, Set[str]] = field(default_factory=dict)
+    #: The paths of the nodes the run can be resumed from, in run order
+    from_nodes: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -111,14 +115,30 @@ class Resumption:
         self.load_workflow = load_workflow
         self.schemas, self.prompts = schemas, prompts
 
-    def plan(self, run_id: str, definition: Definition) -> Plan:
-        """What a run of ``definition`` that resumes ``run_id`` reuses."""
+    def plan(self, run_id: str, definition: Definition, from_node: Optional[str] = None) -> Plan:
+        """What a run of ``definition`` that resumes ``run_id`` reuses; ``from_node``: the
+        path of an earlier node that runs again, with everything after it.
+
+        Raises:
+            WorkflowError: The run can't be resumed from that node (see ``Plan.from_nodes``)
+        """
         start = self.checkpoints.start(run_id) or {}
         changes = self._changes(run_id, start.get("definition") or {}, definition)
         walk = _Walk(self, run_id, definition, changes)
-        for node_id in DependencyGraph(definition).get_execution_order():
-            if node_id not in collect_child_node_ids(definition):
-                walk.visit(node_id, node_id, None)
+        children = collect_child_node_ids(definition)
+        order = DependencyGraph(definition).get_execution_order()
+        top_level = [node_id for node_id in order if node_id not in children]
+        for node_id in top_level:
+            walk.result.from_nodes += walk.started(node_id, node_id)
+        if from_node is not None:
+            if from_node not in walk.result.from_nodes:
+                raise WorkflowError(
+                    f"Run '{run_id}' can't be resumed from '{from_node}': choose one of "
+                    f"{', '.join(walk.result.from_nodes) or '(no node had finished)'}"
+                )
+            walk.start_from(from_node)
+        for node_id in top_level:
+            walk.visit(node_id, node_id, None)
         return walk.finish()
 
     def child_to_resume(
@@ -268,11 +288,53 @@ class _Walk:
         self.choices = {d["choice_path"]: d["choice"] for d in self.docs if "choice_path" in d}
         self.dropped: Set[int] = set()  # id() of the documents not reused
         self.tainted: Dict[str, str] = {}  # node -> the changed node it depends on
+        self.from_node: Optional[str] = None  # the path chosen to resume from
         self.result = Plan(repeated={run_id: set()})
 
     def finish(self) -> Plan:
         self.result.docs = [d for d in self.docs if id(d) not in self.dropped]
         return self.result
+
+    def started(self, node_id: str, path: str) -> List[str]:
+        """The paths of the node and those in it that finished, or have something to go on from."""
+        node = self.nodes[node_id]
+        below = [d for d in self.docs if belongs_to(d, path)]
+        if path not in self.finished and not below:
+            return [path] if self._has_child_run(node, path) else []
+        prefixes = [path]
+        if node.get("node_type") == "loop":
+            prefixes = [f"{path}/{i}" for i in range(self._last_iteration(path) + 1)]
+        members = self._members(node) if below else []
+        return [path] + [
+            found
+            for prefix in prefixes
+            for member in members
+            for found in self.started(member, f"{prefix}/{member}")
+        ]
+
+    def start_from(self, path: str) -> None:
+        """Let the node at ``path`` run again: the containers around it go on there."""
+        self.from_node = path
+        parts, repeated = path.split("/"), self.result.repeated[self.run_id]
+        at, dropped = 0, []
+        while at < len(parts) - 1:
+            container = "/".join(parts[: at + 1])
+            repeated.add(parts[at])
+            dropped += [d for d in self.docs if d.get("path") == container]
+            if self.nodes[parts[at]].get("node_type") == "loop":
+                at += 1
+                # One more than has a checkpoint: its child runs may have started
+                for later in range(int(parts[at]) + 1, self._last_iteration(container) + 2):
+                    self.result.fresh.append(f"{container}/{later}")
+                    dropped += [d for d in self.docs if belongs_to(d, f"{container}/{later}")]
+            at += 1
+        for doc in dropped:
+            if "node_id" in doc and not path.startswith(f"{doc['path']}/"):
+                repeated.update(self._inside(doc["node_id"]) + self._fallbacks(doc["path"]))
+        gone = {id(d) for d in dropped}
+        self.docs = [d for d in self.docs if id(d) not in gone]
+        self.finished = {p: d for p, d in self.finished.items() if id(d) not in gone}
+        self.changes[parts[-1]] = _Change("chosen to run again")
 
     def visit(self, node_id: str, path: str, parent: Optional[str]) -> None:
         inside = self._inside(node_id)
@@ -284,7 +346,9 @@ class _Walk:
         self.result.nodes.append(entry)
         rerun: Optional[str] = None
         if source is not None:
-            rerun = f"after {self.tainted[source]}, which changed"
+            origin = self.tainted[source]
+            chosen = self.from_node is not None and origin == self.from_node.split("/")[-1]
+            rerun = f"after {origin}, which {'runs again' if chosen else 'changed'}"
         elif path in self.finished and changed is not None:
             rerun = self.changes[changed].reason
             if changed != node_id:
@@ -314,6 +378,8 @@ class _Walk:
             entry.update(action=RUN, reason="not finished")
             return
         entry.update(action=CONTINUE, reason="not finished")
+        if self._chosen_in(path):
+            entry["reason"] = f"{str(self.from_node).split('/')[-1]} in it runs again"
         if node.get("node_type") == "loop":
             self._loop(node, path, entry)
         elif path in self.choices:
@@ -328,32 +394,56 @@ class _Walk:
         """Keep the finished iterations; the nodes of the one that hadn't finished are
         reused as elsewhere (in body order: a node reads later ones from before)."""
         members = self._members(node)
-        started = [
-            int(key[len(path) + 1 :].split("/", 1)[0])
-            for d in self.docs
-            if (key := d.get("path") or d.get("choice_path") or "").startswith(f"{path}/")
-        ]
-        current = max(started)
-        if all(f"{path}/{current}/{member}" in self.finished for member in members):
+        current = self._last_iteration(path)
+        if self._chosen_in(path):
+            current = int(str(self.from_node)[len(path) + 1 :].split("/", 1)[0])
+        elif all(f"{path}/{current}/{member}" in self.finished for member in members):
             current += 1
         entry["iterations"] = current
         for member in members:
             self.visit(member, f"{path}/{current}/{member}", node["node_id"])
 
+    def _last_iteration(self, path: str) -> int:
+        """The last iteration of the loop at ``path`` that a checkpoint is from, -1 without."""
+        return max(
+            (
+                int(key[len(path) + 1 :].split("/", 1)[0])
+                for d in self.docs
+                if (key := d.get("path") or d.get("choice_path") or "").startswith(f"{path}/")
+            ),
+            default=-1,
+        )
+
+    def _chosen_in(self, path: str) -> bool:
+        """Whether the run resumes from a node in the container at ``path``."""
+        return self.from_node is not None and self.from_node.startswith(f"{path}/")
+
+    def _planned_child(self, node: Doc, path: str) -> Optional[Tuple[str, Definition]]:
+        """The child run a workflow node that hadn't finished goes on from, and what it
+        runs; raises :class:`WorkflowError` if that can't be loaded."""
+        config = node.get("workflow_config") or {}
+        definition = self.resumption.load_workflow(
+            str(config.get("workflow")), config.get("version")
+        )
+        child = self.resumption.planned_child(self.run_id, path, definition)
+        return None if child is None else (child, definition)
+
+    def _has_child_run(self, node: Doc, path: str) -> bool:
+        try:
+            return node.get("node_type") == "workflow" and bool(self._planned_child(node, path))
+        except WorkflowError:
+            return False
+
     def _child_run(self, node: Doc, path: str, entry: Dict[str, Any]) -> None:
         entry.update(action=RUN, reason="not finished")
-        config = node.get("workflow_config") or {}
         try:
-            definition = self.resumption.load_workflow(
-                str(config.get("workflow")), config.get("version")
-            )
+            planned = self._planned_child(node, path)
         except WorkflowError:
             return
-        child = self.resumption.planned_child(self.run_id, path, definition)
-        if child is None:
+        if planned is None:
             self.result.repeated[self.run_id].add(node["node_id"])
             return
-        plan = self.resumption.plan(child, definition)
+        plan = self.resumption.plan(*planned)
         self.result.repeated.update(plan.repeated)
         entry["nodes"] = plan.nodes
         if any(n["action"] != RUN for n in plan.nodes):

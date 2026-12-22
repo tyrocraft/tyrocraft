@@ -370,3 +370,39 @@ def test_a_finished_node_that_runs_again_is_warned_of(ctx: AppContext, model: Mo
     assert uc.resume_plan(ctx, run_id).warnings == []
     [warning] = uc.resume_plan(ctx, run_id, "fixed.json").warnings
     assert "'first' runs again and may repeat what it already did with mail/send" in warning
+
+
+# ------------------------------------------------------ from an earlier node (#358)
+
+
+def test_a_run_resumes_from_an_earlier_node(ctx: AppContext, model: Model) -> None:
+    run_id = _failed_run(ctx, model)
+    plan = uc.resume_plan(ctx, run_id, from_node="ask")
+    assert (plan.from_node, plan.from_nodes) == ("ask", ["first", "ask"])
+    assert [(n.node_id, n.action) for n in plan.nodes] == [
+        ("first", "reuse"),
+        ("ask", "run"),
+        ("last", "run"),
+    ]
+
+    new_run_id = uc.resume_run(ctx, run_id, from_node="ask").run_id
+    waiting = _status(ctx, new_run_id, "suspended")  # it asks again
+    assert [e.status for e in waiting.escalations] == ["open"]
+    _answer(ctx, new_run_id)
+    run = _status(ctx, new_run_id, "succeeded")
+    assert [node.node_id for node in run.nodes] == ["ask", "last"]
+
+    with pytest.raises(Invalid, match="can't be resumed from 'last': choose one of first, ask"):
+        uc.resume_run(ctx, run_id, from_node="last")
+
+
+def test_an_earlier_node_and_a_changed_version_go_together(ctx: AppContext, model: Model) -> None:
+    run_id = _failed_run(ctx, model)
+    _save(ctx, "fixed.json", last=_prompt("last"))
+    plan = uc.resume_plan(ctx, run_id, "fixed.json", "first")
+    assert [(n.action, n.reason) for n in plan.nodes] == [
+        ("run", "chosen to run again"),
+        ("run", "after first, which runs again"),
+        ("run", "after first, which runs again"),
+    ]
+    assert plan.version == "1.1.0"

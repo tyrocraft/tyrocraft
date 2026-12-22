@@ -460,3 +460,64 @@ def test_a_finished_workflow_node_runs_again_if_its_workflow_changed(tmp_path: P
     calls.clear()
     setup.run(parent, run_id="again")
     assert calls == ["first", "second"]  # the finished child run isn't resumed either
+
+
+@pytest.mark.parametrize(
+    "from_node, expected",
+    [
+        ("call", ["first", "second"]),  # the child run that failed starts over
+        (None, ["second"]),
+    ],
+)
+def test_a_chosen_workflow_node_starts_its_child_run_over(
+    tmp_path: Path, from_node: Optional[str], expected: List[str]
+) -> None:
+    setup, calls, parent = _resumable_setup(tmp_path, down := [True])
+    parent["nodes"][0]["error_handling"] = {"strategy": "fail"}
+    setup.run(parent)
+    down[0] = False
+    checkpoints = CheckpointStore(setup.store)
+    resumption = setup.engine.resumption(checkpoints, setup.status)
+    plan = resumption.plan("parent", parent, from_node)
+    assert plan.from_nodes == ["call"]
+    checkpoints.resume("parent", "again", plan.docs, plan.fresh, plan.repeated["parent"])
+    calls.clear()
+    assert setup.run(parent, run_id="again").success
+    assert calls == expected
+
+
+def test_child_runs_of_later_iterations_start_over(tmp_path: Path) -> None:
+    setup, calls, parent = _resumable_setup(tmp_path, [False])
+    call = {**parent["nodes"][0], "error_handling": {"strategy": "fail"}}
+    loop = {
+        "node_id": "loop",
+        "node_type": "loop",
+        "dependencies": [],
+        "input_mapping": {},
+        "error_handling": {"strategy": "fail"},
+        "loop_config": {
+            "loop_body": ["call"],
+            "condition_type": "count",
+            "count": 3,
+            "max_iterations": 3,
+        },
+    }
+    parent = _workflow("parent", loop, call)
+    broken = [True]
+
+    def fail_in_third(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        calls.append(context.node_id)
+        if context.node_id == "second" and calls.count("second") == 3 and broken[0]:
+            raise ValueError("down")
+        return {"y": data["x"]}
+
+    setup.engine.register_function("step", fail_in_third)
+    assert not setup.run(parent).success
+    assert calls == ["first", "second"] * 3
+    checkpoints = CheckpointStore(setup.store)
+    plan = setup.engine.resumption(checkpoints, setup.status).plan("parent", parent, "loop/0/call")
+    checkpoints.resume("parent", "again", plan.docs, plan.fresh, plan.repeated["parent"])
+    broken[0] = False
+    calls.clear()
+    assert setup.run(parent, run_id="again").success
+    assert calls == ["first", "second"] * 3  # neither the finished nor the failed one is reused

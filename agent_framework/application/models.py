@@ -187,10 +187,13 @@ class RunResumed(RunAccepted):
 
 
 class ResumeRequest(Model):
-    """``POST /api/runs/{run_id}/resume``: an empty object, or the workflow file to go on with."""
+    """``POST /api/runs/{run_id}/resume``: an empty object, or what to do otherwise."""
 
     file: Optional[str] = Field(
         None, description="A listed file with the run's workflow_id (default: what the run ran)"
+    )
+    from_node: Optional[str] = Field(
+        None, description="One of the plan's from_nodes: runs again, with everything after it"
     )
 
 
@@ -221,6 +224,11 @@ class ResumePlan(Model):
     file: Optional[str] = Field(description="The file it would go on with, None: what the run ran")
     version: Optional[str]
     files: List[ResumeFile] = Field(description="The listed files with the run's workflow_id")
+    from_node: Optional[str] = Field(description="The node chosen to resume from")
+    from_nodes: List[str] = Field(
+        description="The nodes it can be resumed from, as paths: 'review/1/draft' is node "
+        "draft in iteration 1 (the second) of loop review"
+    )
     nodes: List[ResumeNode] = Field(description="In run order")
     warnings: List[str] = Field(description="Tool calls with side effects that may be repeated")
 

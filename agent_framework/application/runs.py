@@ -54,6 +54,7 @@ from ..core.status_logger import (
     WorkflowStatusLogger,
 )
 from ..core.workflow_engine import WorkflowEngine
+from ..core.workflow_exceptions import WorkflowError
 from ..dry_run import DryRunClient
 from ..runtime.worker import JobQueue
 from ..visualization import input_rejected, node_status
@@ -643,7 +644,11 @@ def _resume_warnings(
 
 
 def _resume(
-    ctx: "AppContext", run_id: str, file: Optional[str], dry_run: bool = True
+    ctx: "AppContext",
+    run_id: str,
+    file: Optional[str],
+    from_node: Optional[str],
+    dry_run: bool = True,
 ) -> Tuple[RunSummary, Record, Plan, List[str]]:
     """The run, what resuming it runs (``definition``, ``workflow_input``, ``dry_run``),
     what that reuses and its warnings; ``dry_run`` False: with the engine of the run."""
@@ -674,18 +679,24 @@ def _resume(
         definition = changed
     elif errors := run_engine.preflight(definition, workflow_input):
         raise Invalid("The run can't resume", errors)
-    plan = run_engine.resumption(CheckpointStore(store), status).plan(run_id, definition)
+    resumption = run_engine.resumption(CheckpointStore(store), status)
+    try:
+        plan = resumption.plan(run_id, definition, from_node)
+    except WorkflowError as e:
+        raise Invalid(str(e)) from e
     spec = {"definition": definition, "workflow_input": workflow_input, "dry_run": was_dry_run}
     return run, spec, plan, _resume_warnings(ctx, status, run, plan)
 
 
-def resume_plan(ctx: "AppContext", run_id: str, file: Optional[str] = None) -> ResumePlan:
+def resume_plan(
+    ctx: "AppContext", run_id: str, file: Optional[str] = None, from_node: Optional[str] = None
+) -> ResumePlan:
     """What :func:`resume_run` would reuse and run again, without starting anything.
 
     Raises:
         NotFound, Conflict, Invalid: As :func:`resume_run`
     """
-    run, spec, plan, warnings = _resume(ctx, run_id, file)
+    run, spec, plan, warnings = _resume(ctx, run_id, file, from_node)
     files = [
         {"file": name, "version": entry["definition"].get("version")}
         for name, entry in ctx.workflow_files().items()
@@ -697,26 +708,31 @@ def resume_plan(ctx: "AppContext", run_id: str, file: Optional[str] = None) -> R
             "file": file,
             "version": spec["definition"].get("version"),
             "files": files,
+            "from_node": from_node,
+            "from_nodes": plan.from_nodes,
             "nodes": plan.nodes,
             "warnings": warnings,
         }
     )
 
 
-def resume_run(ctx: "AppContext", run_id: str, file: Optional[str] = None) -> RunResumed:
+def resume_run(
+    ctx: "AppContext", run_id: str, file: Optional[str] = None, from_node: Optional[str] = None
+) -> RunResumed:
     """Queue a new run that resumes a failed, cancelled or abandoned one with the same
     input: the definition it ran, or the listed workflow ``file`` (a changed version of
     the same workflow). What had finished is restored from its checkpoints unless it
-    changed (:mod:`~agent_framework.core.resume`); the timeout and token budget are
+    changed (:mod:`~agent_framework.core.resume`) or is ``from_node`` (one of the plan's
+    ``from_nodes``) or after it; the timeout and token budget are
     fresh. The original run stays as it is.
 
     Raises:
         NotFound: No such run or file
         Conflict: It didn't end that way, is a workflow node's run, or has no checkpoints
         Unavailable: No model (and not a dry run)
-        Invalid: The file is another workflow, or preflight problems
+        Invalid: The file is another workflow, preflight problems, or no such ``from_node``
     """
-    _, spec, plan, warnings = _resume(ctx, run_id, file, dry_run=False)
+    _, spec, plan, warnings = _resume(ctx, run_id, file, from_node, dry_run=False)
     new_run_id = uuid.uuid4().hex
     launch(ctx, new_run_id, "run", spec, spec["definition"], resumes=(run_id, plan))
     _wait_until_started(ctx, new_run_id)

@@ -309,6 +309,10 @@ class ClientContract:
             client.resume_run("failed", "prebuilt:workflow_builder.json")
         with self.raises(NotFound):
             client.resume_plan("failed", "missing.json")
+        assert plan.from_nodes == []
+        for resume in (client.resume_plan, client.resume_run):
+            with self.raises(Invalid):
+                resume("failed", None, "nowhere")
         resumed = client.resume_run("failed", FILE)
         assert (resumed.resumed_from, resumed.warnings) == ("failed", [])
         run = self._finished(client, resumed.run_id)

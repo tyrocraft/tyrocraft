@@ -68,6 +68,7 @@ PARAM_HELP = {
     "workflow_id": "the workflow's id (where optional, left out means every workflow)",
     "node": "one node of the workflow: segments and top errors (needs workflow_id)",
     "last": "runs for the history, node analysis and recommendations: a number or all",
+    "from_node": "an earlier node to resume from (one of the resume plan's from_nodes)",
     "mode": "stored (the file as saved) or self_contained (schema and prompt files inlined)",
 }
 #: Run statuses that mean the run is still going (``--wait`` polls past them).

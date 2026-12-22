@@ -14,6 +14,7 @@ from agent_framework.core.node_executor import NodeExecutionResult, NodeExecutor
 from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.core.workflow_engine import WorkflowEngine
+from agent_framework.core.workflow_exceptions import WorkflowError
 from agent_framework.dry_run import DryRunClient
 from agent_framework.tests.records import plain
 
@@ -569,6 +570,80 @@ def test_a_changed_workflow_keeps_the_finished_iterations_of_a_failed_loop(
     assert resumed.calls == list(expected.replace(" ", ""))
     [entry] = [n for n in plan.nodes if n["node_id"] == "l"]
     assert entry.get("iterations") == iterations
+
+
+@pytest.mark.parametrize(
+    "fail_from, from_node, expected",
+    [
+        # At z, after the loop: iterations before the chosen node's are kept, later ones run again
+        (10, "l", "abc abc abc z"),
+        (10, "l/0/a", "a abc abc z"),  # b and c don't read from a
+        (10, "l/1/g", "bc abc z"),
+        (10, "l/1/g/b", "b abc z"),
+        (10, "l/2/g/c", "c z"),
+        # In the second iteration, at c
+        (6, "l/0/g/c", "c abc abc z"),
+        (6, "l/1/a", "a c abc z"),
+        (6, "l/1/g", "bc abc z"),
+    ],
+)
+def test_a_run_resumes_from_a_chosen_node(
+    tmp_path: Path, fail_from: int, from_node: str, expected: str
+) -> None:
+    workflow = _strategy(_loop_workflow({"condition_type": "count", "count": 3}), strategy="fail")
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    client = FlakyClient(fail_from)
+    asyncio.run(_engine(tmp_path, client, store).execute_async(workflow, {}, run_id="r1"))
+    resumed, checkpoints = NodeClient(), CheckpointStore(store)
+    engine = _engine(tmp_path, resumed, store)
+    resumption = engine.resumption(checkpoints, WorkflowStatusLogger(store=store))
+
+    plan = resumption.plan("r1", workflow, from_node)
+    checkpoints.resume("r1", "r2", plan.docs, plan.fresh, plan.repeated["r1"])
+    result = asyncio.run(engine.execute_async(workflow, {}, run_id="r2"))
+
+    assert result.success, result.error
+    assert resumed.calls == list(expected.replace(" ", ""))
+    assert len(result.node_results["l"].output["results"]) == 3
+    reasons = {n["node_id"]: n["reason"] for n in plan.nodes}
+    assert reasons[from_node.split("/")[-1]] == "chosen to run again"
+    if fail_from == 10:
+        assert reasons["z"] == f"after {from_node.split('/')[-1]}, which runs again"
+
+
+def test_only_nodes_with_something_to_repeat_can_be_chosen(tmp_path: Path) -> None:
+    workflow = _strategy(_loop_workflow({"condition_type": "count", "count": 3}), strategy="fail")
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    engine = _engine(tmp_path, FlakyClient(6), store)
+    asyncio.run(engine.execute_async(workflow, {}, run_id="r1"))
+    resumption = engine.resumption(CheckpointStore(store), WorkflowStatusLogger(store=store))
+    assert resumption.plan("r1", workflow).from_nodes == [
+        "l",
+        *("l/0/a", "l/0/g", "l/0/g/b", "l/0/g/c"),
+        *("l/1/a", "l/1/g", "l/1/g/b"),
+    ]
+    for wrong in ("z", "l/1", "l/1/g/c", "l/2/a", "a", "nope"):
+        with pytest.raises(WorkflowError, match=f"can't be resumed from '{wrong}'"):
+            resumption.plan("r1", workflow, wrong)
+
+
+def test_a_chosen_branch_node_runs_again_in_the_same_branch(tmp_path: Path) -> None:
+    workflow = _workflow_of_tasks("a", "b", "z")
+    config = {"condition": "a.output.call == 1", "if_true": "b"}
+    workflow["nodes"].insert(
+        1, _node("if", ("a",), node_type="conditional", conditional_config=config)
+    )
+    workflow = _strategy(workflow, strategy="fail")
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    engine = _engine(tmp_path, FlakyClient(3), store)
+    assert not asyncio.run(engine.execute_async(workflow, {}, run_id="r1")).success
+    resumed, checkpoints = NodeClient(), CheckpointStore(store)
+    engine = _engine(tmp_path, resumed, store)
+    resumption = engine.resumption(checkpoints, WorkflowStatusLogger(store=store))
+    plan = resumption.plan("r1", workflow, "if/b")
+    checkpoints.resume("r1", "r2", plan.docs, plan.fresh, plan.repeated["r1"])
+    assert asyncio.run(engine.execute_async(workflow, {}, run_id="r2")).success
+    assert resumed.calls == ["b", "z"]
 
 
 def test_a_result_of_a_changed_fallback_node_is_not_reused(tmp_path: Path) -> None:

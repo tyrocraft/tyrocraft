@@ -93,7 +93,7 @@ agent-framework mcp --server http://127.0.0.1:8765              # call a running
 | `execute_workflow(file, workflow_input, dry_run)` | Start a run of a workflow; returns its `run_id` at once. |
 | `get_execution_status(run_id)` | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
 | `get_execution_events(run_id, after)` | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. Pass `next_after` as `after` to get only newer ones; `finished`: no more will come. |
-| `resume_execution(run_id, file, preview)` | Resume a failed, cancelled or abandoned run where it ended, as a new run; returns the new `run_id` at once. |
+| `resume_execution(run_id, file, preview, from_node)` | Resume a failed, cancelled or abandoned run where it ended, as a new run; returns the new `run_id` at once. |
 | `cancel_execution(run_id)` | Cancel a running or suspended run, and its open escalations. |
 <!-- END GENERATED: mcp-tools -->
 
