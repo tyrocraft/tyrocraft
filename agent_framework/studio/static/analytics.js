@@ -274,7 +274,6 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
       open ? nodeAnalysisPanel(workflowId, node.node_id, last) : null);
   }));
   drawNodes();
-  view.classList.add("wide"); // a tab of the workflow page: as wide as its other tabs
   show(
     head,
     downloadMessage,

@@ -257,26 +257,26 @@ function graphElement(graph, missing, options = {}) {
     return shownGraph.view;
   }
   shownGraph = null;
-  const view = el("div", { class: "diagram" });
+  const canvas = el("div", { class: "diagram" });
   if (!graph) {
-    view.append(el("p", { class: "muted" }, missing));
-    return view;
+    canvas.append(el("p", { class: "muted" }, missing));
+    return canvas;
   }
   let drawing;
   try {
     drawing = WorkflowGraph.render(graph, options);
   } catch (error) {
-    view.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
-    return view;
+    canvas.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
+    return canvas;
   }
+  const view = el("div", { class: "graph-frame" }); // the tools in a strip above the canvas
   const state = { graph, options, view, drawing };
   if (options.edit) editable(drawing, graph, options.edit);
-  const { width, height } = drawing.viewBox.baseVal;
-  const frame = { width, height: height + GRAPH_TOOLS_HEIGHT }; // what Fit shows: the graph below its tools
-  const fit = { x: width / 2, y: (height - GRAPH_TOOLS_HEIGHT) / 2, zoom: 1 };
+  const { width, height } = drawing.viewBox.baseVal; // what Fit shows: the whole graph
+  const fit = { x: width / 2, y: height / 2, zoom: 1 };
   let at = fit; // the graph point in the middle of the canvas, and the zoom relative to Fit
   // Pixels per graph unit: fitted, never larger than 1:1
-  const scaleOf = (rect, zoom) => Math.min(1, rect.width / frame.width, rect.height / frame.height) * zoom;
+  const scaleOf = (rect, zoom) => Math.min(1, rect.width / width, rect.height / height) * zoom;
   const show = () => {
     const rect = drawing.getBoundingClientRect();
     if (!rect.width || !rect.height) return; // not on the page
@@ -400,9 +400,10 @@ function graphElement(graph, missing, options = {}) {
   drawing.addEventListener("focusin", (event) => trace(event.target.closest("g.node")));
   drawing.addEventListener("focusout", () => trace(null));
 
+  canvas.append(drawing);
   // The canvas sizes the drawing from these (style.css)
-  drawing.style.setProperty("--frame-width", frame.width);
-  drawing.style.setProperty("--frame-height", frame.height);
+  drawing.style.setProperty("--frame-width", width);
+  drawing.style.setProperty("--frame-height", height);
   view.append(
     el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom, click a node to find it below" },
       group("Zoom",
@@ -413,12 +414,11 @@ function graphElement(graph, missing, options = {}) {
         ? copyButton("Copy as Mermaid", () => state.options.diagram,
           "Copy the graph as a Mermaid flowchart (renders on GitHub)")
         : null),
-    drawing);
+    canvas);
   shownGraph = state;
   return view;
 }
 
-const GRAPH_TOOLS_HEIGHT = 44; // kept free above a fitted graph: its tools lie over the canvas
 const LINKABLE = "g.node[data-node-id][tabindex]"; // a node a canvas line can start or end on (no end event)
 
 // The canvas (graphElement's options.edit): marks the nodes and cycle edges validation points at
@@ -723,7 +723,7 @@ function runRow(run, longest, { workflow = true } = {}) {
     el("span", { class: "duration" },
       run.duration_ms ? el("span", { class: "duration-bar", "aria-hidden": "true" },
         el("span", { style: `width:${Math.max(3, (run.duration_ms / longest) * 100)}%` })) : null,
-      duration(run.duration_ms) || "–")),
+      el("span", { class: "duration-value" }, duration(run.duration_ms) || "–"))),
   el("td", { class: "num", "data-label": "Nodes" }, run.nodes_executed ?? "",
     run.nodes_failed ? el("span", { class: "nodes-failed" }, ` · ${run.nodes_failed} failed`) : null));
 }
@@ -1182,7 +1182,6 @@ async function renderRun(run) {
   shownRunIds.add(run.run_id);
   const panelSlot = el("div", { class: "panel-slot" }, nodePanel(run, selectedNode));
   selectionListener = (nodeId) => fill(panelSlot, nodePanel(run, nodeId));
-  view.classList.add("wide");
   // A dry run says so once, in its badge: not again as its trigger or its "dry-run" model
   const dry = lib.isDryRun(run);
   const shownModels = dry ? models.filter((model) => model !== "dry-run") : models;
@@ -1251,8 +1250,7 @@ async function renderRun(run) {
           : success === null || success === undefined ? `too few of the last ${analytics.runs} runs to rate`
           : [`last ${analytics.runs} runs`, trendArrow(analytics.workflow.trend, "success_rate")],
         title: "The workflow's analytics",
-      }),
-      withMemory.length ? tile("Memory", memoryCounts(sum("used"), sum("learned")), { note: "lessons, all nodes" }) : null),
+      })),
     el("div", { class: "run-layout" },
       el("div", { class: "run-main" },
         tabPanels([
@@ -1273,7 +1271,10 @@ async function renderRun(run) {
                   el("span", { class: "edge-key" }, "not run or failed")))
               : null)],
           ["timeline", "Timeline", run.nodes.length ? timelineChart(run) : el("p", { class: "empty" }, "No node has run yet.")],
-          ["nodes", `Nodes (${run.nodes.length})`, el("div", { class: "table-scroll" },
+          ["nodes", `Nodes (${run.nodes.length})`, el("div", {},
+            withMemory.length
+              ? el("p", { class: "muted" }, `Memory, all nodes: ${memoryCounts(sum("used"), sum("learned"))}`) : null,
+            el("div", { class: "table-scroll" },
             el("table", {},
               el("thead", {}, el("tr", {},
                 el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Status"),
@@ -1285,7 +1286,7 @@ async function renderRun(run) {
                   ? el("th", { title: `The node over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
                   : null,
                 captured ? el("th", {}, "Data") : null)),
-              tbody))],
+              tbody)))],
           ["io", "Input & output", el("div", {},
             (run.payloads || []).length
               ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id, ["Workflow input", "Workflow output"])
@@ -1512,7 +1513,6 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
       : el("p", { class: "empty" }, "No runs of this workflow yet."),
   }[tab];
 
-  view.classList.add("wide");
   show(
     workflowHead(detail, downloadMessage),
     downloadMessage,
@@ -2711,7 +2711,7 @@ function renderCreate(data) {
   }
 
   const nodeLabels = { task: "Task (LLM)", group: "Group", loop: "Loop", conditional: "Conditional", switch: "Switch",
-    aggregator: "Aggregator", human: "Human" };
+    aggregator: "Aggregator", human: "Human", function: "Function", workflow: "Workflow" };
   for (const button of palette.querySelectorAll("button")) {
     const type = button.textContent;
     fill(button, icon("plus"), nodeLabels[type] || type);
@@ -2741,7 +2741,6 @@ function renderCreate(data) {
       el("section", { class: "editor-canvas", "aria-label": "Canvas" }, canvas, canvasMessage, drawer),
       el("aside", { class: "inspector", "aria-label": "Inspector" }, inspectorHead, forms, problemList)),
     el("details", { class: "create-details" }, el("summary", {}, "Plan, schemas and all checks"), result));
-  view.classList.add("wide");
   if (draft.text.trim()) check(); else drawForms();
 }
 
@@ -3217,11 +3216,11 @@ function runEscalations(run) {
       class: "primary",
       title: "Start a new run that goes on where this one ended: its finished nodes don't run again",
       onclick: (event) => resumeRun(run, {}, event.currentTarget, message),
-    }, icon("play"), "Resume"), " ",
+    }, icon("play"), "Resume"),
     el("button", {
       title: "Choose an earlier node or a changed version of the workflow; see first which nodes run again",
       onclick: () => (versions.childElementCount ? fill(versions) : resumeVersions(run, versions)),
-    }, "Resume from an earlier node or with a changed version…")]
+    }, "Resume from…")]
     : null;
   if (!waiting.length && !cancel && !resume) return null;
   return el("div", { class: waiting.length || run.resume_warnings?.length ? "banner" : "run-actions" },
@@ -3522,7 +3521,6 @@ async function route() {
   closeStream();
   selectedNode = null;
   selectionListener = null;
-  view.classList.remove("wide");
   shownGraph = null;
   const hash = location.hash.replace(/^#/, "") || "/";
   const match = hash.match(/^\/runs\/([^?]+)(?:\?(.*))?$/);

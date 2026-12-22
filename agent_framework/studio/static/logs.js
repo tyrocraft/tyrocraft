@@ -194,7 +194,6 @@ async function renderLogs(first) {
     typing = setTimeout(() => { logFilter.q = search.value.trim(); filter(); }, 250);
   });
 
-  view.classList.add("wide");
   show(pageHead("Logs", "What the Studio, its workers and their runs log"), off,
     el("div", { class: "toolbar" }, level, source, search),
     el("div", { class: "log-frame" }, box, jump), el("p", { class: "log-state" }, state));

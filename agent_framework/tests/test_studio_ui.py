@@ -11,17 +11,24 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from types import SimpleNamespace
+from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
 
 pytest.importorskip("fastapi")
 
+from fastapi.testclient import TestClient  # noqa: E402
+
+from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_studio import (  # noqa: E402
+    _finished,
     _has_playwright,
     _inbox_app,
+    _start,
     _start_approval,
     _wait_for,
 )
@@ -494,10 +501,6 @@ def test_detail_pages_use_the_shared_breadcrumb() -> None:
         'const crumb = ["#/analytics", "Analytics"]',
     ):
         assert crumb in every, crumb
-    # The workflow's Analytics tab is as wide as the workflow page's other tabs
-    assert 'view.classList.add("wide")' in _function(
-        sources["analytics.js"], "renderWorkflowAnalytics"
-    )
 
 
 def test_schedules_list_workflows_like_the_other_lists() -> None:
@@ -627,6 +630,25 @@ def test_editor_has_token_limit_fields_for_the_workflow_and_its_task_nodes() -> 
     assert "config.max_tokens = tokens" in _function(app, "nodeForms")
 
 
+@contextmanager
+def _serving(app: Any) -> Iterator[str]:
+    """The app on a free local port, for a browser: its URL."""
+    import uvicorn
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        while not server.started:
+            time.sleep(0.05)
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
 _GRAPH_SCRIPT = r"""
 const { chromium } = require("playwright");
 const [url, pages, definition, shots] = process.argv.slice(1);
@@ -648,7 +670,7 @@ const [url, pages, definition, shots] = process.argv.slice(1);
         const svg = document.querySelector(".diagram > svg.graph");
         const canvas = svg.parentElement;
         done({
-          svg: rect(svg), canvas: { ...rect(canvas), width: canvas.clientWidth, height: canvas.clientHeight },
+          svg: rect(svg), tools: rect(document.querySelector(".graph-tools")), canvas: { ...rect(canvas), width: canvas.clientWidth, height: canvas.clientHeight },
           scale: svg.getScreenCTM().a, nodes: [...svg.querySelectorAll(".nodes .node")].map(rect),
         });
       }))));
@@ -681,30 +703,20 @@ const [url, pages, definition, shots] = process.argv.slice(1);
 @pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
 def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
     """On every page with a graph the drawing fills its canvas, so zooming in cuts nothing off."""
-    import uvicorn
-
     with _inbox_app(tmp_path / "status.json") as client:
         run_id = _start_approval(client)
         [escalation] = _wait_for(
             lambda: client.get("/api/escalations?status=open").json()["escalations"]
         )
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(client.app, log_level="warning", lifespan="off"))
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
-        try:
-            while not server.started:
-                time.sleep(0.05)
-            pages = {
-                "editor": "/create",
-                "workflow": "/workflows/support_ticket_triage.json",
-                "run": f"/runs/{run_id}",
-                "inbox": f"/escalations/{escalation['escalation_id']}",
-            }
-            definition = (EXAMPLES_DIR / "simple_sequential_workflow.json").read_text("utf-8")
-            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-            shots = os.environ.get("STUDIO_SHOTS", "")
+        pages = {
+            "editor": "/create",
+            "workflow": "/workflows/support_ticket_triage.json",
+            "run": f"/runs/{run_id}",
+            "inbox": f"/escalations/{escalation['escalation_id']}",
+        }
+        definition = (EXAMPLES_DIR / "simple_sequential_workflow.json").read_text("utf-8")
+        shots = os.environ.get("STUDIO_SHOTS", "")
+        with _serving(client.app) as url:
             done = subprocess.run(
                 ["node", "-e", _GRAPH_SCRIPT, url, json.dumps(pages), definition, shots],
                 capture_output=True,
@@ -712,9 +724,6 @@ def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
                 timeout=120,
                 check=False,
             )
-        finally:
-            server.should_exit = True
-            thread.join(10)
     assert done.returncode == 0, done.stderr
     results = json.loads(done.stdout)
     assert len(results) == 8
@@ -726,6 +735,8 @@ def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
         assert zoomed["svg"] == fit["svg"], page
         assert 0.59 <= fit["scale"] <= 1.001, page
         assert zoomed["scale"] == pytest.approx(fit["scale"] * 1.25**3, rel=0.01), page
+        tools = fit["tools"]  # above the canvas, never over the graph
+        assert tools["y"] + tools["height"] <= fit["svg"]["y"] + 1, page
         for node in fit["nodes"]:  # Fit shows the whole graph
             for axis, size in (("x", "width"), ("y", "height")):
                 start = node[axis] - fit["svg"][axis]
@@ -733,6 +744,115 @@ def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
         moved = [panned["nodes"][0][a] - zoomed["nodes"][0][a] for a in ("x", "y")]
         assert moved == pytest.approx([50, 30], abs=1), page
         assert steps["again"]["scale"] == pytest.approx(fit["scale"]), page
+
+
+def test_styles_keep_to_the_scales() -> None:
+    """Spacing, type and corners come from the scales style.css states at its top."""
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    css = re.sub(r"svg\.(?:graph|line-chart)[^{}]*\{[^}]*\}", "", css)  # sized by the drawing
+    # 96: room for the phones' tab bar; 10: its seven labels
+    scales = {
+        r"(?:padding|margin|gap)(?:-[a-z]+)?": {0, 1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96},
+        r"font-size": {0, 10, 12, 13, 14, 16, 22},
+        r"border-radius": {4, 999},
+    }
+    for prop, scale in scales.items():
+        for name, value in re.findall(rf"(?<![\w-])({prop}): ([^;}}]+)", css):
+            if "calc(" in value:
+                continue
+            sizes = {float(size) for size in re.findall(r"-?([\d.]+)px", value)}
+            assert sizes <= scale, f"{name}: {value}"
+
+
+_LAYOUT_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, run] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const open = async (width, hash, ready) => {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    await page.goto(`${url}/#${hash}`);
+    await page.locator(ready).first().waitFor({ timeout: 10000 });
+    return page;
+  };
+  const workflow = "/workflows/support_ticket_triage.json";
+  const out = {};
+  let page = await open(390, run, ".run-actions button");
+  out.phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  page = await open(1400, run, ".side-tiles .tile");
+  out.tileRows = await page.evaluate(() =>
+    new Set([...document.querySelectorAll(".side-tiles .tile")].map((e) => e.getBoundingClientRect().y)).size);
+  // Every section starts at one left edge, and its controls share a height
+  out.edges = {};
+  out.heights = {};
+  for (const hash of ["/", "/workflows", "/inbox", "/analytics", "/schedules", "/logs", "/schemas", "/settings", workflow, run]) {
+    page = await open(1400, hash, "main h2");
+    await page.locator("main > :nth-child(2)").waitFor({ state: "attached" });
+    out.edges[hash] = await page.evaluate(() => document.querySelector("main h2").closest("main > *").getBoundingClientRect().x);
+    out.heights[hash] = await page.evaluate(() => [...document.querySelectorAll(
+      "main :is(a.button, button:not(.link, .tab, .icon, .run-cta), .chip, select, input:not([type=checkbox]))")]
+      .map((e) => [e.textContent || e.className, e.getBoundingClientRect().height]).filter(([, height]) => height));
+    await page.close();
+  }
+  page = await open(900, workflow, ".page-title");
+  out.titleWidth = await page.evaluate(() => document.querySelector(".page-title").getBoundingClientRect().width);
+  page = await open(1400, "/create?start", ".start-card");
+  await page.getByText("Blank canvas").click();
+  await page.locator(".inspector textarea").first().waitFor();
+  out.editor = await page.evaluate(() => {
+    const style = (e) => { const s = getComputedStyle(e); return [s.paddingLeft, s.fontSize]; };
+    return {
+      input: style(document.querySelector(".inspector input")),
+      textarea: style(document.querySelector(".inspector textarea")),
+      types: [...document.querySelectorAll('.palette[role="toolbar"] button')].map((e) => e.textContent),
+    };
+  });
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+class _FailingClient:
+    """Every model call fails, so runs end failed and can be resumed."""
+
+    def __init__(self) -> None:
+        def create(**_: Any) -> Any:
+            raise RuntimeError("the model is overloaded")
+
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_page_layouts(tmp_path: Path) -> None:
+    app = create_app(
+        tmp_path / "status.json", EXAMPLES_DIR, llm_client=_FailingClient(), default_model="m"
+    )
+    with TestClient(app) as client:
+        response = _start(client, "support_ticket_triage.json", input={"ticket": "Hi"})
+        run_id = response.json()["run_id"]
+        assert _finished(client, run_id, timeout=30)["status"] == "failed"
+        with _serving(app) as url:
+            done = subprocess.run(
+                ["node", "-e", _LAYOUT_SCRIPT, url, f"/runs/{run_id}"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+    assert done.returncode == 0, done.stderr
+    layout = json.loads(done.stdout)
+    assert layout["phoneOverflow"] <= 0  # a failed run's actions wrap
+    assert layout["tileRows"] == 1
+    assert len(set(layout["edges"].values())) == 1, layout["edges"]
+    for page, controls in layout["heights"].items():
+        # 28: a segment inside its 32 px control
+        assert [c for c in controls if c[1] not in (28, 32)] == [], page
+    assert layout["titleWidth"] > 800  # the actions go below it
+    editor = layout["editor"]
+    assert editor["textarea"] == editor["input"]
+    assert all(label[0].isupper() for label in editor["types"])
 
 
 # A studio; POST /log?count=n logs n numbered entries, before the first an error
