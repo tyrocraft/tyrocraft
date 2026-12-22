@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -186,6 +187,7 @@ def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
         "inbox",
         "analytics",
         "schedules",
+        "logs",
         "schemas",
         "settings",
     ]
@@ -395,6 +397,31 @@ def test_analytics_overview_cells_are_labelled_for_phone_cards() -> None:
     ):
         assert f'"data-label": "{label}"' in overview
     assert 'class: "workflow-cell"' in overview
+
+
+@needs_node
+def test_log_helpers() -> None:
+    traceback = (
+        "Traceback (most recent call last):\n  File \"a.py\", line 1\nKeyError: 'x'\n\n"
+        "During handling of the above exception, another exception occurred:\n\n"
+        'Traceback (most recent call last):\n  File "b.py", line 2\n    call()\n'
+        "ValueError: two problems\n  first\nFor details see the docs\n"
+    )
+    today, yesterday, error, plain, *origins = _lib(
+        ("logTime", ["2026-12-22T10:05:09.042123+00:00", 1_798_020_000_000 - 72_000_000]),
+        ("logTime", ["2026-12-20T10:05:09+00:00", 1_798_020_000_000]),
+        ("errorLine", [traceback]),
+        ("errorLine", ["just text"]),
+        ("logOrigin", ["agent_framework.runtime.worker"]),
+        ("logOrigin", ["agent_framework.core.schedules"]),
+        ("logOrigin", ["agent_framework.application.settings"]),
+        ("logOrigin", ["uvicorn.error"]),
+        ("logOrigin", ["httpx"]),
+    )
+    assert re.fullmatch(r"\d\d:\d5:09\.042", today)
+    assert re.fullmatch(r"\d+ Dec \d\d:\d5:09\.000", yesterday)
+    assert (error, plain) == ("ValueError: two problems", "just text")
+    assert origins == ["Worker", "Scheduler", "Studio", "Server", "httpx"]
 
 
 def _function(source: str, name: str) -> str:
@@ -706,3 +733,138 @@ def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
         moved = [panned["nodes"][0][a] - zoomed["nodes"][0][a] for a in ("x", "y")]
         assert moved == pytest.approx([50, 30], abs=1), page
         assert steps["again"]["scale"] == pytest.approx(fit["scale"]), page
+
+
+# A studio; POST /log?count=n logs n numbered entries, before the first an error
+_LOG_SERVER = """
+import itertools, logging, socket, sys
+import uvicorn
+from agent_framework.studio import create_app
+
+app = create_app(sys.argv[1], schedule_interval_seconds=None)
+logger = logging.getLogger("agent_framework.tests.log_page")
+written = itertools.count(1)
+
+def log(count: int):
+    for n in itertools.islice(written, count):
+        if n == 1:
+            try:
+                raise OSError("database is locked")
+            except OSError:
+                logger.exception("could not claim a job")
+        logger.info("entry %d", n)
+
+app.router.add_api_route("/log", log, methods=["POST"])
+app.router.routes.insert(0, app.router.routes.pop())  # before the static files
+sock = socket.socket()
+sock.bind(("127.0.0.1", 0))
+sock.listen()
+print(sock.getsockname()[1], flush=True)
+uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
+"""
+
+_LOG_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const log = (count) => page.request.post(`${url}/log?count=${count}`);
+  const rows = page.locator(".log-box tbody tr");
+  const jump = page.locator(".log-jump");
+  const look = () => page.evaluate(() => {
+    const box = document.querySelector(".log-box");
+    return { rows: box.querySelectorAll("tbody tr").length, atEnd: box.scrollHeight - box.scrollTop - box.clientHeight < 24,
+      last: box.querySelector("tbody tr:last-child .log-message").textContent, top: box.scrollTop };
+  });
+  const last = (text) => page.waitForFunction((t) => document.querySelector(".log-box tbody tr:last-child .log-message")?.textContent === t, text);
+  const out = {};
+  await log(250);
+  await page.goto(`${url}/#/logs`);
+  await last("entry 250");
+  out.opened = await look();
+  await log(3);
+  await last("entry 253");
+  out.followed = await look();
+  if (shots) await page.screenshot({ path: `${shots}/logs.png` });
+
+  // Scrolling up stops following: new records don't move what is read, older ones load
+  await page.evaluate(() => { document.querySelector(".log-box").scrollTop = 400; });
+  await jump.waitFor();
+  const reading = await look();
+  await log(2);
+  await page.waitForFunction(() => /^2 new records/.test(document.querySelector(".log-jump").textContent));
+  out.kept = (await look()).top === reading.top;
+  if (shots) await page.screenshot({ path: `${shots}/logs-reading.png` });
+  await page.evaluate(() => { document.querySelector(".log-box").scrollTop = 0; });
+  await page.waitForFunction(() => document.querySelectorAll(".log-box tbody tr").length > 200);
+  for (let i = 0; i < 3; i++) { await page.evaluate(() => { document.querySelector(".log-box").scrollTop = 0; }); await page.waitForTimeout(300); }
+  out.first = await rows.first().locator(".log-message").textContent();
+  out.all = (await look()).rows;
+  await jump.click();
+  out.jumped = { ...(await look()), hidden: await jump.isHidden() };
+
+  // Opening a record stops following too; the traceback stays folded
+  await page.getByLabel("Search the log").fill("claim");
+  await page.waitForFunction(() => document.querySelectorAll(".log-box tbody tr").length === 1);
+  await page.locator(".log-message").click();
+  out.error = await page.locator(".log-error").textContent();
+  out.folded = !(await page.locator(".log-details pre").isVisible());
+  await page.getByText("Technical details").click();
+  out.unfolded = await page.locator(".log-details pre").isVisible();
+  if (shots) await page.screenshot({ path: `${shots}/logs-error.png` });
+  out.stopped = await jump.isVisible();
+  await page.getByLabel("Search the log").fill("nothing like it");
+  await page.getByText("No records match these filters.").waitFor();
+  await page.getByLabel("Search the log").fill("");
+  await page.getByLabel("Lowest level shown").selectOption("WARNING");
+  await page.waitForFunction(() => document.querySelectorAll(".log-box tbody tr").length === 1);
+
+  const phone = await (await browser.newContext({ viewport: { width: 360, height: 740 } })).newPage();
+  await phone.goto(`${url}/#/logs`);
+  await phone.locator(".log-box tbody tr").first().waitFor();
+  out.phoneWidth = await phone.evaluate(() => document.documentElement.scrollWidth);
+  out.tabs = await phone.evaluate(() => [...document.querySelectorAll("header nav > a, header nav summary")].every((a) => a.scrollWidth <= a.clientWidth));
+  if (shots) await phone.screenshot({ path: `${shots}/logs-phone.png` });
+  out.errors = errors;
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_the_log_page_follows_until_you_read(tmp_path: Path) -> None:
+    # A process of its own: threads other tests leave behind would write to its log
+    server = subprocess.Popen(
+        [sys.executable, "-c", _LOG_SERVER, f"sqlite:///{tmp_path / 'status.sqlite'}"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert server.stdout is not None
+        url = f"http://127.0.0.1:{int(server.stdout.readline())}"
+        done = subprocess.run(
+            ["node", "-e", _LOG_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    finally:
+        server.terminate()
+        server.wait(10)
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+    assert result["opened"]["atEnd"] and result["opened"]["rows"] == 100
+    assert result["followed"]["atEnd"] and result["followed"]["last"] == "entry 253"
+    assert result["kept"]
+    assert (result["first"], result["all"]) == ("could not claim a job", 256)
+    assert result["jumped"]["atEnd"] and result["jumped"]["hidden"]
+    assert result["jumped"]["last"] == "entry 255"
+    assert result["error"] == "OSError: database is locked"
+    assert result["folded"] and result["unfolded"] and result["stopped"]
+    assert result["phoneWidth"] == 360 and result["tabs"]
+    assert result["errors"] == []

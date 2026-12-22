@@ -54,6 +54,7 @@ from agent_framework.application import analytics as analytics_uc
 from agent_framework.application import assets as assets_uc
 from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import events as events_uc
+from agent_framework.application import logs as logs_uc
 from agent_framework.application import models
 from agent_framework.application import runs as runs_uc
 from agent_framework.application import schedules as schedules_uc
@@ -415,6 +416,38 @@ class Operations:
             "GET",
             f"/api/runs/{_segment(run_id)}/event-log",
             {"after": after},
+        )
+
+    # Stored log (application/logs.py)
+
+    @operation
+    @staticmethod
+    def logs(
+        before: Optional[int] = None,
+        after: Optional[int] = None,
+        level: Optional[str] = None,
+        source: Optional[str] = None,
+        workflow_id: Optional[str] = None,
+        q: Optional[str] = None,
+        limit: int = 100,
+    ) -> Call[models.LogPage]:
+        """``GET /api/logs``: the latest log records, or those before or after a cursor,
+        oldest first, at most ``limit`` (up to 200): from ``level`` up, written in ``runs`` or
+        outside them (``source`` ``process``), of a workflow's runs, containing ``q``."""
+        return Call(
+            lambda ctx: logs_uc.logs(ctx, before, after, level, source, workflow_id, q, limit),
+            models.LogPage,
+            "GET",
+            "/api/logs",
+            {
+                "before": before,
+                "after": after,
+                "level": level,
+                "source": source,
+                "workflow_id": workflow_id,
+                "q": q,
+                "limit": limit,
+            },
         )
 
     # Analytics and recommendations (application/analytics.py)

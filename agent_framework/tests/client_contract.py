@@ -86,7 +86,7 @@ class Project:
 
 
 def _seed(project: Project) -> None:
-    with open_store(str(project.root / "status.db")) as store:
+    with open_store(str(project.root / "status.sqlite")) as store:
         recorder = Recorder(store)
         for _ in range(10):
             recorder.run([_task(llm_parameters={"model": "m2", "temperature": 0.2})])
@@ -156,7 +156,7 @@ class ClientContract:
             (tmp_path / folder).mkdir()
         shutil.copy(EXAMPLES / FILE, tmp_path / "workflows" / FILE)
         settings_path = tmp_path / "studio.json"
-        save_settings(settings_path, StudioSettings(store="status.db", workflows="workflows"))
+        save_settings(settings_path, StudioSettings(store="status.sqlite", workflows="workflows"))
         project = Project(tmp_path, settings_path, options={"settings_path": settings_path})
         _seed(project)
         return project
@@ -293,7 +293,7 @@ class ClientContract:
 
     def test_resume(self, client: Client, project: Project) -> None:
         definition = json.loads((EXAMPLES / FILE).read_text())
-        with open_store(str(project.root / "status.db")) as store:
+        with open_store(str(project.root / "status.sqlite")) as store:
             status = WorkflowStatusLogger(store=store)
             status.workflow_started("failed", {**definition, "tags": ["dry-run"]})
             status.workflow_finished("failed", False, error="down")
@@ -370,6 +370,22 @@ class ClientContract:
         assert [e.seq for e in first.events + rest] == list(range(1, seqs[-1] + 1))
         assert dump(client.events(after=seqs[-1])) == {"events": [], "next_after": seqs[-1]}
 
+    # Stored log
+
+    def test_logs(self, client: Client) -> None:
+        run_id = client.start_run(FILE, self._input(client), dry_run=True).run_id
+        self._finished(client, run_id)
+        page = client.logs(workflow_id="single_task_summary", source="runs", level="info")
+        assert page.stored_level == "INFO" and page.next_before is None
+        assert {r.run_id for r in page.records} == {run_id}
+        assert "summarize" in {r.node_id for r in page.records}
+        assert client.logs(after=page.next_after, workflow_id="nope").records == []
+        assert len(client.logs(before=page.records[1].seq, q=run_id, limit=1).records) == 1
+        with self.raises(BadRequest):
+            client.logs(before=1, after=1)
+        with self.raises(BadRequest):
+            client.logs(level="loud")
+
     # Analytics and recommendations
 
     def test_analytics(self, client: Client) -> None:
@@ -441,12 +457,12 @@ class ClientContract:
 
     def test_settings(self, client: Client, project: Project) -> None:
         view = client.get_settings()
-        assert view.editable is True and view.settings.store == "status.db"
+        assert view.editable is True and view.settings.store == "status.sqlite"
         (project.root / "flows").mkdir()
         saved = client.save_settings({**view.settings.to_dict(), "workflows": "flows"})
         assert saved.settings.workflows == "flows"
         with self.raises(Invalid) as invalid:
-            client.save_settings({"store": "status.db", "workflows": "missing"})
+            client.save_settings({"store": "status.sqlite", "workflows": "missing"})
         assert isinstance(invalid.value.errors, dict) and "workflows" in invalid.value.errors
 
     def test_list_models(self, client: Client) -> None:

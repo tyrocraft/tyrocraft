@@ -159,8 +159,8 @@ def test_schedules(run: Cli, project: Project) -> None:
 
 
 def test_settings_recommendations_and_browse(run: Cli, project: Project) -> None:
-    assert run.json("settings", "get")["settings"]["store"] == "status.db"
-    code, _, err = run("settings", "set", '{"store": "status.db", "workflows": "missing"}')
+    assert run.json("settings", "get")["settings"]["store"] == "status.sqlite"
+    code, _, err = run("settings", "set", '{"store": "status.sqlite", "workflows": "missing"}')
     assert code == 6 and "workflows:" in err
     assert len(run.json("recommendations", "list", "--status", "open")["items"]) == 1
     acknowledged = run.json("recommendations", "acknowledge", "flow", "--responder", "ann")
@@ -243,7 +243,7 @@ def test_assets_and_store_copy_on_a_store_or_a_server(
 
     if remote:
         _serve(project, monkeypatch)
-    root, store = project.root, str(project.root / "status.db")
+    root, store = project.root, str(project.root / "status.sqlite")
     where = ["--server", "http://studio"] if remote else [store]
 
     code, out, err = main("assets", "import", *where, "--workflows", str(root / "workflows"))
@@ -264,7 +264,7 @@ def test_assets_and_store_copy_on_a_store_or_a_server(
 
 
 def test_store_commands_take_a_store_or_server(project: Project, capsys: Any) -> None:
-    store = str(project.root / "status.db")
+    store = str(project.root / "status.sqlite")
     for args in (
         ["assets", "export", store, "out", "--server", "http://studio"],
         ["assets", "import", store, "--workflows", "w", "--settings", "studio.json"],
@@ -288,7 +288,7 @@ def test_analytics_reports_an_error_with_its_exit_code(
 
     monkeypatch.setattr(analytics, "analytics_overview", unavailable)
     with pytest.raises(SystemExit) as exit_:
-        cli.main(["analytics", "--store", str(project.root / "status.db")])
+        cli.main(["analytics", "--store", str(project.root / "status.sqlite")])
     assert exit_.value.code == commands.EXIT_CODES[Unavailable]
     out, err = capsys.readouterr()
     assert out == "" and err == "error: the store is busy\n"
@@ -315,7 +315,7 @@ def test_assets_and_store_copy_on_the_selected_project(
     code, out, err = run("store", "copy", "copy.json")
     assert code == 0 and out.startswith("Copied "), err
     assert (cwd / "copy.json").is_file() and not (project.root / "copy.json").exists()
-    code, _, err = run("store", "copy", str(project.root / "status.db"))
+    code, _, err = run("store", "copy", str(project.root / "status.sqlite"))
     assert code == 2 and "same store" in err
 
 

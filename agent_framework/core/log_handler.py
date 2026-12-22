@@ -23,6 +23,8 @@ from .records import LogRecord
 from .status_logger import current_node_run_id, current_run_id
 
 DEFAULT_LOG_COLLECTION = "log_records"
+#: Holds the ``seq`` of the last record of each collection
+LOG_SEQ_COLLECTION = "log_records_seq"
 #: How long a QueuedLogHandler waits for its thread to store what was logged
 FLUSH_SECONDS = 5.0
 
@@ -52,11 +54,25 @@ class StoreLogHandler(logging.Handler):
             return  # a record logged while storing one (e.g. by the store) is dropped
         self._emitting.active = True
         try:
-            self.store.insert(self.collection, self.document(record))
+            self._insert([self.document(record)])
         except Exception:
             self.handleError(record)
         finally:
             self._emitting.active = False
+
+    def _insert(self, documents: List[Dict[str, Any]]) -> None:
+        """Store the documents with the next ``seq`` numbers."""
+        with self.store.transaction():
+            last = last_log_seq(self.store, self.collection)
+            for seq, document in enumerate(documents, last + 1):
+                document["seq"] = seq
+            counter = {"name": self.collection}
+            value = {"value": last + len(documents)}
+            if last:
+                self.store.update(LOG_SEQ_COLLECTION, counter, value)
+            else:
+                self.store.insert(LOG_SEQ_COLLECTION, {**counter, **value})
+            self.store.insert_many(self.collection, documents)
 
     def document(self, record: logging.LogRecord) -> Dict[str, Any]:
         """The document stored for a record."""
@@ -129,7 +145,7 @@ class QueuedLogHandler(StoreLogHandler):
                     break
             if batch:
                 try:
-                    self.store.insert_many(self.collection, batch)
+                    self._insert(batch)
                 except Exception as e:
                     if logging.raiseExceptions and sys.stderr:
                         print(f"{len(batch)} log records not stored: {e}", file=sys.stderr)
@@ -150,6 +166,12 @@ class QueuedLogHandler(StoreLogHandler):
             self._queue.put(None)
             self._thread.join(FLUSH_SECONDS)
         super().close()
+
+
+def last_log_seq(store: NoSQLEngine, collection: str = DEFAULT_LOG_COLLECTION) -> int:
+    """The ``seq`` of the last record stored (0 if there is none)."""
+    counter = store.find_one(LOG_SEQ_COLLECTION, {"name": collection})
+    return int(counter["value"]) if counter else 0
 
 
 def log_records(

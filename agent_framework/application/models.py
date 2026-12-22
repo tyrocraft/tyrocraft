@@ -81,6 +81,8 @@ __all__ = [
     "GraphNode",
     "HistoryPoint",
     "Lessons",
+    "LogEntry",
+    "LogPage",
     "LogRecord",
     "Model",
     "NodeAnalysis",
@@ -906,6 +908,28 @@ class StoreCopied(Model):
     copied: Dict[str, int]
     source: str
     target: str
+
+
+class LogEntry(LogRecord):
+    """A log record with the workflow and node of its run, if any."""
+
+    seq: int
+    workflow_id: Optional[str] = None
+    workflow_name: Optional[str] = None
+    node_id: Optional[str] = None
+
+
+class LogPage(Model):
+    """``GET /api/logs``: log records, oldest first."""
+
+    records: List[LogEntry]
+    next_after: int = Field(description="The cursor for what is logged next")
+    next_before: Optional[int] = Field(
+        description="The cursor for older records; null if there are none, or on a page after a cursor"
+    )
+    stored_level: Optional[str] = Field(
+        description="The level the log is stored from now; null if it isn't stored"
+    )
 
 
 class EventPage(Model):

@@ -5,7 +5,7 @@
 
 const LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
 const PREFS_KEY = "workflow-studio.prefs";
-const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 0, dryRunFirst: false, inboxFilter: "open", notify: false, logLevel: "DEBUG" };
+const PREF_DEFAULTS = { refreshSeconds: 5, runsLimit: 0, dryRunFirst: false, inboxFilter: "open", notify: false, logLevel: "DEBUG", logsLevel: "" };
 
 function prefs() {
   try {

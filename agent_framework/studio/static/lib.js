@@ -238,7 +238,31 @@
     return [time, ...(when.length ? when : time.startsWith("At") ? ["every day"] : [])].join(" ");
   }
 
-  const api = { cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  // A log record's local time to the millisecond, with the date if it isn't today's
+  function logTime(iso, now = Date.now()) {
+    const at = new Date(iso);
+    const two = (n) => String(n).padStart(2, "0");
+    const clock = `${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}.${String(at.getMilliseconds()).padStart(3, "0")}`;
+    if (at.toDateString() === new Date(now).toDateString()) return clock;
+    return `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${clock}`;
+  }
+
+  // The part of the process that wrote a record outside a run, by its logger
+  function logOrigin(logger) {
+    if (/^agent_framework\.runtime\.worker/.test(logger)) return "Worker";
+    if (/^agent_framework\.core\.schedules/.test(logger)) return "Scheduler";
+    if (/^agent_framework(\.|$)/.test(logger)) return "Studio";
+    return /^uvicorn/.test(logger) ? "Server" : String(logger || "").split(".")[0];
+  }
+
+  // A traceback's error: the first line after its last stack
+  function errorLine(traceback) {
+    const lines = traceback.trimEnd().split("\n");
+    const stack = lines.map((line) => line.startsWith("Traceback ")).lastIndexOf(true);
+    return lines.slice(stack + 1).find((line) => /^\S/.test(line)) ?? lines[lines.length - 1];
+  }
+
+  const api = { logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, failedNode, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;

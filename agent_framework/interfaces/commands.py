@@ -164,6 +164,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("runs", "cancel", "cancel_run"),
     Command("runs", "events", "run_events"),
     Command("events", None, "events"),
+    Command("logs", None, "logs"),
     Command("build", None, "start_build"),
     Command("escalations", "list", "list_escalations"),
     Command("escalations", "get", "get_escalation"),

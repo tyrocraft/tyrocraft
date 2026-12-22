@@ -49,6 +49,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework runs cancel` | `run_id` `--responder RESPONDER` | all | POST /api/runs/{run_id}/cancel. Raises NotFound, Conflict, Invalid. |
 | `agent-framework runs events` | `run_id` `--after AFTER` `--follow` | all | GET /api/runs/{run_id}/event-log: the run's events after after: {"run_id", "events", "next_after", "finished"}. Raises NotFound. |
 | `agent-framework events` | `--after AFTER` `--limit LIMIT` | all | GET /api/event-log: every run's events after after, oldest first, at most limit: {"events", "next_after"} (the next page's after). |
+| `agent-framework logs` | `--before BEFORE` `--after AFTER` `--level LEVEL` `--source SOURCE` `--workflow-id WORKFLOW_ID` `--q Q` `--limit LIMIT` | all | GET /api/logs: the latest log records, or those before or after a cursor, oldest first, at most limit (up to 200): from level up, written in runs or outside them (source process), of a workflow's runs, containing q. |
 | `agent-framework build` | `JSON` `--dry-run` `--wait` | all | POST /api/builds: {"run_id"} of a build from a clarified task. Raises Unavailable, Invalid. |
 | `agent-framework escalations list` | `--status STATUS` `--run-id RUN_ID` `--claimed-by CLAIMED_BY` `--unclaimed` `--limit LIMIT` | all | GET /api/escalations: {"escalations", "open_count"}. |
 | `agent-framework escalations get` | `escalation_id` | all | GET /api/escalations/{id}: with events, run and graph. Raises NotFound. |

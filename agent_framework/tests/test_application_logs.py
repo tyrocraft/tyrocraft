@@ -10,15 +10,21 @@ import pytest
 from agent_framework.application import assets as assets_uc
 from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import events as events_uc
+from agent_framework.application import logs as logs_uc
 from agent_framework.application import schedules as schedules_uc
 from agent_framework.application import settings as settings_uc
 from agent_framework.application import workflows as workflows_uc
 from agent_framework.application.context import AppContext
+from agent_framework.application.errors import BadRequest
 from agent_framework.application.logs import current_project
 from agent_framework.application.project_settings import StudioSettings
 from agent_framework.core.escalations import EscalationStore
 from agent_framework.core.log_handler import log_records
-from agent_framework.core.status_logger import WorkflowStatusLogger, current_run_id
+from agent_framework.core.status_logger import (
+    WorkflowStatusLogger,
+    current_node_run_id,
+    current_run_id,
+)
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "workflows"
 FRAMEWORK = logging.getLogger("agent_framework.tests.logs")
@@ -247,3 +253,105 @@ def test_old_records_are_deleted(ctx: AppContext, days: Any, kept: List[str]) ->
     ctx.settings.log_retention_days = days
     events_uc.prune_events_due(ctx)
     assert [r.message for r in log_records(store)] == kept
+
+
+# ------------------------------------------------------------------ reading the log
+
+
+def _write(ctx: AppContext, count: int, level: int = logging.INFO, text: str = "m") -> None:
+    for n in range(count):
+        FRAMEWORK.log(level, "%s%d", text, n)
+    ctx.flush_logs()
+
+
+@pytest.fixture(params=["sqlite", "tinydb"])
+def reading(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[AppContext]:
+    root = tmp_path / "project"
+    root.mkdir()
+    store = f"sqlite:///{root / 's.sqlite'}" if request.param == "sqlite" else str(root / "s.json")
+    context = AppContext(root, StudioSettings(), store)
+    context.start_logs()
+    yield context
+    context.close()
+
+
+def test_the_log_is_read_backwards_and_forwards_without_gaps(
+    reading: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logs_uc, "SCAN_BLOCK", 7)
+    _write(reading, 25)
+    page = logs_uc.logs(reading, limit=10)
+    seen = [r.message for r in page.records]
+    assert seen == [f"m{n}" for n in range(15, 25)] and page.next_after == 25
+    while page.next_before is not None:
+        page = logs_uc.logs(reading, before=page.next_before, limit=10)
+        seen = [r.message for r in page.records] + seen
+    assert seen == [f"m{n}" for n in range(25)]
+
+    assert logs_uc.logs(reading, after=25).records == []
+    assert logs_uc.logs(reading, after=99).next_after == 25
+    _write(reading, 12, text="new")
+    first = logs_uc.logs(reading, after=25, limit=10)
+    rest = logs_uc.logs(reading, after=first.next_after, limit=10)
+    assert [r.message for r in first.records + rest.records] == [f"new{n}" for n in range(12)]
+    assert (rest.next_after, rest.next_before) == (37, None)
+
+
+def test_a_page_ends_after_the_scan_limit_and_the_next_goes_on(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logs_uc, "SCAN_BLOCK", 5)
+    monkeypatch.setattr(logs_uc, "SCAN_LIMIT", 10)
+    _write(ctx, 1, logging.ERROR, "rare")
+    _write(ctx, 24)
+    pages = [logs_uc.logs(ctx, level="ERROR")]
+    while (before := pages[-1].next_before) is not None:
+        pages.append(logs_uc.logs(ctx, before=before, level="error"))
+    assert [len(p.records) for p in pages] == [0, 0, 1]
+    page = logs_uc.logs(ctx, after=1, q="m23")
+    assert (page.records, page.next_after) == ([], 11)
+
+
+def test_old_records_deleted_end_the_log(ctx: AppContext) -> None:
+    _write(ctx, 20)
+    ctx.run_store().delete("log_records", {"seq": {"$lte": 15}})
+    page = logs_uc.logs(ctx, limit=5)
+    assert [r.seq for r in page.records] == [16, 17, 18, 19, 20] and page.next_before is None
+    ctx.run_store().delete("log_records", {})
+    page = logs_uc.logs(ctx)
+    assert (page.records, page.next_before, page.next_after) == ([], None, 20)
+    _write(ctx, 1)
+    assert [r.seq for r in logs_uc.logs(ctx, after=20).records] == [21]
+
+
+def test_the_log_is_filtered_and_names_workflow_and_node(ctx: AppContext) -> None:
+    status = WorkflowStatusLogger(store=ctx.run_store())
+    token = current_project.set(ctx)
+    run_token = current_run_id.set("run-1")
+    try:
+        status.workflow_started("run-1", {"workflow_id": "wf", "workflow_name": "My flow"})
+        node = status.node_started("run-1", "wf", {"node_id": "n", "node_type": "task"})
+        node_token = current_node_run_id.set(node)
+        FRAMEWORK.warning("In the node")
+        current_node_run_id.reset(node_token)
+    finally:
+        current_run_id.reset(run_token)
+        current_project.reset(token)
+    try:
+        raise OSError("disk full")
+    except OSError:
+        LIBRARY.exception("outside")
+
+    def found(**filters: Any) -> List[Any]:
+        return [r.message for r in logs_uc.logs(ctx, **filters).records]
+
+    started = "Workflow wf run run-1 started"
+    assert found() == [started, "In the node", "outside"]
+    assert found(source="runs") == found(workflow_id="wf") == found(q="RUN-1")
+    assert found(source="process") == found(q="disk FULL") == found(level="ERROR") == ["outside"]
+    assert found(workflow_id="other") == []
+    [record] = logs_uc.logs(ctx, q="in the node").records
+    assert (record.workflow_id, record.workflow_name, record.node_id) == ("wf", "My flow", "n")
+    for bad in ({"level": "loud"}, {"source": "x"}, {"before": 1, "after": 1}):
+        with pytest.raises(BadRequest):
+            found(**bad)

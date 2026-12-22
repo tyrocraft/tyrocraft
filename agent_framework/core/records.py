@@ -213,8 +213,9 @@ class ToolCall(Record):
 
 
 class LogRecord(Record):
-    """A log record a run stored."""
+    """A stored log record; ``seq`` numbers them in the order they were stored."""
 
+    seq: Optional[int] = None  # none on records stored before they were numbered
     logged_at: str
     level: str
     logger: Optional[str] = None

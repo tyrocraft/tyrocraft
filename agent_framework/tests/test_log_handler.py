@@ -87,8 +87,12 @@ def test_a_record_logged_while_storing_is_dropped(log: logging.Logger) -> None:
 
         def insert(self, collection: str, document: dict) -> Any:  # type: ignore[override]
             log.warning("inserting")
-            self.inserted.append(document)
+            if collection == "log_records":
+                self.inserted.append(document)
             return str(len(self.inserted))
+
+        def insert_many(self, collection: str, documents: list) -> Any:  # type: ignore[override]
+            return [self.insert(collection, document) for document in documents]
 
         def __getattr__(self, name: str) -> Any:
             raise NotImplementedError(name)
