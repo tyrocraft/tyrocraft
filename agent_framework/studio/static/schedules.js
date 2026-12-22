@@ -49,36 +49,49 @@ async function renderSchedules(data) {
     const { response, body: answer } = await sendSchedule(method, `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body);
     if (response.ok) route(); else fill(message, ...problems(answer));
   };
+  // Each schedule's workflow as in the other lists: its name in bold, its file below
+  const names = new Map(workflows.map((w) => [w.file, w.workflow_name || w.workflow_id]));
   const rows = data.schedules.map((s) => el("tr", {},
-    el("td", {}, el("a", { href: `#/workflows/${workflowPath(s.workflow_file)}` }, s.workflow_file),
-      el("div", { class: "muted" }, s.workflow_id || "")),
-    el("td", {}, el("code", { class: "nowrap" }, s.cron), el("div", { class: "muted" }, s.timezone)),
-    el("td", {}, s.enabled ? time(s.next_run_at) : el("span", { class: "muted" }, "paused")),
-    el("td", {}, lastRun(s)),
+    el("td", { class: "workflow-cell" },
+      el("div", { class: "run-name" }, el("a", { href: `#/workflows/${workflowPath(s.workflow_file)}` },
+        names.get(s.workflow_file) || s.workflow_id || s.workflow_file)),
+      el("div", { class: "run-meta mono" }, s.workflow_file.replace(/^prebuilt:/, ""))),
+    el("td", {}, window.studioLib.cronText(s.cron) ?? el("code", { class: "nowrap" }, s.cron),
+      el("div", { class: "muted" }, window.studioLib.cronText(s.cron) ? el("code", {}, s.cron) : null, " ", s.timezone)),
+    el("td", { "data-label": "Next run" }, s.enabled ? time(s.next_run_at) : el("span", { class: "muted" }, "paused")),
+    el("td", { "data-label": "Last run" }, lastRun(s)),
     el("td", {}, OVERLAP_LABELS[s.overlap] || s.overlap),
     el("td", {},
       el("label", { class: "toggle-label" },
         toggle(s.enabled, `Enabled: ${s.workflow_file} (${s.cron})`, (event) => act("PUT", s, { enabled: event.target.checked })),
         s.enabled ? "On" : el("span", { class: "muted" }, "Off"))),
-    el("td", { class: "nowrap" },
-      el("button", { onclick: () => fill(form, scheduleForm(workflows, data.timezone, s)) }, "Edit"), " ",
+    el("td", { class: "row-action" }, group("This schedule",
+      el("button", { onclick: () => {
+        fill(form, scheduleForm(workflows, data.timezone, s));
+        form.scrollIntoView({ behavior: "smooth", block: "start" });
+      } }, icon("edit"), "Edit"),
       el("button", {
         onclick: () => { if (confirm(`Delete the schedule of ${s.workflow_file} (${s.cron})?`)) act("DELETE", s); },
-      }, "Delete"))));
-  fill(form, scheduleForm(workflows, data.timezone));
+      }, icon("close"), "Delete")))));
+  // The form opens from the page head (and is open when there is no schedule yet)
+  const newSchedule = () => {
+    fill(form, scheduleForm(workflows, data.timezone));
+    form.scrollIntoView({ behavior: "smooth", block: "start" });
+    form.querySelector("select")?.focus();
+  };
+  if (!rows.length) fill(form, scheduleForm(workflows, data.timezone));
   show(
-    el("h2", {}, "Schedules"),
-    el("p", { class: "muted" },
-      "Each schedule runs a workflow with the studio's model whenever its cron expression comes due, ",
-      "while the studio is running: runs missed while it was stopped are skipped. ",
-      "Scheduled runs are tagged “scheduled”."),
+    pageHead("Schedules",
+      "Each schedule runs a workflow with the studio's model whenever its cron expression comes due, " +
+      "while the studio is running: runs missed while it was stopped are skipped. Scheduled runs are tagged “scheduled”.",
+      rows.length ? el("button", { type: "button", class: "primary", onclick: newSchedule }, icon("plus"), "New schedule") : null),
     rows.length
-      ? el("table", {},
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", {}, "Cron"), el("th", {}, "Next run"), el("th", {}, "Last run"),
           el("th", {}, "Overlap"), el("th", {}, "Enabled"), el("th", {}, ""))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" }, "No schedules yet."),
+        el("tbody", {}, rows)))
+      : el("p", { class: "empty" }, "No schedules yet: create one below to run a workflow every day, hour or week."),
     message,
     form);
 }
@@ -87,7 +100,7 @@ async function renderSchedules(data) {
 function scheduleForm(workflows, defaultTimezone, schedule = null) {
   const file = el("select", {}, workflows.map((w) => el("option", {
     value: w.file, ...(schedule?.workflow_file === w.file ? { selected: "" } : {}),
-  }, w.name ? `${w.name} (${w.file})` : w.file)));
+  }, w.workflow_name ? `${w.workflow_name} (${w.file})` : w.file)));
   const cron = el("input", { type: "text", class: "mono", placeholder: "0 9 * * 1-5", value: schedule?.cron ?? "" });
   const timezone = el("input", { type: "text", placeholder: defaultTimezone, value: schedule?.timezone ?? "" });
   const overlap = el("select", {}, Object.entries(OVERLAP_LABELS).map(([value, text]) =>
@@ -95,6 +108,10 @@ function scheduleForm(workflows, defaultTimezone, schedule = null) {
   const enabled = toggle(schedule?.enabled ?? true, "Enabled");
   const input = el("textarea", { class: "draft run-input", rows: "6", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
   const hint = el("span", { class: "schedule-check" });
+  const words = el("strong", { class: "cron-words", "aria-live": "polite" }); // the expression in words
+  const say = () => { words.textContent = window.studioLib.cronText(cron.value) ?? ""; };
+  cron.addEventListener("input", say);
+  say();
   const message = el("div", {});
 
   const fillInput = async () => { // the workflow's example input, as on its Run form
@@ -143,13 +160,13 @@ function scheduleForm(workflows, defaultTimezone, schedule = null) {
     el("summary", {}, schedule ? `Edit schedule of ${schedule.workflow_file}` : "New schedule"),
     settingRow("Workflow", file),
     settingRow("Cron", cron, el("span", {},
-      "minute hour day-of-month month day-of-week, e.g. 0 9 * * 1-5 (weekdays at 9:00)", hint)),
+      words, " minute hour day-of-month month day-of-week, e.g. 0 9 * * 1-5 (weekdays at 9:00). ", hint)),
     settingRow("Time zone", timezone, `IANA name, e.g. Europe/Berlin; empty: ${defaultTimezone}`),
     settingRow("Overlap", overlap, "When a run comes due while the last one is still running or waiting"),
     settingRow("Input", input, "The workflow input of every run (JSON)"),
     settingRow("Enabled", enabled),
     el("div", { class: "create-actions setting-actions" },
-      el("button", { onclick: save }, icon("play"), schedule ? "Save" : "Create schedule"),
+      el("button", { class: "primary", onclick: save }, icon(schedule ? "save" : "plus"), schedule ? "Save" : "Create schedule"),
       schedule ? el("button", { onclick: () => route() }, "Cancel") : null),
     message);
 }

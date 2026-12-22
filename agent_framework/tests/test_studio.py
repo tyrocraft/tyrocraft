@@ -225,6 +225,7 @@ def test_serves_the_ui(client: TestClient) -> None:
     # Graphs are drawn by graph.js: no third-party script; theme.js runs before the first paint
     assert re.findall(r"<script\b[^>]*>", index.text) == [
         '<script src="theme.js">',
+        '<script src="lib.js" defer>',
         '<script src="graph.js" defer>',
         '<script src="edit.js" defer>',
         '<script src="settings.js" defer>',
@@ -258,7 +259,7 @@ def test_ui_loads_nothing_from_elsewhere() -> None:
 
 def test_app_bar_has_tab_icons_and_a_theme_switch(client: TestClient) -> None:
     index = client.get("/").text
-    for section in ["runs", "workflows", "create", "schemas", "schedules", "inbox"]:
+    for section in ["runs", "workflows", "inbox", "analytics", "schedules", "schemas", "settings"]:
         tab = re.search(rf'<a [^>]*data-section="{section}">(.*?)</a>', index, re.S)
         assert tab is not None and "<svg" in tab.group(1) and 'aria-hidden="true"' in tab.group(1)
     switch = re.search(r'<button id="theme" type="button"[^>]*>(.*?)</button>', index, re.S)
@@ -2894,6 +2895,7 @@ const [url, runId, file, definition] = process.argv.slice(1);
 
   // A run's captured workflow output: Copy and Download
   await page.goto(`${url}/#/runs/${runId}`);
+  await page.getByRole("tab", { name: "Input & output" }).click();
   const output = page.locator(".payload", { has: page.locator("h4", { hasText: "Workflow output" }) });
   await button(output, "Copy").click();
   await button(output, "Copied").waitFor();
@@ -2907,7 +2909,8 @@ const [url, runId, file, definition] = process.argv.slice(1);
   await page.goto(`${url}/#/workflows/${file}`);
   out.stored = await download(button(workflowDownloads, "Download"));
   out.selfContained = await download(button(workflowDownloads, "Self-contained"));
-  const form = page.locator(".run-form");
+  const form = page.locator(".run-panel");
+  await form.getByText("JSON", { exact: true }).click(); // the input as JSON instead of a form
   const input = page.getByLabel("Workflow input (JSON)");
   const valueIs = (text) => page.waitForFunction((t) => document.querySelector(".run-input").value === t, text);
   await page.evaluate(() => navigator.clipboard.writeText('{"text": "pasted"}'));
@@ -2926,11 +2929,14 @@ const [url, runId, file, definition] = process.argv.slice(1);
   out.input = await download(button(form, "Download"));
 
   // The Create page's draft: Paste, then Download named after its workflow_id
-  await page.goto(`${url}/#/create`);
+  await page.goto(`${url}/#/create?start`);
+  await page.getByText("Blank canvas").click();
   const draft = page.getByLabel("Workflow definition (JSON)");
+  await page.locator(".editor-bar").getByRole("button", { name: "{ } JSON" }).click();
+  const drawer = page.locator(".json-drawer");
   await page.evaluate((text) => navigator.clipboard.writeText(text), definition);
-  await button(page.locator(".create-actions").first(), "Paste").click();
-  out.draft = await download(button(page.locator(".create-actions").first(), "Download"));
+  await button(drawer, "Paste").click();
+  out.draft = await download(button(drawer, "Download"));
   out.draftValue = await draft.inputValue();
   await browser.close();
   process.stdout.write(JSON.stringify(out));

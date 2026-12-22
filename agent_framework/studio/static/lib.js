@@ -1,5 +1,5 @@
 "use strict";
-// Studio v2: helpers without the DOM, loaded before app.js (window.studioLib) and
+// Helpers without the DOM, loaded before app.js (window.studioLib) and
 // tested with Node (module.exports)
 (function (root) {
   const MINUTE = 60 * 1000;

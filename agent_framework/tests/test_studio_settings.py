@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import Mock
@@ -460,12 +461,11 @@ def test_runs_use_the_token_limit_settings(client: TestClient) -> None:
         assert response.status_code >= 400 and name in response.json()["errors"]
 
 
-def test_v1_keeps_the_settings_only_v2_shows() -> None:
-    v1 = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
-    v2 = (STATIC_DIR / "v2" / "settings.js").read_text(encoding="utf-8")
-    assert "const body = { ...data.settings };" in v1  # PUT replaces the whole object
-    for name in [*TIMEOUTS, *TOKEN_LIMITS]:
-        assert f'name: "{name}"' in v2 and name not in v1
+def test_settings_page_shows_every_project_setting() -> None:
+    # Saving replaces the whole object, so a field the page left out would be reset
+    page = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
+    for field in fields(StudioSettings):
+        assert f'name: "{field.name}"' in page, field.name
 
 
 def test_log_level_is_a_logging_level(tmp_path: Path) -> None:

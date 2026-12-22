@@ -24,11 +24,14 @@ function svgNode(tag, attrs = {}, ...children) {
 function lineChart(points, key, { title, format, max = null, versions = [] }) {
   const values = points.map((p) => p[key]).filter((v) => v !== null && v !== undefined);
   const latest = [...points].reverse().find((p) => p[key] !== null && p[key] !== undefined);
-  const heading = el("h4", {}, title, latest ? el("span", { class: "muted" }, ` ${format(latest[key])}`) : null);
-  if (!values.length) {
-    return el("div", { class: "chart" }, heading,
-      el("p", { class: "muted" }, points.length ? "Too few executions per window." : "Too few runs for a window yet."));
-  }
+  // A KPI card like the others (label, latest value, note), the chart below
+  const card = (note, ...chart) => {
+    const kpi = tile(title, latest ? format(latest[key]) : "–", { note });
+    kpi.classList.add("chart");
+    kpi.append(...chart);
+    return kpi;
+  };
+  if (!values.length) return card(points.length ? "too few executions per window" : "too few runs for a window yet");
   const [W, H, left, right, top, bottom] = [320, 110, 40, 8, 8, 16];
   const first = points[0].index;
   const last = points[points.length - 1].index;
@@ -53,7 +56,7 @@ function lineChart(points, key, { title, format, max = null, versions = [] }) {
   const dots = points.filter((p) => p[key] !== null && p[key] !== undefined).map((p) =>
     svgNode("circle", { cx: x(p.index), cy: y(p[key]), r: 2.5 },
       svgNode("title", {}, `${time(p.started_at)}: ${format(p[key])} (window ending at run ${p.index + 1})`)));
-  return el("div", { class: "chart" }, heading,
+  return card(`the window up to run ${latest.index + 1}`,
     svgNode("svg", { viewBox: `0 0 ${W} ${H}`, class: "line-chart", role: "img", "aria-label": title },
       svgNode("line", { class: "axis", x1: left, x2: W - right, y1: H - bottom, y2: H - bottom }),
       svgNode("text", { class: "tick", x: left - 4, y: top + 4, "text-anchor": "end" }, format(highest)),
@@ -69,17 +72,22 @@ const asNumber = (digits) => (v) => (v === null || v === undefined ? "–" : Num
 
 // Definition | Analytics, on a workflow's page and on its analytics page
 function workflowTabs(workflowId, file, active) {
-  const tab = (name, symbol, label, href) => {
+  const tab = (name, label, href) => {
     const current = active === name;
     if (!href) {
-      return el("span", { class: "tab disabled", title: "No definition of this workflow among the workflows" }, icon(symbol), label);
+      return el("span", { class: "tab disabled", title: "No definition of this workflow among the workflows" }, label);
     }
-    return el("a", { class: current ? "tab active" : "tab", href, ...(current ? { "aria-current": "page" } : {}) },
-      icon(symbol), label);
+    return el("a", { class: current ? "tab active" : "tab", href, ...(current ? { "aria-current": "page" } : {}) }, label);
   };
+  // The workflow page's parts are tabs of their own (#/workflows/<file>?tab=), then Analytics
+  const part = (name) => (file ? `#/workflows/${workflowPath(file)}${name === "overview" ? "" : `?tab=${name}`}` : null);
   return el("div", { class: "subtabs", role: "navigation", "aria-label": "Workflow" },
-    tab("definition", "file", "Definition", file ? `#/workflows/${workflowPath(file)}` : null),
-    tab("analytics", "chart", "Analytics", `#/analytics/${encodeURIComponent(workflowId)}`));
+    tab("overview", "Overview", part("overview")),
+    tab("nodes", "Nodes", part("nodes")),
+    tab("plan", "Plan", part("plan")),
+    tab("definition", "Definition", part("definition")),
+    tab("runs", "Runs", part("runs")),
+    workflowId ? tab("analytics", "Analytics", `#/analytics/${encodeURIComponent(workflowId)}`) : null);
 }
 
 function renderAnalyticsOverview(data) {
@@ -92,30 +100,54 @@ function renderAnalyticsOverview(data) {
       onclick: open,
       onkeydown: (event) => { if (event.key === "Enter") open(); },
     },
-    el("td", {}, w.workflow_name || w.workflow_id, el("div", { class: "muted" }, w.workflow_id)),
-    el("td", { class: "num" }, `${w.runs}`),
-    el("td", { class: "num" }, percent(w.success_rate), trendArrow(w.trend, "success_rate")),
-    el("td", { class: "num" }, spread(w.duration_ms, duration)),
-    el("td", { class: "num" }, spread(w.tokens, String)),
-    el("td", {}, time(w.last_run_at)),
-    el("td", {}, w.degrading_nodes.length
+    el("td", { class: "workflow-cell" }, el("div", { class: "run-name" }, el("a", { href: `#/analytics/${encodeURIComponent(w.workflow_id)}`, onclick: (event) => event.stopPropagation() }, w.workflow_name || w.workflow_id)), el("div", { class: "muted small" }, w.workflow_id)),
+    el("td", { class: "num", "data-label": "Runs" }, `${w.runs}`),
+    el("td", { class: "num", "data-label": "Success" }, percent(w.success_rate), trendArrow(w.trend, "success_rate")),
+    el("td", { class: "num", "data-label": "Duration" }, spread(w.duration_ms, duration)),
+    el("td", { class: "num", "data-label": "Tokens" }, spread(w.tokens, String)),
+    el("td", { "data-label": "Last run" }, el("span", { title: time(w.last_run_at) }, window.studioLib.ago(w.last_run_at))),
+    el("td", { "data-label": "Degrading" }, w.degrading_nodes.length
       ? el("span", { class: "trend worse" }, `↓ ${w.degrading_nodes.join(", ")}`)
       : el("span", { class: "muted" }, "–")),
-    el("td", { class: "num" }, w.recommendations ? el("strong", {}, `${w.recommendations}`) : el("span", { class: "muted" }, "–")));
+    el("td", { class: "num", "data-label": "Recommendations" }, w.recommendations ? el("strong", {}, `${w.recommendations}`) : el("span", { class: "muted" }, "–")));
   });
   show(
-    el("h2", {}, "Analytics"),
-    el("p", { class: "muted" },
-      `Each workflow over its last ${data.workflows[0]?.last ?? "N"} finished runs (dry, cancelled and running runs don't count). ` +
-      "Workflows with a node or success rate that got worse in the newest 10 runs come first."),
+    pageHead("Analytics", rows.length
+      ? `Each workflow over its last ${data.workflows[0]?.last ?? "N"} finished runs (dry, cancelled and running runs don't count). ` +
+        "Workflows with a node or success rate that got worse in the newest 10 runs come first."
+      : null),
+    rows.length ? analyticsTiles(data.workflows) : null,
     rows.length
-      ? el("table", {},
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", { class: "num" }, "Runs"), el("th", { class: "num" }, "Success rate"),
           el("th", { class: "num" }, "Duration p50 / p95"), el("th", { class: "num" }, "Tokens p50 / p95"),
-          el("th", {}, "Last run"), el("th", {}, "Degrading nodes"), el("th", { class: "num" }, "Recommendations"))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" }, "No finished runs yet."));
+          el("th", {}, "Last run"), el("th", { title: "Nodes whose failure or first-pass rate got worse in the newest runs" }, "Degrading"), el("th", { class: "num" }, "Recommendations"))),
+        el("tbody", {}, rows)))
+      : el("div", { class: "empty" },
+        el("p", {}, el("strong", {}, "No finished runs to analyse yet.")),
+        el("p", { class: "muted" }, "Success rates, durations, tokens, degrading nodes and recommendations show up here " +
+          "once a workflow has finished real runs (dry runs don't count)."),
+        el("p", {}, linkButton("#/workflows", "Run a workflow", { primary: true, iconName: "play" }))));
+}
+
+// The Analytics list's KPI cards: workflows, finished runs, workflows getting worse, recommendations
+function analyticsTiles(workflows) {
+  const worse = workflows.filter((w) => w.degrading_nodes.length > 0 || w.trend.some((t) => t.direction === "worse"));
+  const recommendations = workflows.reduce((sum, w) => sum + (w.recommendations || 0), 0);
+  const toWorkflow = (w) => el("a", { href: `#/analytics/${encodeURIComponent(w.workflow_id)}` }, w.workflow_name || w.workflow_id);
+  return el("section", { class: "tiles", "aria-label": "All workflows" },
+    tile("Workflows", workflows.length, { note: "with finished runs" }),
+    tile("Finished runs", workflows.reduce((sum, w) => sum + w.runs, 0), { note: `the last ${workflows[0]?.last ?? "N"} per workflow at most` }),
+    tile("Getting worse", worse.length, {
+      tone: worse.length ? "bad" : null,
+      note: worse.length ? worse.map((w, i) => [i ? ", " : "", toWorkflow(w)]) : "success and node rates holding",
+    }),
+    tile("Recommendations", recommendations ? `${recommendations} →` : "0", {
+      href: recommendations ? "#/inbox" : null,
+      tone: recommendations ? "attention" : null,
+      note: recommendations ? "new, in the Inbox" : "nothing new to change",
+    }));
 }
 
 // What a comparison kept equal, in words
@@ -198,12 +230,26 @@ function nodeAnalysisPanel(workflowId, nodeId, last) {
   return panel;
 }
 
+
 async function renderWorkflowAnalytics(history, workflowId, last) {
   let file = null;
   try {
     const listed = await fetchJson("api/workflows");
     file = listed.workflows.find((w) => w.workflow_id === workflowId)?.file ?? null;
   } catch { /* the tab stays disabled */ }
+  // The workflow page's head, as on its other tabs (a plain title when its file can't be found)
+  const downloadMessage = el("div", {});
+  const [detail, summary] = await Promise.all([
+    file ? fetchJson(`api/workflows/${workflowPath(file)}`).catch(() => null) : null,
+    fetchJson(`api/analytics/workflows/${encodeURIComponent(workflowId)}?last=${last}`).catch(() => null)]);
+  // Nodes whose failure or first-pass rate got worse in the newest runs, as on the Analytics list
+  const worse = summary ? Object.entries(summary.nodes || {})
+    .filter(([, node]) => (node.trend || []).some((t) => t.direction === "worse")).map(([id]) => id).sort() : null;
+  const toNode = (id) => el("button", { type: "button", class: "link", title: "Show its charts",
+    onclick: () => document.getElementById(`node-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }) }, id);
+  const crumb = ["#/analytics", "Analytics"];
+  const head = detail ? workflowHead(detail, downloadMessage, crumb)
+    : [crumbs(crumb, history.workflow_name || workflowId), pageHead(history.workflow_name || workflowId, null)];
   const versions = history.versions;
   const range = choice(last, ANALYTICS_RANGES, (value) => { location.hash = `#/analytics/${encodeURIComponent(workflowId)}?last=${value}`; });
   range.setAttribute("aria-label", "Runs shown");
@@ -228,18 +274,28 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
       open ? nodeAnalysisPanel(workflowId, node.node_id, last) : null);
   }));
   drawNodes();
+  view.classList.add("wide"); // a tab of the workflow page: as wide as its other tabs
   show(
-    el("p", {}, el("a", { href: "#/analytics" }, "← Analytics")),
-    el("h2", {}, history.workflow_name || workflowId),
+    head,
+    downloadMessage,
     workflowTabs(workflowId, file, "analytics"),
     recommendationsSection(workflowId, file, last, () => renderWorkflowAnalytics(history, workflowId, last)),
     el("div", { class: "log-heading" }, el("h3", {}, "Workflow"), range),
-    facts([
-      ["Runs", `${history.runs} finished runs${history.last ? ` (the last ${history.last} at most)` : ""}`],
-      ["Each point", `the ${history.window} runs up to it`],
-      ["Versions", versions.length ? versions.map((v, i) => [i ? ", " : "", el("span", { title: `since ${time(v.since)}` }, v.version)]) : "–"],
-    ]),
-    el("div", { class: "chart-grid" },
+    // KPI cards in the charts' columns: what the charts cover, and the nodes getting worse
+    el("section", { class: "tiles chart-columns side-columns", "aria-label": "What the charts cover" },
+      tile("Finished runs", history.runs, { note: history.last ? `the last ${history.last} at most` : null }),
+      tile("Each point", `${history.window} runs`, { note: "the runs up to it" }),
+      tile("Version", versions.length ? versions[versions.length - 1].version : "–", {
+        note: versions.length > 1 ? [`${versions.length} versions: `, versions.map((v, i) => [i ? ", " : "",
+          el("span", { title: `since ${time(v.since)}` }, v.version)])]
+          : versions.length ? el("span", { title: time(versions[0].since) }, `since ${window.studioLib.ago(versions[0].since)}`) : null,
+      }),
+      tile("Nodes getting worse", worse === null ? "–" : worse.length, {
+        tone: worse?.length ? "bad" : null,
+        note: worse === null ? null : worse.length ? worse.map((id, i) => [i ? ", " : "", toNode(id)])
+          : "failure and first-pass rates holding",
+      })),
+    el("div", { class: "chart-grid side-columns" },
       lineChart(history.workflow, "success_rate", { title: "Success rate", format: percent, max: 1, versions }),
       lineChart(history.workflow, "first_pass_rate", { title: "First-pass rate", format: percent, max: 1, versions }),
       lineChart(history.workflow, "duration_p95", { title: "Duration p95", format: duration, versions }),

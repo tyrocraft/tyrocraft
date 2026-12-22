@@ -1,4 +1,4 @@
-"""Studio v2: a redesigned copy of the studio UI, served at /v2/ beside v1 for A/B tests."""
+"""The Studio's UI: its pages and shared helpers (static/), beyond the API tests in test_studio."""
 
 from __future__ import annotations
 
@@ -12,14 +12,12 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
 pytest.importorskip("fastapi")
-from fastapi.testclient import TestClient  # noqa: E402
 
-from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_studio import (  # noqa: E402
     _has_playwright,
     _inbox_app,
@@ -28,46 +26,7 @@ from agent_framework.tests.test_studio import (  # noqa: E402
 )
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
-V2_DIR = STATIC_DIR / "v2"
 EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples" / "workflows"
-
-
-@pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
-    with TestClient(create_app(tmp_path / "status.json", EXAMPLES_DIR)) as test_client:
-        yield test_client
-
-
-def test_serves_v2_beside_v1(client: TestClient) -> None:
-    assert "<title>Workflow Studio</title>" in client.get("/").text
-    index = client.get("/v2/")
-    assert index.status_code == 200
-    assert "<title>Workflow Studio v2</title>" in index.text
-    for src in re.findall(r'<(?:script src|link rel="stylesheet" href)="([^"]+)"', index.text):
-        assert client.get(f"/v2/{src}").status_code == 200, src
-
-
-def test_v2_calls_the_api_of_the_server_root() -> None:
-    # v2 lives under /v2/, the API under /api/: every API URL in v2 goes up one level
-    for path in V2_DIR.glob("*.js"):
-        text = path.read_text(encoding="utf-8")
-        assert not re.search(r"[\"'`]api/", text), path.name
-
-
-def test_v1_and_v2_link_to_each_other() -> None:
-    assert 'class="version-switch" href="v2/"' in (STATIC_DIR / "index.html").read_text("utf-8")
-    assert 'class="version-switch" href="../"' in (V2_DIR / "index.html").read_text("utf-8")
-
-
-def test_v2_loads_nothing_from_elsewhere() -> None:
-    # Like v1: works offline, the only URL is the SVG namespace
-    for path in V2_DIR.glob("*.*"):
-        if path.suffix not in {".html", ".css", ".js"}:
-            continue
-        text = path.read_text(encoding="utf-8")
-        urls = set(re.findall(r"https?://[^\s\"'`)]+", text))
-        assert urls <= {"http://www.w3.org/2000/svg"}, (path.name, urls)
-        assert "@import" not in text, path.name
 
 
 # ------------------------------------------------------------ helpers (lib.js), run in Node
@@ -84,7 +43,7 @@ process.stdout.write(JSON.stringify(calls.map(([name, args]) => lib[name](...arg
 def _lib(*calls: Tuple[str, List[Any]]) -> List[Any]:
     """Each (function, arguments) of lib.js called in Node, its results."""
     done = subprocess.run(
-        ["node", "-e", _LIB_SCRIPT, str(V2_DIR / "lib.js")],
+        ["node", "-e", _LIB_SCRIPT, str(STATIC_DIR / "lib.js")],
         input=json.dumps(calls),
         capture_output=True,
         text=True,
@@ -217,7 +176,7 @@ def test_trigger_names_how_a_run_started() -> None:
 
 
 def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
-    index = (V2_DIR / "index.html").read_text(encoding="utf-8")
+    index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     nav = re.search(r"<nav[^>]*>(.*?)</nav>", index, re.S)
     assert nav is not None
     sections = re.findall(r'data-section="([a-z]+)"', nav.group(1))
@@ -237,7 +196,7 @@ def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
 
 def test_new_workflow_links_open_the_start_page() -> None:
     # Only resuming the draft links to the editor; every other link asks how to start
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     links = re.findall(r'(?:href: |linkButton\()"#/create"[^\n]*', app)
     assert len(links) == 1 and "Resume draft" in links[0]
 
@@ -245,7 +204,7 @@ def test_new_workflow_links_open_the_start_page() -> None:
 def test_create_start_points_to_the_prebuilt_builders() -> None:
     # The start chooser links "Describe it" to the builder and leaves both builders out of
     # the templates, by their prebuilt file names
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     prebuilt = STATIC_DIR.parents[1] / "workflows"
     named = set(re.findall(r"prebuilt:\(?([a-z_|]+)\)?\\?\.json", app))
     files = {name for group in named for name in group.split("|")}
@@ -423,7 +382,7 @@ def test_cron_text_puts_common_expressions_in_words() -> None:
 
 
 def test_analytics_overview_cells_are_labelled_for_phone_cards() -> None:
-    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
+    analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
     overview = analytics.split("function renderAnalyticsOverview", 1)[1].split("\nfunction ", 1)[0]
     for label in (
         "Runs",
@@ -443,7 +402,7 @@ def _function(source: str, name: str) -> str:
 
 
 def test_run_panel_choices_are_segmented_and_kept_per_workflow() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     panel = app.split("const runModes = new Map()", 1)[1].split("\n}\n", 1)[0]
     # The choice is stored under the workflow's key, not under the choice itself
     assert "choices.set(key, value)" in panel
@@ -453,9 +412,9 @@ def test_run_panel_choices_are_segmented_and_kept_per_workflow() -> None:
 
 
 def test_page_frame_is_shared() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
-    index = (V2_DIR / "index.html").read_text(encoding="utf-8")
-    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     # The connection state always shows, so the top bar never shifts
     assert 'idle: "Idle"' in _function(app, "setLive")
     assert 'class="live idle"' in index
@@ -469,15 +428,15 @@ def test_page_frame_is_shared() -> None:
 
 
 def test_dry_run_header_says_dry_run_once() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     run_page = app.split("// A dry run says so once", 1)[1].split("show(", 1)[0]
     assert 'model !== "dry-run"' in run_page
     assert "lib.trigger(run)" in run_page.split("dry ?", 1)[1]
 
 
 def test_side_column_is_shared_by_actions_tiles_and_panel() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
-    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     # The run and workflow pages mark their actions and the run's tiles for the side column
     assert app.count('class: "page-actions side-actions"') == 2
     assert 'class: "tiles side-tiles"' in app
@@ -494,7 +453,7 @@ def test_side_column_is_shared_by_actions_tiles_and_panel() -> None:
 
 def test_detail_pages_use_the_shared_breadcrumb() -> None:
     sources = {
-        name: (V2_DIR / name).read_text(encoding="utf-8")
+        name: (STATIC_DIR / name).read_text(encoding="utf-8")
         for name in ("app.js", "analytics.js", "schedules.js")
     }
     every = "\n".join(sources.values())
@@ -515,7 +474,7 @@ def test_detail_pages_use_the_shared_breadcrumb() -> None:
 
 
 def test_schedules_list_workflows_like_the_other_lists() -> None:
-    schedules = (V2_DIR / "schedules.js").read_text(encoding="utf-8")
+    schedules = (STATIC_DIR / "schedules.js").read_text(encoding="utf-8")
     assert 'class: "workflow-cell"' in schedules and 'class: "run-name"' in schedules
     assert 'class: "row-action" }, group(' in schedules
     for label in ("Next run", "Last run"):
@@ -523,8 +482,8 @@ def test_schedules_list_workflows_like_the_other_lists() -> None:
 
 
 def test_workflow_analytics_tab_has_the_workflow_page_head() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
-    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
     # One head for every tab of the workflow page
     assert "workflowHead(detail, downloadMessage)" in _function(app, "renderWorkflow")
     tab = _function(analytics, "renderWorkflowAnalytics")
@@ -532,8 +491,8 @@ def test_workflow_analytics_tab_has_the_workflow_page_head() -> None:
 
 
 def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
-    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
-    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     tab = _function(analytics, "renderWorkflowAnalytics")
     # KPI cards, the last naming the nodes getting worse
     assert 'class: "tiles chart-columns side-columns"' in tab
@@ -553,8 +512,8 @@ def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
 
 
 def test_charts_are_kpi_cards() -> None:
-    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
-    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     chart = _function(analytics, "lineChart")
     # One KPI card everywhere: the chart is a tile (label, value, note) with the chart below
     assert 'tile(title, latest ? format(latest[key]) : "–", { note })' in chart
@@ -563,8 +522,8 @@ def test_charts_are_kpi_cards() -> None:
 
 
 def test_kpi_cards_are_consistent_across_pages() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
-    analytics = (V2_DIR / "analytics.js").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
     # The metric is the label, its scope the note: no "· 24 h" in labels
     assert "· 24 h" not in app
     # Every card has a note: tile() calls on the Runs list, run page, workflow and Analytics pages
@@ -607,8 +566,8 @@ def test_fingerprint_ignores_heartbeats() -> None:
 
 
 def test_chat_is_centered_scrolls_and_survives_redraws() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
-    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     assert ".chat > :is(h3, .thread, .composer) { max-width: 760px; margin-inline: auto; }" in css
     assert re.search(r"\.thread \{[^}]*max-height: 60vh; overflow-y: auto;", css)
     # Pages redraw only on a real change, and the run page puts the chat back after it
@@ -621,8 +580,8 @@ def test_chat_is_centered_scrolls_and_survives_redraws() -> None:
 
 
 def test_thinking_bubble_moves_and_counts() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
-    css = (V2_DIR / "style.css").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     assert "thinkingBubble(" in _function(app, "chatPanel")
     assert "thinkingBubble(" in _function(app, "buildPanel")
     assert "setInterval(tickElapsed, 1000)" in app
@@ -630,13 +589,13 @@ def test_thinking_bubble_moves_and_counts() -> None:
 
 
 def test_editor_has_timeout_fields_for_the_workflow_and_its_nodes() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     assert "config.workflow_timeout = timeout" in _function(app, "workflowCard")
     assert "node.timeout = timeout" in _function(app, "nodeForms")
 
 
 def test_editor_has_token_limit_fields_for_the_workflow_and_its_task_nodes() -> None:
-    app = (V2_DIR / "app.js").read_text(encoding="utf-8")
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     assert "token_budget: tokens" in _function(app, "workflowCard")
     assert "config.max_tokens = tokens" in _function(app, "nodeForms")
 
@@ -653,7 +612,7 @@ const [url, pages, definition, shots] = process.argv.slice(1);
       JSON.stringify({ text, name: "draft.json" })), definition);
     for (const [name, hash] of Object.entries(JSON.parse(pages))) {
       const page = await context.newPage();
-      await page.goto(`${url}/v2/#${hash}`);
+      await page.goto(`${url}/#${hash}`);
       const drawing = page.locator(".diagram > svg.graph");
       await drawing.waitFor({ timeout: 10000 });
       await drawing.scrollIntoViewIfNeeded();

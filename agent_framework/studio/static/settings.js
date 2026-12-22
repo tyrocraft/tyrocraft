@@ -85,6 +85,14 @@ const PROJECT_FIELDS = [
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the base URL lists, or type its ID." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Don't store logs"], ...LOG_LEVELS.map((l) => [l, `${l} and above`])], hint: "Runs started here store their log records from this level up; each run's page shows them. Applies to the next run." },
   { group: "Runs", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
+  { group: "Timeouts", name: "workflow_timeout_seconds", number: true, placeholder: "1800", label: "Workflow default (s)", hint: "For workflows that set no timeout. Covers the whole run, e.g. all turns of a conversation; time spent waiting for a person doesn't count." },
+  { group: "Timeouts", name: "node_timeout_seconds", number: true, placeholder: "no limit", label: "Task node default (s)", hint: "For task nodes (LLM steps) that set no timeout: how long each attempt may take." },
+  { group: "Timeouts", name: "workflow_timeout_override_seconds", number: true, placeholder: "off", label: "Workflow override (s)", hint: "Replaces the timeout of every workflow, prebuilt ones included. Empty: each keeps its own." },
+  { group: "Timeouts", name: "node_timeout_override_seconds", number: true, placeholder: "off", label: "Task node override (s)", hint: "Replaces the timeout of every task node. With a slow local model, raise it so the workflow builder's 60 to 180 s steps can finish." },
+  { group: "Token limits", name: "default_max_tokens", number: true, placeholder: "server decides", label: "Per request default", hint: "max_tokens of task nodes (LLM steps) that end up with none: how long an answer may be, a reasoning model's thinking included." },
+  { group: "Token limits", name: "default_token_budget", number: true, placeholder: "no limit", label: "Per run default", hint: "Token budget of workflows that set no number (a label such as \"tight\" isn't one): what all LLM steps of a run may use together. A run that uses it up fails." },
+  { group: "Token limits", name: "max_tokens_override", number: true, placeholder: "off", label: "Per request override", hint: "Replaces max_tokens of every task node, prebuilt workflows included. With a local reasoning model, raise it so its thinking doesn't cut off the answer. Lowered to the model's output limit where the model registry or the server gives one." },
+  { group: "Token limits", name: "token_budget_override", number: true, placeholder: "off", label: "Per run override", hint: "Replaces the token budget of every workflow. Each sub-workflow is a run with its own budget." },
   { group: "Runs", name: "checkpoint_retention_days", number: true, placeholder: "30", label: "Resumable for (days)", hint: "A failed, cancelled or abandoned run can be resumed this long: then its checkpoints are deleted." },
   { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
   { group: "Analytics", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A node's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
@@ -233,7 +241,7 @@ function projectSection(data) {
   }
   explain();
   const save = async () => {
-    const body = { ...data.settings };  // with the settings only v2 shows (timeouts)
+    const body = {};
     for (const field of PROJECT_FIELDS) {
       const raw = inputs[field.name].value;
       body[field.name] = field.list ? raw.split("\n").map((s) => s.trim()).filter(Boolean)
@@ -255,15 +263,22 @@ function projectSection(data) {
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
     setTimeout(() => show(...settingsSections(result)), 1200);
   };
-  return el("section", { class: "settings-card" },
+  // The Save bar sticks to the bottom of the window and says when there are unsaved changes
+  const dirty = el("span", { class: "muted small" });
+  const section = el("section", { class: "settings-card" },
     el("h3", {}, "Project"),
     el("p", { class: "muted" },
       editable ? ["Shared settings in ", el("code", {}, data.file), ". Relative paths are relative to ",
         el("code", {}, data.root), "."]
         : "Read-only: the studio was started without a settings file."),
     Object.entries(groups).map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
-    editable ? el("div", { class: "create-actions" }, el("button", { class: "primary", onclick: save }, "Save")) : null,
-    message);
+    editable ? el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, "Save"), dirty, message) : message);
+  for (const kind of ["input", "change"]) {
+    section.addEventListener(kind, (event) => {
+      if (event.target.closest(".settings-group")) dirty.textContent = "Unsaved changes";
+    });
+  }
+  return section;
 }
 
 function serverSection(data) {
@@ -279,9 +294,21 @@ function serverSection(data) {
       el("dt", {}, "Address"), el("dd", { class: "mono" }, location.host)));
 }
 
+// A side nav of the cards and the Project card's groups (buttons that scroll: the hash is the route)
 function settingsSections(data) {
-  return [el("h2", {}, "Settings"),
-    el("div", { class: "settings" }, preferencesSection(), projectSection(data), serverSection(data))];
+  const cards = [preferencesSection(), projectSection(data), serverSection(data)];
+  const anchors = [];
+  for (const card of cards) {
+    anchors.push([card, card.querySelector("h3")?.textContent || "", false]);
+    for (const legend of card.querySelectorAll("fieldset.settings-group > legend")) anchors.push([legend.parentElement, legend.textContent, true]);
+  }
+  const nav = el("nav", { class: "settings-nav", "aria-label": "Settings sections" },
+    anchors.map(([target, label, sub]) => el("button", {
+      type: "button", class: sub ? "link sub" : "link",
+      onclick: () => target.scrollIntoView({ behavior: "smooth", block: "start" }),
+    }, label)));
+  return [pageHead("Settings", "Your preferences are kept in this browser; the project's are shared through its settings file."),
+    el("div", { class: "settings-layout" }, nav, el("div", { class: "settings" }, cards))];
 }
 
 function renderSettings(data) {

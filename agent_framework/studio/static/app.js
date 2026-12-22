@@ -6,7 +6,6 @@
 
 const view = document.getElementById("view");
 const liveIndicator = document.getElementById("live");
-const RUN_STATUSES = ["queued", "running", "suspended", "succeeded", "failed", "cancelled", "abandoned"];
 // A run in one of these may still change: its page keeps refreshing
 const ACTIVE_RUN_STATUSES = ["queued", "running", "suspended"];
 const listRefreshMs = () => prefs().refreshSeconds * 1000; // lists, always (Settings)
@@ -29,6 +28,9 @@ const LONG_STRING = 300; // strings longer than this are clipped until "show mor
 let selectedNode = null; // the workflow node selected in the graph (see selectNode); reset on navigation
 let shownGraph = null; // the graph drawing on screen, kept while only statuses change (see graphElement)
 let graphColour = "run"; // what a run's graph colours: this run's statuses, or a KPI (KPI_COLOURS)
+let selectionListener = null; // the current page's reaction to a selected node (the run page's node panel)
+let runTab = "graph"; // the run page's open tab, kept across runs and in the URL (?tab=), so a reload keeps it
+let createJsonOpen = false; // whether the Create page shows the JSON drawer
 
 // A DOM element; string and number children become text, never HTML.
 function el(tag, attrs = {}, ...children) {
@@ -220,6 +222,7 @@ const NODE ="g.node[data-node-id]"; // a workflow node's element in a graph draw
 function selectNode(nodeId, scroll = false) {
   selectedNode = nodeId;
   showSelection(scroll);
+  if (selectionListener) selectionListener(nodeId);
 }
 
 function showSelection(scroll = false) {
@@ -227,15 +230,17 @@ function showSelection(scroll = false) {
   if (selectedNode === null) return;
   const id = CSS.escape(selectedNode);
   for (const node of view.querySelectorAll(`svg.graph g.node[data-node-id="${id}"]`)) node.classList.add("selected");
-  const rows = [...view.querySelectorAll(`tr[data-node="${id}"], details[data-node="${id}"]`)];
+  const rows = [...view.querySelectorAll(`tr[data-node="${id}"], details[data-node="${id}"], .timeline-row[data-node="${id}"]`)];
   for (const row of rows) {
     row.classList.add("selected");
     if (row.tagName === "DETAILS") row.open = true; // a node form on the Create page
   }
-  if (scroll && rows.length) rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
+  const target = rows.find((row) => !row.closest(".inspector")); // the Create page's inspector shows its card anyway
+  if (scroll && target) target.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
-// A workflow graph (the API's `graph`, see graph.js), scaled to the page width (from 60% to 100% of its size).
+// A workflow graph (the API's `graph`, see graph.js) on a canvas: the drawing fills it, so zoom and pan
+// use all of it. Fitted, the graph is centred at 60% to 100% of its size (a larger one scrolls).
 // Drag to pan; Ctrl + scroll (or pinch) and the buttons zoom; Fit shows all of it again. Click (or Enter
 // on) a node to select it; hover (or focus) one to trace what it depends on and what depends on it.
 // options.diagram: the API's Mermaid text, for a Copy button; options.describe(nodeId): tooltip lines.
@@ -266,22 +271,33 @@ function graphElement(graph, missing, options = {}) {
   }
   const state = { graph, options, view, drawing };
   if (options.edit) editable(drawing, graph, options.edit);
-  const full = drawing.viewBox.baseVal;
-  const fit = { x: full.x, y: full.y, width: full.width, height: full.height };
-  let box = { ...fit };
-  const show = () => drawing.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`);
+  const { width, height } = drawing.viewBox.baseVal;
+  const frame = { width, height: height + GRAPH_TOOLS_HEIGHT }; // what Fit shows: the graph below its tools
+  const fit = { x: width / 2, y: (height - GRAPH_TOOLS_HEIGHT) / 2, zoom: 1 };
+  let at = fit; // the graph point in the middle of the canvas, and the zoom relative to Fit
+  // Pixels per graph unit: fitted, never larger than 1:1
+  const scaleOf = (rect, zoom) => Math.min(1, rect.width / frame.width, rect.height / frame.height) * zoom;
+  const show = () => {
+    const rect = drawing.getBoundingClientRect();
+    if (!rect.width || !rect.height) return; // not on the page
+    const scale = scaleOf(rect, at.zoom);
+    const [w, h] = [rect.width / scale, rect.height / scale];
+    drawing.setAttribute("viewBox", `${at.x - w / 2} ${at.y - h / 2} ${w} ${h}`);
+  };
+  new ResizeObserver(show).observe(drawing); // also once it is on the page
   // Zoom by factor (> 1: in) around a point given as fractions of the view (default: its centre)
-  const zoom = (factor, fx = 0.5, fy = 0.5) => {
-    const width = Math.min(fit.width * 4, Math.max(fit.width / 8, box.width / factor));
-    const height = width * (fit.height / fit.width);
-    box = { x: box.x + (box.width - width) * fx, y: box.y + (box.height - height) * fy, width, height };
+  const zoomBy = (factor, fx = 0.5, fy = 0.5) => {
+    const rect = drawing.getBoundingClientRect();
+    const zoom = Math.min(8, Math.max(1 / 4, at.zoom * factor));
+    const shift = 1 / scaleOf(rect, at.zoom) - 1 / scaleOf(rect, zoom);
+    at = { x: at.x + (fx - 0.5) * rect.width * shift, y: at.y + (fy - 0.5) * rect.height * shift, zoom };
     show();
   };
   drawing.addEventListener("wheel", (event) => {
     if (!event.ctrlKey && !event.metaKey) return; // plain scrolling scrolls the page
     event.preventDefault();
     const rect = drawing.getBoundingClientRect();
-    zoom(Math.exp(-event.deltaY / 300), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+    zoomBy(Math.exp(-event.deltaY / 300), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
   }, { passive: false });
 
   // Drag to pan (mouse; touch scrolls the page). A press that doesn't move is a click.
@@ -292,13 +308,13 @@ function graphElement(graph, missing, options = {}) {
   drawing.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || event.pointerType !== "mouse") return;
     const from = state.options.edit ? event.target.closest(LINKABLE) : null;
-    drag = { x: event.clientX, y: event.clientY, box: { ...box }, from, line: null };
+    drag = { x: event.clientX, y: event.clientY, at, from, line: null };
     pressed = event.target.closest(NODE);
     dragged = false;
     drawing.setPointerCapture(event.pointerId);
   });
   // A pointer's position in the drawing's coordinates
-  const at = (event) => new DOMPoint(event.clientX, event.clientY).matrixTransform(drawing.getScreenCTM().inverse());
+  const pointAt = (event) => new DOMPoint(event.clientX, event.clientY).matrixTransform(drawing.getScreenCTM().inverse());
   drawing.addEventListener("pointermove", (event) => {
     if (!drag) return;
     if (!dragged && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
@@ -312,7 +328,7 @@ function graphElement(graph, missing, options = {}) {
         drag.line.setAttribute("y1", shape.y + shape.height / 2);
         drawing.append(drag.line);
       }
-      const point = at(event);
+      const point = pointAt(event);
       drag.line.setAttribute("x2", point.x);
       drag.line.setAttribute("y2", point.y);
       const over = document.elementFromPoint(event.clientX, event.clientY)?.closest(LINKABLE);
@@ -321,8 +337,8 @@ function graphElement(graph, missing, options = {}) {
       return;
     }
     drawing.classList.add("dragging");
-    const scale = box.width / drawing.getBoundingClientRect().width;
-    box = { ...drag.box, x: drag.box.x - (event.clientX - drag.x) * scale, y: drag.box.y - (event.clientY - drag.y) * scale };
+    const scale = scaleOf(drawing.getBoundingClientRect(), at.zoom);
+    at = { ...at, x: drag.at.x - (event.clientX - drag.x) / scale, y: drag.at.y - (event.clientY - drag.y) / scale };
     show();
   });
   const stop = (event) => {
@@ -384,14 +400,15 @@ function graphElement(graph, missing, options = {}) {
   drawing.addEventListener("focusin", (event) => trace(event.target.closest("g.node")));
   drawing.addEventListener("focusout", () => trace(null));
 
-  drawing.style.maxWidth = `${fit.width}px`; // never larger than 1:1
-  drawing.style.minWidth = `${Math.round(fit.width * 0.6)}px`; // nor too small to read: the box scrolls
+  // The canvas sizes the drawing from these (style.css)
+  drawing.style.setProperty("--frame-width", frame.width);
+  drawing.style.setProperty("--frame-height", frame.height);
   view.append(
     el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom, click a node to find it below" },
       group("Zoom",
-        el("button", { type: "button", class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => zoom(1.25) }, icon("plus")),
-        el("button", { type: "button", class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoom(0.8) }, icon("minus")),
-        el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, icon("fit"), "Fit")),
+        el("button", { type: "button", class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => zoomBy(1.25) }, icon("plus")),
+        el("button", { type: "button", class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoomBy(0.8) }, icon("minus")),
+        el("button", { type: "button", title: "Show the whole graph", onclick: () => { at = fit; show(); } }, icon("fit"), "Fit")),
       options.diagram
         ? copyButton("Copy as Mermaid", () => state.options.diagram,
           "Copy the graph as a Mermaid flowchart (renders on GitHub)")
@@ -401,6 +418,7 @@ function graphElement(graph, missing, options = {}) {
   return view;
 }
 
+const GRAPH_TOOLS_HEIGHT = 44; // kept free above a fitted graph: its tools lie over the canvas
 const LINKABLE = "g.node[data-node-id][tabindex]"; // a node a canvas line can start or end on (no end event)
 
 // The canvas (graphElement's options.edit): marks the nodes and cycle edges validation points at
@@ -579,6 +597,36 @@ function forgetModels() {
   modelsRequest = null;
 }
 
+// The MCP servers' tools (GET /api/tools), asked once per page load
+let toolsRequest = null;
+function listedTools() {
+  toolsRequest ??= fetch("api/tools").then((response) => response.json())
+    .catch((error) => ({ tools: [], error: error.message }));
+  return toolsRequest;
+}
+
+// A field's "x-available" marker as { source, ...filters }, or null (see core/availability.py)
+function availableSpec(schema) {
+  const marker = schema?.["x-available"];
+  if (!marker) return null;
+  return typeof marker === "string" ? { source: marker } : marker;
+}
+
+// The IDs an "x-available" marker allows: the listed models' or tools' that pass its filters
+async function availableIds(spec) {
+  let records = (await listedTools()).tools;
+  if (spec.source === "models") {
+    // As a run determines them: the listed models, else the default model alone (assumed, no tools)
+    const listed = await listedModels();
+    records = listed.models?.length ? listed.models
+      : listed.default_model ? [{ model_id: listed.default_model, capabilities: ["reasoning", "json_output", "instruction_following"] }] : [];
+  }
+  const idKey = spec.source === "models" ? "model_id" : "tool_id";
+  const passes = (record) => Object.entries(spec).every(([key, wanted]) => key === "source" ||
+    (Array.isArray(wanted) ? wanted.every((w) => (record[key] || []).includes(w)) : record[key] === wanted));
+  return (records || []).filter(passes).map((record) => record[idKey]);
+}
+
 // What the model lists say about a model: where it is listed, loaded, context, tools, vision
 function modelLabel(model) {
   return [
@@ -612,61 +660,149 @@ function show(...children) {
   fill(view, ...children);
 }
 
+// The connection state, always shown so the header never shifts: live (the page updates
+// itself), reconnecting, or idle (a page that doesn't update itself)
 function setLive(state) {
-  liveIndicator.className = state ? `live ${state}` : "live";
-  liveIndicator.textContent = { on: "Live", offline: "Reconnecting…" }[state] || "";
+  const shown = state || "idle";
+  liveIndicator.className = `live ${shown}`;
+  liveIndicator.textContent = { on: "Live", offline: "Reconnecting…", idle: "Idle" }[shown];
+  liveIndicator.title = { on: "This page updates as runs change", offline: "Lost the connection; retrying",
+    idle: "This page doesn't update by itself" }[shown];
 }
 
+// A page's head: its title, a line on what it shows and its main actions
+function pageHead(title, subtitle, ...actions) {
+  return el("div", { class: "page-head" },
+    el("div", { class: "page-title" }, el("h2", {}, title), subtitle ? el("p", { class: "muted" }, subtitle) : null),
+    actions.length ? el("div", { class: "page-actions" }, actions) : null);
+}
+
+// A page's breadcrumb: its section, then the page; each crumb a [href, label] link or a label
+function crumbs(...items) {
+  return el("nav", { class: "breadcrumb", "aria-label": "Breadcrumb" }, items.map((item, i) => [
+    i ? el("span", { "aria-hidden": "true" }, "/") : null,
+    Array.isArray(item) ? el("a", { href: item[0] }, item[1]) : el("span", {}, item)]));
+}
+
+// A link styled as a button: navigation, not an action on the page
+function linkButton(href, label, { primary = false, iconName = null, title = null } = {}) {
+  return el("a", { href, class: primary ? "button primary" : "button", ...(title ? { title } : {}) },
+    iconName ? icon(iconName) : null, label);
+}
+
+// One overview tile: a label and a value, optionally a link
+function tile(label, value, { href = null, tone = null, title = null, note = null } = {}) {
+  const attrs = { class: tone ? `tile ${tone}` : "tile", ...(title ? { title } : {}) };
+  const content = [el("span", { class: "tile-label" }, label), el("span", { class: "tile-value" }, value),
+    note ? el("span", { class: "tile-note" }, note) : null];
+  return href ? el("a", { ...attrs, href }, content) : el("div", attrs, content);
+}
+
+// A run's row in a run list (status, workflow, started, duration, nodes); longest: the
+// longest listed duration, which the duration bars are relative to
+function runRow(run, longest, { workflow = true } = {}) {
+  const lib = window.studioLib;
+  const open = () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; };
+  return el("tr", {
+    class: "clickable",
+    tabindex: "0",
+    onclick: open,
+    onkeydown: (event) => { if (event.key === "Enter") open(); },
+  },
+  el("td", {}, badge(run.status)),
+  el("td", { class: "run-name" },
+    workflow
+      ? el("a", { href: `#/runs/${encodeURIComponent(run.run_id)}`, onclick: (event) => event.stopPropagation() },
+        run.workflow_name || run.workflow_id)
+      : null,
+    el("div", { class: workflow ? "run-meta" : "run-meta solo" },
+      run.version ? `v${run.version}` : null, run.version ? " · " : null, lib.trigger(run),
+      run.error ? el("span", { class: "run-error", title: run.error }, ` · ${run.error}`) : null)),
+  el("td", {}, el("span", { title: time(run.started_at) }, lib.ago(run.started_at))),
+  el("td", { class: "num" },
+    el("span", { class: "duration" },
+      run.duration_ms ? el("span", { class: "duration-bar", "aria-hidden": "true" },
+        el("span", { style: `width:${Math.max(3, (run.duration_ms / longest) * 100)}%` })) : null,
+      duration(run.duration_ms) || "–")),
+  el("td", { class: "num", "data-label": "Nodes" }, run.nodes_executed ?? "",
+    run.nodes_failed ? el("span", { class: "nodes-failed" }, ` · ${run.nodes_failed} failed`) : null));
+}
+
+function runTable(rows, { workflow = true } = {}) {
+  return el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+    el("thead", {}, el("tr", {},
+      el("th", { style: "width:14%" }, "Status"), el("th", {}, workflow ? "Workflow" : "Run"),
+      el("th", { style: "width:13%" }, "Started"),
+      el("th", { class: "num", style: "width:16%" }, "Duration"), el("th", { class: "num", style: "width:12%" }, "Nodes"))),
+    el("tbody", {}, rows)));
+}
+
+const STATUS_CHIPS = [["all", "All"], ["running", "Running"], ["waiting", "Waiting"], ["failed", "Failed"],
+  ["succeeded", "Succeeded"], ["cancelled", "Cancelled"]];
+
+// The run list: the last day at a glance, status chips with counts (filtered here, so
+// every chip can count), dry runs optionally hidden, then the runs, status first
 function renderList(data, params) {
-  const filter = (name, label, options) =>
-    el("label", {}, label,
-      el("select", {
-        name,
-        onchange: (event) => {
-          if (event.target.value) params.set(name, event.target.value);
-          else params.delete(name);
-          location.hash = `#/?${params}`;
-        },
-      },
-      el("option", { value: "" }, "all"),
-      options.map((value) => {
-        const option = el("option", { value }, value);
-        if (params.get(name) === value) option.selected = true;
-        return option;
-      })));
+  const lib = window.studioLib;
+  const go = () => { location.hash = `#/?${params}`; };
+  const hideDry = params.get("hide_dry") === "1";
+  const group = lib.STATUS_GROUPS[params.get("status")] ? params.get("status") : "all";
+  const pool = lib.filterRuns(data.runs, "all", hideDry);
+  const counts = lib.statusCounts(pool);
+  const runs = lib.filterRuns(pool, group);
+  const summary = lib.overview(data.runs);
+  const longest = Math.max(1, ...runs.map((run) => run.duration_ms || 0));
 
-  const rows = data.runs.map((run) =>
-    el("tr", {
-      class: "clickable",
-      tabindex: "0",
-      onclick: () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; },
-      onkeydown: (event) => {
-        if (event.key === "Enter") location.hash = `#/runs/${encodeURIComponent(run.run_id)}`;
-      },
+  const chip = ([key, label]) => (key === "cancelled" && !counts.cancelled && group !== key ? null
+    : el("button", {
+      type: "button",
+      class: key === group ? "chip on" : "chip",
+      "aria-pressed": String(key === group),
+      onclick: () => { if (key === "all") params.delete("status"); else params.set("status", key); go(); },
+    }, label, el("span", { class: "chip-count" }, counts[key])));
+
+  const workflows = [...new Set([...data.workflow_ids, params.get("workflow_id")].filter(Boolean))].sort();
+  const workflowSelect = el("select", {
+    "aria-label": "Workflow",
+    onchange: (event) => {
+      if (event.target.value) params.set("workflow_id", event.target.value); else params.delete("workflow_id");
+      go();
     },
-    el("td", {}, run.workflow_name || run.workflow_id, el("div", { class: "muted" }, run.workflow_id)),
-    el("td", {}, run.version ?? ""),
-    el("td", {}, badge(run.status), dryRunBadge(run)),
-    el("td", {}, time(run.started_at)),
-    el("td", { class: "num" }, duration(run.duration_ms)),
-    el("td", { class: "num" }, run.nodes_executed ?? ""),
-    el("td", { class: "num" }, run.nodes_failed ?? "")));
+  }, el("option", { value: "" }, "All workflows"), workflows.map((id) => {
+    const option = el("option", { value: id }, id);
+    if (params.get("workflow_id") === id) option.selected = true;
+    return option;
+  }));
 
+  const rows = runs.map((run) => runRow(run, longest));
+
+  const filtered = group !== "all" || hideDry || params.get("workflow_id");
   show(
-    el("h2", {}, "Runs"),
-    el("div", { class: "filters" },
-      // keep a selected workflow that has no runs (e.g. linked from its page) selectable
-      filter("workflow_id", "Workflow", [...new Set([...data.workflow_ids, params.get("workflow_id")].filter(Boolean))].sort()),
-      filter("status", "Status", RUN_STATUSES)),
+    pageHead("Runs", "Everything your workflows did, newest first.",
+      linkButton("#/workflows", "Start a run", { primary: true, iconName: "play" })),
+    el("section", { class: "tiles", "aria-label": "Last 24 hours, dry runs left out" },
+      tile("Runs", summary.runs, { note: "last 24 h, dry runs left out" }),
+      tile("Success rate", summary.success_rate === null ? "–" : `${Math.round(summary.success_rate * 100)}%`,
+        { title: "Succeeded of the runs that finished (succeeded or failed)", note: "of the finished runs, last 24 h" }),
+      tile("Waiting on you", summary.waiting ? `${summary.waiting} →` : "0",
+        { href: "#/inbox", tone: summary.waiting ? "attention" : null, note: summary.waiting ? "in the Inbox" : "nothing waiting" }),
+      tile("p95 duration", summary.p95_ms === null ? "–" : duration(summary.p95_ms), { note: "of the finished runs, last 24 h" })),
+    el("div", { class: "toolbar" },
+      el("div", { class: "chips", role: "group", "aria-label": "Status" }, STATUS_CHIPS.map(chip)),
+      el("span", { class: "spacer" }),
+      el("label", { class: "switch-label" },
+        el("input", {
+          type: "checkbox",
+          ...(hideDry ? { checked: "" } : {}),
+          onchange: (event) => { if (event.target.checked) params.set("hide_dry", "1"); else params.delete("hide_dry"); go(); },
+        }), "Hide dry runs"),
+      workflowSelect),
     rows.length
-      ? el("table", {},
-        el("thead", {}, el("tr", {},
-          el("th", {}, "Workflow"), el("th", {}, "Version"), el("th", {}, "Status"),
-          el("th", {}, "Started"), el("th", { class: "num" }, "Duration"),
-          el("th", { class: "num" }, "Nodes executed"), el("th", { class: "num" }, "Nodes failed"))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" },
-        params.get("workflow_id") || params.get("status") ? "No runs match these filters." : "No runs recorded yet."));
+      ? runTable(rows)
+      : el("div", { class: "empty" },
+        filtered ? ["No runs match these filters. ", el("a", { href: "#/" }, "Clear filters")]
+          : ["No runs yet. ", el("a", { href: "#/workflows" }, "Start one from a workflow"), " or ",
+            el("a", { href: "#/create?start" }, "create a workflow"), "."]));
 }
 
 // Analytics: KPIs of the run's workflow over its last runs (run.analytics, from
@@ -709,29 +845,147 @@ function kpiLines(kpis, analytics) {
   ].join("\n");
 }
 
-// The workflow's KPIs, against which this run is set
-function baselineSection(analytics) {
-  if (!analytics) return null;
-  const workflow = analytics.workflow;
-  const marks = analytics.run?.marks || [];
-  const above = (name) => (marks.includes(name)
-    ? el("span", { class: "above", title: "This run is above the baseline's p95" }, " · this run is above p95") : null);
-  return [
-    el("div", { class: "log-heading" }, el("h3", {}, "Baseline"),
-      el("a", { href: `#/analytics/${encodeURIComponent(analytics.workflow_id)}` }, "Workflow analytics ›")),
-    analytics.runs
-      ? facts([
-        ["Runs", [`${analytics.runs} of the last ${analytics.last} finished runs`,
-          analytics.abandoned ? `, ${analytics.abandoned} abandoned` : ""]],
-        ["Versions", analytics.versions.map((v, i) => [i ? ", " : "",
-          el("span", { title: `since ${time(v.since)}` }, `${v.version} (${v.runs})`)])],
-        ["Success rate", [percent(workflow.success_rate), trendArrow(workflow.trend, "success_rate")]],
-        ["Duration p50 / p95", [spread(workflow.duration_ms, duration), above("duration_ms")]],
-        ["Tokens p50 / p95", [spread(workflow.tokens, String), above("tokens")]],
-      ])
-      : el("p", { class: "muted" }, "No other finished runs of this workflow to compare with yet " +
-        "(dry runs, cancelled and running ones don't count)."),
-  ];
+// A node execution's detail (payloads, lessons), fetched again once its record changes
+function nodeDetail(run, node) {
+  const key = JSON.stringify([node.status, node.memory, node.payloads]);
+  let entry = nodeDetails.get(node.node_run_id);
+  if (!entry || entry.key !== key) {
+    const url = `api/runs/${encodeURIComponent(run.run_id)}/nodes/${encodeURIComponent(node.node_run_id)}`;
+    entry = { key, detail: entry?.detail, promise: fetchJson(url) };
+    nodeDetails.set(node.node_run_id, entry);
+    const fetched = entry;
+    fetched.promise.then((detail) => { fetched.detail = detail; });
+  }
+  return entry;
+}
+
+// Tabs that show one of their panels (the others hidden): [[key, label, panel], ...]; a
+// panel of null leaves its tab out. onchange(key) after a switch.
+function tabPanels(tabs, current, onchange) {
+  const shown = tabs.filter(([, , panel]) => panel);
+  const active = shown.some(([key]) => key === current) ? current : shown[0]?.[0];
+  const buttons = shown.map(([key, label]) => el("button", {
+    type: "button", role: "tab", class: key === active ? "tab active" : "tab", "aria-selected": String(key === active),
+    onclick: () => {
+      for (const [k, , panel] of shown) panel.hidden = k !== key;
+      for (const button of buttons) {
+        const on = button.dataset.tab === key;
+        button.classList.toggle("active", on);
+        button.setAttribute("aria-selected", String(on));
+      }
+      onchange(key);
+    },
+  }, label));
+  buttons.forEach((button, i) => { button.dataset.tab = shown[i][0]; });
+  const panels = shown.map(([key, , panel]) => {
+    panel.hidden = key !== active;
+    panel.setAttribute("role", "tabpanel");
+    return panel;
+  });
+  return [el("div", { class: "subtabs", role: "tablist" }, buttons), panels];
+}
+
+// The run's node executions on one time axis (lib.timeline): click a bar to select its node
+function timelineChart(run) {
+  const { span_ms: span, rows } = window.studioLib.timeline(run);
+  const byId = Object.fromEntries(run.nodes.map((node) => [node.node_run_id, node]));
+  return el("div", { class: "timeline" },
+    el("div", { class: "timeline-axis", "aria-hidden": "true" }, el("span", {}),
+      el("div", {}, [0, 0.25, 0.5, 0.75, 1].map((f) => el("span", { style: `left:${f * 100}%` }, duration(span * f) || "0 ms")))),
+    rows.map((row) => {
+      const node = byId[row.node_run_id];
+      const label = `${row.node_id}${node.loop_iteration !== null && node.loop_iteration !== undefined ? ` [${node.loop_iteration}]` : ""}`;
+      return el("div", { class: "timeline-row", "data-node": row.node_id },
+        el("span", { class: "timeline-label", style: `padding-left:${row.level * 14}px`, title: label }, label),
+        el("div", { class: "timeline-track" },
+          el("button", {
+            type: "button",
+            class: `timeline-bar ${row.status}${row.running ? " live" : ""}`,
+            style: `left:${row.offset * 100}%;width:max(6px, ${row.width * 100}%)`,
+            title: `${label} · ${row.status} · ${duration(node.duration_ms) || "running"}`,
+            onclick: () => selectNode(row.node_id === selectedNode ? null : row.node_id),
+          }, el("span", {}, duration(node.duration_ms)))));
+    }));
+}
+
+// The side panel of the node selected in the graph, timeline or table: its execution in
+// this run (the failed one, else the last; a loop's others to choose from), error, KPIs
+// over the last runs, and captured input / output and lessons
+const panelExecution = new Map(); // node_id -> the node_run_id chosen in the panel
+const shownRunIds = new Set(); // runs whose page was drawn: a failed run selects its failed node once
+// A workflow node's child run (#256): its status and a link to its page
+function childRunLink(run, childRunId) {
+  const child = (run.children || []).find((c) => c.run_id === childRunId);
+  return el("p", { class: "child-run" }, child ? [badge(child.status), " "] : null,
+    el("a", { href: `#/runs/${encodeURIComponent(childRunId)}` },
+      `Open the run of ${child?.workflow_name || child?.workflow_id || "its workflow"}`));
+}
+
+// A workflow node's status in the graph is its child run's, once it has one (#256),
+// in the graph's node statuses
+const RUN_AS_NODE_STATUS = { queued: "running", suspended: "waiting", cancelled: "failed", abandoned: "failed" };
+function withChildStatuses(run, graph) {
+  if (!graph || !(run.children || []).length) return graph;
+  const childStatus = Object.fromEntries(run.children.map((c) => [c.run_id, RUN_AS_NODE_STATUS[c.status] || c.status]));
+  const status = {};
+  for (const node of run.nodes) if (childStatus[node.child_run_id]) status[node.node_id] = childStatus[node.child_run_id];
+  return { ...graph, nodes: graph.nodes.map((n) => (status[n.node_id] ? { ...n, status: status[n.node_id] } : n)) };
+}
+
+function nodePanel(run, nodeId) {
+  const panel = el("aside", { class: "node-panel", "aria-label": "Selected node" });
+  if (!nodeId) {
+    fill(panel, el("p", { class: "muted" }, "Select a node in the graph, timeline or table to see its execution here."));
+    return panel;
+  }
+  const executions = run.nodes.filter((node) => node.node_id === nodeId);
+  const close = el("button", { type: "button", class: "icon", "aria-label": "Close", title: "Close", onclick: () => selectNode(null) }, icon("close"));
+  const graphNode = run.graph?.nodes.find((n) => n.node_id === nodeId);
+  if (!executions.length) {
+    fill(panel, el("div", { class: "panel-head" }, el("h3", { class: "mono" }, nodeId), close),
+      el("p", { class: "muted" }, `${graphNode?.kind ? `${graphNode.kind} · ` : ""}not run in this run.`));
+    return panel;
+  }
+  const chosen = executions.find((node) => node.node_run_id === panelExecution.get(nodeId))
+    || executions.find((node) => node.status === "failed") || executions[executions.length - 1];
+  const kpis = run.analytics?.nodes?.[nodeId];
+  const data = el("div", { class: "panel-data" });
+  const entry = nodeDetail(run, chosen);
+  const draw = (detail) => {
+    const input = detail.payloads.find((p) => p.kind === "input");
+    const output = detail.payloads.find((p) => p.kind === "output");
+    fill(data,
+      chosen.payloads?.length ? [payloadPanel(input, "Input", `panel:${chosen.node_run_id}:input`, `${run.run_id}_${nodeId}_input`),
+        payloadPanel(output, "Output", `panel:${chosen.node_run_id}:output`, `${run.run_id}_${nodeId}_output`)]
+        : el("p", { class: "muted" }, "Input and output weren't captured for this node execution."),
+      chosen.memory ? lessonsPanel(chosen, detail.lessons) : null);
+  };
+  if (entry.detail) draw(entry.detail); else fill(data, el("p", { class: "muted" }, "Loading…"));
+  entry.promise.then(draw, (error) => fill(data, el("p", { class: "error" }, `Can't load the node execution: ${error.message}`)));
+  fill(panel,
+    el("div", { class: "panel-head" },
+      el("div", {}, badge(chosen.status), " ", el("span", { class: "muted" }, chosen.node_type)),
+      close),
+    el("h3", { class: "mono" }, nodeId),
+    executions.length > 1
+      ? el("label", { class: "panel-execution" }, "Execution",
+        choice(chosen.node_run_id, executions.map((node, i) => [node.node_run_id,
+          `${i + 1} of ${executions.length}${node.loop_iteration !== null && node.loop_iteration !== undefined ? ` · iteration ${node.loop_iteration}` : ""} · ${node.status}`]),
+        (value) => { panelExecution.set(nodeId, value); selectNode(nodeId); }))
+      : null,
+    el("dl", { class: "panel-facts" },
+      [["Duration", duration(chosen.duration_ms)], ["Attempts", chosen.attempts], ["Model", chosen.model],
+        ["Tokens", chosen.total_tokens], ["Tool calls", chosen.tool_calls],
+        ["Memory", chosen.memory ? memoryCounts(chosen.memory.used, chosen.memory.learned) : null]]
+        .filter(([, value]) => value !== null && value !== undefined && value !== "")
+        .map(([term, value]) => el("div", {}, el("dt", {}, term), el("dd", {}, value)))),
+    chosen.child_run_id ? childRunLink(run, chosen.child_run_id) : null,
+    chosen.error ? el("p", { class: "error" }, chosen.error) : null,
+    kpis ? el("p", { class: "muted panel-kpis", title: kpiLines(kpis, run.analytics) },
+      `Last ${run.analytics.runs} runs: failed ${percent(kpis.failure_rate)}`,
+      chosen.node_type === "task" ? ` · first pass ${percent(kpis.first_pass_rate)}` : "") : null,
+    data);
+  return panel;
 }
 
 async function renderRun(run) {
@@ -751,8 +1005,6 @@ async function renderRun(run) {
       ["Version", run.version ?? ""],
       ["Run ID", run.run_id],
       ["Status", [badge(run.status), dryRunBadge(run)]],
-      run.resumed_from
-        ? ["Resumes", el("a", { href: `#/runs/${encodeURIComponent(run.resumed_from)}` }, run.resumed_from)] : null,
       ["Started", time(run.started_at)],
       ["Finished", time(run.finished_at)],
       ["Duration", duration(run.duration_ms)],
@@ -788,7 +1040,7 @@ async function renderRun(run) {
       }),
       edges: run.graph.edges.map((e) => ({ ...e, status: null })),
     }
-    : run.graph;
+    : withChildStatuses(run, run.graph);
   const kpiDescribe = (nodeId) => (analytics.nodes[nodeId] ? kpiLines(analytics.nodes[nodeId], analytics) : "not run in the last runs");
   const graph = graphElement(shown,
     `No definition of ${run.workflow_id} version ${run.version} in the workflows directory, ` +
@@ -849,15 +1101,7 @@ async function renderRun(run) {
         expandedNodes.has(node.node_run_id) ? payloadPair(input, output, node.node_run_id, `${run.run_id}_${node.node_id}`) : null,
         expandedMemory.has(node.node_run_id) ? lessonsPanel(node, detail.lessons) : null);
     };
-    const key = JSON.stringify([node.status, node.memory, node.payloads]);
-    let entry = nodeDetails.get(node.node_run_id);
-    if (!entry || entry.key !== key) {
-      const url = `api/runs/${encodeURIComponent(run.run_id)}/nodes/${encodeURIComponent(node.node_run_id)}`;
-      entry = { key, detail: entry?.detail, promise: fetchJson(url) };
-      nodeDetails.set(node.node_run_id, entry);
-      const fetched = entry;
-      fetched.promise.then((detail) => { fetched.detail = detail; });
-    }
+    const entry = nodeDetail(run, node);
     if (entry.detail) draw(entry.detail); // the last fetch meanwhile, so a refresh doesn't flicker
     entry.promise.then(draw, (error) => fill(cell, el("p", { class: "error" }, `Can't load the node execution: ${error.message}`)));
     return el("tr", { class: "payload-row" }, cell);
@@ -920,63 +1164,151 @@ async function renderRun(run) {
       el("td", { class: "num" }, call.result_chars ?? ""),
       el("td", { class: "error" }, call.error_type ?? "")));
 
+  // What happened first (headline, error, actions), then the numbers, then tabs with a node panel
+  const lib = window.studioLib;
+  const head = lib.headline(run);
+  const totalTokens = lib.tokens(run);
+  const models = [...new Set(run.nodes.map((node) => node.model).filter(Boolean))];
+  const marks = analytics?.run?.marks || [];
+  const name = run.workflow_name || run.workflow_id;
+  for (const row of tbody.querySelectorAll("tr[data-node]")) {
+    row.classList.add("clickable");
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("button, a")) return;
+      selectNode(row.dataset.node === selectedNode ? null : row.dataset.node);
+    });
+  }
+  if (selectedNode === null && head.node_id && !shownRunIds.has(run.run_id)) selectedNode = head.node_id;
+  shownRunIds.add(run.run_id);
+  const panelSlot = el("div", { class: "panel-slot" }, nodePanel(run, selectedNode));
+  selectionListener = (nodeId) => fill(panelSlot, nodePanel(run, nodeId));
+  view.classList.add("wide");
+  // A dry run says so once, in its badge: not again as its trigger or its "dry-run" model
+  const dry = lib.isDryRun(run);
+  const shownModels = dry ? models.filter((model) => model !== "dry-run") : models;
+  const meta = [
+    run.version ? `v${run.version}` : null,
+    dry ? ((run.tags || []).includes("draft") ? "draft" : null) : lib.trigger(run),
+    el("span", { title: time(run.started_at) }, `started ${lib.ago(run.started_at)}`),
+    run.duration_ms ? duration(run.duration_ms) : null,
+    shownModels.length ? shownModels.join(", ") : null,
+    totalTokens !== null ? `${totalTokens.toLocaleString()} tokens` : null,
+    el("span", { class: "mono", title: "Run ID" }, run.run_id),
+    run.parent_run_id
+      ? el("a", { href: `#/runs/${encodeURIComponent(run.parent_run_id)}`, title: "The run whose workflow node runs this one" },
+        `run by node ${run.parent_node_id} of run ${run.parent_run_id.slice(0, 8)}`)
+      : null,
+    run.resumed_from
+      ? el("a", { href: `#/runs/${encodeURIComponent(run.resumed_from)}`, title: "The run this one goes on from: its finished nodes ran there" },
+        `resumes run ${run.resumed_from.slice(0, 8)}`)
+      : null,
+  ].filter(Boolean);
+  const success = analytics?.runs ? analytics.workflow.success_rate : null;
+  const durationP95 = analytics?.runs ? analytics.workflow.duration_ms.p95 : null;
+  // The note when there is no p95 / p50 to compare with, as the Workflow success card says it
+  const noComparison = analytics?.runs ? `too few of the last ${analytics.runs} runs to compare` : "no finished runs to compare yet";
+  const tokensP50 = analytics?.runs ? analytics.workflow.tokens.p50 : null;
+  const restoreChat = keepChat();
   show(
-    el("p", {}, el("a", { href: "#/" }, "← All runs")),
-    el("h2", {}, run.workflow_name || run.workflow_id),
-    summary,
-    // the workflow file with the run's ID and version
-    run.workflow_file ? el("div", { class: "create-actions" }, workflowDownloads(run.workflow_file, downloadMessage)) : null,
+    crumbs(["#/", "Runs"], run.workflow_file ? [`#/workflows/${workflowPath(run.workflow_file)}`, name] : name),
+    el("section", { class: `run-hero ${head.tone}` },
+      el("div", { class: "hero-mark", "aria-hidden": "true" }),
+      el("div", { class: "hero-text" },
+        el("h2", {}, head.node_id
+          ? ["Failed at ", el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
+          : head.title, dryRunBadge(run)),
+        el("p", { class: "hero-name" }, name),
+        run.error ? el("p", { class: "hero-error" }, run.error) : null,
+        el("p", { class: "hero-meta" }, meta.map((item, i) => [i ? " · " : "", item]))),
+      el("div", { class: "page-actions side-actions" },
+        run.workflow_file
+          ? linkButton(`#/workflows/${workflowPath(run.workflow_file)}?from_run=${encodeURIComponent(run.run_id)}`, "Re-run",
+            { primary: run.status === "failed" && !run.resumable, iconName: "play", title: "Open the workflow's Run form with this run's input" })
+          : null,
+        run.workflow_file ? workflowDownloads(run.workflow_file, downloadMessage) : null)),
     downloadMessage,
-    run.error ? el("p", { class: "error" }, run.error) : null,
     runEscalations(run),
     answerPanel(run),
     buildPanel(run),
-    baselineSection(analytics),
-    el("div", { class: "log-heading" }, el("h3", {}, "Graph"), colourChoice),
-    graph,
-    kpi
-      ? el("div", { class: "legend" },
-        BAND_STATUSES.map((s, i) => el("span", { class: `status ${s}` }, KPI_COLOURS[kpi].legend[i])),
-        el("span", { class: "status not_run" }, "too few executions"))
-      : run.graph
-      ? el("div", { class: "legend" },
-        ["succeeded", "failed", "skipped", "running", "waiting", "not_run"].map((s) =>
-          el("span", { class: `status ${s}` }, s.replace("_", " "))),
-        el("span", { class: "edge-key succeeded" }, "data passed"),
-        el("span", { class: "edge-key rejected" }, "input rejected"),
-        el("span", { class: "edge-key" }, "not run or failed"))
-      : null,
-    el("h3", {}, "Input and output"),
-    (run.payloads || []).length
-      ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id, ["Workflow input", "Workflow output"])
-      : el("p", { class: "muted" },
-        "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
-        "with WorkflowStatusLogger(capture_payloads=True)."),
-    el("h3", {}, "Node executions"),
-    el("table", {},
-      el("thead", {}, el("tr", {},
-        el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Status"),
-        el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
-        el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
-        el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
-        memoryColumn ? el("th", {}, "Memory") : null,
-        baselineColumn
-          ? el("th", { title: `The node over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
-          : null,
-        captured ? el("th", {}, "Data") : null)),
-      tbody),
-    toolRows.length
-      ? [
-        el("h3", {}, "Tool calls"),
-        el("table", {},
-          el("thead", {}, el("tr", {},
-            el("th", {}, "Node"), el("th", {}, "Tool"), el("th", {}, "Status"),
-            el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Argument chars"),
-            el("th", { class: "num" }, "Result chars"), el("th", {}, "Error"))),
-          el("tbody", {}, toolRows)),
-      ]
-      : null,
-    run.logs?.length ? logSection(run.logs) : null);
+    el("section", { class: "tiles side-tiles", "aria-label": "This run against the workflow's last runs" },
+      tile("Duration", duration(run.duration_ms) || "–", {
+        tone: marks.includes("duration_ms") ? "warning" : null,
+        note: durationP95 !== null ? `p95 of last ${analytics.runs}: ${duration(durationP95)}` : noComparison,
+      }),
+      tile("Tokens", totalTokens === null ? "–" : totalTokens.toLocaleString(), {
+        tone: marks.includes("tokens") ? "warning" : null,
+        note: tokensP50 !== null ? `p50 of last ${analytics.runs}: ${tokensP50}` : noComparison,
+      }),
+      tile("Node executions", run.nodes.length, {
+        tone: run.nodes.some((node) => node.status === "failed") ? "bad" : null,
+        note: [ACTIVE_RUN_STATUSES.includes(run.status) ? "so far" : null,
+          run.nodes.filter((node) => node.status === "failed").length
+            ? `${run.nodes.filter((node) => node.status === "failed").length} failed` : null].filter(Boolean).join(" · ") || "none failed",
+      }),
+      tile("Workflow success", success === null || success === undefined ? "–" : percent(success), {
+        href: `#/analytics/${encodeURIComponent(run.workflow_id)}`,
+        note: !analytics?.runs ? "no finished runs to compare yet"
+          : success === null || success === undefined ? `too few of the last ${analytics.runs} runs to rate`
+          : [`last ${analytics.runs} runs`, trendArrow(analytics.workflow.trend, "success_rate")],
+        title: "The workflow's analytics",
+      }),
+      withMemory.length ? tile("Memory", memoryCounts(sum("used"), sum("learned")), { note: "lessons, all nodes" }) : null),
+    el("div", { class: "run-layout" },
+      el("div", { class: "run-main" },
+        tabPanels([
+          ["graph", "Graph", el("div", {},
+            colourChoice ? el("div", { class: "toolbar" }, el("span", { class: "muted" }, "Colour by"), colourChoice) : null,
+            graph,
+            kpi
+              ? el("div", { class: "legend" },
+                BAND_STATUSES.map((st, i) => el("span", { class: `status ${st}` }, KPI_COLOURS[kpi].legend[i])),
+                el("span", { class: "status not_run" }, "too few executions"))
+              : run.graph
+              ? el("details", { class: "legend-help" }, el("summary", {}, "Legend"),
+                el("div", { class: "legend" },
+                  ["succeeded", "failed", "skipped", "running", "waiting", "not_run"].map((st) =>
+                    el("span", { class: `status ${st}` }, st.replace("_", " "))),
+                  el("span", { class: "edge-key succeeded" }, "data passed"),
+                  el("span", { class: "edge-key rejected" }, "input rejected"),
+                  el("span", { class: "edge-key" }, "not run or failed")))
+              : null)],
+          ["timeline", "Timeline", run.nodes.length ? timelineChart(run) : el("p", { class: "empty" }, "No node has run yet.")],
+          ["nodes", `Nodes (${run.nodes.length})`, el("div", { class: "table-scroll" },
+            el("table", {},
+              el("thead", {}, el("tr", {},
+                el("th", {}, "Node"), el("th", {}, "Type"), el("th", {}, "Status"),
+                el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
+                el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
+                el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
+                memoryColumn ? el("th", {}, "Memory") : null,
+                baselineColumn
+                  ? el("th", { title: `The node over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
+                  : null,
+                captured ? el("th", {}, "Data") : null)),
+              tbody))],
+          ["io", "Input & output", el("div", {},
+            (run.payloads || []).length
+              ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id, ["Workflow input", "Workflow output"])
+              : el("p", { class: "empty" },
+                "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
+                "with WorkflowStatusLogger(capture_payloads=True)."))],
+          ["tools", `Tool calls (${toolRows.length})`, toolRows.length
+            ? el("div", { class: "table-scroll" }, el("table", {},
+              el("thead", {}, el("tr", {},
+                el("th", {}, "Node"), el("th", {}, "Tool"), el("th", {}, "Status"),
+                el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Argument chars"),
+                el("th", { class: "num" }, "Result chars"), el("th", {}, "Error"))),
+              el("tbody", {}, toolRows)))
+            : null],
+          ["log", `Log (${run.logs?.length || 0})`, run.logs?.length ? el("div", {}, logSection(run.logs)) : null],
+        ], runTab, (key) => {
+          runTab = key;
+          // In the URL without a navigation (replaceState fires no hashchange): a reload or a shared link opens it
+          const query = key === "graph" ? "" : `?tab=${key}`;
+          history.replaceState(null, "", `#/runs/${encodeURIComponent(run.run_id)}${query}`);
+        })),
+      panelSlot));
+  restoreChat();
 }
 
 // The run's log records, those below the level chosen (a preference) hidden
@@ -1005,40 +1337,86 @@ function logSection(logs) {
   ];
 }
 
+// The Workflows list: search and Yours / Prebuilt, then each workflow by name with what it
+// does, how it last ran and its success rate (its last real runs among the latest 500), and Run
+const workflowFilter = { query: "", kind: "all" };
 function renderWorkflows(data) {
-  const rows = data.workflows.map((workflow) => {
-    const open = () => { location.hash = `#/workflows/${workflowPath(workflow.file)}`; };
-    return el("tr", {
-      class: "clickable",
-      tabindex: "0",
-      onclick: open,
-      onkeydown: (event) => { if (event.key === "Enter") open(); },
-    },
-    el("td", { class: "mono" }, workflow.file,
-      workflow.prebuilt ? el("div", { class: "muted" }, "prebuilt, read-only") : null,
-      workflow.revision ? el("div", { class: "muted" }, `revision ${workflow.revision}`) : null),
-    el("td", {}, workflow.workflow_name ?? "", el("div", { class: "muted" }, workflow.workflow_id ?? "")),
-    el("td", {}, workflow.version ?? ""),
-    el("td", { class: "num" }, workflow.node_count ?? ""),
-    el("td", {}, validity(workflow.valid, workflow.error_count)));
-  });
-  show(
-    el("h2", {}, "Workflows"),
-    data.store
-      ? el("p", { class: "muted" }, "Definitions in the store: each save is a new revision and earlier ones are kept. " +
-        "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into the store.")
-      : data.directory
-      ? el("p", { class: "muted" }, `Definitions in ${data.directory}. Add or change a file there and it shows up here. ` +
-        "Prebuilt workflows come with the package: run them, or Edit or Duplicate them into your folder.")
-      : el("p", { class: "muted" },
-        "Prebuilt workflows only: start the studio with --workflows DIR to see your own definitions."),
-    rows.length
-      ? el("table", {},
+  const lib = window.studioLib;
+  const all = data.workflows;
+  const body = el("div", {});
+  let stats = {};
+  fetchJson("api/runs?limit=500").then((runs) => {
+    stats = lib.statsByWorkflow(runs.runs);
+    draw();
+  }, () => {});
+
+  const search = el("input", { type: "search", class: "list-search", placeholder: "Search workflows",
+    "aria-label": "Search workflows" });
+  search.value = workflowFilter.query;
+  search.addEventListener("input", () => { workflowFilter.query = search.value; draw(); });
+  const chips = el("div", { class: "chips", role: "group", "aria-label": "Which workflows" });
+
+  const row = (workflow) => {
+    const href = `#/workflows/${workflowPath(workflow.file)}`;
+    const open = () => { location.hash = href; };
+    const stat = stats[workflow.workflow_id] || null;
+    const last = stat?.last;
+    return el("tr", { class: "clickable", tabindex: "0", onclick: open,
+      onkeydown: (event) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); } },
+    el("td", { class: "workflow-cell" },
+      el("span", { class: "run-name" }, workflow.workflow_name || workflow.workflow_id || workflow.file),
+      workflow.prebuilt ? badge("unset", "prebuilt") : null,
+      workflow.description ? el("span", { class: "workflow-text" }, workflow.description) : null,
+      el("span", { class: "run-meta mono" }, [workflow.file.replace(/^prebuilt:/, ""), workflow.version ? `v${workflow.version}` : null,
+        workflow.revision ? `revision ${workflow.revision}` : null].filter(Boolean).join(" · "))),
+    el("td", { "data-label": "Last run" }, last
+      ? el("a", { href: `#/runs/${encodeURIComponent(last.run_id)}`, onclick: (event) => event.stopPropagation() },
+        badge(last.status), " ", el("span", { class: "muted" }, lib.ago(last.started_at)))
+      : el("span", { class: "muted" }, "never")),
+    el("td", { class: "num", "data-label": "Success" }, stat?.success_rate === null || !stat
+      ? el("span", { class: "muted" }, "–")
+      : el("span", { title: `${stat.finished} finished runs` }, `${Math.round(stat.success_rate * 100)}%`)),
+    el("td", { class: "num", "data-label": "Nodes" }, workflow.node_count ?? ""),
+    el("td", { "data-label": "Checks" }, validity(workflow.valid, workflow.error_count)),
+    el("td", { class: "row-action" }, workflow.valid
+      ? linkButton(`${href}`, "Run", { iconName: "play", title: "Open it to run it" })
+      : linkButton(`${href}`, "Fix", { iconName: "edit", title: "Open it to see what to fix" })));
+  };
+
+  function draw() {
+    const counts = { all: all.length, yours: all.filter((w) => !w.prebuilt).length, prebuilt: all.filter((w) => w.prebuilt).length };
+    fill(chips, [["all", "All"], ["yours", "Yours"], ["prebuilt", "Prebuilt"]].map(([kind, label]) => el("button", {
+      type: "button", class: workflowFilter.kind === kind ? "chip on" : "chip", "aria-pressed": String(workflowFilter.kind === kind),
+      onclick: () => { workflowFilter.kind = kind; draw(); },
+    }, label, el("span", { class: "chip-count" }, counts[kind]))));
+    const shown = lib.filterWorkflows(all, workflowFilter.query, workflowFilter.kind);
+    const filtered = workflowFilter.query.trim() || workflowFilter.kind !== "all";
+    fill(body, shown.length
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs workflows" },
         el("thead", {}, el("tr", {},
-          el("th", {}, "File"), el("th", {}, "Workflow"), el("th", {}, "Version"),
-          el("th", { class: "num" }, "Nodes"), el("th", {}, "Validation"))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" }, "No workflow files."));
+          el("th", {}, "Workflow"), el("th", {}, "Last run"), el("th", { class: "num" }, "Success"),
+          el("th", { class: "num" }, "Nodes"), el("th", {}, "Checks"), el("th", {}, el("span", { class: "sr-only" }, "Action")))),
+        el("tbody", {}, shown.map(row))))
+      : filtered
+        ? el("p", { class: "empty" }, "No workflows match. ", el("button", { type: "button", class: "link", onclick: () => {
+          workflowFilter.query = search.value = "";
+          workflowFilter.kind = "all";
+          draw();
+        } }, "Clear filters"))
+        : el("p", { class: "empty" }, "No workflows yet. ", el("a", { href: "#/create?start" }, "Create one"), "."));
+  }
+
+  show(
+    pageHead("Workflows",
+      data.store
+        ? "Stored definitions: each save is a new revision, and earlier ones are kept. Prebuilt workflows come with the package."
+        : data.directory
+          ? `Definitions in ${data.directory}: add or change a file there and it shows up here. Prebuilt workflows come with the package.`
+          : "Prebuilt workflows only: start the studio with --workflows DIR to see your own.",
+      linkButton("#/create?start", "New workflow", { primary: true, iconName: "plus" })),
+    el("div", { class: "toolbar" }, search, chips),
+    body);
+  draw();
 }
 
 // A node's model requirements as a folded JSON tree
@@ -1048,115 +1426,247 @@ function requirements(node, key) {
   return el("div", { class: "json json-inline" }, jsonTree(required, key, 0, null, 0));
 }
 
-// The header of the Workflow and Create pages: back link, title, tabs, intro, then one row of
-// action groups (change, JSON, history) and the message the actions leave
-function workflowHeader({ back = null, title, tabs = null, intro = null, actions, message = null }) {
+// The workflow page: a head with what it is and how it has run, its actions, then tabs:
+// Overview (graph and checks beside the Run panel), Nodes, Plan, Definition, Runs, Analytics
+// A workflow's last 50 runs, newest first (none without a workflow_id or when they can't be read)
+async function workflowRecentRuns(workflowId) {
+  return workflowId
+    ? fetchJson(`api/runs?${new URLSearchParams({ workflow_id: workflowId, limit: "50" })}`).then((data) => data.runs, () => [])
+    : [];
+}
+
+// The workflow page's head, the same on each of its tabs (Analytics too): the breadcrumb (from
+// section), name, validity, facts, description, how it has run (from recent, its last runs),
+// and its actions, which report into downloadMessage
+function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workflows"]) {
+  const definition = detail.definition && typeof detail.definition === "object" ? detail.definition : {};
+  const name = definition.workflow_name || detail.file;
+  const nodeCount = Array.isArray(definition.nodes) ? definition.nodes.length : 0;
   return [
-    back,
-    el("h2", {}, title),
-    tabs,
-    intro ? el("p", { class: "muted" }, intro) : null,
-    el("div", { class: "create-actions" }, actions),
-    message,
+    crumbs(section, name),
+    el("div", { class: "page-head" },
+      el("div", { class: "page-title" },
+        el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
+          detail.prebuilt ? badge("unset", "prebuilt") : null),
+        el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
+          `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
+          el("span", { class: "mono", title: "Workflow file" }, detail.file)),
+        definition.description ? el("p", { class: "workflow-description" }, definition.description) : null),
+      el("div", { class: "page-actions side-actions" },
+        Object.keys(definition).length
+          ? group("Change this workflow",
+            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
+              detail.prebuilt ? "Edit a copy" : "Edit as new version"),
+            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
+          : null,
+        workflowDownloads(detail.file, downloadMessage))),
   ];
 }
 
-// Both pages: header, graph (the Create page: JSON box and canvas), Run (and Save), sections
-async function renderWorkflow(detail) {
-  const downloadMessage = el("div", {});
-  show(
-    ...workflowHeader({
-      back: el("p", {}, el("a", { href: "#/workflows" }, "← All workflows")),
-      title: (detail.definition || {}).workflow_name || detail.file,
-      tabs: detail.definition?.workflow_id ? workflowTabs(detail.definition.workflow_id, detail.file, "definition") : null,
-      actions: [
-        detail.definition && typeof detail.definition === "object"
-          ? group("Change this workflow",
-            el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"), "Edit"),
-            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
-          : null,
-        workflowDownloads(detail.file, downloadMessage),
-      ],
-      message: downloadMessage,
+// The workflow's KPI cards (its recent runs, dry runs left out), the last in the side column
+function workflowTiles(definition, file, recent) {
+  const lib = window.studioLib;
+  const stats = lib.workflowStats(recent);
+  const finished = stats.finished ? `of the last ${stats.finished} finished runs` : "no finished runs yet";
+  const nodeCount = Array.isArray(definition.nodes) ? definition.nodes.length : 0;
+  return el("section", { class: "tiles side-tiles", "aria-label": "This workflow's recent runs, dry runs left out" },
+    tile("Last run", stats.last ? lib.ago(stats.last.started_at) : "–", {
+      href: stats.last ? `#/runs/${encodeURIComponent(stats.last.run_id)}` : null,
+      tone: stats.last?.status === "failed" ? "bad" : null,
+      title: stats.last ? time(stats.last.started_at) : null,
+      note: stats.last ? stats.last.status : "not run yet (dry runs don't count)",
     }),
-    el("h3", {}, "Graph"),
-    graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram }),
-    detail.graph ? el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.") : null,
-    detail.valid ? runForm(detail) : null,
-    await workflowSections(detail));
+    tile("Success rate", stats.success_rate === null ? "–" : percent(stats.success_rate), { note: finished }),
+    tile("p95 duration", stats.p95_ms === null ? "–" : duration(stats.p95_ms), { note: finished }),
+    tile("Nodes", nodeCount, { href: `#/workflows/${workflowPath(file)}?tab=nodes`, note: definition.execution_strategy || "the workflow's nodes" }));
 }
 
-// Starts a run of a saved workflow, or a dry run of the Create page's draft (no file:
-// POST /api/runs with its definition), and opens its live run page
-function runForm(detail) {
+async function renderWorkflow(detail, params = new URLSearchParams()) {
+  const definition = detail.definition && typeof detail.definition === "object" ? detail.definition : {};
+  const tab = ["nodes", "plan", "definition", "runs"].includes(params.get("tab")) ? params.get("tab") : "overview";
+  const downloadMessage = el("div", {});
+  const recent = await workflowRecentRuns(definition.workflow_id);
+  const sections = await workflowSections(detail);
+  const [, errors, unchecked, schemas, , planSection, nodesSection, definitionSection] = sections; // the head has the summary
+
+  const content = {
+    overview: [workflowTiles(definition, detail.file, recent), el("div", { class: "workflow-layout" },
+      el("div", { class: "workflow-main" },
+        errors,
+        el("div", { class: "card-section" },
+          graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram }),
+          detail.graph ? el("details", { class: "legend-help" }, el("summary", {}, "Legend"),
+            el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.")) : null),
+        unchecked, schemas),
+      detail.valid
+        ? runPanel(detail, params)
+        : el("aside", { class: "run-panel" }, el("h3", {}, "Run this workflow"),
+          el("p", { class: "muted" }, "Fix the validation errors to run it: Edit opens a copy to fix on the Create page.")))],
+    nodes: nodesSection || el("p", { class: "empty" }, "No nodes."),
+    plan: [el("h3", {}, "Execution plan"), planSection],
+    definition: definitionSection,
+    runs: recent.length
+      ? [runTable(recent.map((run) => runRow(run, Math.max(1, ...recent.map((r) => r.duration_ms || 0)), { workflow: false })),
+        { workflow: false }),
+      el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` }, "All runs of this workflow →"))]
+      : el("p", { class: "empty" }, "No runs of this workflow yet."),
+  }[tab];
+
+  view.classList.add("wide");
+  show(
+    workflowHead(detail, downloadMessage),
+    downloadMessage,
+    workflowTabs(definition.workflow_id, detail.file, tab),
+    content);
+}
+
+// The Run panel of a workflow page. Real run or dry run (a real run needs a model: the
+// panel says so and links to Settings); the input as a form generated from the input schema
+// or as JSON (the same value, kept across redraws); filled from an example, a past run's
+// captured input (?from_run=<run_id>: Re-run on a run page) or a file
+const runModes = new Map(); // workflow file -> "real" | "dry"
+const inputViews = new Map(); // workflow file -> "form" | "json"
+const prefilled = new Set(); // "<file>:<run_id>": a past run's input loaded once, not again on redraws
+function runPanel(detail, params) {
   const run = detail.run;
-  const isDraft = !detail.file;
-  const inputKey = detail.file ?? "draft";
-  const input = el("textarea", {
-    class: "draft run-input",
-    rows: "6",
-    spellcheck: "false",
-    "aria-label": "Workflow input (JSON)",
-  });
-  input.value = runInputs.get(inputKey) ?? JSON.stringify(run.input ?? {}, null, 2);
-  input.addEventListener("input", () => runInputs.set(inputKey, input.value));
-  const inputActions = jsonActions("Workflow input", {
-    text: () => input.value,
-    filename: `${detail.definition?.workflow_id || "workflow"}_input.json`,
-    set: (text) => { input.value = text; runInputs.set(inputKey, text); },
-    box: input,
-  });
+  const file = detail.file ?? null; // none: the Create page's draft, which runs only as a dry run
+  const key = file ?? "draft";
+  const definition = detail.definition || {};
+  const examples = Array.isArray(definition.workflow_input?.examples) ? definition.workflow_input.examples : [];
+  const schema = detail.input_schema;
+  const formable = Boolean(schema && (schema.properties || schema.type === "object"));
+  const mode = !file ? "dry" : runModes.get(key) || (run.available && !prefs().dryRunFirst ? "real" : "dry");
+  const inputView = formable ? (inputViews.get(key) || "form") : "json";
+  const text = () => runInputs.get(key) ?? JSON.stringify(run.input ?? {}, null, 2);
   const message = el("div", {});
-  const buttons = [];
-  const start = async (dryRun) => {
+  const panel = el("aside", { class: "run-panel", "aria-label": "Run this workflow" });
+  const redraw = () => panel.replaceWith(runPanel(detail, params));
+  const setText = (value) => { runInputs.set(key, value); redraw(); };
+
+  const fromRun = params.get("from_run");
+  if (fromRun && !prefilled.has(`${key}:${fromRun}`)) {
+    prefilled.add(`${key}:${fromRun}`);
+    fetchJson(`api/runs/${encodeURIComponent(fromRun)}`).then((past) => {
+      const input = (past.payloads || []).find((payload) => payload.kind === "input");
+      if (input && !input.truncated && input.data !== undefined) setText(JSON.stringify(input.data, null, 2));
+      else fill(message, el("p", { class: "muted" }, "That run's input wasn't captured, so the input is the example."));
+    }, () => fill(message, el("p", { class: "error" }, "Can't load the run to re-run.")));
+  }
+
+  // The input: a schema form (its value written back as JSON text) or the JSON itself
+  let editor;
+  if (inputView === "form") {
+    let value;
+    try { value = JSON.parse(text()); } catch { value = {}; }
+    const state = { value };
+    const form = schemaForm(schema, state);
+    form.addEventListener("input", () => runInputs.set(key, JSON.stringify(state.value ?? {}, null, 2)));
+    form.addEventListener("change", () => runInputs.set(key, JSON.stringify(state.value ?? {}, null, 2)));
+    editor = el("div", { class: "run-input-form" }, form);
+  } else {
+    const box = el("textarea", { class: "draft run-input", rows: "10", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
+    box.value = text();
+    box.addEventListener("input", () => runInputs.set(key, box.value));
+    editor = el("div", {},
+      jsonActions("Workflow input", {
+        text: () => box.value,
+        filename: `${definition.workflow_id || "workflow"}_input.json`,
+        set: (value) => { box.value = value; runInputs.set(key, value); },
+        box,
+      }),
+      box);
+  }
+
+  const recentRuns = el("select", { "aria-label": "Load the input of a past run" }, el("option", { value: "" }, "From a past run…"));
+  if (definition.workflow_id) {
+    fetchJson(`api/runs?${new URLSearchParams({ workflow_id: definition.workflow_id, limit: "10" })}`).then((data) => {
+      for (const past of data.runs) {
+        recentRuns.append(el("option", { value: past.run_id },
+          `${window.studioLib.ago(past.started_at)} · ${past.status}${window.studioLib.isDryRun(past) ? " · dry run" : ""}`));
+      }
+    }, () => {});
+  }
+  recentRuns.addEventListener("change", () => {
+    if (!recentRuns.value) return;
+    prefilled.delete(`${key}:${recentRuns.value}`);
+    redrawFrom(recentRuns.value);
+  });
+  const redrawFrom = (runId) => {
+    const next = new URLSearchParams(params);
+    next.set("from_run", runId);
+    panel.replaceWith(runPanel(detail, next));
+  };
+
+  const real = mode === "real";
+  const start = async () => {
     let workflowInput;
     try {
-      workflowInput = JSON.parse(input.value);
+      workflowInput = JSON.parse(text());
     } catch (error) {
       fill(message, el("p", { class: "error" }, `The input is not JSON: ${error.message}`));
       return;
     }
-    for (const button of buttons) button.disabled = true;
+    cta.disabled = true;
     fill(message, el("p", { class: "muted" }, "Starting…"));
     try {
       const response = await fetch("api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(isDraft
-          ? { definition: detail.definition, input: workflowInput, dry_run: true }
-          : { file: detail.file, input: workflowInput, dry_run: dryRun }),
+        body: JSON.stringify(file ? { file, input: workflowInput, dry_run: !real }
+          : { definition, input: workflowInput, dry_run: true }),
       });
       const body = await response.json();
       if (response.status === 202) {
         location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
         return;
       }
-      fill(message, el("p", { class: "error" }, body.error),
-        body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);
+      fill(message, problems(body));
     } catch (error) {
       fill(message, el("p", { class: "error" }, error.message));
     }
-    for (const button of buttons) button.disabled = button.dataset.real !== undefined && !run.available;
+    cta.disabled = false;
   };
-  if (!isDraft) {
-    buttons.push(el("button", { "data-real": "", onclick: () => start(false), ...(run.available ? {} : { disabled: "" }) },
-      icon("play"), run.model ? `Run with ${run.model}` : "Run"));
-  }
-  buttons.push(el("button", { onclick: () => start(true) }, icon("flask"), "Dry run"));
-  return el("details", { class: "run-form", open: "" },
-    el("summary", {}, "Run"),
-    el("p", { class: "muted" },
-      isDraft
-        ? "A draft runs only as a dry run; save it to run it with a model."
-        : run.available
-          ? "Runs with the studio's model, in the background; the run page shows it live."
-          : "Start the studio with --base-url URL (and --model NAME) to run with a model.",
-      " A dry run needs no model: each task node answers with the smallest valid output for its schema."),
+  const cta = el("button", { type: "button", class: "primary run-cta", onclick: start,
+    ...(real && !run.available ? { disabled: "" } : {}) },
+  icon(real ? "play" : "flask"),
+  real ? (run.available ? `Run${run.model ? ` with ${run.model}` : ""}` : "Run (needs a model)") : "Start dry run");
+
+  // Either/or choices are segmented controls; each remembers its choice per workflow (key)
+  const segment = (current, choices, value, label) => el("button", {
+    type: "button", role: "radio", "aria-checked": String(current === value), class: current === value ? "seg on" : "seg",
+    onclick: () => { choices.set(key, value); redraw(); },
+  }, label);
+
+  fill(panel,
+    el("h3", {}, file ? "Run this workflow" : "Dry run this draft"),
+    file
+      ? el("div", { class: "segmented", role: "radiogroup", "aria-label": "Run mode" },
+        segment(mode, runModes, "real", "Real run"), segment(mode, runModes, "dry", "Dry run"))
+      : el("p", { class: "muted small" }, "A draft runs as a dry run; save it to run it with a model."),
+    real && !run.available
+      ? el("p", { class: "notice warning" }, "No model is set up, so only dry runs can start. ",
+        el("a", { href: "#/settings" }, "Set up a model in Settings →"))
+      : real
+        ? el("p", { class: "muted small" }, `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`)
+        : el("p", { class: "muted small" }, "Each task node answers with the smallest valid output for its schema: " +
+          "check which nodes run and where data routing fails, without a model. Branches follow those placeholders."),
     run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
-    inputActions,
-    input,
-    el("div", { class: "create-actions" }, group("Start a run", prefs().dryRunFirst ? [...buttons].reverse() : buttons)),
+    el("div", { class: "run-input-head" }, el("span", {}, "Input"),
+      formable ? el("div", { class: "segmented compact", role: "radiogroup", "aria-label": "Input as" },
+        segment(inputView, inputViews, "form", "Form"), segment(inputView, inputViews, "json", "JSON")) : null),
+    editor,
+    el("div", { class: "run-load" },
+      examples.length > 1
+        ? choice("", [["", "Example…"], ...examples.map((_, i) => [String(i), `Example ${i + 1}`])], (value) => {
+          if (value !== "") setText(JSON.stringify(examples[Number(value)], null, 2));
+        })
+        : examples.length
+          ? el("button", { type: "button", onclick: () => setText(JSON.stringify(examples[0], null, 2)) }, "Example")
+          : null,
+      recentRuns),
+    cta,
     message);
+  return panel;
 }
 
 // The sections of a workflow page for a describe() response (GET /api/workflows/{file},
@@ -1240,6 +1750,8 @@ async function workflowSections(detail) {
     if (extra) tbody.append(extra);
   }
 
+  // [summary, errors, unchecked, schemas, plan heading, plan, nodes, definition, runs link]:
+  // the Create page shows them in order, the workflow page places each
   return [
     summary,
     detail.errors.length
@@ -1293,33 +1805,63 @@ async function workflowSections(detail) {
 }
 
 // Schemas: every schema the studio's schema loader finds, yours first, then the package's
+// The Schemas list with a search (name, title, description) and All / Yours / Package
+const schemaFilter = { query: "", source: "all" };
 function renderSchemas(data) {
-  const rows = data.schemas.map((schema) => {
+  const all = data.schemas;
+  const body = el("div", {});
+  const search = el("input", { type: "search", class: "list-search", placeholder: "Search schemas", "aria-label": "Search schemas" });
+  search.value = schemaFilter.query;
+  search.addEventListener("input", () => { schemaFilter.query = search.value; draw(); });
+  const chips = el("div", { class: "chips", role: "group", "aria-label": "Which schemas" });
+  const ofSource = (source) => all.filter((schema) => source === "all" || (schema.source === "yours") === (source === "yours"));
+
+  const row = (schema) => {
     const open = () => { location.hash = `#/schemas/${workflowPath(schema.name)}`; };
-    return el("tr", {
-      class: "clickable",
-      tabindex: "0",
-      onclick: open,
-      onkeydown: (event) => { if (event.key === "Enter") open(); },
-    },
-    el("td", { class: "mono" }, schema.name),
-    el("td", {}, schema.title ?? "", schema.description ? el("div", { class: "muted" }, schema.description) : null,
-      schema.error ? el("div", { class: "error" }, schema.error) : null),
-    el("td", {}, schema.source === "yours" ? "yours" : "package",
-      schema.shadows ? el("div", { class: "muted" }, "replaces the package's") : null),
-    el("td", { class: "num" }, schema.used_by || ""));
-  });
+    return el("tr", { class: "clickable", tabindex: "0", onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
+      el("td", { class: "workflow-cell" },
+        el("span", { class: "run-name mono" }, schema.name),
+        schema.source === "yours" ? badge("running", "yours") : null,
+        schema.title ? el("span", { class: "workflow-text" }, schema.title) : null,
+        schema.description ? el("span", { class: "workflow-text muted" }, schema.description) : null,
+        schema.error ? el("span", { class: "run-error" }, schema.error) : null,
+        schema.shadows ? el("span", { class: "run-meta" }, "Replaces the package's schema of this name.") : null),
+      el("td", { class: "num", "data-label": "Used by" }, schema.used_by
+        ? `${schema.used_by} workflow${schema.used_by === 1 ? "" : "s"}` : el("span", { class: "muted" }, "unused")));
+  };
+
+  function draw() {
+    fill(chips, [["all", "All"], ["yours", "Yours"], ["package", "Package"]].map(([source, label]) => el("button", {
+      type: "button", class: schemaFilter.source === source ? "chip on" : "chip", "aria-pressed": String(schemaFilter.source === source),
+      onclick: () => { schemaFilter.source = source; draw(); },
+    }, label, el("span", { class: "chip-count" }, ofSource(source).length))));
+    const words = schemaFilter.query.toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = ofSource(schemaFilter.source).filter((schema) => {
+      const text = [schema.name, schema.title, schema.description].filter(Boolean).join(" ").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+    fill(body, shown.length
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+        el("thead", {}, el("tr", {}, el("th", {}, "Schema"), el("th", { class: "num" }, "Used by"))),
+        el("tbody", {}, shown.map(row))))
+      : el("p", { class: "empty" }, words.length || schemaFilter.source !== "all"
+        ? ["No schemas match. ", el("button", { type: "button", class: "link", onclick: () => {
+          schemaFilter.query = search.value = "";
+          schemaFilter.source = "all";
+          draw();
+        } }, "Clear filters")]
+        : "No schemas."));
+  }
+
   show(
-    el("h2", {}, "Schemas"),
-    el("p", { class: "muted" },
-      "The JSON Schemas workflows refer to by file name. They are looked up in this order, and the first match wins: ",
+    pageHead("Schemas", [
+      "The JSON Schemas workflows refer to by file name, looked up in this order (the first match wins): ",
       data.directories.map((d, i) => [i ? ", then " : "", el("span", { class: "mono" }, d.path),
         d.source === "bundled" ? " (the package's)" : ""]),
-      ". Start the studio with --schemas DIR to add your own."),
-    el("table", {},
-      el("thead", {}, el("tr", {},
-        el("th", {}, "Name"), el("th", {}, "Title"), el("th", {}, "Source"), el("th", { class: "num" }, "Used by"))),
-      el("tbody", {}, rows)));
+      ". Start the studio with --schemas DIR to add your own."]),
+    el("div", { class: "toolbar" }, search, chips),
+    body);
+  draw();
 }
 
 // One schema: where it comes from and is used, its properties, examples, and the JSON as written and resolved
@@ -1338,8 +1880,8 @@ function renderSchema(schema) {
     return t ?? (property.enum ? "enum" : property.oneOf || property.anyOf ? "one of" : "");
   };
   show(
-    el("p", {}, el("a", { href: "#/schemas" }, "← All schemas")),
-    el("h2", { class: "mono" }, schema.name),
+    crumbs(["#/schemas", "Schemas"], schema.name),
+    el("div", { class: "page-head" }, el("div", { class: "page-title" }, el("h2", { class: "mono" }, schema.name))),
     facts(
       [
         ["File", el("span", { class: "mono" }, schema.path)],
@@ -1489,6 +2031,70 @@ function memoryForm(definition, commit, state) {
   return el("div", { class: "node-forms" }, details);
 }
 
+// A timeout as a number and its unit; empty: none, so the project's default applies if the
+// project has one for it (inSettings: workflows and task nodes), else no limit.
+// onchange gets {value, unit}, or null when emptied
+function timeoutField(label, spec, inSettings, onchange) {
+  const current = window.studioLib.timeoutOf(spec);
+  const value = el("input", { type: "number", min: "0", step: "any", placeholder: inSettings ? "project default" : "no limit", "aria-label": label });
+  const unit = el("select", { "aria-label": `${label}: unit` },
+    ["milliseconds", "seconds", "minutes", "hours"].map((name) => el("option", { value: name }, name)));
+  value.value = current?.value ?? "";
+  unit.value = current?.unit ?? "minutes";
+  const changed = () => {
+    const number = Number(value.value);
+    if (!(number > 0)) value.value = ""; // 0 and less set no timeout either
+    onchange(number > 0 ? { value: number, unit: unit.value } : null);
+  };
+  value.addEventListener("change", changed);
+  unit.addEventListener("change", () => { if (value.value) changed(); });
+  return el("div", { class: "field" }, el("span", {}, label), el("div", { class: "path-input" }, value, unit),
+    inSettings ? el("span", { class: "muted small" }, "An override in Settings replaces it.") : null);
+}
+
+// A token limit; empty: none, so the project's default applies. A value that is no number
+// (a budget label, a template) shows as the placeholder. onchange gets the number, or null when emptied
+function tokenField(label, current, range, onchange) {
+  const input = el("input", { type: "number", step: "1", ...range, "aria-label": label,
+    placeholder: typeof current === "string" ? current : "project default" });
+  input.value = typeof current === "number" ? current : "";
+  input.addEventListener("change", () => {
+    if (!input.reportValidity()) return;
+    onchange(input.value ? Number(input.value) : null);
+  });
+  return el("label", { class: "field" }, el("span", {}, label), input,
+    el("span", { class: "muted small" }, "An override in Settings replaces it."));
+}
+
+// The inspector's card when no node is selected: the workflow's own fields
+function workflowCard(definition, commit) {
+  const field = (label, key, attrs = {}) => {
+    const input = el(attrs.rows ? "textarea" : "input", { type: "text", class: attrs.mono ? "mono" : "", ...(attrs.rows ? { rows: attrs.rows } : {}) });
+    input.value = definition[key] ?? "";
+    input.addEventListener("change", () => {
+      if (input.value.trim()) definition[key] = input.value.trim(); else delete definition[key];
+      commit({ redraw: true });
+    });
+    return el("label", { class: "field" }, el("span", {}, label), input);
+  };
+  return el("div", { class: "node-forms" }, el("div", { class: "node-card workflow-card" },
+    field("Workflow ID (workflow_id)", "workflow_id", { mono: true }),
+    field("Version", "version", { mono: true }),
+    field("Description", "description", { rows: "3" }),
+    timeoutField("Timeout of the whole run (workflow_timeout)", definition.global_config?.workflow_timeout, true, (timeout) => {
+      const config = definition.global_config ?? (definition.global_config = {});
+      if (timeout) config.workflow_timeout = timeout; else delete config.workflow_timeout;
+      if (!Object.keys(config).length) delete definition.global_config;
+      commit();
+    }),
+    tokenField("Token budget of the whole run (token_budget)", definition.inherited_constraints?.token_budget, { min: "1" }, (tokens) => {
+      // The schema wants every constraint named
+      definition.inherited_constraints = { domain: null, tone: null, audience: null, other_constraints: [], ...definition.inherited_constraints, token_budget: tokens };
+      commit();
+    }),
+    el("p", { class: "muted small" }, `${(definition.nodes || []).length} node${(definition.nodes || []).length === 1 ? "" : "s"}. Inputs and outputs (workflow_input, workflow_output) are edited in the JSON.`)));
+}
+
 function nodeForms(definition, commit, openCards) {
   const nodes = definition.nodes.filter((node) => node && typeof node === "object");
   const ids = nodes.map((node) => node.node_id);
@@ -1628,7 +2234,13 @@ function nodeForms(definition, commit, openCards) {
         modelField(component),
         source("System prompt", component, "system_prompt", false),
         source("Input schema", component, "input_schema", true),
-        source("Output schema", component, "output_schema", true));
+        source("Output schema", component, "output_schema", true),
+        tokenField("Max tokens per request (max_tokens)", component.execution_config?.max_tokens, { min: "100", max: "100000" }, (tokens) => {
+          const config = component.execution_config ?? (component.execution_config = {});
+          if (tokens) config.max_tokens = tokens; else delete config.max_tokens;
+          if (!Object.keys(config).length) delete component.execution_config;
+          commit();
+        }));
     } else if (WorkflowEdit.MEMBER_LISTS[type]) {
       const members = WorkflowEdit.MEMBER_LISTS[type];
       fields.push(listField(members.label, node, members.get(node), (chosen) => members.set(node, chosen)));
@@ -1639,13 +2251,21 @@ function nodeForms(definition, commit, openCards) {
         fields.push(el("label", { class: "field" }, el("span", {}, "Execution"), mode));
       }
     }
+    // A human node's own limit is human_config.timeout_seconds: waiting doesn't count here
+    if (type !== "human") {
+      fields.push(timeoutField(type === "task" ? "Timeout per attempt (timeout)" : "Timeout per attempt, all its steps (timeout)",
+        node.timeout, type === "task", (timeout) => {
+          if (timeout) node.timeout = timeout; else delete node.timeout;
+          commit();
+        }));
+    }
     if (type === "human") {
       fields.push(el("p", { class: "muted" },
-        "Question and actions (human_config): edit them in the JSON above."));
+        "Question and actions (human_config): edit them in the JSON."));
     }
     if (type === "conditional" || type === "switch") {
       fields.push(el("p", { class: "muted" },
-        `Branches (${type}_config): edit the condition and targets in the JSON above.`));
+        `Branches (${type}_config): edit the condition and targets in the JSON.`));
     }
     const details = el("details", {
       class: "node-card", "data-node": node.node_id, ...(openCards.has(node.node_id) ? { open: "" } : {}),
@@ -1743,7 +2363,10 @@ function renderCreate(data) {
       if (redraw) drawForms();
       check({ forms: false });
     };
-    fill(forms, nodeForms(definition, commit, openCards), memoryForm(definition, commit, memoryCard));
+    fill(forms, workflowCard(definition, commit), nodeForms(definition, commit, openCards),
+      memoryForm(definition, commit, memoryCard));
+    if (document.activeElement !== nameInput) nameInput.value = definition.workflow_name ?? "";
+    showInspector();
   }
 
   const draftActions = jsonActions("Draft JSON", {
@@ -1937,6 +2560,8 @@ function renderCreate(data) {
     if (redrawForms) drawForms();
     const current = ++checks;
     if (!textarea.value.trim()) {
+      lastBody = null;
+      showStatus(null, "The draft is empty.");
       fill(result);
       fill(canvas);
       return;
@@ -1944,8 +2569,10 @@ function renderCreate(data) {
     const { response, body } = await post("api/validate");
     if (current !== checks) return;
     if (!response.ok) {
-      fill(result, el("p", { class: "error" }, body.error));
-      fill(canvas, el("p", { class: "muted" }, "The canvas appears once the JSON parses."));
+      lastBody = null;
+      showStatus(null, body.error);
+      fill(result);
+      fill(canvas, el("p", { class: "muted canvas-empty" }, "The canvas appears once the JSON parses: open the JSON to fix it."));
       return;
     }
     fill(canvas, Array.isArray(body.definition?.nodes)
@@ -1957,13 +2584,11 @@ function renderCreate(data) {
       draft.name = `${workflowId}.json`;
       storeDraft();
     }
+    lastBody = body;
+    showStatus(body);
     const sections = await workflowSections(body);
     if (current !== checks) return;
-    fill(result,
-      el("h3", {}, body.definition?.workflow_name || workflowId || "Result"),
-      body.valid ? runForm(body) : null,
-      body.valid ? saveForm() : null,
-      sections);
+    fill(result, sections);
   }
 
   function saveForm() {
@@ -1997,45 +2622,207 @@ function renderCreate(data) {
       message);
   }
 
-  const startNew = async () => {
-    openDraft(await fetchJson("new_workflow.json"), "");
-  };
+  // A canvas-first editor. A top bar (name, problems, history, JSON, Dry run, Save as);
+  // the palette, the canvas (with the JSON in a drawer over it) and an inspector showing the
+  // selected node's form (none: the workflow's) above the problems; the plan, schemas and
+  // all checks fold away below.
+  let lastBody = null; // the latest check's result (POST /api/validate)
+  const nameInput = el("input", { class: "draft-name", type: "text", "aria-label": "Workflow name", placeholder: "Untitled workflow" });
+  nameInput.addEventListener("change", () => edit((d) => { d.workflow_name = nameInput.value.trim(); }));
+  const status = el("span", { class: "draft-status" });
+  const problemList = el("div", { class: "problem-list" });
+  const inspectorHead = el("div", { class: "inspector-head" });
+  const dryRunButton = el("button", { type: "button", onclick: () => dialog("Dry run", runPanel(lastBody, new URLSearchParams())) },
+    icon("flask"), "Dry run");
+  const saveButton = el("button", { type: "button", class: "primary", onclick: () => dialog("Save as", saveForm()) },
+    icon("save"), "Save as…");
+  const jsonButton = el("button", { type: "button", "aria-pressed": String(createJsonOpen), title: "Show the definition as JSON" },
+    el("span", { class: "mono" }, "{ }"), "JSON");
+  const drawer = el("section", { class: "json-drawer", "aria-label": "Definition (JSON)" },
+    el("div", { class: "drawer-head" }, el("h3", {}, "Definition"), draftActions,
+      el("button", { type: "button", class: "icon", "aria-label": "Close the JSON", title: "Close",
+        onclick: () => jsonButton.click() }, icon("close"))), textarea);
+  drawer.hidden = !createJsonOpen;
+  jsonButton.addEventListener("click", () => {
+    createJsonOpen = !createJsonOpen;
+    drawer.hidden = !createJsonOpen;
+    jsonButton.setAttribute("aria-pressed", String(createJsonOpen));
+    if (createJsonOpen) textarea.focus();
+  });
+
+  // The check's verdict: in the top bar, and as a list whose node problems select the node
+  function showStatus(body, error = null) {
+    const errors = body ? body.errors || [] : [error];
+    const count = errors.length;
+    fill(status, body?.valid ? badge("succeeded", "valid") : badge("failed", body ? `${count} problem${count === 1 ? "" : "s"}` : "not checked"));
+    dryRunButton.disabled = saveButton.disabled = !body?.valid;
+    dryRunButton.title = saveButton.title = body?.valid ? "" : "Fix the problems first";
+    const ids = (body?.definition?.nodes || []).filter((n) => n && typeof n === "object").map((n) => n.node_id);
+    const where = body ? WorkflowEdit.problems(errors, ids).nodes : new Map();
+    const nodeOf = (problem) => [...where].find(([, list]) => list.includes(problem))?.[0] ?? null;
+    fill(problemList,
+      el("h3", {}, count ? `Problems (${count})` : "Problems"),
+      count
+        ? errors.map((problem) => {
+          const id = nodeOf(problem);
+          return id === null
+            ? el("p", { class: "problem" }, problem)
+            : el("button", { type: "button", class: "problem", title: `Select ${id}`, onclick: () => selectNode(id) }, problem);
+        })
+        : el("p", { class: "muted small" }, "None: the engine's validation passes."));
+  }
+
+  // The inspector shows the selected node's card, or the workflow's when none is selected
+  function showInspector() {
+    const cards = [...forms.querySelectorAll(".node-card[data-node]")];
+    const shown = cards.find((card) => card.dataset.node === selectedNode) || null;
+    for (const card of cards) {
+      card.hidden = card !== shown;
+      if (card === shown) card.open = true;
+    }
+    for (const card of forms.querySelectorAll(".workflow-card, .memory-card")) card.hidden = Boolean(shown);
+    // On phones the form is a bottom sheet: opening it brings the canvas up above it
+    const editor = forms.closest(".studio-editor");
+    if (editor && shown && !editor.classList.contains("node-open") && matchMedia("(max-width: 640px)").matches) {
+      editor.querySelector(".editor-canvas")?.scrollIntoView({ block: "start" });
+    }
+    editor?.classList.toggle("node-open", Boolean(shown));
+    const type = shown?.querySelector("summary .muted")?.textContent;
+    fill(inspectorHead, shown
+      ? [el("span", { class: "eyebrow" }, `${type || "task"} node`),
+        el("button", { type: "button", class: "link", onclick: () => selectNode(null) }, "Workflow settings"),
+        el("button", { type: "button", class: "icon sheet-close", "aria-label": "Close", title: "Close",
+          onclick: () => selectNode(null) }, icon("close"))]
+      : [el("span", { class: "eyebrow" }, "Workflow"),
+        el("span", { class: "muted small" }, "Select a node on the canvas to edit it.")]);
+  }
+  selectionListener = showInspector;
+
+  // A modal for the Dry run and Save forms
+  function dialog(title, content) {
+    const box = el("dialog", { class: "picker create-dialog" },
+      el("div", { class: "dialog-head" }, el("h3", {}, title),
+        el("button", { type: "button", class: "icon", "aria-label": "Close", title: "Close", onclick: () => box.close() }, icon("close"))),
+      content);
+    box.addEventListener("close", () => box.remove());
+    window.addEventListener("hashchange", () => box.close(), { once: true }); // a started run or a saved file's link
+    document.body.append(box);
+    box.showModal();
+  }
+
+  const nodeLabels = { task: "Task (LLM)", group: "Group", loop: "Loop", conditional: "Conditional", switch: "Switch",
+    aggregator: "Aggregator", human: "Human" };
+  for (const button of palette.querySelectorAll("button")) {
+    const type = button.textContent;
+    fill(button, icon("plus"), nodeLabels[type] || type);
+  }
 
   show(
-    ...workflowHeader({
-      title: "Create",
-      intro: "Write or edit a workflow definition: it is checked with the engine's validation as you type; " +
-        "a valid one can be dry-run, and saved into the workflows folder as a new file. " +
-        "To change a saved workflow, use Edit (next version) or Duplicate on its page. " +
-        "The draft is kept in this browser.",
-      actions: [
-        group("Change the draft",
-          el("button", { onclick: startNew }, icon("file"), "New"),
-          el("button", { onclick: () => check() }, icon("validate"), "Check")),
-        draftActions,
-        group("History", undoButton, redoButton),
-      ],
-    }),
-    textarea,
-    // The toolbar spans both panels, so the canvas and the node forms start on one line
-    el("div", { class: "editor" },
-      el("div", { class: "editor-toolbar" },
-        el("h3", {}, "Editor"),
+    el("div", { class: "editor-bar" },
+      el("a", { class: "button icon", href: "#/create?start", title: "Start over: a template, a blank canvas or JSON", "aria-label": "Back to the start" }, "←"),
+      nameInput,
+      status,
+      el("span", { class: "muted small draft-note" }, "Draft · kept in this browser"),
+      el("span", { class: "spacer" }),
+      undoButton, redoButton, jsonButton, dryRunButton, saveButton),
+    el("div", { class: "studio-editor" },
+      el("nav", { class: "editor-palette", "aria-label": "Add a node" },
+        el("span", { class: "eyebrow" }, "Add a node"),
         palette,
+        el("span", { class: "eyebrow" }, "Reuse"),
         copyFrom,
         copyNote,
-        el("p", { class: "muted" },
-          "Drag from one node onto another to make the second depend on the first; " +
-          "onto a group or loop to move it in, onto the empty canvas to take it out. " +
-          "A node added or copied follows the selected node. " +
-          "Click a node to open its form; click a line or a node and press Delete to remove it. " +
-          "The forms beside the canvas write into the JSON above; renaming a node updates the references to it. " +
-          "Branch targets and mappings are edited in the forms or the JSON."),
-        canvasMessage),
-      el("section", { class: "canvas-pane panel", "aria-label": "Canvas" }, canvas),
-      el("section", { class: "forms-pane panel", "aria-label": "Node forms" }, forms)),
-    result);
+        el("details", { class: "editor-help" }, el("summary", {}, "How to edit"),
+          el("p", { class: "muted small" },
+            "A node is added after the selected one. Drag from one node onto another to make the second depend on the first; " +
+            "onto a group or loop to move it in, onto the empty canvas to take it out. " +
+            "Click a line or a node and press Delete to remove it. Renaming a node updates the references to it; " +
+            "branch targets and mappings are edited in the forms or the JSON. Ctrl+Z undoes."))),
+      el("section", { class: "editor-canvas", "aria-label": "Canvas" }, canvas, canvasMessage, drawer),
+      el("aside", { class: "inspector", "aria-label": "Inspector" }, inspectorHead, forms, problemList)),
+    el("details", { class: "create-details" }, el("summary", {}, "Plan, schemas and all checks"), result));
+  view.classList.add("wide");
   if (draft.text.trim()) check(); else drawForms();
+}
+
+// How to start a workflow: describe it to the builder, a template, a blank canvas or JSON;
+// an unsaved draft can be resumed (or discarded)
+function renderCreateStart(data) {
+  const workflows = data.workflows || [];
+  const builder = workflows.find((w) => w.file === "prebuilt:clarify_and_build.json");
+  const templates = workflows.filter((w) => !/^prebuilt:(clarify_and_build|clarify_task|workflow_builder)\.json$/.test(w.file));
+  // One way to start: its icon, its title (the recommended one with a badge) and a line on it
+  const card = (attrs, iconName, title, text) => el(attrs.href ? "a" : "button",
+    { class: attrs.recommended ? "start-card recommended" : "start-card", ...(attrs.href ? {} : { type: "button" }),
+      ...Object.fromEntries(Object.entries(attrs).filter(([k]) => k !== "recommended")) },
+    el("span", { class: "start-icon" }, icon(iconName)),
+    el("span", { class: "start-title" }, title, attrs.recommended ? badge("recommended", "Recommended") : null),
+    el("span", { class: "start-text" }, text));
+  const more = el("div", { class: "start-more" });
+
+  const useTemplate = async (file) => {
+    duplicate(await fetchJson(`api/workflows/${workflowPath(file)}`));
+  };
+  const showTemplates = () => fill(more,
+    el("h3", {}, "Start from a template"),
+    el("p", { class: "muted small" }, "A copy with a new workflow_id opens in the editor; the original stays as it is."),
+    templates.length
+      ? el("div", { class: "template-list" }, templates.map((w) => el("button", { type: "button", class: "template", onclick: () => useTemplate(w.file) },
+        el("strong", {}, w.workflow_name || w.workflow_id || w.file),
+        el("span", { class: "muted small" }, `${w.node_count ?? "?"} nodes${w.prebuilt ? " · prebuilt" : ""}`),
+        w.description ? el("span", { class: "muted small template-text" }, w.description) : null)))
+      : el("p", { class: "muted" }, "No workflows to start from yet."));
+
+  const showImport = () => {
+    const box = el("textarea", { class: "draft", rows: "10", spellcheck: "false", "aria-label": "Workflow definition (JSON)",
+      placeholder: "Paste a workflow definition (JSON), open a file, or drop a .json file here." });
+    const message = el("p", { class: "error", role: "status" });
+    const open = () => {
+      try {
+        openDraft(JSON.parse(box.value), "");
+      } catch (error) {
+        message.textContent = `That is not JSON: ${error.message}`;
+      }
+    };
+    fill(more, el("h3", {}, "Import JSON"),
+      jsonActions("Definition", { text: () => box.value, filename: "workflow.json", set: (text) => { box.value = text; }, box }),
+      box, message,
+      el("button", { type: "button", class: "primary", onclick: open }, "Open in the editor"));
+    box.focus();
+  };
+
+  let resume = null;
+  if (draft.text.trim()) {
+    let definition = null;
+    try { definition = JSON.parse(draft.text); } catch { /* shown as unreadable */ }
+    const name = definition?.workflow_name || definition?.workflow_id || draft.name || "Untitled workflow";
+    const nodes = Array.isArray(definition?.nodes) ? `${definition.nodes.length} nodes` : "JSON that doesn't parse";
+    resume = el("div", { class: "resume" },
+      el("span", {}, "Unsaved draft: ", el("strong", {}, name), el("span", { class: "muted" }, ` (${nodes})`)),
+      el("span", { class: "page-actions" },
+        el("button", { type: "button", onclick: () => {
+          if (!confirm("Discard the draft? It is not saved.")) return;
+          draft.text = draft.name = "";
+          storeDraft();
+          route();
+        } }, "Discard"),
+        linkButton("#/create", "Resume draft", { primary: true })));
+  }
+
+  show(
+    pageHead("New workflow", "Every change is checked with the engine's validation as you go; you can switch to the JSON at any time."),
+    resume,
+    el("div", { class: "start-grid" },
+      builder
+        ? card({ href: `#/workflows/${workflowPath(builder.file)}`, recommended: true }, "sparkles", "Describe it",
+          "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.")
+        : null,
+      card({ onclick: showTemplates }, "copy", "Start from a template",
+        `Copy one of ${templates.length} workflows, yours and the prebuilt ones, and adapt it.`),
+      card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
+        "One task node to build on, with its input and output schemas set up."),
+      card({ onclick: showImport }, "file", "Import JSON", "Paste a definition, open a file or drop one.")),
+    more);
 }
 
 // ------------------------------------------------------------ Inbox (escalations, #173)
@@ -2059,7 +2846,13 @@ function responder() {
 // The header shows the name; it is edited in Settings only
 function showResponder() {
   const header = document.getElementById("responder");
-  if (header) header.textContent = responder() || "Set your name";
+  if (!header) return;
+  const name = responder();
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
+  header.classList.toggle("unset", !name);
+  header.title = name ? `You are ${name} (change in Settings)` : "Set your name in Settings";
+  fill(header, name ? [el("span", { class: "avatar", "aria-hidden": "true" }, initials), el("span", { class: "name" }, name)]
+    : "Set your name");
 }
 
 function needName(message) {
@@ -2153,9 +2946,10 @@ async function recommendationItems(filter) {
 
 async function renderInbox(data, filter) {
   const recommended = await recommendationItems(filter);
-  const tabs = el("div", { class: "filters tabs" },
+  const tabs = el("nav", { class: "chips", "aria-label": "Which escalations" },
     Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
-      el("a", { href: `#/inbox?filter=${name}`, class: name === filter ? "active" : "" }, label)));
+      el("a", { href: `#/inbox?filter=${name}`, class: name === filter ? "chip on" : "chip",
+        ...(name === filter ? { "aria-current": "page" } : {}) }, label)));
   const open = (e) => { location.hash = `#/escalations/${encodeURIComponent(e.escalation_id)}`; };
   const rows = data.escalations.map((e) =>
     el("tr", {
@@ -2171,40 +2965,94 @@ async function renderInbox(data, filter) {
     el("td", {}, ACTIVE_ESCALATION_STATUSES.includes(e.status) ? waited(e.created_at) : time(e.resolution?.resolved_at)),
     el("td", {}, e.claimed_by ?? e.resolution?.responder ?? "")));
   const name = responder();
+  // Empty states say what would show up here, and how to get there
+  const empty = {
+    open: "Nothing is waiting. When a run needs a person (a human node's question, a failed node to decide on, " +
+      "or a tool call to approve), it shows up here.",
+    mine: name ? "You have nothing claimed. Claim an open escalation to answer it." : null,
+    unassigned: "Nothing is waiting without someone on it.",
+    resolved: "Nothing resolved yet.",
+  }[filter] ?? "Nothing here.";
   show(
-    el("h2", {}, "Inbox"),
-    el("p", { class: "muted" },
-      "Runs waiting for a person: a human node's question, a failed node to decide on, or a tool call to approve; " +
-      "and workflows with new recommendations from their analytics. ",
-      name ? `You are ${name}.` : "Enter your name in the header to claim and answer them."),
+    pageHead("Inbox", "Runs waiting for a person, and workflows with new recommendations from their analytics."),
+    name ? null : el("p", { class: "notice warning" }, "To claim and answer escalations, ",
+      el("a", { href: "#/settings" }, "set your name in Settings"), "."),
     tabs,
     recommended,
     recommended ? el("h3", {}, "Escalations") : null,
     rows.length
-      ? el("table", {},
+      ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         el("thead", {}, el("tr", {},
           el("th", {}, "Escalation"), el("th", {}, "Severity"), el("th", {}, "Workflow / node"),
           el("th", {}, "Status"), el("th", {}, filter === "resolved" ? "Done" : "Waiting"),
           el("th", {}, filter === "resolved" ? "By" : "Claimed by"))),
-        el("tbody", {}, rows))
-      : el("p", { class: "empty" }, filter === "resolved" ? "Nothing resolved yet." : "Nothing is waiting."));
+        el("tbody", {}, rows)))
+      : el("p", { class: "empty" }, empty ?? ["Set your name in ", el("a", { href: "#/settings" }, "Settings"), " to claim escalations."]));
 }
 
 // A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of
 // scalars); anything else is edited as JSON. Reads and writes state.value.
+// A field with choices (an enum, or "x-available": the available models or tools)
+// is a select; a list of such values, or of objects keyed by one, is a set of
+// checkboxes (at most maxItems), each chosen object with a form for its other fields.
 function schemaForm(schema, state) {
   const type = (s) => {
     const t = Array.isArray(s?.type) ? s.type.find((x) => x !== "null") : s?.type;
     return t ?? (s?.properties ? "object" : undefined);
   };
+  // The values a field may take: its enum (now) or its available IDs (once listed)
+  const choices = (s) => (s?.enum ? Promise.resolve(s.enum) : availableSpec(s) ? availableIds(availableSpec(s)) : null);
+  // The property that keys a list's objects (one marked "x-available"), or undefined
+  const keyOf = (items) => Object.keys(items?.properties || {}).find((k) => availableSpec(items.properties[k]));
+  const checkboxes = (values, chosen, toggle, max, extra) => {
+    const box = el("div", { class: "choices" }, el("span", { class: "muted" }, "Loading the choices…"));
+    values.then((available) => {
+      const picked = chosen();
+      // Chosen values no longer available stay listed, so they can be unchecked
+      const list = [...available, ...picked.filter((v) => !available.includes(v))];
+      fill(box, list.length ? list.map((v) => {
+        const on = picked.includes(v);
+        const check = el("input", { type: "checkbox", onchange: () => toggle(v, check.checked) });
+        check.checked = on;
+        if (!on && max !== undefined && picked.length >= max) check.disabled = true;
+        return el("div", { class: "choice" }, el("label", { class: "check" }, check, String(v)), on && extra ? extra(v) : null);
+      }) : el("span", { class: "muted" }, "Nothing to choose from."));
+    });
+    return box;
+  };
   const field = (s, get, set, label, required) => {
     const t = type(s);
     const caption = el("span", {}, label, required ? " *" : "", s.description ? el("div", { class: "muted" }, s.description) : null);
     let input;
-    if (s.enum) {
-      input = el("select", { onchange: () => set(s.enum[input.selectedIndex - 1]) },
-        el("option", { value: "" }, "—"), s.enum.map((v) => el("option", {}, String(v))));
-      input.selectedIndex = s.enum.indexOf(get()) + 1;
+    const options = choices(s);
+    if (options) {
+      let values = [];
+      input = el("select", { onchange: () => set(values[input.selectedIndex - 1]) }, el("option", { value: "" }, "—"));
+      options.then((list) => {
+        values = get() !== undefined && !list.includes(get()) ? [...list, get()] : list;
+        input.append(...values.map((v) => el("option", {}, String(v))));
+        input.selectedIndex = values.indexOf(get()) + 1;
+      });
+    } else if (t === "array" && (choices(s.items) || keyOf(s.items))) {
+      const list = () => (Array.isArray(get()) ? get() : []);
+      const key = choices(s.items) ? null : keyOf(s.items);
+      const idOf = (item) => (key ? item?.[key] : item);
+      const box = el("div", {});
+      const render = () => fill(box, checkboxes(choices(key ? s.items.properties[key] : s.items),
+        () => list().map(idOf),
+        (v, on) => {
+          set(on ? [...list(), key ? { [key]: v } : v] : list().filter((item) => idOf(item) !== v));
+          render();
+        },
+        s.maxItems,
+        key ? (v) => {
+          const others = Object.fromEntries(Object.entries(s.items.properties).filter(([k]) => k !== key));
+          const item = () => list().find((i) => idOf(i) === v) || { [key]: v };
+          return field({ type: "object", properties: others, required: s.items.required }, () => item(),
+            (next) => set(list().map((i) => (idOf(i) === v ? { ...next, [key]: v } : i))), "", false);
+        } : null));
+      render();
+      return el("div", { class: "field" }, caption, box);
     } else if (t === "boolean") {
       input = el("input", { type: "checkbox", onchange: () => set(input.checked) });
       input.checked = get() === true;
@@ -2309,8 +3157,8 @@ function renderEscalation(e) {
   const graph = graphElement(e.graph, "No definition of this run's workflow version in the workflows directory.", { diagram: e.diagram });
   const run = e.run;
   show(
-    el("p", {}, el("a", { href: "#/inbox" }, "← Inbox")),
-    el("h2", {}, e.title),
+    crumbs(["#/inbox", "Inbox"], e.title),
+    pageHead(e.title, null),
     facts([
       ["Status", [badge(e.status), " ", badge(`severity-${e.severity}`, e.severity)]],
       ["Kind", e.kind.replace("_", " ")],
@@ -2368,12 +3216,12 @@ function runEscalations(run) {
     ? [el("button", {
       class: "primary",
       title: "Start a new run that goes on where this one ended: its finished nodes don't run again",
-      onclick: (event) => resumeRun(run, null, event.currentTarget, message),
+      onclick: (event) => resumeRun(run, {}, event.currentTarget, message),
     }, icon("play"), "Resume"), " ",
     el("button", {
-      title: "Go on with a changed version of the workflow; see first which nodes run again",
+      title: "Choose an earlier node or a changed version of the workflow; see first which nodes run again",
       onclick: () => (versions.childElementCount ? fill(versions) : resumeVersions(run, versions)),
-    }, "Resume with a changed version…")]
+    }, "Resume from an earlier node or with a changed version…")]
     : null;
   if (!waiting.length && !cancel && !resume) return null;
   return el("div", { class: waiting.length || run.resume_warnings?.length ? "banner" : "run-actions" },
@@ -2386,47 +3234,57 @@ function runEscalations(run) {
     cancel, resume, versions, message);
 }
 
-async function resumeRun(run, file, button, message) {
+async function resumeRun(run, options, button, message) {
   button.disabled = true;
-  const { response, body } = await postJson(`api/runs/${encodeURIComponent(run.run_id)}/resume`, file ? { file } : {});
+  const { response, body } = await postJson(`api/runs/${encodeURIComponent(run.run_id)}/resume`, options);
   if (response.ok) location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
   else { button.disabled = false; fill(message, problems(body)); }
 }
 
 const RESUME_ACTIONS = { reuse: "Reused", continue: "Goes on", run: "Runs" };
 
-// Choose a file of the run's workflow, see what resuming with it reuses, then resume
+// Choose the node to resume from and a file of the run's workflow, see what that reuses, then resume
 async function resumeVersions(run, target) {
   const preview = el("div", {});
-  const load = async (file) => {
-    const query = file ? `?file=${encodeURIComponent(file)}` : "";
-    const response = await fetch(`api/runs/${encodeURIComponent(run.run_id)}/resume${query}`);
-    return { response, plan: await response.json() };
-  };
-  const show = async (file) => {
-    fill(preview);
-    if (!file) return;
-    const { response, plan } = await load(file);
-    if (choice.value !== file) return; // another one was chosen meanwhile
+  const fromNode = el("select", { "aria-label": "Resume from", onchange: () => show() });
+  const file = el("select", { "aria-label": "Workflow version", onchange: () => show() });
+  let shown = 0;
+  const show = async () => {
+    const current = ++shown;
+    const options = Object.fromEntries(
+      [["file", file.value], ["from_node", fromNode.value]].filter(([, value]) => value));
+    const response = await fetch(
+      `api/runs/${encodeURIComponent(run.run_id)}/resume?${new URLSearchParams(options)}`);
+    const plan = await response.json();
+    if (current !== shown) return; // something else was chosen meanwhile
     if (!response.ok) { fill(preview, problems(plan)); return; }
+    // The files don't depend on the choices; the nodes do on the file
+    if (!file.options.length) {
+      fill(file, el("option", { value: "" }, `The one it ran (${plan.version ?? "?"})`),
+        plan.files.map((f) => el("option", { value: f.file }, `${f.file} (${f.version ?? "?"})`)));
+    }
+    fill(fromNode, el("option", { value: "" }, "Where it ended"),
+      plan.from_nodes.map((path) => el("option", { value: path }, nodePathLabel(path))));
+    fromNode.value = plan.from_node ?? "";
     const message = el("div", {});
     fill(preview,
       el("table", {},
         el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", {}, "On resume"), el("th", {}, "Why"))),
         el("tbody", {}, resumeRows(plan.nodes, 0))),
       plan.warnings.map((warning) => el("p", {}, warning)),
-      el("button", { class: "primary", onclick: (event) => resumeRun(run, file, event.currentTarget, message) },
+      el("button", { class: "primary", onclick: (event) => resumeRun(run, options, event.currentTarget, message) },
         icon("play"), `Resume with version ${plan.version ?? "?"}`),
       message);
   };
-  const { response, plan } = await load(null);
-  if (!response.ok) { fill(target, problems(plan)); return; }
-  const choice = el("select", { "aria-label": "Workflow file", onchange: () => show(choice.value) },
-    el("option", { value: "" }, "Choose a file…"),
-    plan.files.map((f) => el("option", { value: f.file }, `${f.file} (${f.version ?? "?"})`)));
-  fill(target, plan.files.length
-    ? [el("p", {}, el("label", {}, "Go on with ", choice)), preview]
-    : el("p", {}, `No workflow file has the ID ${run.workflow_id}. Save the changed workflow with this ID first.`));
+  fill(target,
+    el("p", {}, el("label", {}, "Resume from ", fromNode), " ", el("label", {}, "with version ", file)),
+    preview);
+  await show();
+}
+
+// "review/1/draft" -> "review [iteration 1] › draft"
+function nodePathLabel(path) {
+  return path.replace(/\/(\d+)(?=\/)/g, " [iteration $1]").replaceAll("/", " › ");
 }
 
 // Table rows of a resume plan: nodes in a container or child run are indented below it
@@ -2449,6 +3307,7 @@ function resumeRows(nodes, depth) {
 // ------------------------------------------------------------ answering on the run page (#186)
 
 const BUILD_PENDING = ["building"];
+let chatSentIn = null; // the run a message was just sent in: its next message box takes the focus
 const chatDrafts = new Map(); // escalation ID -> the message being typed (kept across redraws)
 
 // The run's open question, answered right here in one step (no claim): as a chat for a
@@ -2490,6 +3349,18 @@ function messageAction(e) {
   return null;
 }
 
+// The assistant at work: its text, moving dots and the time since iso (kept up to date by
+// tickElapsed; hidden from screen readers, which would read out each second)
+function thinkingBubble(since, ...text) {
+  return el("div", { class: "bubble assistant thinking" }, ...text,
+    el("span", { class: "dots", "aria-hidden": "true" }, el("i", {}), el("i", {}), el("i", {})),
+    since ? el("span", { class: "elapsed", "data-since": since, "aria-hidden": "true" }, window.studioLib.elapsed(since)) : null);
+}
+
+function tickElapsed() {
+  for (const e of view.querySelectorAll(".elapsed")) e.textContent = window.studioLib.elapsed(e.dataset.since);
+}
+
 // A conversation: each chat escalation of the run is the assistant's turn, its resolution
 // the person's; the context's history, progress, ready and proposal shape the open turn
 function chatPanel(run, chat, open) {
@@ -2505,8 +3376,9 @@ function chatPanel(run, chat, open) {
     bubbles.push(el("div", { class: "bubble user" }, text ?? label,
       el("span", { class: "by" }, resolution.responder)));
   }
-  const thinking = ACTIVE_RUN_STATUSES.includes(run.status) && !open;
-  if (thinking) bubbles.push(el("div", { class: "bubble assistant thinking" }, "Thinking…"));
+  // While it builds, the build panel says so
+  const thinking = ACTIVE_RUN_STATUSES.includes(run.status) && !open && run.build?.status !== "building";
+  if (thinking) bubbles.push(thinkingBubble(ordered[ordered.length - 1].resolution?.resolved_at || run.started_at, "Thinking"));
 
   const message = el("div", {});
   let composer = null;
@@ -2526,13 +3398,19 @@ function chatPanel(run, chat, open) {
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) submit();
       },
     });
+    box.dataset.escalation = open.escalation_id;
     box.value = chatDrafts.get(open.escalation_id) || "";
     const submit = async () => {
       const text = box.value.trim();
       if (!text || !send) return;
       if (await act("resolve", {
         action: send.action.id, response: { [send.field]: text }, idempotency_key: crypto.randomUUID(),
-      })) chatDrafts.delete(open.escalation_id);
+      })) {
+        chatDrafts.delete(open.escalation_id);
+        chatSentIn = run.run_id;
+        const thread = view.querySelector(".thread");
+        if (thread) thread.scrollTop = thread.scrollHeight; // follow your own message
+      }
     };
     const progress = typeof open.context?.progress === "number"
       ? el("div", { class: "progress", title: "How clear the task is" },
@@ -2554,8 +3432,37 @@ function chatPanel(run, chat, open) {
   }
   return el("section", { class: "chat" },
     el("h3", {}, "Conversation"),
-    el("div", { class: "thread" }, bubbles),
+    el("div", { class: "thread", "data-run": run.run_id }, bubbles),
     composer);
+}
+
+// Call before a redraw of the run page; the returned function, called after it, puts the
+// chat back as it was: the thread's scroll position (at its end if it was there, or for
+// another run) and, while the same question is open, the message box's focus and selection.
+// The question after a message you sent takes the focus, unless you focused something else
+function keepChat() {
+  const thread = view.querySelector(".thread");
+  const top = thread && thread.scrollHeight - thread.scrollTop - thread.clientHeight > 8 ? thread.scrollTop : null;
+  const box = document.activeElement?.closest(".composer textarea");
+  const boxTop = box?.scrollTop;
+  return () => {
+    const newThread = view.querySelector(".thread");
+    if (newThread) {
+      const keep = top !== null && newThread.dataset.run === thread.dataset.run;
+      newThread.scrollTop = keep ? top : newThread.scrollHeight;
+    }
+    const newBox = view.querySelector(".composer textarea");
+    if (!newBox) return;
+    const sent = chatSentIn === newThread.dataset.run;
+    chatSentIn = null;
+    if (newBox.dataset.escalation !== box?.dataset.escalation) {
+      if (sent && document.activeElement === document.body) newBox.focus({ preventScroll: true });
+      return;
+    }
+    newBox.focus({ preventScroll: true });
+    newBox.setSelectionRange(box.selectionStart, box.selectionEnd, box.selectionDirection);
+    newBox.scrollTop = boxTop;
+  };
 }
 
 // The task the assistant proposes: its name and description (a task specification)
@@ -2575,7 +3482,7 @@ function buildPanel(run) {
     ? el("a", { href: `#/runs/${encodeURIComponent(build.build_run_id)}` }, "the builder's run") : "the builder's run";
   if (build.status === "building") {
     return el("section", { class: "build" }, el("h3", {}, "Your workflow"),
-      el("p", { class: "bubble assistant thinking" }, "Building your workflow… (see ", buildRun, ")"));
+      thinkingBubble(build.started_at, "Building your workflow (see ", buildRun, ")"));
   }
   if (build.status !== "succeeded") {
     return el("section", { class: "build" }, el("h3", {}, "Your workflow"),
@@ -2614,14 +3521,16 @@ async function route() {
   clearTimeout(timer);
   closeStream();
   selectedNode = null;
+  selectionListener = null;
+  view.classList.remove("wide");
   shownGraph = null;
   const hash = location.hash.replace(/^#/, "") || "/";
-  const match = hash.match(/^\/runs\/(.+)$/);
+  const match = hash.match(/^\/runs\/([^?]+)(?:\?(.*))?$/);
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
   const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
   const analyticsMatch = hash.match(/^\/analytics\/([^?]+)(?:\?(.*))?$/);
-  const section = hash.startsWith("/workflows") ? "workflows" : hash === "/create" ? "create"
+  const section = hash.startsWith("/workflows") ? "workflows" : hash.startsWith("/create") ? "create"
     : hash.startsWith("/analytics") ? "analytics"
     : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
     : hash === "/schedules" ? "schedules"
@@ -2629,6 +3538,11 @@ async function route() {
   updateInboxCount();
   for (const link of document.querySelectorAll("nav a")) {
     link.classList.toggle("active", link.dataset.section === section);
+  }
+  const more = document.querySelector("nav details.more");
+  if (more) {
+    more.classList.toggle("active", Boolean(more.querySelector("a.active")));
+    more.open = false;
   }
   let page;
   if (analyticsMatch) {
@@ -2643,10 +3557,12 @@ async function route() {
   } else if (hash === "/analytics") {
     page = { url: "api/analytics/workflows", render: renderAnalyticsOverview, interval: () => listRefreshMs() };
   } else if (workflowMatch) {
-    const file = workflowMatch[1].split("/").map(decodeURIComponent).join("/");
+    const [path, query] = workflowMatch[1].split("?");
+    const file = path.split("/").map(decodeURIComponent).join("/");
+    const params = new URLSearchParams(query || "");
     page = {
       url: `api/workflows/${workflowPath(file)}`,
-      render: renderWorkflow,
+      render: (detail) => renderWorkflow(detail, params),
       interval: () => listRefreshMs(),
     };
   } else if (schemaMatch) {
@@ -2674,12 +3590,17 @@ async function route() {
     page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // a form: rendered after changes
   } else if (hash === "/settings") {
     page = { url: "api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
-  } else if (hash === "/create") {
-    // Rendered once (the draft is the user's); the workflows list says where saves go
-    page = { url: "api/workflows", render: renderCreate, interval: () => null };
+  } else if (hash === "/create" || hash === "/create?start") {
+    // Rendered once (the draft is the user's); the workflows list says where saves go.
+    // The start chooser first, unless there is a draft to edit
+    const start = hash === "/create?start" || !draft.text.trim();
+    page = { url: "api/workflows", render: start ? renderCreateStart : renderCreate, interval: () => null };
   } else if (hash === "/workflows") {
     page = { url: "api/workflows", render: renderWorkflows, interval: () => listRefreshMs() };
   } else if (match) {
+    const tab = new URLSearchParams(match[2] || "").get("tab");
+    if (tab) runTab = tab; // an unknown one falls back to the first tab
+    else if (runTab !== "graph") history.replaceState(null, "", `#/runs/${match[1]}?tab=${runTab}`); // kept from the last run
     page = {
       url: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
       events: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}/events`,
@@ -2690,7 +3611,7 @@ async function route() {
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");
     const query = new URLSearchParams();
-    for (const key of ["workflow_id", "status"]) if (params.get(key)) query.set(key, params.get(key));
+    if (params.get("workflow_id")) query.set("workflow_id", params.get("workflow_id")); // status: filtered here
     if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
     page = {
       url: `api/runs?${query}`,
@@ -2700,7 +3621,7 @@ async function route() {
     };
   }
 
-  let shown = null; // the JSON on screen
+  let shown = null; // the fingerprint of the data on screen
   const refresh = async () => {
     clearTimeout(timer);
     if (current !== generation || document.hidden) return; // resumed on visibilitychange
@@ -2708,7 +3629,7 @@ async function route() {
     try {
       const data = await fetchJson(page.url);
       if (current !== generation) return;
-      const text = JSON.stringify(data);
+      const text = window.studioLib.fingerprint(data);
       if (text !== shown) {
         await page.render(data);
         showSelection();
@@ -2720,7 +3641,10 @@ async function route() {
       if (current !== generation) return;
       if (shown === null) {
         setLive(null);
-        show(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("p", { class: "error" }, error.message));
+        const home = document.querySelector(`nav a[data-section="${section}"]`);
+        show(crumbs([home ? home.getAttribute("href") : "#/",
+          home ? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs"]),
+        el("p", { class: "error" }, error.message));
         return;
       }
       interval = listRefreshMs(); // keep what is shown, retry (e.g. the server restarts)
@@ -2754,8 +3678,21 @@ function closeStream() {
 }
 
 showResponder();
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => {
+  window.scrollTo(0, 0); // a new page starts at its top (refreshes and redraws keep the position)
+  route();
+});
+// The header's More menu closes on a click elsewhere or Escape
+document.addEventListener("click", (event) => {
+  const more = document.querySelector("nav details.more");
+  if (more?.open && !more.contains(event.target)) more.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  const more = document.querySelector("nav details.more");
+  if (event.key === "Escape" && more?.open) { more.open = false; more.querySelector("summary").focus(); }
+});
 setInterval(() => { if (prefs().notify) updateInboxCount(); }, 15000); // notifications while on any page
+setInterval(tickElapsed, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();
 });
