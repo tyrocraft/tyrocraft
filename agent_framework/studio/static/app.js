@@ -3129,13 +3129,16 @@ function answerControls(e, act, enabled) {
   // survives the page's live refreshes
   const openForm = (action) => {
     const key = `${e.escalation_id}:${action.id}`;
-    const state = responseDrafts.get(key) || { value: undefined, key: crypto.randomUUID() };
+    // A failed node's context describes the failure, not a response
+    const start = () => (e.kind === "human_task" ? window.studioLib.prefill(action.response_schema, e.context) : undefined);
+    const state = responseDrafts.get(key) || { value: start(), prefilled: Object.keys(start() || {}), key: crypto.randomUUID() };
     for (const [other, draft] of responseDrafts) if (other.startsWith(`${e.escalation_id}:`)) draft.open = false;
     state.open = true;
     responseDrafts.set(key, state);
     fill(actionArea, el("div", { class: "response-form" },
       el("h4", {}, action.label),
       action.description ? el("p", { class: "muted" }, action.description) : null,
+      state.prefilled.length ? el("p", { class: "muted small" }, `Filled in from the context: ${state.prefilled.join(", ")}`) : null,
       schemaForm(action.response_schema, state),
       el("div", { class: "create-actions" },
         el("button", { class: action.outcome === "fail" ? "danger" : "primary", onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, icon("send"), `Submit: ${action.label}`),

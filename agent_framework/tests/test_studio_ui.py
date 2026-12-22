@@ -289,6 +289,36 @@ def test_executions_lost_with_their_worker_give_way_to_later_ones() -> None:
 
 
 @needs_node
+def test_answer_forms_start_from_the_context_fields_of_the_same_name_and_type() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "reply": {"type": "string"},
+            "note": {"type": ["string", "null"]},
+            "score": {"type": "integer"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "tone": {"enum": ["warm", "cool"], "type": "string"},
+            "missing": {"type": "string"},
+            "untyped": {},
+        },
+    }
+    context = {"reply": "Hi", "note": "n", "score": 3, "tags": ["a"], "tone": "warm", "other": 1}
+    assert _lib(
+        ("prefill", [schema, context]),
+        ("prefill", [schema, {"reply": 1, "note": None, "score": 1.5, "tags": {}, "tone": "loud"}]),
+        ("prefill", [schema, {"untyped": 1}]),
+        ("prefill", [schema, "Hi"]),
+        ("prefill", [{"type": "string"}, context]),
+    ) == [
+        {"reply": "Hi", "note": "n", "score": 3, "tags": ["a"], "tone": "warm"},
+        None,
+        None,
+        None,
+        None,
+    ]
+
+
+@needs_node
 def test_errors_lead_with_their_cause() -> None:
     overloaded = (
         "Node 'find' (task) execution failed: LLM call failed: Error code: 503 - "
@@ -932,6 +962,17 @@ const [url, run] = process.argv.slice(1);
   out.inInbox = await answers();
   out.beside = await page.evaluate(() => document.querySelector(".question-layout .panel-slot").getBoundingClientRect().x
     > document.querySelector(".question-layout section.answer").getBoundingClientRect().right);
+  // The edit form starts from the drafted reply; what is typed survives closing the form
+  const edit = page.locator(".answer-actions button", { hasText: "Edit and approve" });
+  const reply = page.locator(".response-form textarea");
+  out.context = await page.evaluate(async () => (await (await fetch(
+    `api/escalations/${location.hash.split("/").pop()}`)).json()).context);
+  await edit.click();
+  out.prefilled = [await reply.inputValue(), await page.locator(".response-form .muted").allTextContents()];
+  await reply.fill("Better");
+  await page.locator(".response-form button", { hasText: "Cancel" }).click();
+  await edit.click();
+  out.edited = await reply.inputValue();
   page.once("dialog", (dialog) => { out.asked.push(dialog.message()); dialog.dismiss(); });
   await reject.click();
   out.postsDismissed = out.posts;
@@ -964,6 +1005,9 @@ def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) ->
     assert out["onRun"] == out["inInbox"] == answers
     assert out["runActions"] == ["Cancel run", "Re-run"]
     assert out["beside"]
+    assert out["context"]["reply"]
+    assert out["prefilled"] == [out["context"]["reply"], ["Filled in from the context: reply"]]
+    assert out["edited"] == "Better"
     assert len(out["asked"]) == 2 and "fails the node review_reply" in out["asked"][0]
     assert (out["postsDismissed"], out["posts"]) == (0, 1)
 

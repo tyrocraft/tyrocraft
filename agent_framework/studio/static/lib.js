@@ -153,6 +153,19 @@
     return failed.find((node) => !parents.has(node.node_id)) || null;
   }
 
+  // The fields of an answer's form that a question's context has under the same name, with a
+  // value of the field's type (and enum): an object to start the response from, or undefined
+  function prefill(schema, context) {
+    const typeOf = (value) => (Array.isArray(value) ? "array" : value === null ? "null" : typeof value);
+    const fits = (field, value) => [field?.type].flat().some((type) =>
+      type !== "null" && (type === "integer" ? Number.isInteger(value) : type === typeOf(value)))
+      && (!field.enum || field.enum.includes(value));
+    if (typeOf(context) !== "object") return undefined;
+    const found = Object.entries(schema?.properties || {})
+      .filter(([key, field]) => Object.hasOwn(context, key) && fits(field, context[key]));
+    return found.length ? Object.fromEntries(found.map(([key]) => [key, context[key]])) : undefined;
+  }
+
   // What wrapping errors put before the one that caused them
   const ERROR_PREFIX = /^(?:[\w-]+: (?=Node '))?(?:Node '[^']*'(?: \(\w+\) execution)? failed|Group execution failed|LLM call failed): /;
 
@@ -291,7 +304,7 @@
   }
 
   const api = { logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
-    nodeTree, timeline, currentExecutions, failedNode, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
+    nodeTree, timeline, currentExecutions, failedNode, prefill, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);
