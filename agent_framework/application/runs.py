@@ -406,6 +406,7 @@ def engine(
         recommendations=ctx.recommendation_options(),
         # A run re-claimed by a worker resumes from its finished nodes
         checkpoints=None if run_logger is None else CheckpointStore(ctx.run_store()),
+        **ctx.settings.timeouts(),
     )
 
 

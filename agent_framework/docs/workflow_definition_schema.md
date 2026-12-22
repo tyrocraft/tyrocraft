@@ -602,7 +602,7 @@ Set defaults for all nodes:
 
 - Node values take precedence over these defaults, key by key.
 - `max_parallel_nodes` overrides the engine's `max_parallel` for this workflow.
-- `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` is given; it is checked before every node attempt (also inside groups and loops), and each LLM request gets the time left as its timeout.
+- `workflow_timeout` applies unless `execute(..., timeout_seconds=...)` or the engine's `timeout_override_seconds` is given; it is checked before every node attempt (also inside groups and loops), and each LLM request gets the time left as its timeout.
 - `default_model_requirements.suggested_model` is used when a node has no `suggested_model` of its own: with a model registry only if it meets the requirements, without one as is (it takes precedence over the engine's `default_model`).
 - `default_inject_recommendation`: default for `agent_component.inject_recommendation` (default `true`); a node's own value overrides it.
 - `preserve_intermediate_outputs`: see [Intermediate Outputs](../../docs/guide/running-workflows.md#intermediate-outputs).

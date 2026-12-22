@@ -232,7 +232,7 @@ function projectSection(data) {
   }
   explain();
   const save = async () => {
-    const body = {};
+    const body = { ...data.settings };  // with the settings only v2 shows (timeouts)
     for (const field of PROJECT_FIELDS) {
       const raw = inputs[field.name].value;
       body[field.name] = field.list ? raw.split("\n").map((s) => s.trim()).filter(Boolean)

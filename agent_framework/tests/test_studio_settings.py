@@ -14,7 +14,7 @@ pytest.importorskip("httpx")
 from starlette.testclient import TestClient  # noqa: E402
 
 from agent_framework import cli  # noqa: E402
-from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.studio import STATIC_DIR, create_app  # noqa: E402
 from agent_framework.studio.settings import (  # noqa: E402
     SettingsError,
     StudioSettings,
@@ -406,6 +406,42 @@ def test_analytics_use_the_settings(client: TestClient) -> None:
     assert client.put("/api/settings", json={"workflows": "flows", **ANALYTICS}).status_code == 200
     assert client.get("/api/settings").json()["settings"]["analytics_last_runs"] == 20
     assert client.get("/api/analytics/workflows/any").json()["last"] == 20
+
+
+TIMEOUTS = {
+    "workflow_timeout_seconds": 600,
+    "node_timeout_seconds": 120,
+    "workflow_timeout_override_seconds": 7200,
+    "node_timeout_override_seconds": 900,
+}
+
+
+def test_runs_use_the_timeout_settings(client: TestClient) -> None:
+    from agent_framework.application.runs import engine
+
+    def limits() -> list[Any]:
+        e = engine(client.app.state.ctx, True)  # type: ignore[attr-defined]
+        return [
+            e._default_timeout_seconds,
+            e._default_node_timeout_seconds,
+            e._timeout_override_seconds,
+            e._node_timeout_override_seconds,
+        ]
+
+    assert limits() == [1800, None, None, None]
+    assert client.put("/api/settings", json={"workflows": "flows", **TIMEOUTS}).status_code == 200
+    assert limits() == [600, 120, 7200, 900]
+    for name in TIMEOUTS:
+        response = client.put("/api/settings", json={"workflows": "flows", name: 0})
+        assert response.status_code >= 400 and name in response.json()["errors"]
+
+
+def test_v1_keeps_the_settings_only_v2_shows() -> None:
+    v1 = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
+    v2 = (STATIC_DIR / "v2" / "settings.js").read_text(encoding="utf-8")
+    assert "const body = { ...data.settings };" in v1  # PUT replaces the whole object
+    for name in TIMEOUTS:
+        assert f'name: "{name}"' in v2 and name not in v1
 
 
 def test_log_level_is_a_logging_level(tmp_path: Path) -> None:

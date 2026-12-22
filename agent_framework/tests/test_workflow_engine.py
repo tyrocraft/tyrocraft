@@ -71,7 +71,7 @@ class TestWorkflowEngineSetup:
 
         assert engine._max_parallel == 10
 
-        assert engine._default_timeout_seconds == 300.0
+        assert engine._default_timeout_seconds == 1800
 
         assert isinstance(engine._llm_client, OpenAI)
 
@@ -4384,6 +4384,95 @@ class TestTimeoutEnforcement:
         assert client.chat.completions.create.call_count <= 4
         timeouts = self._request_timeouts(client)
         assert timeouts == sorted(timeouts, reverse=True) and timeouts[0] <= 0.35
+
+    @pytest.mark.parametrize(
+        ("options", "own", "expected"),
+        [
+            ({}, None, 1800),  # built-in
+            ({"default_timeout_seconds": 500}, None, 500),
+            ({"default_timeout_seconds": 500}, 60, 60),  # the workflow's own wins
+            ({"default_timeout_seconds": 500, "timeout_override_seconds": 900}, None, 900),
+            ({"timeout_override_seconds": 900}, 60, 900),  # longer
+            ({"timeout_override_seconds": 20}, 60, 20),  # or shorter
+        ],
+    )
+    def test_workflow_timeout_precedence(self, client, options, own, expected):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, **options)
+        config = {"workflow_timeout": {"value": own, "unit": "seconds"}} if own else {}
+        workflow = self._workflow([self._task("task1")], global_config=config)
+        assert engine.execute(workflow, {}).success
+        assert engine.execute(workflow, {}, timeout_seconds=10).success  # the call's wins
+        first, second = self._request_timeouts(client)
+        assert expected - 5 < first <= expected
+        assert 5 < second <= 10
+
+    @pytest.mark.parametrize(
+        ("options", "own", "constraint", "expected"),
+        [
+            ({"default_node_timeout_seconds": 100}, None, None, 100),
+            ({"default_node_timeout_seconds": 100}, 200, None, 200),
+            ({"default_node_timeout_seconds": 100}, None, 300, 300),
+            ({"node_timeout_override_seconds": 900}, 60, 30, 900),
+            (
+                {"default_node_timeout_seconds": 100, "node_timeout_override_seconds": 20},
+                None,
+                None,
+                20,
+            ),
+        ],
+    )
+    def test_node_timeout_precedence(self, client, options, own, constraint, expected):
+        engine = WorkflowEngine(default_model="gpt-4", llm_client=client, **options)
+        timeout = {"timeout": {"value": own, "unit": "seconds"}} if own else {}
+        constraints = dict(self.CONSTRAINTS)
+        if constraint:
+            constraints["max_node_execution_time_seconds"] = constraint
+        workflow = self._workflow(
+            [self._task("task1", **timeout)], inherited_constraints=constraints
+        )
+        assert engine.execute(workflow, {}).success
+        [sent] = self._request_timeouts(client)
+        assert expected - 5 < sent <= expected
+
+    @pytest.mark.parametrize("option", ["default_node_timeout", "node_timeout_override"])
+    def test_node_settings_leave_containers_alone(self, client, option):
+        """A limit meant for one LLM step doesn't cut off the loop around the steps."""
+        response = client.chat.completions.create.return_value
+
+        def slow(**kwargs):
+            time.sleep(0.4)
+            return response
+
+        client.chat.completions.create.side_effect = slow
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=client, **{f"{option}_seconds": 1}
+        )
+        loop = {
+            "node_id": "repeat",
+            "node_type": "loop",
+            "dependencies": [],
+            "loop_config": {
+                "condition_type": "count",
+                "count": 4,
+                "max_iterations": 4,
+                "loop_body": ["body"],
+            },
+        }
+        result = engine.execute(self._workflow([loop, self._task("body")]), {})
+        assert result.success, result.error
+        assert client.chat.completions.create.call_count == 4
+
+    @pytest.mark.parametrize(
+        "option",
+        [
+            "default_node_timeout_seconds",
+            "timeout_override_seconds",
+            "node_timeout_override_seconds",
+        ],
+    )
+    def test_timeout_options_are_positive(self, client, option):
+        with pytest.raises(AssertionError, match=option):
+            WorkflowEngine(llm_client=client, **{option: 0})
 
     def test_typed_constraint_limits_each_attempt(self, client, caplog):
         engine = WorkflowEngine(default_model="gpt-4", llm_client=client)

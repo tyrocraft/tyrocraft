@@ -13,7 +13,7 @@ engine = WorkflowEngine(
     llm_client=llm_client,
     model_registry_path="./data/model_registry.db",
     max_parallel=10,  # Max concurrent node executions
-    default_timeout_seconds=300
+    default_timeout_seconds=1800  # for workflows that set no timeout (this is the default)
 )
 
 # Load workflow
@@ -69,8 +69,8 @@ if result.success:
 - An integer `inherited_constraints.token_budget` caps each task node's `max_tokens` at the tokens left. Once it is used up, no further node starts (no retry or error handling applies) and the run ends like a failure: results of nodes that already ran are kept, `result.success` is `false`, `result.error` says the token budget was exhausted (also in the status log) and `result.metadata["token_budget_exhausted"]` is `true`. See [Inherited Constraints](../../agent_framework/docs/workflow_definition_schema.md#inherited-constraints).
 - A `group` with `group_execution: "sequential"` stops at its first failed member, so later members don't run, and fails with that member's error. Only a member that is itself a group marked `can_fail_gracefully` (and not `critical_for_success`) lets the next members run after it fails; the outer group still fails.
 - Timeouts bound running nodes:
-  - The workflow timeout (`timeout_seconds`, `global_config.workflow_timeout` or `default_timeout_seconds`) is checked before every node attempt, including each group member and loop iteration; once it is used up, the workflow fails with a timeout error and no error handling applies.
-  - A node's `timeout` (`{"value": 30, "unit": "seconds"}`) and `inherited_constraints.max_node_execution_time_seconds` limit each attempt of a node (the smaller one applies). An attempt that runs past it fails with an error naming the node and goes through the node's `error_handling` like any other failure; a retry gets the full limit again. The free-text form `"max_node_execution_time_seconds: 30"` in `other_constraints` still works but logs a deprecation warning.
+  - The workflow timeout is the first that is set of `execute(timeout_seconds=...)`, the engine's `timeout_override_seconds`, the workflow's `global_config.workflow_timeout` and the engine's `default_timeout_seconds` (1800). It covers the whole run, e.g. all turns of a conversation, except the time spent waiting for people. It is checked before every node attempt, including each group member and loop iteration; once it is used up, the workflow fails with a timeout error and no error handling applies.
+  - A node's `timeout` (`{"value": 30, "unit": "seconds"}`) and `inherited_constraints.max_node_execution_time_seconds` limit each attempt of a node (the smaller one applies). For task nodes only, the engine's `node_timeout_override_seconds` replaces both, and its `default_node_timeout_seconds` applies where neither is set (default: no limit). An attempt that runs past it fails with an error naming the node and goes through the node's `error_handling` like any other failure; a retry gets the full limit again. The free-text form `"max_node_execution_time_seconds: 30"` in `other_constraints` still works but logs a deprecation warning.
   - Every LLM request gets the time left (the earliest of the workflow deadline and the limits of the node and the nodes around it) as its `timeout`, so a hanging call is cut off. A task node with tools passes the time left to each request of its tool-calling loop; MCP tool calls keep their own `timeout_seconds`. Other work (e.g. a slow hook or tool call) is not interrupted: it is caught by the next check. The OpenAI client retries a timed-out request (`max_retries`, default 2), so for a hard bound create it with `OpenAI(max_retries=0)`.
 
 ## Intermediate Outputs

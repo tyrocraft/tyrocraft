@@ -380,6 +380,8 @@ class NodeExecutor:
         escalations: Optional[EscalationStore] = None,
         functions: Optional[Dict[str, NodeFunction]] = None,
         ancestors: Tuple[str, ...] = (),
+        default_node_timeout: Optional[float] = None,
+        node_timeout_override: Optional[float] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -416,7 +418,12 @@ class NodeExecutor:
                 win over the built-ins, see :mod:`~agent_framework.core.functions`)
             ancestors: The runs whose workflow nodes run this one, nearest
                 first; suspended while it waits for a person
+            default_node_timeout: Seconds per attempt of task nodes with no limit
+            node_timeout_override: Seconds per attempt of every task node,
+                whatever limit it has
         """
+        self._default_node_timeout = default_node_timeout
+        self._node_timeout_override = node_timeout_override
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
         self._run_id = run_id or ""
@@ -972,13 +979,26 @@ class NodeExecutor:
         value = error_handling.get("max_retries", DEFAULT_MAX_RETRIES)
         return max(int(value), 0)
 
+    def _time_limit(self, node: Dict[str, Any]) -> Optional[float]:
+        """Seconds an attempt of the node may take (None: no limit of its own).
+
+        The smallest of its ``timeout`` and the inherited
+        ``max_node_execution_time_seconds``. For task nodes, the engine's override
+        replaces both, and its default applies where neither is set.
+        """
+        is_task = node.get("node_type", "task") == "task"
+        if is_task and self._node_timeout_override:
+            return self._node_timeout_override
+        own = (timeout_to_seconds(node.get("timeout")), self._constraint_timeout)
+        limit = min((t for t in own if t), default=None)
+        return self._default_node_timeout if limit is None and is_task else limit
+
     async def _execute_with_retries(
         self, node: Dict[str, Any], max_retries: int
     ) -> NodeExecutionResult:
         """Run a node up to 1 + max_retries times; raise the last error if every attempt fails.
 
-        Each attempt has the node's time limit: the smallest of its ``timeout`` and
-        the inherited ``max_node_execution_time_seconds``. Nested nodes and LLM
+        Each attempt has the node's time limit (``_time_limit``). Nested nodes and LLM
         requests get the time left (see ``_current_deadline``); an attempt that
         runs past the limit fails. Before each attempt the workflow budget and
         any enclosing node's limit are checked (``_check_deadline``).
@@ -988,10 +1008,7 @@ class NodeExecutor:
         """
         node_id = node.get("node_id", "unknown")
         node_type = node.get("node_type", "task")
-        limits = [
-            t for t in (timeout_to_seconds(node.get("timeout")), self._constraint_timeout) if t
-        ]
-        limit = min(limits) if limits else None
+        limit = self._time_limit(node)
         last_error: Optional[Exception] = None
         for attempt in range(1, max_retries + 2):
             if attempt > 1:

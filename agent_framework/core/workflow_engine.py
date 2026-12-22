@@ -170,7 +170,7 @@ class WorkflowEngine:
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_parallel: int = 10,
-        default_timeout_seconds: int = 300,
+        default_timeout_seconds: int = 1800,
         model_registry_path: Optional[str] = None,
         status_logger: Optional[WorkflowStatusLogger] = None,
         mcp_servers: Optional[Union[str, Path, Mapping[str, Any]]] = None,
@@ -186,6 +186,9 @@ class WorkflowEngine:
         recommendations: Union[bool, Mapping[str, Any]] = True,
         checkpoints: Optional[CheckpointStore] = None,
         workflows_dir: Optional[Union[str, Path]] = None,
+        default_node_timeout_seconds: Optional[int] = None,
+        timeout_override_seconds: Optional[int] = None,
+        node_timeout_override_seconds: Optional[int] = None,
     ):
         """Initialize the WorkflowEngine.
 
@@ -202,7 +205,14 @@ class WorkflowEngine:
                 (shorthand for both loaders with ``assets=assets``)
             llm_client: LLM client for task node execution
             max_parallel: Maximum parallel node executions
-            default_timeout_seconds: Default workflow timeout
+            default_timeout_seconds: Timeout of workflows that set none
+                (``global_config.workflow_timeout``)
+            default_node_timeout_seconds: Time limit per attempt of task nodes that
+                have none (``timeout`` or an inherited constraint; default: no limit)
+            timeout_override_seconds: Timeout of every workflow, whatever it sets
+                (``execute(timeout_seconds=...)`` still wins)
+            node_timeout_override_seconds: Time limit per attempt of every task
+                node, whatever it or an inherited constraint sets
             model_registry_path: Optional path to model registry database
             status_logger: Optional WorkflowStatusLogger recording the status of
                 every run and node execution
@@ -278,6 +288,13 @@ class WorkflowEngine:
             raise AssertionError(
                 f"Invalid default_timeout_seconds: {type(default_timeout_seconds)}. Must be positive int-type."
             )
+        for name, seconds in (
+            ("default_node_timeout_seconds", default_node_timeout_seconds),
+            ("timeout_override_seconds", timeout_override_seconds),
+            ("node_timeout_override_seconds", node_timeout_override_seconds),
+        ):
+            if seconds is not None and (not isinstance(seconds, int) or seconds <= 0):
+                raise AssertionError(f"Invalid {name}: {seconds!r}. Must be positive int-type.")
         if model_registry_path is not None and (
             not isinstance(model_registry_path, str)
             or (isinstance(model_registry_path, str) and len(model_registry_path.strip()) == 0)
@@ -354,6 +371,9 @@ class WorkflowEngine:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._scope_token: Optional[contextvars.Token[Any]] = None
         self._default_timeout_seconds = default_timeout_seconds
+        self._default_node_timeout_seconds = default_node_timeout_seconds
+        self._timeout_override_seconds = timeout_override_seconds
+        self._node_timeout_override_seconds = node_timeout_override_seconds
         self._model_registry_path = model_registry_path
         self._default_model = default_model
         self._model_endpoints = {
@@ -820,8 +840,8 @@ class WorkflowEngine:
         start_time = time.time()
         workflow_id = workflow_definition.get("workflow_id", "unknown")
 
-        # Determine timeout: parameter > global_config > default
-        timeout = timeout_seconds
+        # Determine timeout: parameter > override > global_config > default
+        timeout = timeout_seconds if timeout_seconds is not None else self._timeout_override_seconds
         if timeout is None:
             global_config = workflow_definition.get("global_config", {})
             workflow_timeout_config = global_config.get("workflow_timeout", {})
@@ -1232,6 +1252,8 @@ class WorkflowEngine:
             escalations=self._escalations,
             functions=self._functions,
             ancestors=self._ancestors,
+            default_node_timeout=self._default_node_timeout_seconds,
+            node_timeout_override=self._node_timeout_override_seconds,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)

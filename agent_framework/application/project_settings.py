@@ -32,6 +32,10 @@ INT_SETTINGS = {
     "degradation_delta": 100,  # percentage points
     "degradation_min_executions": None,
     "event_retention_days": None,
+    "workflow_timeout_seconds": None,
+    "node_timeout_seconds": None,
+    "workflow_timeout_override_seconds": None,
+    "node_timeout_override_seconds": None,
 }
 
 
@@ -65,6 +69,22 @@ class StudioSettings:
     degradation_min_executions: Optional[int] = None  # default 10
     # Days the event log keeps the events of finished runs (no flag); default 30
     event_retention_days: Optional[int] = None
+    # Time limits of runs (no flags). The defaults apply where a workflow or task node sets
+    # none; the overrides replace what they set
+    workflow_timeout_seconds: Optional[int] = None  # default 1800
+    node_timeout_seconds: Optional[int] = None  # per attempt of a task node; default no limit
+    workflow_timeout_override_seconds: Optional[int] = None
+    node_timeout_override_seconds: Optional[int] = None
+
+    def timeouts(self) -> Dict[str, Any]:
+        """The time limits that are set, as ``WorkflowEngine`` arguments."""
+        limits = {
+            "default_timeout_seconds": self.workflow_timeout_seconds,
+            "default_node_timeout_seconds": self.node_timeout_seconds,
+            "timeout_override_seconds": self.workflow_timeout_override_seconds,
+            "node_timeout_override_seconds": self.node_timeout_override_seconds,
+        }
+        return {name: seconds for name, seconds in limits.items() if seconds is not None}
 
     @classmethod
     def from_dict(cls, document: Any) -> "StudioSettings":
