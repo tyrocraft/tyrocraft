@@ -104,6 +104,17 @@ function facts(pairs) {
       el("dt", {}, term), el("dd", {}, value))));
 }
 
+// An error by its cause; the full text, if it says more, folds out (and stays open across redraws)
+const openErrors = new Set();
+function errorText(error, cause = window.studioLib.errorCause(error)) {
+  return el("div", { class: "error-text" },
+    el("p", { class: "error" }, cause),
+    cause === error ? null : el("details", {
+      ...(openErrors.has(error) ? { open: "" } : {}),
+      ontoggle: (event) => openErrors[event.target.open ? "add" : "delete"](error),
+    }, el("summary", {}, "Full error"), el("pre", {}, error)));
+}
+
 // Related buttons joined into one segmented control
 function group(label, ...buttons) {
   return el("div", { class: "btn-group", role: "group", "aria-label": label }, buttons);
@@ -717,7 +728,7 @@ function runRow(run, longest, { workflow = true } = {}) {
       : null,
     el("div", { class: workflow ? "run-meta" : "run-meta solo" },
       run.version ? `v${run.version}` : null, run.version ? " · " : null, lib.trigger(run),
-      run.error ? el("span", { class: "run-error", title: run.error }, ` · ${run.error}`) : null)),
+      run.error ? el("span", { class: "run-error", title: run.error }, ` · ${window.studioLib.errorCause(run.error)}`) : null)),
   el("td", {}, el("span", { title: time(run.started_at) }, lib.ago(run.started_at))),
   el("td", { class: "num" },
     el("span", { class: "duration" },
@@ -980,7 +991,7 @@ function nodePanel(run, nodeId) {
         .filter(([, value]) => value !== null && value !== undefined && value !== "")
         .map(([term, value]) => el("div", {}, el("dt", {}, term), el("dd", {}, value)))),
     chosen.child_run_id ? childRunLink(run, chosen.child_run_id) : null,
-    chosen.error ? el("p", { class: "error" }, chosen.error) : null,
+    chosen.error ? errorText(chosen.error) : null,
     kpis ? el("p", { class: "muted panel-kpis", title: kpiLines(kpis, run.analytics) },
       `Last ${run.analytics.runs} runs: failed ${percent(kpis.failure_rate)}`,
       chosen.node_type === "task" ? ` · first pass ${percent(kpis.first_pass_rate)}` : "") : null,
@@ -995,7 +1006,6 @@ async function renderRun(run) {
   const analytics = run.analytics;
   const baselineColumn = Boolean(analytics?.runs); // other runs to compare with
   const sum = (key) => withMemory.reduce((total, node) => total + node.memory[key], 0);
-  const downloadMessage = el("div", {});
   const summary = facts(
     [
       ["Workflow", run.workflow_file
@@ -1207,6 +1217,7 @@ async function renderRun(run) {
   // The note when there is no p95 / p50 to compare with, as the Workflow success card says it
   const noComparison = analytics?.runs ? `too few of the last ${analytics.runs} runs to compare` : "no finished runs to compare yet";
   const tokensP50 = analytics?.runs ? analytics.workflow.tokens.p50 : null;
+  const actions = runActions(run);
   const restoreChat = keepChat();
   show(
     crumbs(["#/", "Runs"], run.workflow_file ? [`#/workflows/${workflowPath(run.workflow_file)}`, name] : name),
@@ -1217,16 +1228,15 @@ async function renderRun(run) {
           ? ["Failed at ", el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
           : head.title, dryRunBadge(run)),
         el("p", { class: "hero-name" }, name),
-        run.error ? el("p", { class: "hero-error" }, run.error) : null,
+        run.error ? errorText(run.error, lib.runErrorCause(run)) : null,
         el("p", { class: "hero-meta" }, meta.map((item, i) => [i ? " · " : "", item]))),
       el("div", { class: "page-actions side-actions" },
+        actions.buttons,
         run.workflow_file
           ? linkButton(`#/workflows/${workflowPath(run.workflow_file)}?from_run=${encodeURIComponent(run.run_id)}`, "Re-run",
-            { primary: run.status === "failed" && !run.resumable, iconName: "play", title: "Open the workflow's Run form with this run's input" })
-          : null,
-        run.workflow_file ? workflowDownloads(run.workflow_file, downloadMessage) : null)),
-    downloadMessage,
-    runEscalations(run),
+            { primary: run.status === "failed" && !run.resumable, iconName: "retry", title: "Open the workflow's Run form with this run's input" })
+          : null)),
+    actions.details,
     answerPanel(run),
     buildPanel(run),
     el("section", { class: "tiles side-tiles", "aria-label": "This run against the workflow's last runs" },
@@ -3105,7 +3115,14 @@ function escalationAction(e, message) {
   };
 }
 
-// An escalation's action buttons and the area where an action's response form opens
+// An answer that fails the node can't be taken back: ask first
+function confirmAnswer(e, action) {
+  return action.outcome !== "fail"
+    || confirm(`${action.label}? This fails the node ${e.node_id}, and the run with it unless the workflow handles the error. It can't be undone.`);
+}
+
+// An escalation's action buttons (the main one first, those that fail the node set apart)
+// and the area where an action's response form opens
 function answerControls(e, act, enabled) {
   const actionArea = el("div", {});
   // The form of an action with a response schema; its state (and whether it is open)
@@ -3121,15 +3138,18 @@ function answerControls(e, act, enabled) {
       action.description ? el("p", { class: "muted" }, action.description) : null,
       schemaForm(action.response_schema, state),
       el("div", { class: "create-actions" },
-        el("button", { onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, icon("send"), `Submit: ${action.label}`),
+        el("button", { class: action.outcome === "fail" ? "danger" : "primary", onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, icon("send"), `Submit: ${action.label}`),
         el("button", { onclick: () => { state.open = false; fill(actionArea); } }, icon("close"), "Cancel"))));
   };
-  const buttons = e.actions.map((action) => el("button", {
+  const main = e.actions.find((action) => action.outcome !== "fail");
+  const ordered = [...e.actions].sort((a, b) => (a.outcome === "fail") - (b.outcome === "fail"));
+  const buttons = ordered.map((action) => el("button", {
+    class: action === main ? "primary" : action.outcome === "fail" ? "danger" : "",
     ...(enabled ? {} : { disabled: "" }),
     title: action.description || "",
     onclick: () => {
       if (action.response_schema) openForm(action);
-      else act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() });
+      else if (confirmAnswer(e, action)) act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() });
     },
   }, actionIcon(action), action.label));
   if (enabled) {
@@ -3139,14 +3159,30 @@ function answerControls(e, act, enabled) {
   return { buttons, area: actionArea };
 }
 
+// An escalation's question: its message, its context and, while it is open, its answers;
+// ended: what shows instead of the answers
+function questionCard(e, message, title, ended) {
+  const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
+  const heldByOther = e.status === "claimed" && e.claimed_by !== responder();
+  const { buttons, area } = answerControls(e, escalationAction(e, message), active && !heldByOther);
+  return el("section", { class: "answer" },
+    title,
+    e.message ? el("p", { class: "escalation-message" }, e.message) : null,
+    e.context !== null && e.context !== undefined
+      ? el("div", { class: "json" }, jsonTree(e.context, `escalation:${e.escalation_id}`, 0, null, 2)) : null,
+    active
+      ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
+        el("div", { class: "answer-actions", role: "group", "aria-label": "Answer" }, buttons), area]
+      : ended,
+    message);
+}
+
 function renderEscalation(e) {
   const active = ACTIVE_ESCALATION_STATUSES.includes(e.status);
   const name = responder();
   const message = el("div", {});
   const mine = e.claimed_by && e.claimed_by === name;
-  const heldByOther = e.status === "claimed" && !mine;
   const act = escalationAction(e, message);
-  const { buttons: actionButtons, area: actionArea } = answerControls(e, act, active && !heldByOther);
 
   const claim = active
     ? (e.status === "claimed"
@@ -3158,35 +3194,32 @@ function renderEscalation(e) {
   show(
     crumbs(["#/inbox", "Inbox"], e.title),
     pageHead(e.title, null),
-    facts([
-      ["Status", [badge(e.status), " ", badge(`severity-${e.severity}`, e.severity)]],
-      ["Kind", e.kind.replace("_", " ")],
-      ["Workflow", e.workflow_file
-        ? el("a", { href: `#/workflows/${workflowPath(e.workflow_file)}` }, e.workflow_id) : e.workflow_id],
-      ["Run", run ? [el("a", { href: `#/runs/${encodeURIComponent(e.run_id)}` }, e.run_id), " ", badge(run.status)] : e.run_id],
-      ["Node", e.node_id ?? ""],
-      ["Created", time(e.created_at)],
-      [active ? "Waiting" : "Resolved", active ? waited(e.created_at) : time(e.resolution?.resolved_at)],
-      ["Claimed by", e.claimed_by ?? ""],
-      e.timeout_at ? ["Times out", `${time(e.timeout_at)} (then: ${e.on_timeout})`] : null,
-    ]),
-    e.message ? el("p", { class: "escalation-message" }, e.message) : null,
-    el("h3", {}, "Context"),
-    e.context === null || e.context === undefined
-      ? el("p", { class: "muted" }, "None.")
-      : el("div", { class: "json" }, jsonTree(e.context, `escalation:${e.escalation_id}`, 0, null, 2)),
-    el("h3", {}, active ? "Your answer" : "Answer"),
-    active
-      ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
-        el("div", { class: "create-actions answer-actions" }, claim, actionButtons.length ? group("Answer", actionButtons) : null), actionArea]
-      : e.resolution
-        ? el("div", {},
-          el("p", {}, `${e.resolution.responder} chose `, el("strong", {}, e.resolution.action), ` (${e.resolution.outcome}).`),
-          e.resolution.response !== null && e.resolution.response !== undefined
-            ? el("div", { class: "json" }, jsonTree(e.resolution.response, `resolution:${e.escalation_id}`, 0, null, 2))
-            : null)
-        : el("p", { class: "muted" }, `This escalation was ${e.status}.`),
-    message,
+    el("div", { class: "run-layout question-layout" },
+      el("div", { class: "run-main" },
+        questionCard(e, message, null, e.resolution
+          ? [el("p", {}, `${e.resolution.responder} chose `, el("strong", {}, e.resolution.action), ` (${e.resolution.outcome}).`),
+            e.resolution.response !== null && e.resolution.response !== undefined
+              ? el("div", { class: "json" }, jsonTree(e.resolution.response, `resolution:${e.escalation_id}`, 0, null, 2))
+              : null]
+          : el("p", { class: "muted" }, `This escalation was ${e.status}.`))),
+      el("div", { class: "panel-slot" }, el("aside", { class: "node-panel", "aria-label": "About this escalation" },
+        el("dl", { class: "panel-facts" }, [
+          ["Status", badge(e.status)],
+          ["Severity", badge(`severity-${e.severity}`, e.severity)],
+          active ? ["Waiting", waited(e.created_at)] : null,
+          ["Kind", e.kind.replace("_", " ")],
+          ["Workflow", e.workflow_file
+            ? el("a", { href: `#/workflows/${workflowPath(e.workflow_file)}` }, e.workflow_id) : e.workflow_id],
+          ["Node", e.node_id],
+          ["Run", run
+            ? [el("a", { class: "mono", href: `#/runs/${encodeURIComponent(e.run_id)}`, title: e.run_id }, e.run_id.slice(0, 8)), " ", badge(run.status)]
+            : e.run_id, "wide"],
+          ["Created", time(e.created_at), "wide"],
+          active ? null : ["Resolved", time(e.resolution?.resolved_at), "wide"],
+          active && e.timeout_at ? ["Times out", `${time(e.timeout_at)} (then: ${e.on_timeout})`, "wide"] : null,
+          ["Claimed by", e.claimed_by, "wide"],
+        ].filter((fact) => fact?.[1]).map(([term, value, wide]) => el("div", { class: wide || "" }, el("dt", {}, term), el("dd", {}, value)))),
+        claim))),
     el("h3", {}, "Run"),
     graph,
     el("h3", {}, "History"),
@@ -3196,8 +3229,15 @@ function renderEscalation(e) {
   if (e.node_id) selectNode(e.node_id);
 }
 
-// The run page's part: what the run waits for, Cancel, and Resume with what it may repeat
-function runEscalations(run) {
+// The question answered on the run page: the first open one, a chat's before others
+function shownQuestion(run) {
+  const open = (run.escalations || []).filter((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
+  return run.escalations?.some((e) => e.presentation === "chat") ? open.find((e) => e.presentation === "chat") : open[0];
+}
+
+// What to do with a run: its buttons (Cancel, or Resume), and below the headline what else it
+// waits for, what a resume may repeat, the choices of Resume from… and problems
+function runActions(run) {
   const waiting = (run.escalations || []).filter((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
   const message = el("div", {});
   const cancel = ACTIVE_RUN_STATUSES.includes(run.status)
@@ -3222,15 +3262,21 @@ function runEscalations(run) {
       onclick: () => (versions.childElementCount ? fill(versions) : resumeVersions(run, versions)),
     }, "Resume from…")]
     : null;
-  if (!waiting.length && !cancel && !resume) return null;
-  return el("div", { class: waiting.length || run.resume_warnings?.length ? "banner" : "run-actions" },
-    waiting.length
-      ? el("p", {}, "Waiting for a person: ",
-        waiting.map((e, i) => [i ? ", " : "",
-          el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, e.title)]))
-      : null,
-    (run.resume_warnings || []).map((warning) => el("p", {}, warning)),
-    cancel, resume, versions, message);
+  const others = waiting.filter((e) => e !== shownQuestion(run));
+  return {
+    buttons: [cancel, resume],
+    details: [
+      others.length || run.resume_warnings?.length
+        ? el("div", { class: "banner" },
+          others.length
+            ? el("p", {}, "Also waiting for a person: ",
+              others.map((e, i) => [i ? ", " : "",
+                el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, e.title)]))
+            : null,
+          (run.resume_warnings || []).map((warning) => el("p", {}, warning)))
+        : null,
+      versions, message],
+  };
 }
 
 async function resumeRun(run, options, button, message) {
@@ -3295,7 +3341,7 @@ function resumeRows(nodes, depth) {
     const kept = node.iterations ? `, keeps ${node.iterations} finished iteration${node.iterations > 1 ? "s" : ""}` : "";
     return [
       el("tr", {},
-        el("td", { style: `padding-left: ${level * 20 + 8}px` }, node.node_id),
+        el("td", { style: `padding-left: ${level * 20 + 16}px` }, node.node_id),
         el("td", {}, RESUME_ACTIONS[node.action] + kept),
         el("td", { class: "muted" }, node.reason)),
       ...resumeRows(node.nodes || [], level + 1),
@@ -3313,20 +3359,11 @@ const chatDrafts = new Map(); // escalation ID -> the message being typed (kept 
 // human node with presentation "chat", else with its action buttons and response forms
 function answerPanel(run) {
   const chat = (run.escalations || []).filter((e) => e.presentation === "chat");
-  const open = (run.escalations || []).find((e) => ACTIVE_ESCALATION_STATUSES.includes(e.status));
-  if (chat.length) return chatPanel(run, chat, open?.presentation === "chat" ? open : null);
+  const open = shownQuestion(run);
+  if (chat.length) return chatPanel(run, chat, open || null);
   if (!open) return null;
-  const message = el("div", {});
-  const heldByOther = open.status === "claimed" && open.claimed_by !== responder();
-  const { buttons, area } = answerControls(open, escalationAction(open, message), !heldByOther);
-  return el("section", { class: "answer" },
-    el("h3", {}, open.title),
-    open.message ? el("p", { class: "escalation-message" }, open.message) : null,
-    open.context !== null && open.context !== undefined
-      ? el("div", { class: "json" }, jsonTree(open.context, `answer:${open.escalation_id}`, 0, null, 1))
-      : null,
-    heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
-    el("div", { class: "create-actions answer-actions" }, buttons.length ? group("Answer", buttons) : null), area, message);
+  return questionCard(open, el("div", {}), el("div", { class: "answer-head" }, el("h3", {}, open.title),
+    el("a", { href: `#/escalations/${encodeURIComponent(open.escalation_id)}` }, "Open in Inbox")));
 }
 
 // What the assistant said when it asked e: its latest open question, else the escalation's message
@@ -3424,7 +3461,7 @@ function chatPanel(run, chat, open) {
           class: open.context?.ready ? "primary" : "",
           title: action.description || "",
           ...(heldByOther ? { disabled: "" } : {}),
-          onclick: () => act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() }),
+          onclick: () => confirmAnswer(open, action) && act("resolve", { action: action.id, idempotency_key: crypto.randomUUID() }),
         }, actionIcon(action), action.label)),
         progress),
       message);

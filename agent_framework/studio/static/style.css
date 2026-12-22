@@ -192,6 +192,7 @@ button.primary {
   box-shadow: 0 1px 2px rgba(79, 70, 229, 0.3);
 }
 button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+button.danger { color: var(--bad); }
 button:not(.link) svg.i { width: 15px; height: 15px; flex: none; }
 button.icon:not(.link) svg.i { width: 16px; height: 16px; }
 button.icon:not(.link) { min-width: var(--control-h); width: var(--control-h); padding: 0; font-size: 16px; }
@@ -204,10 +205,10 @@ button.icon:not(.link) { min-width: var(--control-h); width: var(--control-h); p
 .btn-group > button:not(.link):last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .btn-group > button:not(.link):only-child { border-radius: var(--radius-sm); }
 .btn-group > button:not(.link):focus-visible { position: relative; z-index: 1; }
-/* Answer rows span the width: the answers share it equally */
-.answer-actions { display: flex; flex-wrap: nowrap; }
-.answer-actions > .btn-group { flex: 1; }
-.answer-actions > .btn-group > button:not(.link) { flex: 1; }
+/* An escalation's answers: the main one first, those that fail the node at the far end */
+.answer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.answer-actions > button.danger { margin-left: auto; }
+.answer-actions > button.danger + button.danger { margin-left: 0; }
 
 button.link {
   background: none; border: 0; padding: 0; font: inherit; font-weight: 500;
@@ -306,7 +307,12 @@ dl.facts .fact.full dd { font-weight: 400; color: var(--muted); }
 section.answer, section.chat, section.build, .save, .response-form, .node-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
 }
-section.answer, section.chat, section.build { padding: 4px 16px 16px; margin: 16px 0; }
+section.chat, section.build { padding: 4px 16px 16px; margin: 16px 0; }
+section.answer { display: flex; flex-direction: column; gap: 12px; padding: 16px; margin: 0 0 24px; }
+section.answer > :is(p, .json), section.answer .response-form { margin: 0; }
+section.answer > :empty { display: none; }
+.answer-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; }
+.answer-head h3 { margin: 0; }
 .save { margin: 12px 0 24px; padding: 12px 16px; }
 .response-form { padding: 12px 16px; margin: 12px 0; }
 
@@ -454,11 +460,8 @@ header a.responder:hover { color: var(--fg); }
 :root[data-theme-choice="system"] .theme-toggle svg.system,
 :root[data-theme-choice="light"] .theme-toggle svg.light,
 :root[data-theme-choice="dark"] .theme-toggle svg.dark { display: block; }
-.run-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-.run-actions > :empty { display: none; }
-.resume-versions { flex-basis: 100%; }
-.resume-versions:not(:empty) { margin-top: 12px; }
 .resume-versions :is(p, table) { margin: 0 0 12px; }
+.resume-versions:not(:empty) { margin-bottom: 24px; }
 .banner {
   display: flex; gap: 16px; align-items: center; flex-wrap: wrap;
   padding: 12px 16px; margin: 16px 0; border-radius: var(--radius);
@@ -466,6 +469,7 @@ header a.responder:hover { color: var(--fg); }
 }
 .banner p { margin: 0; }
 .escalation-message { font-size: 16px; margin: 16px 0; }
+.response-form h4 { margin: 0; }
 .response-form .field { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
 .response-form .field textarea { width: 100%; }
 .choices { display: flex; flex-direction: column; gap: 4px; }
@@ -736,7 +740,12 @@ nav.breadcrumb a:hover { background: none; text-decoration: underline; }
 .hero-text h2 { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .hero-text h2 button.link { font-size: inherit; font-weight: inherit; color: var(--bad); text-decoration: underline; text-underline-offset: 3px; }
 .hero-name { margin: 2px 0 0; font-weight: 500; }
-.hero-error { margin: 8px 0 0; color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* An error's cause, its full text folded away */
+.error-text { overflow-wrap: anywhere; }
+.error-text p.error:not(:empty) { margin: 0; font-weight: 500; }
+.error-text summary { width: fit-content; margin-top: 4px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.error-text pre { margin: 4px 0 0; padding: 8px 12px; font-size: 12px; white-space: pre-wrap; background: var(--bg-soft); border-radius: var(--radius-sm); }
+.hero-text .error-text { margin-top: 8px; }
 .hero-meta { margin: 8px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .hero-meta .mono { font-size: 12px; }
 .tile-note { font-size: 12px; color: var(--muted); }
@@ -760,6 +769,9 @@ nav.breadcrumb a:hover { background: none; text-decoration: underline; }
 .panel-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px 12px; margin: 0; }
 .panel-facts dt { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .panel-facts dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.panel-facts > .wide { grid-column: 1 / -1; }
+.question-layout > .panel-slot { position: static; }
+.question-layout section.answer { margin: 0; }
 .panel-kpis { font-size: 12px; margin: 0; }
 .panel-data { display: flex; flex-direction: column; gap: 12px; }
 @media (max-width: 1100px) {
@@ -770,6 +782,8 @@ nav.breadcrumb a:hover { background: none; text-decoration: underline; }
 @media (min-width: 1101px) {
   .page-actions.side-actions { flex: 0 0 var(--side-w); display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .side-actions > a.button { grid-column: 1 / -1; }
+  .run-hero .side-actions > :is(button, a.button) { grid-column: auto; }
+  .run-hero .side-actions > :is(.primary, .primary + :last-child, :only-child) { grid-column: 1 / -1; } /* Resume, then its alternatives */
   .side-actions > .btn-group { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; }
   .side-actions :is(button, a.button) { width: 100%; min-width: 0; justify-content: center; }
   .side-actions > .btn-group > :is(button, a.button) + :is(button, a.button) { width: calc(100% + 1px); } /* makes up for the joined border's -1px */
@@ -1136,7 +1150,7 @@ td[data-label="Last run"] { white-space: nowrap; }
   /* Page actions fill the width, row by row, with buttons of a row sharing it evenly */
   .page-actions { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
   .page-actions > * { flex: 1 1 auto; }
-  .answer-actions > .btn-group > button svg.i { display: none; } /* room for the answers' names */
+  .answer-actions > button:not(.link) { flex: 1 1 auto; }
   .page-actions > .btn-group { display: flex; }
   .page-actions > .btn-group > *, .page-actions > a.button, .page-actions > button { flex: 1 1 0; justify-content: center; }
   /* The graph's tools: icon buttons (their names stay as titles and for screen readers) */

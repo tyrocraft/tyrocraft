@@ -28,6 +28,7 @@ from agent_framework.tests.test_studio import (  # noqa: E402
     _finished,
     _has_playwright,
     _inbox_app,
+    _open_escalation,
     _start,
     _start_approval,
     _wait_for,
@@ -285,6 +286,38 @@ def test_executions_lost_with_their_worker_give_way_to_later_ones() -> None:
     assert current == [again, broken]
     assert only_lost == [lost]
     assert headline["node_id"] == "send"
+
+
+@needs_node
+def test_errors_lead_with_their_cause() -> None:
+    overloaded = (
+        "Node 'find' (task) execution failed: LLM call failed: Error code: 503 - "
+        "{'error': {'message': \"Model isn't ready\", 'type': 'server_error'}}"
+    )
+    group = f"Node 'gather' failed: Group execution failed: find: {overloaded}; hints: more"
+    node = {"node_id": "find", "status": "failed", "error": overloaded}
+    quoted = "Node 'a' failed: Input {'message': 'Hi'} is not valid"
+    results = _lib(
+        ("errorCause", [overloaded]),
+        ("errorCause", [group]),
+        ("errorCause", [quoted]),
+        ("errorCause", ["Cancelled by kim"]),
+        ("errorCause", ["Error code: 401"]),
+        ("errorCause", ["x" * 300 + "\nmore"]),
+        ("runErrorCause", [{"status": "failed", "error": group, "nodes": [node]}]),
+        # The failed node was handled; the run ended for another reason
+        ("runErrorCause", [{"status": "failed", "error": "Timed out after 5 s", "nodes": [node]}]),
+    )
+    assert results == [
+        "Model isn't ready (503)",
+        "Model isn't ready (503)",
+        "Input {'message': 'Hi'} is not valid",
+        "Cancelled by kim",
+        "Error code: 401",
+        "x" * 239 + "…",
+        "Model isn't ready (503)",
+        "Timed out after 5 s",
+    ]
 
 
 @needs_node
@@ -793,11 +826,14 @@ const [url, run] = process.argv.slice(1);
   };
   const workflow = "/workflows/support_ticket_triage.json";
   const out = {};
-  let page = await open(390, run, ".run-actions button");
+  let page = await open(390, run, ".side-actions button");
   out.phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   page = await open(1400, run, ".side-tiles .tile");
   out.tileRows = await page.evaluate(() =>
     new Set([...document.querySelectorAll(".side-tiles .tile")].map((e) => e.getBoundingClientRect().y)).size);
+  out.actions = await page.evaluate(() => [...document.querySelectorAll(".side-actions > *")]
+    .map((e) => [e.textContent, e.classList.contains("primary"), e.getBoundingClientRect().y]));
+  out.cause = await page.locator(".hero-text .error").textContent();
   // Every section starts at one left edge, and its controls share a height
   out.edges = {};
   out.heights = {};
@@ -860,6 +896,11 @@ def test_page_layouts(tmp_path: Path) -> None:
     layout = json.loads(done.stdout)
     assert layout["phoneOverflow"] <= 0  # a failed run's actions wrap
     assert layout["tileRows"] == 1
+    assert layout["cause"] == "the model is overloaded"
+    resume, resume_from, rerun = layout["actions"]
+    assert resume[:2] == ["Resume", True]
+    assert (resume_from[:2], rerun[:2]) == (["Resume from…", False], ["Re-run", False])
+    assert resume[2] < resume_from[2] == rerun[2]  # the alternatives share a row
     assert len(set(layout["edges"].values())) == 1, layout["edges"]
     for page, controls in layout["heights"].items():
         # 28: a segment inside its 32 px control
@@ -868,6 +909,63 @@ def test_page_layouts(tmp_path: Path) -> None:
     editor = layout["editor"]
     assert editor["textarea"] == editor["input"]
     assert all(label[0].isupper() for label in editor["types"])
+
+
+_ANSWER_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, run] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  await page.addInitScript(() => localStorage.setItem("workflow-studio.responder", "kim"));
+  const out = { asked: [], posts: 0 };
+  page.on("request", (request) => { if (request.url().endsWith("/resolve")) out.posts++; });
+  const answers = () => page.evaluate(() => [...document.querySelectorAll(".answer-actions button")]
+    .map((e) => [e.textContent, e.className]));
+  const reject = page.locator(".answer-actions button", { hasText: "Reject" });
+  await page.goto(`${url}/#/runs/${run}`);
+  await reject.waitFor();
+  out.onRun = await answers();
+  out.runActions = await page.locator(".side-actions > *").allTextContents();
+  await page.getByText("Open in Inbox").click();
+  await page.locator(".question-layout").waitFor();
+  out.inInbox = await answers();
+  out.beside = await page.evaluate(() => document.querySelector(".question-layout .panel-slot").getBoundingClientRect().x
+    > document.querySelector(".question-layout section.answer").getBoundingClientRect().right);
+  page.once("dialog", (dialog) => { out.asked.push(dialog.message()); dialog.dismiss(); });
+  await reject.click();
+  out.postsDismissed = out.posts;
+  page.once("dialog", (dialog) => { out.asked.push(dialog.message()); dialog.accept(); });
+  await reject.click();
+  await page.getByText("kim chose").waitFor();
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) -> None:
+    with _inbox_app(tmp_path / "status.json") as client:
+        run_id = _start_approval(client)
+        _open_escalation(client, run_id)
+        with _serving(client.app) as url:
+            done = subprocess.run(
+                ["node", "-e", _ANSWER_SCRIPT, url, run_id],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        assert done.returncode == 0, done.stderr
+        assert _finished(client, run_id)["status"] == "failed"
+    out = json.loads(done.stdout)
+    answers = [["Approve", "primary"], ["Edit and approve", ""], ["Reject", "danger"]]
+    assert out["onRun"] == out["inInbox"] == answers
+    assert out["runActions"] == ["Cancel run", "Re-run"]
+    assert out["beside"]
+    assert len(out["asked"]) == 2 and "fails the node review_reply" in out["asked"][0]
+    assert (out["postsDismissed"], out["posts"]) == (0, 1)
 
 
 # A studio; POST /log?count=n logs n numbered entries, before the first an error

@@ -153,6 +153,27 @@
     return failed.find((node) => !parents.has(node.node_id)) || null;
   }
 
+  // What wrapping errors put before the one that caused them
+  const ERROR_PREFIX = /^(?:[\w-]+: (?=Node '))?(?:Node '[^']*'(?: \(\w+\) execution)? failed|Group execution failed|LLM call failed): /;
+
+  // An error in a line: its cause without the nodes it went through; of a model
+  // endpoint's error (openai's "Error code: 503 - {...}") its message and code
+  function errorCause(error) {
+    let cause = error;
+    while (ERROR_PREFIX.test(cause)) cause = cause.replace(ERROR_PREFIX, "");
+    const response = /^Error code: (\d{3}) - .*?['"]message['"]: (['"])((?:\\.|(?!\2).)+)\2/s.exec(cause);
+    if (response) cause = `${response[3].replace(/\\n/g, " ").replace(/\\(.)/g, "$1")} (${response[1]})`;
+    const line = cause.trim().split("\n")[0];
+    if (!line) return error;
+    return line.length > 240 ? `${line.slice(0, 239)}…` : line;
+  }
+
+  // The cause of a run's error: its failed node's own error, if that is what ended the run
+  function runErrorCause(run) {
+    const own = failedNode(run)?.error;
+    return errorCause(own && run.error.includes(own) ? own : run.error);
+  }
+
   // The run page's headline: a tone (the status colour) and a title
   function headline(run) {
     const titles = { succeeded: "Succeeded", running: "Running", queued: "Queued", suspended: "Waiting for a person",
@@ -270,7 +291,7 @@
   }
 
   const api = { logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
-    nodeTree, timeline, currentExecutions, failedNode, headline, tokens, workflowStats, fingerprint };
+    nodeTree, timeline, currentExecutions, failedNode, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);

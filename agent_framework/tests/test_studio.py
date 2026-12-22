@@ -2904,11 +2904,10 @@ const [url, runId, file, definition] = process.argv.slice(1);
   out.copied = await clipboard();
   out.output = await download(button(output, "Download"));
   out.outputPaste = await button(output, "Paste").count();
-  const workflowDownloads = page.getByRole("group", { name: "Download the workflow" });
-  out.runStored = await download(button(workflowDownloads, "Download"));
 
   // A workflow's run input: Paste, Open file, drop, Download
   await page.goto(`${url}/#/workflows/${file}`);
+  const workflowDownloads = page.getByRole("group", { name: "Download the workflow" });
   out.stored = await download(button(workflowDownloads, "Download"));
   out.selfContained = await download(button(workflowDownloads, "Self-contained"));
   const form = page.locator(".run-panel");
@@ -3014,7 +3013,7 @@ def test_json_actions_copy_paste_open_and_download(store_path: Path) -> None:
         "text": '{"text": "dropped"}',
     }
     stored = (EXAMPLES_DIR / "single_task_summary.json").read_text(encoding="utf-8")
-    assert out["stored"] == out["runStored"] == {"name": "single_task_summary.json", "text": stored}
+    assert out["stored"] == {"name": "single_task_summary.json", "text": stored}
     assert out["selfContained"]["name"] == "single_task_summary_self_contained.json"
     assert json.loads(out["selfContained"]["text"])["metadata"]["exported"]["inlined"] == []
     assert out["draftValue"] == json.dumps(definition)
