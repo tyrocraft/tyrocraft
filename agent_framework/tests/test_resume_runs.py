@@ -12,7 +12,7 @@ from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import events as events_uc
 from agent_framework.application import runs as uc
 from agent_framework.application.context import AppContext
-from agent_framework.application.errors import Conflict
+from agent_framework.application.errors import Conflict, Invalid, NotFound
 from agent_framework.core.checkpoints import CHECKPOINTS_COLLECTION, CheckpointStore
 from agent_framework.core.status_logger import WorkflowStatusLogger, current_node_run_id
 from agent_framework.dry_run import DryRunClient
@@ -223,3 +223,150 @@ def test_resuming_warns_of_side_effects_it_may_repeat(ctx: AppContext, model: Mo
     ]
     assert uc.get_run(ctx, run_id).resume_warnings == expected
     assert uc.resume_run(ctx, run_id).warnings == expected
+
+
+# ------------------------------------------------------ with a changed workflow
+
+
+def _save(ctx: AppContext, file: str, **changes: Any) -> None:
+    """``w.json`` as ``file``, version 1.1.0; ``changes``: workflow fields, or
+    ``node_id={...}`` merged into that node."""
+    assert ctx.workflows_dir is not None
+    workflow = json.loads((ctx.workflows_dir / "w.json").read_text())
+    for node in workflow["nodes"]:
+        node.update(changes.pop(node["node_id"], {}))
+    workflow.update({"version": "1.1.0", **changes})
+    (ctx.workflows_dir / file).write_text(json.dumps(workflow))
+
+
+def _prompt(node_id: str) -> Dict[str, Any]:
+    """The node with another prompt."""
+    component = _task(node_id)["agent_component"]
+    prompt = {
+        "source_type": "inline",
+        "inline": "You are the fixed step of a test workflow; answer in detail.",
+    }
+    return {"agent_component": {**component, "system_prompt": prompt}}
+
+
+def _actions(ctx: AppContext, run_id: str, file: str) -> Dict[str, str]:
+    return {n.node_id: n.action for n in uc.resume_plan(ctx, run_id, file).nodes}
+
+
+def test_a_fixed_node_runs_again_and_those_before_it_do_not(ctx: AppContext, model: Model) -> None:
+    run_id = _failed_run(ctx, model)
+    _save(ctx, "fixed.json", last=_prompt("last"))
+
+    plan = uc.resume_plan(ctx, run_id, "fixed.json")
+    assert [(n.node_id, n.action) for n in plan.nodes] == [
+        ("first", "reuse"),
+        ("ask", "reuse"),
+        ("last", "run"),
+    ]
+    assert {(f.file, f.version) for f in plan.files} == {
+        ("w.json", "1.0.0"),
+        ("fixed.json", "1.1.0"),
+    }
+    assert plan.version == "1.1.0" and uc.resume_plan(ctx, run_id).version == "1.0.0"
+    assert model.requests == 1  # a preview starts nothing
+
+    run = _status(ctx, uc.resume_run(ctx, run_id, "fixed.json").run_id, "succeeded")
+    assert (run.version, run.resumed_from) == ("1.1.0", run_id)
+    assert [node.node_id for node in run.nodes] == ["last"]
+    assert model.requests == 2
+
+
+def test_everything_after_a_changed_node_runs_again(ctx: AppContext, model: Model) -> None:
+    run_id = _failed_run(ctx, model)
+    _save(ctx, "fixed.json", first=_prompt("first"))
+    assert _actions(ctx, run_id, "fixed.json") == {"first": "run", "ask": "run", "last": "run"}
+
+    new_run_id = uc.resume_run(ctx, run_id, "fixed.json").run_id
+    waiting = _status(ctx, new_run_id, "suspended")  # it asks again
+    assert [e.status for e in waiting.escalations] == ["open"]  # without the old answer
+    assert "succeeded" not in [n.status for n in waiting.graph.nodes if n.id in ("ask", "last")]
+    _answer(ctx, new_run_id)
+    run = _status(ctx, new_run_id, "succeeded")
+    assert [node.node_id for node in run.nodes] == ["first", "ask", "last"]
+
+
+CONSTRAINTS = {
+    "domain": None,
+    "tone": None,
+    "audience": None,
+    "other_constraints": [],
+    "token_budget": None,
+}
+
+
+@pytest.mark.parametrize(
+    "changes, first",
+    [
+        (
+            {
+                "first": {
+                    "name": "Renamed",
+                    "description": "Another description",
+                    "timeout": {"value": 5},
+                }
+            },
+            "reuse",
+        ),
+        ({"workflow_name": "Renamed"}, "reuse"),
+        ({"global_config": {"default_execution_config": {"max_tokens": 900}}}, "reuse"),
+        ({"global_config": {"default_execution_config": {"temperature": 0.5}}}, "run"),
+        ({"inherited_constraints": {**CONSTRAINTS, "token_budget": 90000}}, "reuse"),
+        ({"inherited_constraints": {**CONSTRAINTS, "tone": "formal"}}, "run"),
+    ],
+)
+def test_only_changes_that_affect_results_count(
+    ctx: AppContext, model: Model, changes: Dict[str, Any], first: str
+) -> None:
+    run_id = _failed_run(ctx, model)
+    _save(ctx, "fixed.json", **changes)
+    assert _actions(ctx, run_id, "fixed.json")["first"] == first
+
+
+def test_an_edited_prompt_file_changes_the_node(
+    ctx: AppContext, model: Model, tmp_path: Path
+) -> None:
+    prompt = tmp_path / "prompts" / "first" / "system.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("You are the first step of a test workflow; answer briefly.")
+    ctx.prompt_dirs = [tmp_path / "prompts"]
+    component = _task("first")["agent_component"]
+    source = {"source_type": "file", "file_path": "first/system.md"}
+    _save(ctx, "w.json", first={"agent_component": {**component, "system_prompt": source}})
+    run_id = _failed_run(ctx, model)
+    assert _actions(ctx, run_id, "w.json")["first"] == "reuse"
+
+    prompt.write_text("You are the fixed first step of a test workflow; answer in detail.")
+
+    node = uc.resume_plan(ctx, run_id).nodes[0]
+    assert (node.action, node.reason) == ("run", "prompt first/system.md changed")
+
+
+def test_another_workflow_is_refused(ctx: AppContext, model: Model) -> None:
+    run_id = _failed_run(ctx, model)
+    _save(ctx, "other.json", workflow_id="other")
+    with pytest.raises(Invalid, match="is workflow 'other', the run is of 'tasks'"):
+        uc.resume_run(ctx, run_id, "other.json")
+    with pytest.raises(NotFound):
+        uc.resume_run(ctx, run_id, "missing.json")
+    _save(ctx, "broken.json", last={"dependencies": ["nowhere"]})
+    with pytest.raises(Invalid):
+        uc.resume_plan(ctx, run_id, "broken.json")
+
+
+def test_a_finished_node_that_runs_again_is_warned_of(ctx: AppContext, model: Model) -> None:
+    run_id = _failed_run(ctx, model)
+    [first] = [n for n in uc.get_run(ctx, run_id).nodes if n.node_id == "first"]
+    status = WorkflowStatusLogger(store=ctx.run_store())
+    token = current_node_run_id.set(first.node_run_id)
+    call = {"node_id": "first", "server": "mail", "tool": "send", "status": "succeeded"}
+    status.tool_called(run_id, call)
+    current_node_run_id.reset(token)
+    _save(ctx, "fixed.json", first=_prompt("first"))
+    assert uc.resume_plan(ctx, run_id).warnings == []
+    [warning] = uc.resume_plan(ctx, run_id, "fixed.json").warnings
+    assert "'first' runs again and may repeat what it already did with mail/send" in warning

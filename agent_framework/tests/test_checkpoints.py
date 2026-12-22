@@ -481,7 +481,7 @@ def _resume(
     client.calls = list(calls)
     checkpoints = CheckpointStore(store)
     checkpoints.resume("r1", "r2")
-    assert checkpoints.resumed_from("r2") == "r1"
+    assert (checkpoints.resumes("r2") or {})["resumed_from"] == "r1"
     result = asyncio.run(_engine(tmp_path, client, store).execute_async(workflow, {}, run_id="r2"))
     return result, client.calls[len(calls) :]
 
@@ -514,6 +514,86 @@ def test_a_new_run_resumes_a_failed_loop_in_its_failed_iteration(
     # The failed run can be resumed again; the new one succeeded, so its checkpoints are gone
     assert CheckpointStore(store).start("r1") is not None
     assert store.find(CHECKPOINTS_COLLECTION, {"run_id": "r2"}) == []
+
+
+def _changed(workflow: Dict[str, Any], node_id: str, **loop: Any) -> Dict[str, Any]:
+    """The workflow with another prompt of a task, or other settings of a loop."""
+    workflow = json.loads(json.dumps(workflow))
+    [node] = [n for n in workflow["nodes"] if n["node_id"] == node_id]
+    if loop:
+        node["loop_config"].update(loop)
+    else:
+        prompt = {"source_type": "inline", "inline": f"Node {node_id} fixed"}
+        node["agent_component"]["system_prompt"] = prompt
+    return workflow
+
+
+@pytest.mark.parametrize(
+    "fail_from, node_id, loop, iterations, expected",
+    [
+        # In the second iteration, at c: the first one is kept whatever changed in the body
+        (6, "c", {}, 1, "c abc z"),
+        (6, "b", {}, 1, "bc abc z"),
+        (6, "a", {}, 1, "a c abc z"),  # b doesn't read from a
+        (6, "z", {}, 1, "c abc z"),
+        (6, "l", {"count": 2}, 1, "c z"),  # when it ends is checked again
+        (4, "a", {}, 1, "abc abc z"),  # right after an iteration
+        (6, "l", {"loop_body": ["g", "a"]}, None, "bca bca bca z"),  # another body starts over
+        # At z, after the loop: a finished loop runs again if anything in it changed
+        (10, "z", {}, None, "z"),
+        (10, "b", {}, None, "abc abc abc z"),
+        (10, "l", {"count": 2}, None, "abc abc z"),
+    ],
+)
+def test_a_changed_workflow_keeps_the_finished_iterations_of_a_failed_loop(
+    tmp_path: Path,
+    fail_from: int,
+    node_id: str,
+    loop: Dict[str, Any],
+    iterations: Optional[int],
+    expected: str,
+) -> None:
+    workflow = _strategy(_loop_workflow({"condition_type": "count", "count": 3}), strategy="fail")
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+    client = FlakyClient(fail_from)
+    asyncio.run(_engine(tmp_path, client, store).execute_async(workflow, {}, run_id="r1"))
+    changed = _changed(workflow, node_id, **loop)
+    resumed, checkpoints = NodeClient(), CheckpointStore(store)
+    engine = _engine(tmp_path, resumed, store)
+
+    plan = engine.resumption(checkpoints, WorkflowStatusLogger(store=store)).plan("r1", changed)
+    checkpoints.resume("r1", "r2", plan.docs, plan.fresh, plan.repeated["r1"])
+    result = asyncio.run(engine.execute_async(changed, {}, run_id="r2"))
+
+    assert result.success, result.error
+    assert resumed.calls == list(expected.replace(" ", ""))
+    [entry] = [n for n in plan.nodes if n["node_id"] == "l"]
+    assert entry.get("iterations") == iterations
+
+
+def test_a_result_of_a_changed_fallback_node_is_not_reused(tmp_path: Path) -> None:
+    workflow = _workflow_of_tasks("a", "z", "f")
+    workflow["nodes"][0]["error_handling"] = {"strategy": "fallback", "fallback_node": "f"}
+    workflow["nodes"][1]["error_handling"] = {"strategy": "fail"}
+    store = TinyDBEngine(str(tmp_path / "status.json"))
+
+    class OnlyFallback(NodeClient):
+        async def create(self, **request: Any) -> Any:
+            if "Node f" not in request["messages"][0]["content"]:
+                raise RuntimeError("down")
+            return await super().create(**request)
+
+    engine = _engine(tmp_path, OnlyFallback(), store)
+    failed = asyncio.run(engine.execute_async(workflow, {}, run_id="r1"))
+    assert failed.node_results["a"].success and not failed.success
+    resumption = engine.resumption(CheckpointStore(store), WorkflowStatusLogger(store=store))
+
+    def action(definition: Dict[str, Any]) -> str:
+        return str(resumption.plan("r1", definition).nodes[0]["action"])
+
+    assert action(workflow) == "reuse"
+    assert action(_changed(workflow, "f")) == "run"
+    assert action(_changed(workflow, "z")) == "reuse"
 
 
 def test_a_worker_lost_in_a_containers_retry_resumes_that_attempt(store: TinyDBEngine) -> None:

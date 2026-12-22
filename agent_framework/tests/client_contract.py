@@ -301,7 +301,15 @@ class ClientContract:
             checkpoints.mark_started("failed", definition, self._input(client))
             checkpoints.finish("failed")
         assert client.get_run("failed").resumable
-        resumed = client.resume_run("failed")
+        plan = client.resume_plan("failed", FILE)
+        assert (plan.file, plan.version) == (FILE, definition["version"])
+        assert FILE in [file.file for file in plan.files]
+        assert {node.action for node in plan.nodes} == {"run"}  # none had finished
+        with self.raises(Invalid):
+            client.resume_run("failed", "prebuilt:workflow_builder.json")
+        with self.raises(NotFound):
+            client.resume_plan("failed", "missing.json")
+        resumed = client.resume_run("failed", FILE)
         assert (resumed.resumed_from, resumed.warnings) == ("failed", [])
         run = self._finished(client, resumed.run_id)
         assert (run.status, run.resumed_from) == ("succeeded", "failed")

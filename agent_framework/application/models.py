@@ -187,7 +187,42 @@ class RunResumed(RunAccepted):
 
 
 class ResumeRequest(Model):
-    """``POST /api/runs/{run_id}/resume``: an empty object."""
+    """``POST /api/runs/{run_id}/resume``: an empty object, or the workflow file to go on with."""
+
+    file: Optional[str] = Field(
+        None, description="A listed file with the run's workflow_id (default: what the run ran)"
+    )
+
+
+class ResumeFile(Model):
+    """A listed workflow file a run can be resumed with."""
+
+    file: str
+    version: Optional[str]
+
+
+class ResumeNode(Model):
+    """What happens to a node when the run is resumed."""
+
+    node_id: str
+    action: str = Field(
+        description="reuse (its result), continue (a container or child run that goes on) or run"
+    )
+    reason: str
+    parent: Optional[str] = Field(None, description="The group, loop or branch node it is in")
+    iterations: Optional[int] = Field(None, description="Finished iterations a loop keeps")
+    nodes: Optional[List["ResumeNode"]] = Field(None, description="Those of its child run")
+
+
+class ResumePlan(Model):
+    """``GET /api/runs/{run_id}/resume``: what resuming the run would do."""
+
+    run_id: str
+    file: Optional[str] = Field(description="The file it would go on with, None: what the run ran")
+    version: Optional[str]
+    files: List[ResumeFile] = Field(description="The listed files with the run's workflow_id")
+    nodes: List[ResumeNode] = Field(description="In run order")
+    warnings: List[str] = Field(description="Tool calls with side effects that may be repeated")
 
 
 class CancelRequest(Model):

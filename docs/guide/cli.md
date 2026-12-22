@@ -44,7 +44,8 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework runs get` | `run_id` | all | GET /api/runs/{run_id}: a run with its nodes. Raises NotFound. |
 | `agent-framework runs node` | `run_id` `node_run_id` | all | GET /api/runs/{run_id}/nodes/{node_run_id}. Raises NotFound. |
 | `agent-framework runs start` | `file` `--input JSON` `--dry-run` `--wait` | all | POST /api/runs: {"run_id"} of a run started in the background. Raises Unavailable, NotFound, Invalid. |
-| `agent-framework runs resume` | `run_id` `--wait` | all | POST /api/runs/{run_id}/resume: {"run_id", "resumed_from", "warnings"} of a new run that goes on where a failed, cancelled or abandoned one ended. Raises NotFound, Conflict, Unavailable, Invalid. |
+| `agent-framework runs resume` | `run_id` `--file FILE` `--wait` | all | POST /api/runs/{run_id}/resume: {"run_id", "resumed_from", "warnings"} of a new run that goes on where a failed, cancelled or abandoned one ended, with the workflow it ran or a changed version of it (a listed file). Raises NotFound, Conflict, Unavailable, Invalid. |
+| `agent-framework runs resume-plan` | `run_id` `--file FILE` | all | GET /api/runs/{run_id}/resume: what resume_run would reuse and run again, and the workflow files it can go on with. Raises NotFound, Conflict, Invalid. |
 | `agent-framework runs cancel` | `run_id` `--responder RESPONDER` | all | POST /api/runs/{run_id}/cancel. Raises NotFound, Conflict, Invalid. |
 | `agent-framework runs events` | `run_id` `--after AFTER` `--follow` | all | GET /api/runs/{run_id}/event-log: the run's events after after: {"run_id", "events", "next_after", "finished"}. Raises NotFound. |
 | `agent-framework events` | `--after AFTER` `--limit LIMIT` | all | GET /api/event-log: every run's events after after, oldest first, at most limit: {"events", "next_after"} (the next page's after). |

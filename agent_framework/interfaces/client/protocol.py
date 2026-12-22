@@ -344,16 +344,31 @@ class Operations:
 
     @operation
     @staticmethod
-    def resume_run(run_id: str) -> Call[models.RunResumed]:
+    def resume_plan(run_id: str, file: Optional[str] = None) -> Call[models.ResumePlan]:
+        """``GET /api/runs/{run_id}/resume``: what ``resume_run`` would reuse and run
+        again, and the workflow files it can go on with.
+        Raises ``NotFound``, ``Conflict``, ``Invalid``."""
+        return Call(
+            lambda ctx: runs_uc.resume_plan(ctx, run_id, file),
+            models.ResumePlan,
+            "GET",
+            f"/api/runs/{_segment(run_id)}/resume",
+            params={"file": file},
+        )
+
+    @operation
+    @staticmethod
+    def resume_run(run_id: str, file: Optional[str] = None) -> Call[models.RunResumed]:
         """``POST /api/runs/{run_id}/resume``: ``{"run_id", "resumed_from", "warnings"}`` of
-        a new run that goes on where a failed, cancelled or abandoned one ended.
+        a new run that goes on where a failed, cancelled or abandoned one ended, with
+        the workflow it ran or a changed version of it (a listed ``file``).
         Raises ``NotFound``, ``Conflict``, ``Unavailable``, ``Invalid``."""
         return Call(
-            lambda ctx: runs_uc.resume_run(ctx, run_id),
+            lambda ctx: runs_uc.resume_run(ctx, run_id, file),
             models.RunResumed,
             "POST",
             f"/api/runs/{_segment(run_id)}/resume",
-            body={},
+            body={"file": file} if file else {},
         )
 
     @operation

@@ -481,6 +481,8 @@ header a.responder:hover { color: var(--fg); }
   background: var(--wait-bg); border: 1px solid color-mix(in srgb, var(--wait-line) 45%, transparent); color: var(--fg);
 }
 .banner p { margin: 0; }
+.resume-versions { flex-basis: 100%; }
+.resume-versions :is(p, table) { margin: 0 0 12px; }
 .escalation-message { font-size: 15px; margin: 16px 0; }
 .response-form .field { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
 .response-form .field textarea { width: 100%; }

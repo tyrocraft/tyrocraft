@@ -40,13 +40,15 @@ container, ``{"run_id", "attempt_of" (its path), "documents", "tokens_used"}``: 
 attempt that got furthest. A run executed again goes on with the current attempt;
 a run that resumes it takes whichever got further.
 
-A run that resumes another one has ``{"run_id", "resumed_from"}``.
+A run that resumes another one has ``{"run_id", "resumed_from", "fresh",
+"repeated"}`` (see :meth:`CheckpointStore.resume`); :mod:`~agent_framework.core.resume` decides what a
+run of a changed workflow restores.
 """
 
 import json
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .node_executor import NodeExecutionResult
 from .nosql_engine import NoSQLEngine
@@ -65,14 +67,14 @@ def path_key(path: Tuple[str, ...]) -> str:
     return "/".join(path)
 
 
-def _under(doc: Dict[str, Any], path: str) -> bool:
+def belongs_to(doc: Dict[str, Any], path: str) -> bool:
     """Whether a document belongs to an attempt of the container at ``path``: a
     checkpoint, decision or set-aside attempt below it, or its own decision."""
     key = doc.get("path") or doc.get("choice_path") or doc.get("attempt_of") or ""
     return key.startswith(f"{path}/") or doc.get("choice_path") == path
 
 
-def _restorable(doc: Dict[str, Any]) -> bool:
+def is_restorable(doc: Dict[str, Any]) -> bool:
     """Whether a run that resumes the checkpoint's run restores it: the node succeeded,
     or the run went on without it (it may fail gracefully, or is in a loop body)."""
     if "node_id" not in doc:
@@ -85,18 +87,18 @@ def _restorable(doc: Dict[str, Any]) -> bool:
     )
 
 
-def _furthest(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def furthest(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The documents with each retried container's attempt that got furthest (most
     nodes to restore; the current one if equal), without the set-aside ones."""
     aside = [doc for doc in docs if "attempt_of" in doc]
     if not aside:
         return docs
     outer = min(aside, key=lambda doc: str(doc["attempt_of"]).count("/"))
-    current = [doc for doc in docs if _under(doc, outer["attempt_of"])]
+    current = [doc for doc in docs if belongs_to(doc, outer["attempt_of"])]
     docs = [doc for doc in docs if doc is not outer]
-    if sum(map(_restorable, outer["documents"])) > sum(map(_restorable, current)):
+    if sum(map(is_restorable, outer["documents"])) > sum(map(is_restorable, current)):
         docs = [doc for doc in docs if doc not in current] + outer["documents"]
-    return _furthest(docs)
+    return furthest(docs)
 
 
 class CheckpointStore:
@@ -187,7 +189,7 @@ class CheckpointStore:
             docs = [
                 doc
                 for doc in self.store.find(self.collection, {"run_id": run_id})
-                if _under(doc, path)
+                if belongs_to(doc, path)
             ]
             if not docs:
                 return
@@ -197,8 +199,8 @@ class CheckpointStore:
             for doc in docs:
                 name = next(k for k in ("path", "choice_path", "attempt_of") if k in doc)
                 self.store.delete(self.collection, {"run_id": run_id, name: doc[name]})
-            best = _furthest(docs)
-            if kept and sum(map(_restorable, kept["documents"])) >= sum(map(_restorable, best)):
+            best = furthest(docs)
+            if kept and sum(map(is_restorable, kept["documents"])) >= sum(map(is_restorable, best)):
                 best = kept["documents"]
             self.store.delete(self.collection, key)
             self.store.insert(
@@ -214,16 +216,31 @@ class CheckpointStore:
     def restorable(self, run_id: str) -> int:
         """How many nodes a run that resumes this one restores."""
         docs = self.store.find(self.collection, {"run_id": run_id})
-        return sum(map(_restorable, _furthest(docs)))
+        return sum(map(is_restorable, furthest(docs)))
 
-    def resume(self, run_id: str, new_run_id: str) -> None:
+    def documents(self, run_id: str) -> List[Dict[str, Any]]:
+        """The run's checkpoint documents."""
+        return self.store.find(self.collection, {"run_id": run_id})
+
+    def resume(
+        self,
+        run_id: str,
+        new_run_id: str,
+        docs: Optional[List[Dict[str, Any]]] = None,
+        fresh: Sequence[str] = (),
+        repeated: Iterable[str] = (),
+    ) -> None:
         """Copy the checkpoints of a run that ended to ``new_run_id``, which resumes it
         when executed: without the failed nodes (they run again), and with a token
-        count of 0 (the new run has its own budget)."""
+        count of 0 (the new run has its own budget).
+
+        ``docs``: copy only these, and ``fresh``: the paths where workflow nodes start
+        their child run over, ``repeated``: the nodes that run again although they may
+        have finished (a plan of :mod:`~agent_framework.core.resume`)."""
         saved_at = datetime.now(UTC).isoformat()
         with self.store.transaction():
-            for doc in _furthest(self.store.find(self.collection, {"run_id": run_id})):
-                if _restorable(doc) or "choice_path" in doc or "available" in doc:
+            for doc in furthest(self.documents(run_id)) if docs is None else docs:
+                if is_restorable(doc) or "choice_path" in doc or "available" in doc:
                     copy = {k: v for k, v in doc.items() if not k.startswith("_")}
                     copy.update(run_id=new_run_id, saved_at=saved_at)
                     if "node_id" in doc:
@@ -231,15 +248,21 @@ class CheckpointStore:
                     self.store.insert(self.collection, copy)
             self.store.insert(
                 self.collection,
-                {"run_id": new_run_id, "resumed_from": run_id, "saved_at": saved_at},
+                {
+                    "run_id": new_run_id,
+                    "resumed_from": run_id,
+                    "fresh": list(fresh),
+                    "repeated": sorted(repeated),
+                    "saved_at": saved_at,
+                },
             )
 
-    def resumed_from(self, run_id: str) -> Optional[str]:
-        """The run this one resumes, if any."""
-        doc = self.store.find_one(
+    def resumes(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """What :meth:`resume` recorded for a run that resumes another one:
+        ``resumed_from``, ``fresh`` and ``repeated``; None for other runs."""
+        return self.store.find_one(
             self.collection, {"run_id": run_id, "resumed_from": {"$exists": True}}
         )
-        return doc["resumed_from"] if doc else None
 
     def prune(self, before: str, keep: Callable[[str], bool] = lambda run_id: False) -> int:
         """Delete the checkpoints of every run that saved none since ``before`` (ISO
@@ -256,7 +279,9 @@ class CheckpointStore:
             "available": json.loads(json.dumps(available, default=str)),
             "saved_at": datetime.now(UTC).isoformat(),
         }
-        self.store.insert(self.collection, document)
+        with self.store.transaction():
+            self.store.delete(self.collection, {"run_id": run_id, "available": {"$exists": True}})
+            self.store.insert(self.collection, document)
 
     def available(self, run_id: str) -> Optional[Dict[str, Any]]:
         """The models and tools the run chose from, if it kept them."""

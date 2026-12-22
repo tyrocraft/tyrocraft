@@ -159,6 +159,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("runs", "node", "get_node_run"),
     Command("runs", "start", "start_run"),
     Command("runs", "resume", "resume_run"),
+    Command("runs", "resume-plan", "resume_plan"),
     Command("runs", "cancel", "cancel_run"),
     Command("runs", "events", "run_events"),
     Command("events", None, "events"),

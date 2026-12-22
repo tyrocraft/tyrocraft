@@ -27,7 +27,8 @@ or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
 - ``get_execution_events(run_id, after)``: the run's events (status changes of
   the run, its nodes, escalations and build) after the cursor ``after``, and
   whether it has finished
-- ``resume_execution(run_id)``: resume a failed, cancelled or abandoned run as a new run
+- ``resume_execution(run_id, file, preview)``: resume a failed, cancelled or abandoned
+  run as a new run, also with a changed version of its workflow
 - ``cancel_execution(run_id)``: cancel a running or suspended run
 
 A tool whose request the client refuses (an ``ApplicationError``) fails with its
@@ -241,14 +242,19 @@ def build_server(client: AsyncClient) -> MCPServer:
         return await call(client.run_events, run_id, after)
 
     @server.tool()
-    async def resume_execution(run_id: str) -> Dict[str, Any]:
+    async def resume_execution(
+        run_id: str, file: Optional[str] = None, preview: bool = False
+    ) -> Dict[str, Any]:
         """Resume a failed, cancelled or abandoned run where it ended, as a new run;
         returns the new ``run_id`` at once.
 
         Its finished nodes are not run again. ``warnings`` names tool calls with
-        side effects that may be repeated.
+        side effects that may be repeated. ``file``: go on with a changed version of
+        the workflow (a file with the same ``workflow_id``); changed nodes and those
+        after them run again. ``preview``: start nothing, return each node's ``action``
+        (reuse, continue or run) and the ``files`` to choose from.
         """
-        return await call(client.resume_run, run_id)
+        return await call(client.resume_plan if preview else client.resume_run, run_id, file)
 
     @server.tool()
     async def cancel_execution(run_id: str) -> Dict[str, Any]:

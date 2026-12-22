@@ -10,6 +10,7 @@ from ...application.errors import BadRequest, Invalid
 from ...application.models import (
     CancelRequest,
     NodeRun,
+    ResumePlan,
     ResumeRequest,
     Run,
     RunAccepted,
@@ -90,6 +91,12 @@ async def get_node_run(run_id: str, node_run_id: str, ctx: Ctx) -> NodeRun:
     return await run_in_threadpool(runs_uc.get_node_run, ctx, run_id, node_run_id)
 
 
+@router.get("/runs/{run_id}/resume", **returns(ResumePlan))
+async def resume_plan(run_id: str, ctx: Ctx, file: Optional[str] = None) -> ResumePlan:
+    """What resuming the run would reuse and run again (with ``file``: with that workflow file)."""
+    return await run_in_threadpool(runs_uc.resume_plan, ctx, run_id, file or None)
+
+
 @router.post(
     "/runs/{run_id}/resume",
     status_code=202,
@@ -98,8 +105,8 @@ async def get_node_run(run_id: str, node_run_id: str, ctx: Ctx) -> NodeRun:
 )
 async def resume_run(run_id: str, request: Request, ctx: Ctx) -> RunResumed:
     """Resume a failed, cancelled or abandoned run from its last finished nodes, as a new run."""
-    await request_model(request, ResumeRequest)
-    return await run_in_threadpool(runs_uc.resume_run, ctx, run_id)
+    resume = await request_model(request, ResumeRequest)
+    return await run_in_threadpool(runs_uc.resume_run, ctx, run_id, resume.file)
 
 
 @router.post(

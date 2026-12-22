@@ -395,13 +395,68 @@ def test_a_resumed_run_resumes_its_failed_child_run(
     assert result.output == {"y": 3}
 
 
-def test_a_changed_child_workflow_starts_from_its_first_node(tmp_path: Path) -> None:
+def test_a_changed_child_workflow_reuses_its_unchanged_nodes(tmp_path: Path) -> None:
     setup, calls, parent = _resumable_setup(tmp_path, down := [True])
     setup.run(parent)
-    child = json.loads((setup.dir / "child.json").read_text())
-    setup.save({**child, "workflow_name": "Fixed"})
     down[0] = False
-    CheckpointStore(setup.store).resume("parent", "again")
+    child = json.loads((setup.dir / "child.json").read_text())
+
+    def resume(run_id: str, **first: Any) -> List[str]:
+        nodes = [{**child["nodes"][0], **first}, child["nodes"][1]]
+        setup.save({**child, "workflow_name": "Fixed", "nodes": nodes})
+        CheckpointStore(setup.store).resume("parent", run_id)
+        calls.clear()
+        assert setup.run(parent, run_id=run_id).success
+        return list(calls)
+
+    assert resume("renamed", name="Renamed") == ["second"]
+    assert resume("fixed", input_mapping={"x": {"from": "workflow_input.x", "default": 1}}) == [
+        "first",
+        "second",
+    ]
+
+
+def test_a_plan_shows_what_a_child_run_reuses(tmp_path: Path) -> None:
+    setup, _, parent = _resumable_setup(tmp_path, [True])
+    setup.run(parent)
+    resumption = setup.engine.resumption(CheckpointStore(setup.store), setup.status)
+
+    [call] = resumption.plan("parent", parent).nodes
+
+    assert (call["action"], call["reason"]) == ("continue", "not finished")
+    assert [(n["node_id"], n["action"]) for n in call["nodes"]] == [
+        ("first", "reuse"),
+        ("second", "run"),
+    ]
+
+
+def test_a_finished_workflow_node_runs_again_if_its_workflow_changed(tmp_path: Path) -> None:
+    setup, calls, parent = _resumable_setup(tmp_path, [False])
+    after = _double(node_id="after", dependencies=["call"], function_config={"function": "fail"})
+    after["error_handling"] = {"strategy": "fail"}
+
+    def fail(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        raise ValueError("down")
+
+    setup.engine.register_function("fail", fail)
+    parent = _workflow("parent", *parent["nodes"], after)
+    assert not setup.run(parent).success
+    checkpoints = CheckpointStore(setup.store)
+    resumption = setup.engine.resumption(checkpoints, setup.status)
+
+    def call() -> tuple[str, str]:
+        node = resumption.plan("parent", parent).nodes[0]
+        return node["action"], node["reason"]
+
+    child = json.loads((setup.dir / "child.json").read_text())
+    setup.save({**child, "workflow_name": "Renamed"})
+    assert call() == ("reuse", "finished")
+    child["nodes"][0]["input_mapping"] = {"x": {"from": "workflow_input.x", "default": 1}}
+    setup.save(child)
+    assert call() == ("run", "its workflow changed")
+
+    plan = resumption.plan("parent", parent)
+    checkpoints.resume("parent", "again", plan.docs, plan.fresh, plan.repeated["parent"])
     calls.clear()
-    assert setup.run(parent, run_id="again").success
-    assert calls == ["first", "second"]
+    setup.run(parent, run_id="again")
+    assert calls == ["first", "second"]  # the finished child run isn't resumed either

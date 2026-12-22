@@ -8,7 +8,6 @@ import contextvars
 import copy
 import functools
 import itertools
-import json
 import logging
 import time
 import uuid
@@ -71,6 +70,7 @@ from .node_executor import (
 from .prompt_loader import PromptLoader
 from .recommendations import refresh_recommendations
 from .result_aggregator import ResultAggregator
+from .resume import Resumption
 from .schema_loader import SchemaLoader
 from .schema_resolver import SchemaResolver
 from .schema_validator import SchemaValidator
@@ -667,8 +667,10 @@ class WorkflowEngine:
         checkpoints = self._checkpoints
         if checkpoints is not None:
             kept = await report_status_async(checkpoints.available, self._run_id)
-            if kept is not None:
+            if kept is not None and kinds <= kept.keys():
                 return cast(Available, kept)
+            # A changed workflow that resumes a run may use a kind that one didn't
+            given = cast(Available, {**(given or {}), **(kept or {})})
         result: Available = {kind: list(records) for kind, records in (given or {}).items()}
         if "models" in kinds and "models" not in result:
             result["models"] = await asyncio.to_thread(self._build_models)
@@ -1669,31 +1671,28 @@ class WorkflowEngine:
         self, run_id: str, path: str, definition: Dict[str, Any], workflow_input: Dict[str, Any]
     ) -> None:
         """If this run resumes another one, let the child run of the workflow node at
-        ``path`` resume the one that got furthest there. Only one that ran the same
-        definition with the same input; else the child starts from its first node."""
+        ``path`` resume the one that got furthest there with the same input, as
+        :mod:`~agent_framework.core.resume` plans it."""
         checkpoints = self._checkpoints
-        if (
-            checkpoints is None
-            or checkpoints.started(run_id)
-            or checkpoints.resumed_from(run_id) is not None
-        ):
+        if checkpoints is None or checkpoints.started(run_id) or checkpoints.resumes(run_id):
             return
-        wanted = json.loads(json.dumps([definition, workflow_input], default=str))
-        resumed = checkpoints.resumed_from(self._run_id)
-        while resumed is not None:
-            children = []
-            for attempt in itertools.count(1):
-                child = child_run_id(resumed, path, attempt)
-                start = checkpoints.start(child)
-                if start and [start.get("definition"), start.get("workflow_input")] == wanted:
-                    children.append(child)
-                status = self._status_logger
-                if status is None or status.get_run(child, include_nodes=False) is None:
-                    break
-            if children:
-                checkpoints.resume(max(children, key=checkpoints.restorable), run_id)
-                return
-            resumed = checkpoints.resumed_from(resumed)
+        resumption = self.resumption(checkpoints, self._status_logger)
+        child = resumption.child_to_resume(self._run_id, path, definition, workflow_input)
+        if child is not None:
+            plan = resumption.plan(child, definition)
+            checkpoints.resume(child, run_id, plan.docs, plan.fresh, plan.repeated[child])
+
+    def resumption(
+        self, checkpoints: CheckpointStore, status: Optional[WorkflowStatusLogger]
+    ) -> Resumption:
+        """Plans what runs on this engine reuse of the runs in ``checkpoints``."""
+        return Resumption(
+            checkpoints,
+            status,
+            self._load_workflow,
+            self._schema_loader.assets,
+            self._prompt_loader.assets,
+        )
 
     # ------------------------------------------------------------ checkpoints
 

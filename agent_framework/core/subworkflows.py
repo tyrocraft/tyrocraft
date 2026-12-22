@@ -11,7 +11,8 @@ is the node's output. The child is its own run, recorded with
 ``child_run_id``. Its run ID derives from the parent run and the node's path,
 so a parent run resumed by a worker resumes the child run too. A new run that
 resumes a failed parent run (:mod:`~agent_framework.core.checkpoints`) also
-resumes its failed child run, if that ran the same definition and input.
+resumes its failed child run, if that got the same input
+(:mod:`~agent_framework.core.resume`).
 """
 
 import json

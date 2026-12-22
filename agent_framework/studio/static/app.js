@@ -2363,18 +2363,17 @@ function runEscalations(run) {
       },
     }, icon("stop"), "Cancel run")
     : null;
+  const versions = el("div", { class: "resume-versions" });
   const resume = run.resumable
-    ? el("button", {
+    ? [el("button", {
       class: "primary",
       title: "Start a new run that goes on where this one ended: its finished nodes don't run again",
-      onclick: async (event) => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        const { response, body } = await postJson(`api/runs/${encodeURIComponent(run.run_id)}/resume`, {});
-        if (response.ok) location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
-        else { button.disabled = false; fill(message, problems(body)); }
-      },
-    }, icon("play"), "Resume")
+      onclick: (event) => resumeRun(run, null, event.currentTarget, message),
+    }, icon("play"), "Resume"), " ",
+    el("button", {
+      title: "Go on with a changed version of the workflow; see first which nodes run again",
+      onclick: () => (versions.childElementCount ? fill(versions) : resumeVersions(run, versions)),
+    }, "Resume with a changed version…")]
     : null;
   if (!waiting.length && !cancel && !resume) return null;
   return el("div", { class: waiting.length || run.resume_warnings?.length ? "banner" : "run-actions" },
@@ -2384,7 +2383,67 @@ function runEscalations(run) {
           el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, e.title)]))
       : null,
     (run.resume_warnings || []).map((warning) => el("p", {}, warning)),
-    cancel, resume, message);
+    cancel, resume, versions, message);
+}
+
+async function resumeRun(run, file, button, message) {
+  button.disabled = true;
+  const { response, body } = await postJson(`api/runs/${encodeURIComponent(run.run_id)}/resume`, file ? { file } : {});
+  if (response.ok) location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
+  else { button.disabled = false; fill(message, problems(body)); }
+}
+
+const RESUME_ACTIONS = { reuse: "Reused", continue: "Goes on", run: "Runs" };
+
+// Choose a file of the run's workflow, see what resuming with it reuses, then resume
+async function resumeVersions(run, target) {
+  const preview = el("div", {});
+  const load = async (file) => {
+    const query = file ? `?file=${encodeURIComponent(file)}` : "";
+    const response = await fetch(`api/runs/${encodeURIComponent(run.run_id)}/resume${query}`);
+    return { response, plan: await response.json() };
+  };
+  const show = async (file) => {
+    fill(preview);
+    if (!file) return;
+    const { response, plan } = await load(file);
+    if (choice.value !== file) return; // another one was chosen meanwhile
+    if (!response.ok) { fill(preview, problems(plan)); return; }
+    const message = el("div", {});
+    fill(preview,
+      el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Node"), el("th", {}, "On resume"), el("th", {}, "Why"))),
+        el("tbody", {}, resumeRows(plan.nodes, 0))),
+      plan.warnings.map((warning) => el("p", {}, warning)),
+      el("button", { class: "primary", onclick: (event) => resumeRun(run, file, event.currentTarget, message) },
+        icon("play"), `Resume with version ${plan.version ?? "?"}`),
+      message);
+  };
+  const { response, plan } = await load(null);
+  if (!response.ok) { fill(target, problems(plan)); return; }
+  const choice = el("select", { "aria-label": "Workflow file", onchange: () => show(choice.value) },
+    el("option", { value: "" }, "Choose a file…"),
+    plan.files.map((f) => el("option", { value: f.file }, `${f.file} (${f.version ?? "?"})`)));
+  fill(target, plan.files.length
+    ? [el("p", {}, el("label", {}, "Go on with ", choice)), preview]
+    : el("p", {}, `No workflow file has the ID ${run.workflow_id}. Save the changed workflow with this ID first.`));
+}
+
+// Table rows of a resume plan: nodes in a container or child run are indented below it
+function resumeRows(nodes, depth) {
+  const depths = new Map();
+  return nodes.flatMap((node) => {
+    const level = node.parent ? (depths.get(node.parent) ?? depth) + 1 : depth;
+    depths.set(node.node_id, level);
+    const kept = node.iterations ? `, keeps ${node.iterations} finished iteration${node.iterations > 1 ? "s" : ""}` : "";
+    return [
+      el("tr", {},
+        el("td", { style: `padding-left: ${level * 20 + 8}px` }, node.node_id),
+        el("td", {}, RESUME_ACTIONS[node.action] + kept),
+        el("td", { class: "muted" }, node.reason)),
+      ...resumeRows(node.nodes || [], level + 1),
+    ];
+  });
 }
 
 // ------------------------------------------------------------ answering on the run page (#186)

@@ -88,6 +88,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `recommendations.py`: Recommendations: what to change in a workflow, from its recorded runs.
   - `records.py`: The store's records as Pydantic models (ADR 0001, decision 5).
   - `result_aggregator.py`: ResultAggregator: the strategies of aggregator nodes.
+  - `resume.py`: What a run that resumes another one reuses, also with a changed workflow (#355).
   - `schedules.py`: Scheduled workflow runs: cron expressions, a schedule store and a scheduler.
   - `schema_comparator.py`: SchemaComparator: fields an input and an output schema share, and those to derive.
   - `schema_guidance.py`: SchemaGuidance: a schema as text guidance for LLM prompts, at three levels of detail.
