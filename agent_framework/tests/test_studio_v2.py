@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import socket
 import subprocess
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
@@ -16,6 +20,12 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.tests.test_studio import (  # noqa: E402
+    _has_playwright,
+    _inbox_app,
+    _start_approval,
+    _wait_for,
+)
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
 V2_DIR = STATIC_DIR / "v2"
@@ -575,3 +585,111 @@ def test_chat_is_centered_scrolls_and_survives_redraws() -> None:
     # After a message is sent, the next question's message box takes the focus
     assert "chatSentIn = run.run_id" in _function(app, "chatPanel")
     assert "chatSentIn === newThread.dataset.run" in _function(app, "keepChat")
+
+
+_GRAPH_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, pages, definition, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const out = {};
+  for (const [size, viewport] of Object.entries({ wide: { width: 1400, height: 900 }, phone: { width: 390, height: 800 } })) {
+    const context = await browser.newContext({ viewport });
+    await context.addInitScript((text) => localStorage.setItem("workflow-studio.draft",
+      JSON.stringify({ text, name: "draft.json" })), definition);
+    for (const [name, hash] of Object.entries(JSON.parse(pages))) {
+      const page = await context.newPage();
+      await page.goto(`${url}/v2/#${hash}`);
+      const drawing = page.locator(".diagram > svg.graph");
+      await drawing.waitFor({ timeout: 10000 });
+      await drawing.scrollIntoViewIfNeeded();
+      const measure = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const rect = (e) => { const { x, y, width, height } = e.getBoundingClientRect(); return { x, y, width, height }; };
+        const svg = document.querySelector(".diagram > svg.graph");
+        const canvas = svg.parentElement;
+        done({
+          svg: rect(svg), canvas: { ...rect(canvas), width: canvas.clientWidth, height: canvas.clientHeight },
+          scale: svg.getScreenCTM().a, nodes: [...svg.querySelectorAll(".nodes .node")].map(rect),
+        });
+      }))));
+      const shot = (step) => shots && page.screenshot({ path: `${shots}/${size}-${name}-${step}.png` });
+      const result = { fit: await measure() };
+      await shot("fit");
+      for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Zoom in" }).click();
+      result.zoomed = await measure();
+      await shot("zoomed");
+      const canvas = await page.locator(".diagram:has(> svg.graph)").boundingBox();
+      const [x, y] = [canvas.x + 6, canvas.y + canvas.height / 2]; // beside the graph: still the canvas
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 50, y + 30, { steps: 3 });
+      await page.mouse.up();
+      result.panned = await measure();
+      await page.getByRole("button", { name: "Fit" }).click();
+      result.again = await measure();
+      out[`${size} ${name}`] = result;
+      await page.close();
+    }
+    await context.close();
+  }
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
+    """On every page with a graph the drawing fills its canvas, so zooming in cuts nothing off."""
+    import uvicorn
+
+    with _inbox_app(tmp_path / "status.json") as client:
+        run_id = _start_approval(client)
+        [escalation] = _wait_for(
+            lambda: client.get("/api/escalations?status=open").json()["escalations"]
+        )
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(client.app, log_level="warning", lifespan="off"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            while not server.started:
+                time.sleep(0.05)
+            pages = {
+                "editor": "/create",
+                "workflow": "/workflows/support_ticket_triage.json",
+                "run": f"/runs/{run_id}",
+                "inbox": f"/escalations/{escalation['escalation_id']}",
+            }
+            definition = (EXAMPLES_DIR / "simple_sequential_workflow.json").read_text("utf-8")
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            shots = os.environ.get("STUDIO_SHOTS", "")
+            done = subprocess.run(
+                ["node", "-e", _GRAPH_SCRIPT, url, json.dumps(pages), definition, shots],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        finally:
+            server.should_exit = True
+            thread.join(10)
+    assert done.returncode == 0, done.stderr
+    results = json.loads(done.stdout)
+    assert len(results) == 8
+    for page, steps in results.items():
+        fit, zoomed, panned = steps["fit"], steps["zoomed"], steps["panned"]
+        for step in steps.values():  # never smaller than its canvas, whatever the zoom
+            assert step["svg"]["width"] >= step["canvas"]["width"] - 1, page
+            assert step["svg"]["height"] >= step["canvas"]["height"] - 1, page
+        assert zoomed["svg"] == fit["svg"], page
+        assert 0.59 <= fit["scale"] <= 1.001, page
+        assert zoomed["scale"] == pytest.approx(fit["scale"] * 1.25**3, rel=0.01), page
+        for node in fit["nodes"]:  # Fit shows the whole graph
+            for axis, size in (("x", "width"), ("y", "height")):
+                start = node[axis] - fit["svg"][axis]
+                assert start >= -1 and start + node[size] <= fit["svg"][size] + 1, page
+        moved = [panned["nodes"][0][a] - zoomed["nodes"][0][a] for a in ("x", "y")]
+        assert moved == pytest.approx([50, 30], abs=1), page
+        assert steps["again"]["scale"] == pytest.approx(fit["scale"]), page

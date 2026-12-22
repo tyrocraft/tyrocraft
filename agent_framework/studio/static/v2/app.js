@@ -240,7 +240,8 @@ function showSelection(scroll = false) {
   if (scroll && target) target.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
-// A workflow graph (the API's `graph`, see graph.js), scaled to the page width (from 60% to 100% of its size).
+// A workflow graph (the API's `graph`, see graph.js) on a canvas: the drawing fills it, so zoom and pan
+// use all of it. Fitted, the graph is centred at 60% to 100% of its size (a larger one scrolls).
 // Drag to pan; Ctrl + scroll (or pinch) and the buttons zoom; Fit shows all of it again. Click (or Enter
 // on) a node to select it; hover (or focus) one to trace what it depends on and what depends on it.
 // options.diagram: the API's Mermaid text, for a Copy button; options.describe(nodeId): tooltip lines.
@@ -271,22 +272,33 @@ function graphElement(graph, missing, options = {}) {
   }
   const state = { graph, options, view, drawing };
   if (options.edit) editable(drawing, graph, options.edit);
-  const full = drawing.viewBox.baseVal;
-  const fit = { x: full.x, y: full.y, width: full.width, height: full.height };
-  let box = { ...fit };
-  const show = () => drawing.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`);
+  const { width, height } = drawing.viewBox.baseVal;
+  const frame = { width, height: height + GRAPH_TOOLS_HEIGHT }; // what Fit shows: the graph below its tools
+  const fit = { x: width / 2, y: (height - GRAPH_TOOLS_HEIGHT) / 2, zoom: 1 };
+  let at = fit; // the graph point in the middle of the canvas, and the zoom relative to Fit
+  // Pixels per graph unit: fitted, never larger than 1:1
+  const scaleOf = (rect, zoom) => Math.min(1, rect.width / frame.width, rect.height / frame.height) * zoom;
+  const show = () => {
+    const rect = drawing.getBoundingClientRect();
+    if (!rect.width || !rect.height) return; // not on the page
+    const scale = scaleOf(rect, at.zoom);
+    const [w, h] = [rect.width / scale, rect.height / scale];
+    drawing.setAttribute("viewBox", `${at.x - w / 2} ${at.y - h / 2} ${w} ${h}`);
+  };
+  new ResizeObserver(show).observe(drawing); // also once it is on the page
   // Zoom by factor (> 1: in) around a point given as fractions of the view (default: its centre)
-  const zoom = (factor, fx = 0.5, fy = 0.5) => {
-    const width = Math.min(fit.width * 4, Math.max(fit.width / 8, box.width / factor));
-    const height = width * (fit.height / fit.width);
-    box = { x: box.x + (box.width - width) * fx, y: box.y + (box.height - height) * fy, width, height };
+  const zoomBy = (factor, fx = 0.5, fy = 0.5) => {
+    const rect = drawing.getBoundingClientRect();
+    const zoom = Math.min(8, Math.max(1 / 4, at.zoom * factor));
+    const shift = 1 / scaleOf(rect, at.zoom) - 1 / scaleOf(rect, zoom);
+    at = { x: at.x + (fx - 0.5) * rect.width * shift, y: at.y + (fy - 0.5) * rect.height * shift, zoom };
     show();
   };
   drawing.addEventListener("wheel", (event) => {
     if (!event.ctrlKey && !event.metaKey) return; // plain scrolling scrolls the page
     event.preventDefault();
     const rect = drawing.getBoundingClientRect();
-    zoom(Math.exp(-event.deltaY / 300), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+    zoomBy(Math.exp(-event.deltaY / 300), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
   }, { passive: false });
 
   // Drag to pan (mouse; touch scrolls the page). A press that doesn't move is a click.
@@ -297,13 +309,13 @@ function graphElement(graph, missing, options = {}) {
   drawing.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || event.pointerType !== "mouse") return;
     const from = state.options.edit ? event.target.closest(LINKABLE) : null;
-    drag = { x: event.clientX, y: event.clientY, box: { ...box }, from, line: null };
+    drag = { x: event.clientX, y: event.clientY, at, from, line: null };
     pressed = event.target.closest(NODE);
     dragged = false;
     drawing.setPointerCapture(event.pointerId);
   });
   // A pointer's position in the drawing's coordinates
-  const at = (event) => new DOMPoint(event.clientX, event.clientY).matrixTransform(drawing.getScreenCTM().inverse());
+  const pointAt = (event) => new DOMPoint(event.clientX, event.clientY).matrixTransform(drawing.getScreenCTM().inverse());
   drawing.addEventListener("pointermove", (event) => {
     if (!drag) return;
     if (!dragged && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
@@ -317,7 +329,7 @@ function graphElement(graph, missing, options = {}) {
         drag.line.setAttribute("y1", shape.y + shape.height / 2);
         drawing.append(drag.line);
       }
-      const point = at(event);
+      const point = pointAt(event);
       drag.line.setAttribute("x2", point.x);
       drag.line.setAttribute("y2", point.y);
       const over = document.elementFromPoint(event.clientX, event.clientY)?.closest(LINKABLE);
@@ -326,8 +338,8 @@ function graphElement(graph, missing, options = {}) {
       return;
     }
     drawing.classList.add("dragging");
-    const scale = box.width / drawing.getBoundingClientRect().width;
-    box = { ...drag.box, x: drag.box.x - (event.clientX - drag.x) * scale, y: drag.box.y - (event.clientY - drag.y) * scale };
+    const scale = scaleOf(drawing.getBoundingClientRect(), at.zoom);
+    at = { ...at, x: drag.at.x - (event.clientX - drag.x) / scale, y: drag.at.y - (event.clientY - drag.y) / scale };
     show();
   });
   const stop = (event) => {
@@ -389,14 +401,15 @@ function graphElement(graph, missing, options = {}) {
   drawing.addEventListener("focusin", (event) => trace(event.target.closest("g.node")));
   drawing.addEventListener("focusout", () => trace(null));
 
-  drawing.style.maxWidth = `${fit.width}px`; // never larger than 1:1
-  drawing.style.minWidth = `${Math.round(fit.width * 0.6)}px`; // nor too small to read: the box scrolls
+  // The canvas sizes the drawing from these (style.css)
+  drawing.style.setProperty("--frame-width", frame.width);
+  drawing.style.setProperty("--frame-height", frame.height);
   view.append(
     el("div", { class: "graph-tools", title: "Drag to pan, Ctrl + scroll to zoom, click a node to find it below" },
       group("Zoom",
-        el("button", { type: "button", class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => zoom(1.25) }, icon("plus")),
-        el("button", { type: "button", class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoom(0.8) }, icon("minus")),
-        el("button", { type: "button", title: "Show the whole graph", onclick: () => { box = { ...fit }; show(); } }, icon("fit"), "Fit")),
+        el("button", { type: "button", class: "icon", title: "Zoom in", "aria-label": "Zoom in", onclick: () => zoomBy(1.25) }, icon("plus")),
+        el("button", { type: "button", class: "icon", title: "Zoom out", "aria-label": "Zoom out", onclick: () => zoomBy(0.8) }, icon("minus")),
+        el("button", { type: "button", title: "Show the whole graph", onclick: () => { at = fit; show(); } }, icon("fit"), "Fit")),
       options.diagram
         ? copyButton("Copy as Mermaid", () => state.options.diagram,
           "Copy the graph as a Mermaid flowchart (renders on GitHub)")
@@ -406,6 +419,7 @@ function graphElement(graph, missing, options = {}) {
   return view;
 }
 
+const GRAPH_TOOLS_HEIGHT = 44; // kept free above a fitted graph: its tools lie over the canvas
 const LINKABLE = "g.node[data-node-id][tabindex]"; // a node a canvas line can start or end on (no end event)
 
 // The canvas (graphElement's options.edit): marks the nodes and cycle edges validation points at

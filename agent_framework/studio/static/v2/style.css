@@ -297,7 +297,10 @@ dl.facts .fact.full dd { font-weight: 400; color: var(--muted); }
   border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
   padding: 10px 14px 14px; overflow-x: auto;
 }
-.graph-tools { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 6px; position: sticky; left: 0; }
+/* A graph's canvas (app.js, graphElement): the drawing fills it, below the tools that stay in its top right corner */
+.diagram:has(> .graph-tools) { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding: 0; overflow: auto; }
+.diagram > .graph-tools, .diagram > .graph-tools + svg.graph { grid-area: 1 / 1; }
+.graph-tools { display: flex; gap: 6px; position: sticky; top: 10px; right: 14px; z-index: 1; place-self: start end; margin: 10px 14px 0 0; }
 
 section.answer, section.chat, section.build, .save, .response-form, .node-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
@@ -308,6 +311,11 @@ section.answer, section.chat, section.build { padding: 4px 20px 18px; margin: 16
 
 /* ── Workflow graphs (graph.js) ─────────────────────────────────────── */
 svg.graph { display: block; width: 100%; height: auto; margin: 0 auto; cursor: grab; user-select: none; }
+/* As high as the fitted graph; never too small to read: the canvas scrolls */
+.graph-tools + svg.graph {
+  aspect-ratio: var(--frame-width) / var(--frame-height); max-height: calc(var(--frame-height) * 1px);
+  min-width: calc(var(--frame-width) * 0.6px); min-height: calc(var(--frame-height) * 0.6px);
+}
 svg.graph.dragging { cursor: grabbing; }
 svg.graph text { font: 500 13px var(--font); fill: var(--fg); text-anchor: middle; dominant-baseline: central; }
 svg.graph text.side { text-anchor: start; font-size: 12px; font-weight: 400; fill: var(--muted); }
@@ -944,6 +952,7 @@ main.wide:has(.studio-editor) { max-width: none; }
 }
 .editor-canvas > div:first-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .editor-canvas .diagram { flex: 1; border: 0; border-radius: 0; box-shadow: none; background: transparent; height: 100%; }
+.editor-canvas .graph-tools + svg.graph { height: 100%; max-height: none; aspect-ratio: auto; } /* as high as the canvas */
 .editor-canvas > p.error { position: absolute; left: 12px; bottom: 12px; margin: 0; background: var(--bad-bg); padding: 6px 10px; border-radius: var(--radius-sm); }
 .editor-canvas > p.error:empty { display: none; }
 .canvas-empty { margin: auto; padding: 24px; text-align: center; }
