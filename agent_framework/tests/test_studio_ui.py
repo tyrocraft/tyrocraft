@@ -611,12 +611,12 @@ def test_side_column_is_shared_by_actions_tiles_and_panel() -> None:
     assert app.count('class: "page-actions side-actions"') == 2
     assert 'class: "tiles side-tiles"' in app
     # One width for all of them, so their edges line up
-    assert "--side-w: 340px;" in css
+    assert "--side-w: calc((100% - 3 * var(--gap)) / 4);" in css
     for rule in (
         ".panel-slot { flex: 0 0 var(--side-w); max-width: var(--side-w);",
         ".workflow-layout > .run-panel { flex: 0 0 var(--side-w); max-width: var(--side-w); }",
         ".page-actions.side-actions { flex: 0 0 var(--side-w);",
-        "--columns: repeat(3, minmax(0, 1fr)) var(--side-w);",
+        "--columns: repeat(4, minmax(0, 1fr));",
         ".tiles.side-tiles { grid-template-columns: var(--columns); }",
         ":is(.tiles, .chart-grid).side-columns { grid-template-columns: var(--columns); }",
     ):
@@ -1132,7 +1132,7 @@ const [url, run] = process.argv.slice(1);
   }
   // The templates sit on the start cards' columns and share one height, at every width
   out.templates = [];
-  for (const width of [390, 800, 1050, 1110, 1440, 1920]) {
+  for (const width of [390, 800, 1110, 1241, 1440, 1920]) {
     page = await open(width, "/create?start", ".start-card");
     await page.locator("button.start-card", { hasText: "Start from a template" }).click();
     out.templates.push(await page.evaluate(() => {
@@ -1144,22 +1144,22 @@ const [url, run] = process.argv.slice(1);
     }));
     await page.close();
   }
-  // Wide windows: what a page shows starts on its four columns (or a half of one), or, in the side
+  // Wide windows: what a page shows starts on its four equal columns (or a half of one), or, in the side
   // column, on an even share of it
   out.offGrid = [];
   for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h2"],
     ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
-    for (const width of [1110, 1250, 1440, 1920]) {
+    for (const width of [1241, 1399, 1400, 1920]) {
       page = await open(width, hash, ready);
       out.offGrid.push(...await page.evaluate(({ hash, width }) => {
         const main = document.querySelector("main");
         const style = getComputedStyle(main);
         const left = main.getBoundingClientRect().x + parseFloat(style.paddingLeft);
         const right = main.getBoundingClientRect().right - parseFloat(style.paddingRight);
-        const side = right - 340;
-        const pitch = (side - left) / 3;
+        const pitch = (right - left + 16) / 4;
+        const side = left + 3 * pitch;
         const lines = [0, 0.5, 1, 1.5, 2, 2.5].map((n) => left + n * pitch);
-        for (const of of [1, 2, 3]) for (let i = 0; i < of; i++) lines.push(side + (i * 356) / of);
+        for (const of of [1, 2, 3]) for (let i = 0; i < of; i++) lines.push(side + (i * pitch) / of);
         const text = (e) => e.getBoundingClientRect().x + parseFloat(getComputedStyle(e).paddingLeft);
         const starts = [
           ...[...document.querySelectorAll("table:has(> colgroup.grid) th:not(:first-child)")].map((e) => [e.textContent, text(e)]),
@@ -1169,6 +1169,18 @@ const [url, run] = process.argv.slice(1);
         for (const list of document.querySelectorAll(".table-scroll")) { // nothing of a list is cut off
           if (list.scrollWidth > list.clientWidth) starts.push(["list too wide", list.scrollWidth]);
         }
+        for (const e of document.querySelectorAll( // each is one column wide
+          "main > .tiles.side-tiles > *, .start-card, .side-actions, .panel-slot, .bar-side")) {
+          const { width } = e.getBoundingClientRect();
+          if (Math.abs(width - (pitch - 16)) > 1.1) starts.push([`${e.className} width`, width]);
+        }
+        for (const e of document.querySelectorAll("header > *, .bar-side > *, main :is(button, a.button)")) { // nor a label
+          if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline") starts.push([`${e.textContent} cut off`, e.scrollWidth]);
+        }
+        // New workflow ends the third column, also with a full Inbox
+        document.getElementById("inbox-count").textContent = "12";
+        const end = document.querySelector("header .new-workflow").getBoundingClientRect().right;
+        if (Math.abs(end - (side - 16)) > 1.1) starts.push(["New workflow's end", end]);
         const over = document.documentElement.scrollWidth - innerWidth;
         if (over > 0) starts.push(["page too wide", over]);
         return starts.filter(([, x]) => !lines.some((line) => Math.abs(line - x) < 1.1)).map(([name, x]) => [hash, width, name, x]);
@@ -1200,7 +1212,7 @@ const [url, run] = process.argv.slice(1);
   });
   out.history = [];
   await page.locator(".editor-canvas .graph-tools > button").waitFor();
-  for (const width of [1110, 1440]) {
+  for (const width of [1241, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     out.history.push(await page.evaluate(() => {
       const box = (selector) => document.querySelector(selector).getBoundingClientRect();

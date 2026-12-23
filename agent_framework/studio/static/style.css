@@ -5,7 +5,7 @@
 /* ── Design tokens ───────────────────────────────────────────────────────
    Every colour, line, distance and size of the Studio is stated here, once. The rules below use
    var(--…) only: a raw px or colour value there fails test_studio_ui.py. Need another value? Use
-   the nearest token; add one only for a new meaning. (@media can't read tokens: 640, 760, 1000, 1100, 1240px.) */
+   the nearest token; add one only for a new meaning. (@media can't read tokens: 640, 760, 1000, 1240, 1399, 1400px.) */
 :root {
   color-scheme: light dark;
 
@@ -75,11 +75,11 @@
   --page-w: 1400px;
   --bar-h: 56px;
   --tabbar-h: 60px;      /* the phones' tab bar */
-  --side-w: 340px;       /* panel, actions, last tile */
   --gap: var(--space-5);
-  --columns: repeat(3, minmax(0, 1fr)) var(--side-w); /* tiles and charts over the side column */
+  --columns: repeat(4, minmax(0, 1fr)); /* the last one is the side column: panel, actions, last tile */
+  --side-w: calc((100% - 3 * var(--gap)) / 4); /* its width, in a box as wide as the page */
   /* From one of those columns to the next, inside a list (a container): its table's columns start on them */
-  --pitch: calc((100cqw - var(--side-w) - 3 * var(--gap)) / 3 + var(--gap));
+  --pitch: calc((100cqw + var(--gap)) / 4);
   --sticky-top: calc(var(--bar-h) + var(--space-5));
   --editor-top: 190px;   /* what is above the editor, the log */
   --log-top: 290px;
@@ -204,6 +204,8 @@ nav a:hover { color: var(--fg); background: var(--surface-hover); text-decoratio
 nav a svg { width: var(--icon); height: var(--icon); flex: none; opacity: 0.85; }
 nav a.active svg { opacity: 1; }
 nav a.active { color: var(--accent); background: var(--accent-soft); }
+header nav > a, header nav details.more > summary { padding: 0 var(--space-3); gap: var(--space-2); } /* with their names, they and New workflow fit three columns */
+nav .count:empty { display: none; }
 
 .live {
   display: inline-flex; align-items: center; gap: var(--space-3);
@@ -646,6 +648,7 @@ table.history td { padding-block: var(--space-2); line-height: var(--leading); }
 }
 .path-input { display: flex; gap: var(--space-3); align-items: flex-start; }
 .path-input > :first-child { flex: 1; min-width: 0; }
+.path-input > input[type="number"]::-webkit-inner-spin-button { display: none; } /* no arrows: they cut its placeholder off */
 dialog.picker {
   width: min(var(--w-2xl), 92vw); border: var(--line) solid var(--border); border-radius: var(--radius);
   background: var(--surface); color: inherit; padding: var(--space-2) var(--space-5) var(--space-5);
@@ -762,7 +765,8 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 a.button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 
 /* App bar: five sections, the rest under More; New workflow; your name */
-.bar-side { flex: 0 0 var(--side-w); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-width: 0; } /* over the side column */
+.bar-side { flex: 0 0 var(--side-w); display: flex; align-items: center; gap: var(--space-4); min-width: 0; } /* over the side column: your name, then at its end the theme and the live status */
+.bar-side > .theme-toggle { margin-left: auto; }
 .bar-side > *, .avatar { flex: none; }
 .bar-side > .responder { flex: 0 1 auto; min-width: 0; } /* a long name gives way */
 header .responder .name { overflow: hidden; text-overflow: ellipsis; }
@@ -924,12 +928,12 @@ nav.breadcrumb a:hover { background: none; text-decoration-line: underline; }
 .question-layout section.answer { margin: 0; }
 .panel-kpis { font-size: var(--text-xs); margin: 0; }
 .panel-data { display: flex; flex-direction: column; gap: var(--space-4); }
-@media (max-width: 1100px) {
+@media (max-width: 1240px) {
   .page-actions.side-actions { flex-basis: 100%; } /* below the title, which keeps the page's width */
 }
-@media (max-width: 1100px) { .panel-slot { position: static; flex-basis: 100%; max-width: none; } .node-panel { max-height: none; } }
+@media (max-width: 1240px) { .panel-slot { position: static; flex-basis: 100%; max-width: none; } .node-panel { max-height: none; } }
 /* Wide windows: the page's actions (two rows), the last tile and the side panel share one column */
-@media (min-width: 1101px) {
+@media (min-width: 1241px) {
   .page-actions.side-actions { flex: 0 0 var(--side-w); display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
   .side-actions > a.button { grid-column: 1 / -1; }
   .run-hero .side-actions > :is(button, a.button) { grid-column: auto; }
@@ -1017,7 +1021,7 @@ main > .notice:not(:last-child) { margin-bottom: var(--space-4); }
 .run-load select { flex: 1; min-width: var(--w-xs); }
 button.run-cta:not(.link) { width: 100%; height: var(--control-h-l); font-size: var(--text-m); }
 .workflow-layout > .run-panel { flex: 0 0 var(--side-w); max-width: var(--side-w); }
-@media (max-width: 1100px) { .workflow-layout > .run-panel { flex-basis: 100%; max-width: none; } }
+@media (max-width: 1240px) { .workflow-layout > .run-panel { flex-basis: 100%; max-width: none; } }
 @media (max-width: 1000px) { .run-panel { max-width: none; } }
 /* Text fields grow with their text: one line for a short value */
 .run-input-form textarea { font-family: var(--font); font-size: var(--text-s); field-sizing: content; line-height: var(--leading); min-height: var(--control-h); max-height: var(--w-m); padding: calc((var(--control-h) - var(--leading)) / 2 - var(--line)) var(--space-4); resize: vertical; }
@@ -1079,7 +1083,7 @@ a.button.icon { min-width: var(--control-h); width: var(--control-h); padding: 0
 .editor-history svg.i { width: var(--icon); height: var(--icon); }
 .editor-bar button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .studio-editor {
-  display: grid; grid-template-columns: var(--w-s) minmax(0, 1fr) var(--side-w); gap: 0;
+  display: grid; grid-template-columns: var(--w-s) minmax(0, 1fr) var(--w-l); gap: 0;
   border: var(--line) solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden;
   height: calc(100vh - var(--editor-top)); min-height: var(--w-xl);
 }
@@ -1212,13 +1216,15 @@ td[data-label="Last run"] { white-space: nowrap; }
 }
 
 /* ---- Wide windows: everything on a page sits on its four columns (--columns), the last one the side column ---- */
-@media (min-width: 1101px) {
+@media (min-width: 1241px) {
   /* Page heads and the editor's bar: their actions fill the side column */
   .page-head > .page-actions:not(.side-actions), .editor-actions { flex: 0 0 var(--side-w); display: flex; gap: var(--space-3); }
   .page-head > .page-actions:not(.side-actions) > *, .editor-actions > button { flex: 1; justify-content: center; }
   .editor-actions { margin-left: var(--space-3); }
+  .editor-actions > button { padding-inline: var(--space-3); }
   .editor-history, .graph-tools > button { flex: 0 0 var(--tool-w); justify-content: center; } /* Undo and Redo over Copy as Mermaid */
   .editor-history > button { flex: 1; }
+  .studio-editor { grid-template-columns: var(--w-s) minmax(0, 1fr) var(--side-w); }
   .editor-bar { container-type: inline-size; }
   .editor-bar input.draft-name { width: calc(var(--pitch) - var(--gap) - var(--control-h) - var(--space-3)); margin-right: var(--space-3); }
   /* Filters, tiles, cards and settings: one column each, the status chips two */
@@ -1234,16 +1240,13 @@ td[data-label="Last run"] { white-space: nowrap; }
   main > .toolbar > .spacer { display: none; }
   main > .toolbar > .switch-label { justify-self: end; }
   main > .tiles, .start-grid, .template-list, .settings-layout { grid-template-columns: var(--columns); }
-  /* Charts keep one height, also in the wider side column */
-  .chart-grid.side-columns { container-type: inline-size; }
-  .chart-grid.side-columns svg { max-width: calc(var(--pitch) - var(--gap)); }
   .settings { grid-column: span 2; max-width: none; }
   /* Lists: a column's text starts on a line of the grid; numbers too, as in the tiles above them */
   .table-scroll:has(> table > colgroup.grid) { container-type: inline-size; }
   table:has(> colgroup.grid) { table-layout: fixed; }
   colgroup.grid > col { width: calc(var(--span) * var(--pitch)); }
   colgroup.grid > col:first-child { width: calc(var(--span) * var(--pitch) - var(--space-5) - var(--line)); }
-  colgroup.grid > col.side { width: calc((var(--side-w) + var(--space-5) - var(--line)) / var(--of)); }
+  colgroup.grid > col.side { width: calc((var(--pitch) - var(--line)) / var(--of)); }
   colgroup.grid ~ * > tr > :is(th, td) { padding-inline: var(--space-5) 0; overflow-wrap: anywhere; }
   colgroup.grid ~ * > tr > :last-child { padding-right: var(--space-5); }
   colgroup.grid ~ * > tr > .num { text-align: left; }
@@ -1257,15 +1260,16 @@ td[data-label="Last run"] { white-space: nowrap; }
 
 /* ---- Narrower screens ---- */
 /* Tablets: the sections as icons (their names stay for screen readers and as titles) */
-@media (max-width: 1340px) {
+@media (max-width: 1399px) {
   .editor-bar .draft-note { display: none; }
-  header { gap: var(--space-4); }
   header nav a, header nav details.more > summary { font-size: 0; gap: 0; padding: 0 var(--space-4); }
   header nav .count:not(:empty) { font-size: var(--text-xs); margin-left: var(--space-2); }
   header nav .more-menu a { font-size: var(--control-font); gap: var(--space-3); }
 }
-@media (max-width: 1100px) {
+@media (max-width: 1240px) {
+  header { gap: var(--space-4); }
   .bar-side { display: contents; }
+  .bar-side > .theme-toggle { margin-left: 0; }
   .route-line { width: var(--space-2); }
   table.runs :is(th, td):not(:first-child) { padding-inline: var(--space-3); }
   .duration-bar { display: none; }
@@ -1333,7 +1337,7 @@ td[data-label="Last run"] { white-space: nowrap; }
   .editor-bar .spacer { display: none; }
 }
 .workflow-cell .run-meta { display: block; max-width: min(var(--w-xl), 30vw); }
-@media (max-width: 1100px) {
+@media (max-width: 1240px) {
   table.workflows td[data-label="Last run"] { white-space: normal; }
   .workflow-cell .run-name { white-space: normal; }
 }
@@ -1429,7 +1433,7 @@ button.link.log-message:hover { color: var(--accent); text-decoration: none; }
 .log-empty { padding: var(--space-8) var(--space-6); }
 button.primary.log-jump { position: absolute; left: 50%; bottom: var(--space-5); transform: translateX(-50%); border-radius: var(--radius-full); box-shadow: var(--shadow-float); }
 .log-state { margin: var(--space-3) 0 0; font-size: var(--text-xs); }
-@media (max-width: 1100px) { .log-node { display: none; } }
+@media (max-width: 1240px) { .log-node { display: none; } }
 @media (max-width: 640px) {
   .log-box { height: calc(100vh - var(--log-top) - var(--space-9) - var(--space-6)); }
   .log-box thead { display: none; }
