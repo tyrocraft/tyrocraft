@@ -1,7 +1,7 @@
 "use strict";
 // Settings page (#/settings): your preferences, kept in this browser, and the
 // project settings, kept in studio.json on the server (GET/PUT api/settings).
-// Uses el, fill, show and icon from app.js (loaded after this file, called later).
+// Uses icon from icons.js, and el, fill and show from app.js (loaded after this file, called later).
 
 const LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
 const PREFS_KEY = "workflow-studio.prefs";
@@ -344,12 +344,12 @@ async function openPicker(field, start, onPick) {
     selectedFile = null;
     location_.value = current.path;
     choose.disabled = wantFile;
-    const item = (label, cls, onclick, ondblclick) =>
-      el("li", {}, el("button", { type: "button", class: `picker-item ${cls}`, onclick, ...(ondblclick ? { ondblclick } : {}) }, label));
+    const item = (label, kind, onclick, ondblclick) =>
+      el("li", {}, el("button", { type: "button", class: `picker-item ${kind}`, onclick, ...(ondblclick ? { ondblclick } : {}) }, icon(kind), label));
     fill(list,
-      current.parent ? item("↑ ..", "up", () => load(current.parent)) : null,
-      current.folders.map((name) => item(`📁 ${name}`, "folder", () => load(`${current.path}/${name}`))),
-      current.files.map((name) => item(`📄 ${name}`, "file", (event) => {
+      current.parent ? item("..", "up", () => load(current.parent)) : null,
+      current.folders.map((name) => item(name, "folder", () => load(`${current.path}/${name}`))),
+      current.files.map((name) => item(name, "file", (event) => {
         for (const b of list.querySelectorAll(".picker-item.selected")) b.classList.remove("selected");
         event.currentTarget.classList.add("selected");
         selectedFile = name;

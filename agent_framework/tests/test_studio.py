@@ -236,6 +236,7 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert "<title>Workflow Studio</title>" in index.text
     assert client.get("/app.js").status_code == 200
     assert client.get("/graph.js").status_code == 200
+    assert client.get("/icons.js").status_code == 200
     assert client.get("/edit.js").status_code == 200
     assert client.get("/style.css").status_code == 200
     assert client.get("/theme.js").status_code == 200
@@ -248,6 +249,7 @@ def test_serves_the_ui(client: TestClient) -> None:
     # Graphs are drawn by graph.js: no third-party script; theme.js runs before the first paint
     assert re.findall(r"<script\b[^>]*>", index.text) == [
         '<script src="theme.js">',
+        '<script src="icons.js" defer>',
         '<script src="lib.js" defer>',
         '<script src="graph.js" defer>',
         '<script src="edit.js" defer>',
@@ -2958,7 +2960,7 @@ const [url, runId, file, definition] = process.argv.slice(1);
   await page.goto(`${url}/#/create?start`);
   await page.getByText("Blank canvas").click();
   const draft = page.getByLabel("Workflow definition (JSON)");
-  await page.locator(".editor-bar").getByRole("button", { name: "{ } JSON" }).click();
+  await page.locator(".editor-bar").getByRole("button", { name: "JSON", exact: true }).click();
   const drawer = page.locator(".json-drawer");
   await page.evaluate((text) => navigator.clipboard.writeText(text), definition);
   await button(drawer, "Paste").click();

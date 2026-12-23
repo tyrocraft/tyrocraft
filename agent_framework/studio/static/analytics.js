@@ -1,7 +1,7 @@
 // Workflow Studio: analytics. #/analytics lists every workflow with its KPIs (GET
 // api/analytics/workflows); #/analytics/<workflow_id>?last= charts its KPIs over a rolling
 // window of runs (…/history) and, per node, compares segments and lists top errors (…/nodes/<id>).
-// Uses el, fill, show, icon, badge, choice, needName, responder, postJson, updateInboxCount, editCopy, percent, spread, trendArrow, duration and time from app.js
+// Uses el, fill, show, badge, choice, needName, responder, postJson, updateInboxCount, editCopy, percent, spread, trendArrow, duration and time from app.js
 // (loaded after this file, called later).
 
 const ANALYTICS_RANGES = [["50", "50 runs"], ["200", "200 runs"], ["1000", "1000 runs"], ["all", "All runs"]];

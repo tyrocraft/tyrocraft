@@ -194,6 +194,7 @@ header {
   display: grid; place-items: center; width: var(--mark); height: var(--mark); border-radius: var(--radius-sm);
   background: var(--accent); color: var(--on-accent);
 }
+.brand-mark svg { width: var(--icon-l); height: var(--icon-l); }
 nav { display: flex; gap: var(--space-1); }
 nav a {
   display: inline-flex; align-items: center; gap: var(--space-3);
@@ -1034,6 +1035,7 @@ button.run-cta:not(.link) { width: 100%; height: var(--control-h-l); font-size: 
   border-bottom: var(--line) solid var(--border);
 }
 .editor-bar .spacer { flex: 1; }
+a.button.icon svg.i { width: var(--icon); height: var(--icon); }
 a.button.icon { min-width: var(--control-h); width: var(--control-h); padding: 0; justify-content: center; }
 .editor-bar input.draft-name:not([type="file"]) {
   border-color: transparent; background: transparent; font-weight: var(--bold); font-size: var(--text-l); min-width: 0;

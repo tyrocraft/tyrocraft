@@ -885,6 +885,29 @@ def test_every_size_and_colour_is_a_token() -> None:
     assert found == []
 
 
+def test_every_icon_is_defined_once_in_icons_js() -> None:
+    icons_js = (STATIC_DIR / "icons.js").read_text(encoding="utf-8")
+    index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    scripts = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in STATIC_DIR.glob("*.js")
+        if p.name != "icons.js"
+    }
+    defined = re.findall(r'^  (\w+): "([^"]+)",$', icons_js, re.M)
+    names = {name for name, _ in defined}
+    assert len(names) == len(defined) == len({path for _, path in defined})  # no drawing twice
+    # index.html only names its icons, the logo and the Workflows section the same one
+    in_page = re.findall(r'data-icon="(\w+)"', index)
+    assert len(in_page) == index.count("<svg") == index.count("></svg>")
+    assert in_page.count("workflow") == 2
+    code = "".join(scripts.values())
+    assert set(in_page) | set(re.findall(r'\bicon\("(\w+)"\)', code)) <= names
+    assert [name for name in sorted(names - set(in_page)) if f'"{name}"' not in code] == []
+    # No icon of their own in the scripts (graph.js maps the diagram's emoji to its own mark)
+    for name in scripts.keys() - {"graph.js"}:
+        assert not re.search("<svg|[\U0001f300-\U0001faff]", scripts[name]), name
+
+
 def test_tokens_are_defined_and_used() -> None:
     tokens, rules = _style()
     scripts = "".join(p.read_text(encoding="utf-8") for p in STATIC_DIR.glob("*.js"))

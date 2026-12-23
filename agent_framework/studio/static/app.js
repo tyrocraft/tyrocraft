@@ -46,52 +46,11 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-// Button icons (24×24 line paths), drawn inline so the studio needs no network
-const ICONS = {
-  plus: "M12 5v14M5 12h14",
-  minus: "M5 12h14",
-  fit: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
-  copy: "M8 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2zM4 16V4a2 2 0 0 1 2-2h10",
-  paste: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M9 2h6v4H9z",
-  download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
-  check: "M20 6 9 17l-5-5",
-  edit: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z",
-  play: "M6 4l14 8-14 8z",
-  flask: "M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7 15h10",
-  file: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M12 12v6M9 15h6",
-  folder: "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z",
-  validate: "M22 11.1V12a10 10 0 1 1-5.9-9.1M22 4 12 14l-3-3",
-  undo: "M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-4",
-  redo: "m15 14 5-5-5-5M20 9H9a5 5 0 0 0 0 10h4",
-  save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8",
-  claim: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM19 8v6M22 11h-6",
-  release: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 11h-6",
-  close: "M18 6 6 18M6 6l12 12",
-  stop: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9h6v6H9z",
-  up: "M12 19V5M5 12l7-7 7 7",
-  down: "M12 5v14M19 12l-7 7-7-7",
-  send: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
-  skip: "M5 4l10 8-10 8zM19 5v14",
-  retry: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
-  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
-  move: "M2 9V5a2 2 0 0 1 2-2h4l2 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1M2 13h10M9 10l3 3-3 3",
-  chart: "M3 3v18h18M7 15l4-4 3 3 6-6",
-  sparkles: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z",
-};
 // The icon for an escalation's action: by its id, else by its outcome
 const ACTION_ICONS = { approve: "check", continue: "check", edit: "edit", provide_output: "edit", reject: "close",
   deny: "close", fail: "close", retry: "retry", skip: "skip" };
 function actionIcon(action) {
   return icon(ACTION_ICONS[action.id] || ACTION_ICONS[action.outcome] || "send");
-}
-function icon(name) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
-    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "i" })) svg.setAttribute(k, v);
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", ICONS[name]);
-  svg.append(path);
-  return svg;
 }
 
 // A page's key facts as a grid of tiles: [term, value] pairs (null skipped). Long values
@@ -2681,7 +2640,7 @@ function renderCreate(data) {
   const saveButton = el("button", { type: "button", class: "primary", onclick: () => dialog("Save as", saveForm()) },
     icon("save"), "Save as…");
   const jsonButton = el("button", { type: "button", "aria-pressed": String(createJsonOpen), title: "Show the definition as JSON" },
-    el("span", { class: "mono" }, "{ }"), "JSON");
+    icon("braces"), "JSON");
   const drawer = el("section", { class: "json-drawer", "aria-label": "Definition (JSON)" },
     el("div", { class: "drawer-head" }, el("h3", {}, "Definition"), draftActions,
       el("button", { type: "button", class: "icon", "aria-label": "Close the JSON", title: "Close",
@@ -2763,7 +2722,7 @@ function renderCreate(data) {
 
   show(
     el("div", { class: "editor-bar" },
-      el("a", { class: "button icon", href: "#/create?start", title: "Start over: a template, a blank canvas or JSON", "aria-label": "Back to the start" }, "←"),
+      el("a", { class: "button icon", href: "#/create?start", title: "Start over: a template, a blank canvas or JSON", "aria-label": "Back to the start" }, icon("back")),
       nameInput,
       status,
       el("span", { class: "muted small draft-note" }, "Draft · kept in this browser"),

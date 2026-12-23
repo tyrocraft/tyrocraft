@@ -2,7 +2,7 @@
 // Workflow Studio: schedules (#/schedules). Lists the schedules (GET api/schedules) and
 // creates, changes and deletes them (POST, PUT, DELETE api/schedules[/<id>]); the form's
 // hint compares the cron interval with the p95 duration of the workflow's runs
-// (GET api/schedules/check). Uses el, fill, show, icon, badge, problems, fetchJson,
+// (GET api/schedules/check). Uses el, fill, show, badge, problems, fetchJson,
 // workflowPath and time from app.js, and settingRow from settings.js (loaded after this file, called later).
 
 const OVERLAP_LABELS = { skip: "Skip while the last run is active", allow: "Allow overlapping runs" };
