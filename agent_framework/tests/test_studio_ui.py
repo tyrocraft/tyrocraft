@@ -1001,6 +1001,16 @@ def test_tokens_are_defined_and_used() -> None:
     assert light == dark
 
 
+def test_the_more_menu_is_opaque_and_not_clipped() -> None:
+    """In the header --surface is transparent: the menu's light text needs the bar's colour."""
+    _, rules = _style()
+    [menu] = re.findall(r"^\.more-menu \{(.*?)\}", rules, re.M | re.S)
+    assert "background: var(--bar);" in menu
+    assert (
+        "header nav { overflow: visible; }" in rules
+    )  # small screens' navs scroll, which clips it
+
+
 def test_the_page_names_the_bar_colour_of_each_theme() -> None:
     """The browser's own bar takes the top bar's colour (a meta tag can't read tokens)."""
     bars = re.findall(r"--bar: (#\w+)", _style()[0])

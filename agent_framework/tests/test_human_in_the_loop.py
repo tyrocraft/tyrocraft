@@ -94,14 +94,13 @@ class Harness:
                 deadline = time.time() + 10
                 while True:
                     open_ = plain(self.escalations.query(status="open"))
-                    if open_:
+                    run_status = plain(self.status.query())[0]["status"] if open_ else None
+                    if run_status == "suspended":  # set just after the escalation opens
                         break
                     assert time.time() < deadline, "no escalation was opened"
                     time.sleep(0.01)
                 escalation = open_[0]
-                self.seen.append(
-                    {**escalation, "run_status": plain(self.status.query())[0]["status"]}
-                )
+                self.seen.append({**escalation, "run_status": run_status})
                 time.sleep(delay)
                 answer(escalation)
 

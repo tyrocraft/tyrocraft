@@ -604,6 +604,7 @@ table.history td { padding-block: var(--space-2); line-height: var(--leading); }
   .live { order: 2; }
   header .responder { order: 3; flex-basis: 100%; margin: 0; }
   nav { order: 4; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  header nav { overflow: visible; } /* else it clips the More menu */
   nav a { padding: 0 var(--space-4); }
   main { padding: var(--space-5) var(--space-5) var(--space-8); }
   .payload-pair { grid-template-columns: 1fr; }
@@ -785,7 +786,7 @@ nav details.more.active > summary { color: var(--accent); background: var(--acce
 .more-menu {
   position: absolute; top: calc(100% + var(--space-2)); left: 0; z-index: 30; min-width: var(--w-s);
   display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3);
-  background: var(--surface); border: var(--line) solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-float);
+  background: var(--bar); border: var(--line) solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-float);
 }
 
 /* Page head: title and subtitle on the left, main actions on the right */
