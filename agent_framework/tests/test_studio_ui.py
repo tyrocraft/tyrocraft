@@ -185,7 +185,7 @@ def test_trigger_names_how_a_run_started() -> None:
 # ------------------------------------------------------------ app bar
 
 
-def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
+def test_app_bar_has_the_sections_a_more_menu_and_the_inbox() -> None:
     index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     nav = re.search(r"<nav[^>]*>(.*?)</nav>", index, re.S)
     assert nav is not None
@@ -193,15 +193,21 @@ def test_app_bar_has_main_sections_a_more_menu_and_new_workflow() -> None:
     assert sections == [
         "runs",
         "workflows",
-        "inbox",
-        "analytics",
         "schedules",
+        "analytics",
         "logs",
         "schemas",
+        "inbox",
+    ]
+    [more] = re.findall(r'<details class="more">(.*?)</details>', nav.group(1), re.S)
+    assert re.findall(r'data-section="([a-z]+)"', more) == ["logs", "schemas"]
+    side = index.split('<div class="bar-side">')[1].split("</header>")[0]
+    assert re.findall(r'(?:id|data-section)="([a-z]+)"', side) == [
+        "live",
+        "help",
+        "theme",
         "settings",
     ]
-    assert re.search(r'<details class="more"', nav.group(1))  # schemas and settings are under More
-    assert re.search(r'<a [^>]*class="new-workflow[^"]*"[^>]*href="#/create\?start"', index)
     assert '<script src="lib.js" defer>' in index
 
 
@@ -588,11 +594,9 @@ def test_page_frame_is_shared() -> None:
     # The connection state always shows, so the top bar never shifts
     assert 'idle: "Idle"' in _function(app, "setLive")
     assert 'class="live idle"' in index
-    # Each page's own main action is the only filled button
-    assert 'class="new-workflow button"' in index
     # An error page links back to its section, not always to the runs
     assert "← All runs" not in app
-    assert 'nav a[data-section="${section}"]' in app
+    assert 'header a[data-section="${section}"]' in app
     # The values typed into the run form are not bold like their labels
     assert ".run-input-form :is(input, select, textarea) { font-weight: var(--regular); }" in css
 
@@ -1008,9 +1012,9 @@ const [url, definition] = process.argv.slice(1);
   out.start = await sizes(".start-icon svg");
   out.help = await sizes("#help svg");
   out.theme = await sizes("#theme svg.system");
-  out.bar = await sizes("header .new-workflow svg");
+  out.settings = await sizes(".bar-side [data-section=settings] svg");
   await page.setViewportSize({ width: 390, height: 800 });
-  out.phone = await sizes("header .new-workflow svg");
+  out.phone = await sizes("header nav > a svg");
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto(`${url}/#/create`);
   await page.locator("svg.graph svg.mark").first().waitFor();
@@ -1051,8 +1055,8 @@ def test_icons_have_the_size_of_their_place(tmp_path: Path) -> None:
         "help": ["16x16"],  # --icon: a button of only an icon
         "theme": ["16x16"],
         "history": ["16x16"],
-        "bar": ["14x14"],  # --icon-s: beside a label
-        "button": ["14x14"],
+        "settings": ["16x16"],
+        "button": ["14x14"],  # --icon-s: beside a label
         "marks": 2,  # the LLM task's bubble and the human node's person
         "fits": True,
         "turns": True,
@@ -1177,10 +1181,13 @@ const [url, run] = process.argv.slice(1);
         for (const e of document.querySelectorAll("header > *, .bar-side > *, main :is(button, a.button)")) { // nor a label
           if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline") starts.push([`${e.textContent} cut off`, e.scrollWidth]);
         }
-        // New workflow ends the third column, also with a full Inbox
+        // The sections show their names, and the Inbox ends the third column, also with many items
         document.getElementById("inbox-count").textContent = "12";
-        const end = document.querySelector("header .new-workflow").getBoundingClientRect().right;
-        if (Math.abs(end - (side - 16)) > 1.1) starts.push(["New workflow's end", end]);
+        const end = document.querySelector("nav [data-section=inbox]").getBoundingClientRect().right;
+        if (Math.abs(end - (side - 16)) > 1.1) starts.push(["the Inbox's end", end]);
+        if (getComputedStyle(document.querySelector("header nav a")).fontSize === "0px") starts.push(["no section names", 0]);
+        const [more, inbox] = ["details.more", "[data-section=inbox]"].map((s) => document.querySelector(`header nav ${s}`).getBoundingClientRect());
+        if (more.right > inbox.left) starts.push(["More overlaps the Inbox", more.right]);
         const over = document.documentElement.scrollWidth - innerWidth;
         if (over > 0) starts.push(["page too wide", over]);
         return starts.filter(([, x]) => !lines.some((line) => Math.abs(line - x) < 1.1)).map(([name, x]) => [hash, width, name, x]);

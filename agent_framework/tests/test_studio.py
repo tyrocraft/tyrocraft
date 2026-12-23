@@ -269,13 +269,6 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/vendor/mermaid.min.js").status_code == 404
 
 
-def test_header_shows_the_name_read_only() -> None:
-    # The name is edited in Settings only (#276): the header shows it as a link there
-    index = (STATIC_DIR / "index.html").read_text()
-    assert '<a id="responder" class="responder" href="#/settings"' in index
-    assert '<input id="responder"' not in index
-
-
 def test_ui_loads_nothing_from_elsewhere() -> None:
     # Works offline: icons are inline SVG, the fonts are its own, no CDNs or remote images. The only
     # URL is the SVG namespace, an identifier that is never fetched.
@@ -294,7 +287,7 @@ def test_ui_loads_nothing_from_elsewhere() -> None:
 
 def test_app_bar_has_tab_icons_and_a_theme_switch(client: TestClient) -> None:
     index = client.get("/").text
-    for section in ["runs", "workflows", "inbox", "analytics", "schedules", "schemas", "settings"]:
+    for section in ["runs", "workflows", "schedules", "analytics", "logs", "schemas", "inbox"]:
         tab = re.search(rf'<a [^>]*data-section="{section}">(.*?)</a>', index, re.S)
         assert tab is not None and "<svg" in tab.group(1) and 'aria-hidden="true"' in tab.group(1)
     switch = re.search(r'<button id="theme" type="button"[^>]*>(.*?)</button>', index, re.S)

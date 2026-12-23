@@ -28,28 +28,26 @@
     <nav aria-label="Sections">
       <a href="#/" data-section="runs"><svg data-icon="activity" aria-hidden="true"></svg>Runs</a>
       <a href="#/workflows" data-section="workflows"><svg data-icon="workflow" aria-hidden="true"></svg>Workflows</a>
-      <a href="#/inbox" data-section="inbox"><svg data-icon="inbox" aria-hidden="true"></svg>Inbox <span id="inbox-count" class="count"></span></a>
-      <a href="#/analytics" data-section="analytics"><svg data-icon="chart" aria-hidden="true"></svg>Analytics</a>
       <a href="#/schedules" data-section="schedules"><svg data-icon="clock" aria-hidden="true"></svg>Schedules</a>
-      <a href="#/logs" data-section="logs"><svg data-icon="lines" aria-hidden="true"></svg>Logs</a>
+      <a href="#/analytics" data-section="analytics"><svg data-icon="chart" aria-hidden="true"></svg>Analytics</a>
       <details class="more">
         <summary><svg data-icon="more" aria-hidden="true"></svg>More</summary>
         <div class="more-menu">
+          <a href="#/logs" data-section="logs"><svg data-icon="lines" aria-hidden="true"></svg>Logs</a>
           <a href="#/schemas" data-section="schemas"><svg data-icon="braces" aria-hidden="true"></svg>Schemas</a>
-          <a href="#/settings" data-section="settings"><svg data-icon="settings" aria-hidden="true"></svg>Settings</a>
         </div>
       </details>
+      <a href="#/inbox" data-section="inbox"><svg data-icon="inbox" aria-hidden="true"></svg>Inbox <span id="inbox-count" class="count"></span></a>
     </nav>
-    <a id="help" class="button icon" href="#/help" target="_blank" aria-label="Help" title="Help for this page (opens a new tab)"><svg class="i" data-icon="help" aria-hidden="true"></svg></a>
-    <a class="new-workflow button" href="#/create?start"><svg class="i" data-icon="create" aria-hidden="true"></svg>New workflow</a>
     <div class="bar-side">
-    <a id="responder" class="responder" href="#/settings" title="Change your name in Settings"></a>
+    <span id="live" class="live idle" role="status" title="This page doesn't update by itself">Idle</span>
+    <a id="help" class="button icon" href="#/help" target="_blank" aria-label="Help" title="Help for this page (opens a new tab)"><svg class="i" data-icon="help" aria-hidden="true"></svg></a>
     <button id="theme" type="button" class="icon theme-toggle">
       <svg class="i system" data-icon="monitor" aria-hidden="true"></svg>
       <svg class="i light" data-icon="sun" aria-hidden="true"></svg>
       <svg class="i dark" data-icon="moon" aria-hidden="true"></svg>
     </button>
-    <span id="live" class="live idle" role="status" title="This page doesn't update by itself">Idle</span>
+    <a class="button icon" href="#/settings" data-section="settings" aria-label="Settings" title="Settings"><svg class="i" data-icon="settings" aria-hidden="true"></svg></a>
     </div>
   </header>
   <main id="view" aria-live="polite"></main>

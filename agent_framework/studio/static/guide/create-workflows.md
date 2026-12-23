@@ -1,6 +1,6 @@
 # Create a Workflow
 
-How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. Click **New workflow** at the top right to begin.
+How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. Open **Workflows** and click **New workflow** to begin.
 
 <!-- screenshot: new-workflow | The ways to start a new workflow -->
 

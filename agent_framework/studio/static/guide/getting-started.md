@@ -19,7 +19,7 @@ The Studio runs **workflows**: step-by-step tasks in which an AI model does part
 
 Do this first: without a name you can't answer requests or cancel runs.
 
-1. Click **Set your name** at the top right.
+1. Open **Settings** (the gear at the top right).
 2. Type it under **Your name**. It is saved as soon as you leave the field.
 
 <!-- screenshot: your-name | The settings under You, with a name filled in -->
@@ -34,17 +34,17 @@ On the same card you can choose a light or dark theme, and **Notify me of new In
 |---|---|
 | **Runs** | Everything that ran or is running, newest first |
 | **Workflows** | The workflows you can start |
-| **Inbox** | Requests waiting for a person; the number shows how many are open |
-| **Analytics** | How well each workflow does over time |
 | **Schedules** | Workflows that start by themselves |
-| **Logs** | Technical messages, for whoever looks after the Studio |
-| **More** | Schemas and Settings |
+| **Analytics** | How well each workflow does over time |
+| **More** | Logs (technical messages, for whoever looks after the Studio) and Schemas |
+| **Inbox** | Requests waiting for a person; the number shows how many are open |
+| **Settings** (the gear) | Your name and preferences, and the project's settings |
 
 In a narrow window the sections show as icons, and on a phone they are at the bottom of the screen.
 
 The **?** at the top right opens the part of this guide for the page you are on, in a new tab.
 
-At the far right, **Live** means that the page updates by itself, so you don't need to reload it. **Reconnecting…** means that the Studio can't be reached at the moment, and **Idle** that this page doesn't change by itself.
+Left of it, **Live** means that the page updates by itself, so you don't need to reload it. **Reconnecting…** means that the Studio can't be reached at the moment, and **Idle** that this page doesn't change by itself.
 
 ## Try a dry run
 

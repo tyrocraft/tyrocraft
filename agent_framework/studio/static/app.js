@@ -2948,18 +2948,6 @@ function responder() {
   return (localStorage.getItem(RESPONDER_KEY) || "").trim();
 }
 
-// The header shows the name; it is edited in Settings only
-function showResponder() {
-  const header = document.getElementById("responder");
-  if (!header) return;
-  const name = responder();
-  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
-  header.classList.toggle("unset", !name);
-  header.title = name ? `You are ${name} (change in Settings)` : "Set your name in Settings";
-  fill(header, name ? [el("span", { class: "avatar", "aria-hidden": "true" }, initials), el("span", { class: "name" }, name)]
-    : "Set your name");
-}
-
 function needName(message) {
   if (responder()) return false;
   fill(message, el("p", { class: "error" }, "Set your name in ", el("a", { href: "#/settings" }, "Settings"),
@@ -3086,7 +3074,8 @@ async function renderInbox(data, filter, severity) {
     resolved: "Nothing resolved yet.",
   }[filter] ?? "Nothing here.";
   show(
-    pageHead("Inbox", "Runs waiting for a person, and workflows with new recommendations from their analytics."),
+    pageHead("Inbox", ["Runs waiting for a person, and workflows with new recommendations from their analytics.",
+      name ? [" You answer as ", el("a", { href: "#/settings", title: "Change your name in Settings" }, name), "."] : null]),
     name ? null : el("p", { class: "notice warning" }, "To claim and answer escalations, ",
       el("a", { href: "#/settings" }, "set your name in Settings"), "."),
     el("div", { class: "toolbar" }, tabs, severities),
@@ -3685,7 +3674,7 @@ async function route() {
   const help = document.getElementById("help");
   help.href = helpFor(hash);
   updateInboxCount();
-  for (const link of document.querySelectorAll("nav a")) {
+  for (const link of document.querySelectorAll("header a[data-section]")) {
     link.classList.toggle("active", link.dataset.section === section);
   }
   const more = document.querySelector("nav details.more");
@@ -3801,9 +3790,9 @@ async function route() {
       if (current !== generation) return;
       if (shown === null) {
         setLive(null);
-        const home = document.querySelector(`nav a[data-section="${section}"]`);
+        const home = document.querySelector(`header a[data-section="${section}"]`);
         show(crumbs([home ? home.getAttribute("href") : "#/",
-          home ? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs"]),
+          home ? home.getAttribute("aria-label") ?? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs"]),
         el("p", { class: "error" }, error.message));
         return;
       }
@@ -3837,7 +3826,6 @@ function closeStream() {
   streaming = false;
 }
 
-showResponder();
 window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0); // a new page starts at its top (refreshes and redraws keep the position)
   route();
