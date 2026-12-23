@@ -82,12 +82,10 @@ function icon(name) {
   return drawIcon(svg, name);
 }
 
-// Two for style.css: the chevron (selects; as a mask in the text's colour, what folds out) and a link's arrow (a mask)
-const cssIcon = (name, size, width) => `url("data:image/svg+xml,${encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#808080"
-  stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[name]}"/></svg>`)}")`;
-document.documentElement.style.setProperty("--chevron", cssIcon("chevron", 12, 4));
-document.documentElement.style.setProperty("--arrow", cssIcon("arrow", 24, 2));
+// The chevron for style.css (selects, and what folds out: there a mask, in the text's colour)
+document.documentElement.style.setProperty("--chevron", `url("data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#808080" stroke-width="4"
+  stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS.chevron}"/></svg>`)}")`);
 
 // The page's own icons (this script is deferred: index.html is parsed), and the logo as the tab's icon
 for (const svg of document.querySelectorAll("svg[data-icon]")) drawIcon(svg, svg.dataset.icon);

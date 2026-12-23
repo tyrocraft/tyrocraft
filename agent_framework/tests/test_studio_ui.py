@@ -902,7 +902,7 @@ def test_every_icon_is_defined_once_in_icons_js() -> None:
     assert in_page.count("workflow") == 2
     code = "".join(scripts.values())
     assert set(in_page) | set(re.findall(r'\bicon\("(\w+)"\)', code)) <= names
-    code += "".join(f'"{name}"' for name in re.findall(r'\bcssIcon\("(\w+)"', icons_js))
+    code += "".join(f'"{name}"' for name in re.findall(r"\$\{ICONS\.(\w+)\}", icons_js))
     assert [name for name in sorted(names - set(in_page)) if f'"{name}"' not in code] == []
     # Each node type has one, by its name
     [types] = re.findall(r"^const NODE_TYPES = (\[.*\]);", scripts["app.js"], re.M)
@@ -947,25 +947,6 @@ const [url, definition] = process.argv.slice(1);
   const closed = await chevron();
   await page.locator(".create-details > summary").click();
   out.turns = closed !== "none" && await chevron() === "none";
-  // Every underlined link ends in an arrow, and only those
-  out.links = [];
-  for (const hash of ["/", "/workflows", "/workflows/reply_approval.json", "/schemas", "/analytics", "/create?start", "/help"]) {
-    await page.goto(`${url}/#${hash}`);
-    await page.locator("#view a").first().waitFor();
-    await page.waitForTimeout(300);
-    out.links.push(...await page.evaluate((h) => [...document.querySelectorAll("a")].filter((a) => {
-      const underlined = getComputedStyle(a).textDecorationLine === "underline";
-      const after = getComputedStyle(a, "::after"); // a background colour would be a frame in Safari
-      const arrow = after.maskImage !== "none" && after.backgroundColor === "rgba(0, 0, 0, 0)";
-      return underlined !== arrow;
-    }).map((a) => `${h}: ${a.outerHTML.slice(0, 120)}`), hash));
-  }
-  await page.goto(`${url}/#/`); // live: the widest state of the header
-  await page.locator("#live.on").waitFor();
-  out.header = await page.evaluate(() => {
-    const side = document.querySelector(".bar-side"), name = document.getElementById("responder");
-    return side.scrollWidth <= side.clientWidth && name.getBoundingClientRect().right <= document.getElementById("theme").getBoundingClientRect().left;
-  });
   out.more = await page.evaluate(() => getComputedStyle(document.querySelector("nav .more > summary"), "::before").content);
   await browser.close();
   process.stdout.write(JSON.stringify(out));
@@ -996,8 +977,6 @@ def test_icons_have_the_size_of_their_place(tmp_path: Path) -> None:
         "marks": 2,  # the LLM task's bubble and the human node's person
         "fits": True,
         "turns": True,
-        "links": [],
-        "header": True,  # "Set your name" and its arrow fit
         "more": "none",  # a menu: no chevron
     }
 
