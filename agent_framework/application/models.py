@@ -106,6 +106,8 @@ __all__ = [
     "RunCancelled",
     "RunEventPage",
     "RunForm",
+    "ListedRun",
+    "RouteStop",
     "RunList",
     "ResumeRequest",
     "RunResumed",
@@ -456,6 +458,7 @@ class NodeHistory(Model):
     """A node's KPIs per window."""
 
     node_id: str
+    node_type: str
     points: List[HistoryPoint]
 
 
@@ -545,10 +548,26 @@ class EscalationList(Model):
 # Runs
 
 
+class RouteStop(Model):
+    """A node on a run's way: one that ran several times counts once, with the status the graph shows."""
+
+    node_id: str
+    node_type: str
+    status: str
+
+
+class ListedRun(RunSummary):
+    """A run of the run list."""
+
+    route: Optional[List[RouteStop]] = Field(
+        None, description="Its nodes in the order they first ran (only with ``route=true``)"
+    )
+
+
 class RunList(Model):
     """``GET /api/runs``."""
 
-    runs: List[RunSummary]
+    runs: List[ListedRun]
     workflow_ids: List[str] = Field(description="The workflow IDs of all runs (for filters)")
 
 

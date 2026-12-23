@@ -513,7 +513,6 @@ def test_analytics_overview_cells_are_labelled_for_phone_cards() -> None:
         "Success",
         "Duration",
         "Tokens",
-        "Last run",
         "Degrading",
         "Recommendations",
     ):
@@ -573,7 +572,7 @@ def test_page_frame_is_shared() -> None:
     assert "← All runs" not in app
     assert 'nav a[data-section="${section}"]' in app
     # The values typed into the run form are not bold like their labels
-    assert ".run-input-form :is(input, select, textarea) { font-weight: 400; }" in css
+    assert ".run-input-form :is(input, select, textarea) { font-weight: var(--regular); }" in css
 
 
 def test_dry_run_header_says_dry_run_once() -> None:
@@ -595,7 +594,9 @@ def test_side_column_is_shared_by_actions_tiles_and_panel() -> None:
         ".panel-slot { flex: 0 0 var(--side-w); max-width: var(--side-w);",
         ".workflow-layout > .run-panel { flex: 0 0 var(--side-w); max-width: var(--side-w); }",
         ".page-actions.side-actions { flex: 0 0 var(--side-w);",
-        "grid-template-columns: repeat(3, minmax(0, 1fr)) var(--side-w); gap: var(--layout-gap);",
+        "--columns: repeat(3, minmax(0, 1fr)) var(--side-w);",
+        ".tiles.side-tiles { grid-template-columns: var(--columns); }",
+        ":is(.tiles, .chart-grid).side-columns { grid-template-columns: var(--columns); }",
     ):
         assert rule in css, rule
 
@@ -645,15 +646,12 @@ def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
         assert f'tile("{label}"' in tab
     assert 't.direction === "worse"' in tab
     # The cards take the chart grid's columns
-    grid = "grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));"
+    grid = "grid-template-columns: repeat(auto-fill, minmax(var(--w-m), 1fr));"
     assert f".chart-grid {{ display: grid; {grid}" in css
     assert f".tiles.chart-columns {{ {grid}" in css
     # On wide windows the cards and the workflow's charts end in the actions' side column
     assert 'class: "chart-grid side-columns"' in tab
-    assert (
-        ":is(.tiles, .chart-grid).side-columns { grid-template-columns: repeat(3, minmax(0, 1fr)) var(--side-w); }"
-        in css
-    )
+    assert ":is(.tiles, .chart-grid).side-columns { grid-template-columns: var(--columns); }" in css
 
 
 def test_charts_are_kpi_cards() -> None:
@@ -661,7 +659,10 @@ def test_charts_are_kpi_cards() -> None:
     css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     chart = _function(analytics, "lineChart")
     # One KPI card everywhere: the chart is a tile (label, value, note) with the chart below
-    assert 'tile(title, latest ? format(latest[key]) : "–", { note })' in chart
+    assert (
+        'tile(title, latest ? [format(latest[key]), trendArrow(trends, key)] : "–", { note })'
+        in chart
+    )
     assert "<h4" not in chart and 'el("h4"' not in chart
     assert ".chart h4" not in css and ".chart p" not in css
 
@@ -713,7 +714,10 @@ def test_fingerprint_ignores_heartbeats() -> None:
 def test_chat_is_centered_scrolls_and_survives_redraws() -> None:
     app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
-    assert ".chat > :is(h3, .thread, .composer) { max-width: 760px; margin-inline: auto; }" in css
+    assert (
+        ".chat > :is(h3, .thread, .composer) { max-width: var(--w-3xl); margin-inline: auto; }"
+        in css
+    )
     assert re.search(r"\.thread \{[^}]*max-height: 60vh; overflow-y: auto;", css)
     # Pages redraw only on a real change, and the run page puts the chat back after it
     assert "studioLib.fingerprint(data)" in _function(app, "route")
@@ -850,8 +854,9 @@ def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
         assert zoomed["svg"] == fit["svg"], page
         assert 0.59 <= fit["scale"] <= 1.001, page
         assert zoomed["scale"] == pytest.approx(fit["scale"] * 1.25**3, rel=0.01), page
-        tools = fit["tools"]  # above the canvas, never over the graph
-        assert tools["y"] + tools["height"] <= fit["svg"]["y"] + 1, page
+        tools = fit["tools"]  # on the canvas, but never over the fitted graph
+        assert abs(tools["y"] - fit["svg"]["y"]) <= 1, page
+        assert all(node["y"] >= tools["y"] + tools["height"] - 1 for node in fit["nodes"]), page
         for node in fit["nodes"]:  # Fit shows the whole graph
             for axis, size in (("x", "width"), ("y", "height")):
                 start = node[axis] - fit["svg"][axis]
@@ -861,23 +866,50 @@ def test_graphs_zoom_and_pan_on_the_whole_canvas(tmp_path: Path) -> None:
         assert steps["again"]["scale"] == pytest.approx(fit["scale"]), page
 
 
-def test_styles_keep_to_the_scales() -> None:
-    """Spacing, type and corners come from the scales style.css states at its top."""
+def _style() -> tuple[str, str]:
+    """style.css without comments: its tokens (the font faces and :root blocks) and its rules."""
     css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
-    css = re.sub(r"svg\.(?:graph|line-chart)[^{}]*\{[^}]*\}", "", css)  # sized by the drawing
-    # 96: room for the phones' tab bar; 10: its seven labels
-    scales = {
-        r"(?:padding|margin|gap)(?:-[a-z]+)?": {0, 1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96},
-        r"font-size": {0, 10, 12, 13, 14, 16, 22},
-        r"border-radius": {4, 999},
-    }
-    for prop, scale in scales.items():
-        for name, value in re.findall(rf"(?<![\w-])({prop}): ([^;}}]+)", css):
-            if "calc(" in value:
-                continue
-            sizes = {float(size) for size in re.findall(r"-?([\d.]+)px", value)}
-            assert sizes <= scale, f"{name}: {value}"
+    tokens, start, rules = css.partition("\n* { box-sizing")
+    return tokens, start + rules
+
+
+def test_every_size_and_colour_is_a_token() -> None:
+    """Below its token block, style.css states no size, line, weight or colour itself."""
+    tokens, rules = _style()
+    assert ":root" in tokens and ":root {" not in rules
+    rules = re.sub(r"@media [^{]+", "", rules)  # media queries can't read tokens
+    rules = re.sub(r"\* [\d.]+px", "", rules)  # a number of the drawing made a length
+    raw = r"[\d.]+px|#[0-9a-fA-F]{3,8}\b|(?:rgb|hsl)a?\(|font-weight: \d|stroke-width: [\d.]"
+    found = [line.strip() for line in rules.splitlines() if re.search(raw, line)]
+    assert found == []
+
+
+def test_tokens_are_defined_and_used() -> None:
+    tokens, rules = _style()
+    scripts = "".join(p.read_text(encoding="utf-8") for p in STATIC_DIR.glob("*.js"))
+    defined = set(re.findall(r"(--[\w-]+):", tokens))
+    used = set(re.findall(r"var\((--[\w-]+)", tokens + rules))
+    set_elsewhere = set(re.findall(r"(--[\w-]+)[:\"]", rules + scripts))
+    assert used - defined - set_elsewhere == set()
+    assert defined - used - set(re.findall(r'getPropertyValue\("(--[\w-]+)"', scripts)) == set()
+    # The dark theme sets every colour the light one does
+    light, dark = (
+        set(
+            re.findall(
+                r"(--[\w-]+):", tokens.split(f':root[data-theme="{theme}"] {{')[1].split("\n}")[0]
+            )
+        )
+        for theme in ("light", "dark")
+    )
+    assert light == dark
+
+
+def test_the_page_names_the_bar_colour_of_each_theme() -> None:
+    """The browser's own bar takes the top bar's colour (a meta tag can't read tokens)."""
+    bars = re.findall(r"--bar: (#\w+)", _style()[0])
+    index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert re.findall(r'name="theme-color" content="(#\w+)"', index) == bars
 
 
 _LAYOUT_SCRIPT = r"""
@@ -913,6 +945,38 @@ const [url, run] = process.argv.slice(1);
       .map((e) => [e.textContent || e.className, e.getBoundingClientRect().height]).filter(([, height]) => height));
     await page.close();
   }
+  // Wide windows: what a page shows starts on its four columns (or a half of one), or, in the side
+  // column, on an even share of it
+  out.offGrid = [];
+  for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h2"],
+    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
+    for (const width of [1110, 1250, 1440, 1920]) {
+      page = await open(width, hash, ready);
+      out.offGrid.push(...await page.evaluate(({ hash, width }) => {
+        const main = document.querySelector("main");
+        const style = getComputedStyle(main);
+        const left = main.getBoundingClientRect().x + parseFloat(style.paddingLeft);
+        const right = main.getBoundingClientRect().right - parseFloat(style.paddingRight);
+        const side = right - 340;
+        const pitch = (side - left) / 3;
+        const lines = [0, 0.5, 1, 1.5, 2, 2.5].map((n) => left + n * pitch);
+        for (const of of [1, 2, 3]) for (let i = 0; i < of; i++) lines.push(side + (i * 356) / of);
+        const text = (e) => e.getBoundingClientRect().x + parseFloat(getComputedStyle(e).paddingLeft);
+        const starts = [
+          ...[...document.querySelectorAll("table:has(> colgroup.grid) th:not(:first-child)")].map((e) => [e.textContent, text(e)]),
+          ...[...document.querySelectorAll("main > .toolbar > :is(select, .chips, .list-search), main > .tiles > *, .start-card, .settings, " +
+            ".page-head > .page-actions, .side-actions, .panel-slot, .brand, .bar-side")].map((e) => [e.className || e.tagName, e.getBoundingClientRect().x]),
+        ];
+        for (const list of document.querySelectorAll(".table-scroll")) { // nothing of a list is cut off
+          if (list.scrollWidth > list.clientWidth) starts.push(["list too wide", list.scrollWidth]);
+        }
+        const over = document.documentElement.scrollWidth - innerWidth;
+        if (over > 0) starts.push(["page too wide", over]);
+        return starts.filter(([, x]) => !lines.some((line) => Math.abs(line - x) < 1.1)).map(([name, x]) => [hash, width, name, x]);
+      }, { hash, width }));
+      await page.close();
+    }
+  }
   page = await open(900, workflow, ".page-title");
   out.titleWidth = await page.evaluate(() => document.querySelector(".page-title").getBoundingClientRect().width);
   page = await open(1400, "/create?start", ".start-card");
@@ -926,6 +990,25 @@ const [url, run] = process.argv.slice(1);
       types: [...document.querySelectorAll('.palette[role="toolbar"] button')].map((e) => e.textContent),
     };
   });
+  // Undo and Redo span the graph's Copy as Mermaid below them, on the bar's one line
+  // The tools sit on the canvas, which shows the whole graph below them
+  await page.locator(".editor-canvas svg.graph g.node").first().waitFor();
+  out.canvas = await page.evaluate(() => {
+    const box = (e) => e.getBoundingClientRect();
+    const [tools, svg] = [".graph-tools", "svg.graph"].map((s) => box(document.querySelector(`.editor-canvas ${s}`)));
+    return [svg.top < tools.top + 1.6, [...document.querySelectorAll(".editor-canvas g.node")]
+      .every((node) => box(node).top >= tools.bottom - 1 && box(node).bottom <= svg.bottom + 1)];
+  });
+  out.history = [];
+  await page.locator(".editor-canvas .graph-tools > button").waitFor();
+  for (const width of [1110, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    out.history.push(await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const [history, copy, actions] = [".editor-history", ".editor-canvas .graph-tools > button", ".editor-actions"].map(box);
+      return [Math.abs(history.left - copy.left) < 1.6, Math.abs(history.right - copy.right) < 1.6, history.y === actions.y];
+    }));
+  }
   await browser.close();
   process.stdout.write(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
@@ -969,10 +1052,13 @@ def test_page_layouts(tmp_path: Path) -> None:
     assert (resume_from[:2], rerun[:2]) == (["Resume from…", False], ["Re-run", False])
     assert resume[2] < resume_from[2] == rerun[2]  # the alternatives share a row
     assert len(set(layout["edges"].values())) == 1, layout["edges"]
+    assert layout["offGrid"] == []
     for page, controls in layout["heights"].items():
         # 28: a segment inside its 32 px control
         assert [c for c in controls if c[1] not in (28, 32)] == [], page
     assert layout["titleWidth"] > 800  # the actions go below it
+    assert layout["canvas"] == [True, True]
+    assert layout["history"] == [[True, True, True]] * 2
     editor = layout["editor"]
     assert editor["textarea"] == editor["input"]
     assert all(label[0].isupper() for label in editor["types"])
@@ -1052,6 +1138,16 @@ const [url, run] = process.argv.slice(1);
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   await page.addInitScript(() => localStorage.setItem("workflow-studio.responder", "kim"));
   const out = { asked: [], posts: 0 };
+  // The Inbox's severity filter goes with the status filter, and into the address
+  await page.goto(`${url}/#/inbox`);
+  const severity = page.getByRole("navigation", { name: "Severity" });
+  out.severities = [];
+  for (const level of ["Low", "Medium", "Medium"]) { // the second click on Medium shows all again
+    const shown = await severity.getByText(level).getAttribute("aria-current");
+    await severity.getByText(level).click();
+    await severity.locator(shown ? ":scope:not(:has(.on))" : `.on >> text=${level}`).waitFor();
+    out.severities.push([await page.locator("main tbody tr").count(), await page.locator("main .empty").allTextContents()]);
+  }
   page.on("request", (request) => { if (request.url().endsWith("/resolve")) out.posts++; });
   const answers = () => page.evaluate(() => [...document.querySelectorAll(".answer-actions button")]
     .map((e) => [e.textContent, e.className]));
@@ -1065,6 +1161,13 @@ const [url, run] = process.argv.slice(1);
   out.inInbox = await answers();
   out.beside = await page.evaluate(() => document.querySelector(".question-layout .panel-slot").getBoundingClientRect().x
     > document.querySelector(".question-layout section.answer").getBoundingClientRect().right);
+  // The question and its facts end on one line; the graph's tools fill the side column
+  out.aligned = await page.evaluate(() => {
+    const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+    return [Math.abs(box("section.answer").bottom - box(".node-panel").bottom) < 1,
+      Math.abs(box(".graph-tools > .btn-group").left - box(".node-panel").left) < 1.6];
+  });
+  out.events = await page.locator("table.history tbody tr").first().locator("td").allTextContents();
   // The edit form starts from the drafted reply; what is typed survives closing the form
   const edit = page.locator(".answer-actions button", { hasText: "Edit and approve" });
   const reply = page.locator(".response-form textarea");
@@ -1107,7 +1210,10 @@ def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) ->
     answers = [["Approve", "primary"], ["Edit and approve", ""], ["Reject", "danger"]]
     assert out["onRun"] == out["inInbox"] == answers
     assert out["runActions"] == ["Cancel run", "Re-run"]
+    assert out["severities"] == [[0, ["Nothing here with low severity."]], [1, []], [1, []]]
     assert out["beside"]
+    assert out["aligned"] == [True, True]
+    assert out["events"][1:] == ["created", "", ""]
     assert out["context"]["reply"]
     assert out["prefilled"] == [out["context"]["reply"], ["Filled in from the context: reply"]]
     assert out["edited"] == "Better"

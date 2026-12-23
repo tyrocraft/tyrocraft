@@ -70,7 +70,7 @@ async function renderLogs(first) {
   const older = el("p", { class: "log-older muted" });
   const box = el("div", { class: "log-box", tabindex: "0", role: "region", "aria-label": "Log records, newest last", "aria-live": "off" },
     older,
-    el("table", {}, el("thead", {}, el("tr", {}, ["Time", "Level", "Source", "Node", "Message"].map((name, i) =>
+    el("table", {}, gridColumns([0.5, 0.5, 0.5, 0.5], 0), el("thead", {}, el("tr", {}, ["Time", "Level", "Source", "Node", "Message"].map((name, i) =>
       el("th", { scope: "col", class: ["", "", "log-origin", "log-node", ""][i] }, name)))), body),
     empty);
   const jump = el("button", { type: "button", class: "primary log-jump", hidden: "" });

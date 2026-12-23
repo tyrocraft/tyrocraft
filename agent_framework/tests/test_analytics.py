@@ -245,7 +245,15 @@ class TestTrends:
             ("first_pass_rate", "better"),
         }
         assert result["workflow"]["trend"] == [
-            {"metric": "success_rate", "recent": 1.0, "earlier": 0.0, "direction": "better"}
+            {"metric": metric, "recent": 1.0, "earlier": 0.0, "direction": "better"}
+            for metric in ("success_rate", "first_pass_rate")
+        ]
+
+    def test_corrected_runs_degrade_the_workflows_first_pass_rate(self, rec: Recorder) -> None:
+        self._runs(rec, 10)
+        self._runs(rec, 10, llm_attempts=2)  # they succeed, but not the first time
+        assert rec.analytics()["workflow"]["trend"] == [
+            {"metric": "first_pass_rate", "recent": 0.0, "earlier": 1.0, "direction": "worse"}
         ]
 
     def test_small_changes_are_not_flagged(self, rec: Recorder) -> None:

@@ -114,6 +114,26 @@ def test_lists_runs_with_filters(client: TestClient, runs: Dict[str, str]) -> No
     assert triage["workflow_ids"] == data["workflow_ids"]  # filters keep all workflow IDs
     assert len(client.get("/api/runs", params={"limit": "1"}).json()["runs"]) == 1
     assert client.get("/api/runs", params={"status": "", "limit": "x"}).status_code == 200
+    assert "route" not in data["runs"][0]
+
+
+def test_run_list_with_routes(client: TestClient, runs: Dict[str, str]) -> None:
+    """``route=true``: each run's nodes in the order they first ran, once each."""
+    listed = client.get("/api/runs", params={"route": "true"}).json()["runs"]
+    routes = {run["run_id"]: run["route"] for run in listed}
+    detail = client.get(f"/api/runs/{runs['triage']}").json()
+    route = routes[runs["triage"]]
+    assert [stop["node_id"] for stop in route] == list(
+        dict.fromkeys(
+            node["node_id"] for node in sorted(detail["nodes"], key=lambda n: n["started_at"])
+        )
+    )
+    types = {stop["node_id"]: stop["node_type"] for stop in route}
+    assert types["route_by_category"] == "switch" and types["classify_ticket"] == "task"
+    # The mini nodes of the run list and the run page's graph agree
+    drawn = {node["node_id"]: node["status"] for node in detail["graph"]["nodes"]}
+    assert all(drawn[stop["node_id"]] == stop["status"] for stop in route)
+    assert "failed" in {stop["status"] for stop in routes[runs["failed"]]}
 
 
 def test_run_detail_has_nodes_tool_calls_and_coloured_diagram(
@@ -246,7 +266,7 @@ def test_header_shows_the_name_read_only() -> None:
 
 
 def test_ui_loads_nothing_from_elsewhere() -> None:
-    # Works offline: icons are inline SVG, no web fonts, CDNs or remote images. The only
+    # Works offline: icons are inline SVG, the fonts are its own, no CDNs or remote images. The only
     # URL is the SVG namespace, an identifier that is never fetched.
     for path in STATIC_DIR.glob("*.*"):
         if path.suffix not in {".html", ".css", ".js"}:
@@ -256,7 +276,9 @@ def test_ui_loads_nothing_from_elsewhere() -> None:
         assert urls <= {"http://www.w3.org/2000/svg"}, (path.name, urls)
         assert "@import" not in text, path.name
         for target in re.findall(r"url\(\s*[\"']?([^\"')]*)", text):
-            assert target.startswith(("data:", "#")), (path.name, target)  # inline, or in the page
+            # inline, in the page, or a font it ships
+            own = target.startswith("fonts/") and (STATIC_DIR / target).is_file()
+            assert own or target.startswith(("data:", "#")), (path.name, target)
 
 
 def test_app_bar_has_tab_icons_and_a_theme_switch(client: TestClient) -> None:

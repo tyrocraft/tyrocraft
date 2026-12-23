@@ -62,6 +62,7 @@ from .errors import Conflict, Invalid, NotFound, Unavailable
 from .logs import current_project
 from .models import (
     Lessons,
+    ListedRun,
     NodeRun,
     Payload,
     ResumePlan,
@@ -277,12 +278,41 @@ def list_runs(
     workflow_id: Optional[str] = None,
     status: Optional[str] = None,
     limit: Optional[int] = None,
+    route: bool = False,
 ) -> RunList:
-    """Runs, most recent first (``runs``), and every workflow ID with runs (``workflow_ids``)."""
+    """Runs, most recent first (``runs``), and every workflow ID with runs (``workflow_ids``);
+    ``route``: each with the nodes it ran, as its graph shows them."""
     with ctx.status() as status_logger:
         runs = status_logger.query(workflow_id=workflow_id, status=status, limit=limit)
         workflow_ids = sorted({run.workflow_id for run in status_logger.query()})
-    return RunList(runs=list(runs), workflow_ids=workflow_ids)
+        routes = _routes(status_logger, [run.run_id for run in runs]) if route else {}
+    listed = [
+        ListedRun.model_validate(
+            {**dump(run), **({"route": routes.get(run.run_id, [])} if route else {})}
+        )
+        for run in runs
+    ]
+    return RunList(runs=listed, workflow_ids=workflow_ids)
+
+
+def _routes(status_logger: WorkflowStatusLogger, run_ids: List[str]) -> Dict[str, List[Record]]:
+    """By run: its nodes in the order they first ran, each once, with the status its graph shows."""
+    executions = status_logger.store.find(
+        status_logger.nodes_collection, {"run_id": {"$in": run_ids}}
+    )
+    by_run: Dict[str, List[Record]] = {}
+    for node in sorted(executions, key=lambda n: n.get("started_at") or ""):
+        by_run.setdefault(node["run_id"], []).append(node)
+    routes: Dict[str, List[Record]] = {}
+    for run_id, nodes in by_run.items():
+        types = {node["node_id"]: node.get("node_type", "task") for node in nodes}
+        statuses = node_status(nodes)
+        routes[run_id] = [
+            {"node_id": node_id, "node_type": kind, "status": statuses[node_id]}
+            for node_id, kind in types.items()
+            if node_id in statuses
+        ]
+    return routes
 
 
 def get_run(ctx: "AppContext", run_id: str) -> Run:

@@ -89,6 +89,18 @@ def _first_pass(node: Record) -> bool:
     )
 
 
+def _run_first_pass(nodes: List[Record]) -> Optional[bool]:
+    """Whether every task node of a run passed first time (None: it ran none)."""
+    tasks = [n for n in nodes if n.get("llm_attempts") is not None]
+    return all(_first_pass(n) for n in tasks) if tasks else None
+
+
+def _first_passes(runs: List[Record], by_run: Dict[str, List[Record]]) -> List[bool]:
+    """Of the runs with task nodes, whether each passed first time."""
+    passes = (_run_first_pass(by_run.get(r["run_id"], [])) for r in runs)
+    return [p for p in passes if p is not None]
+
+
 def _node_kpis(
     executions: List[Record], tool_calls: List[Record], min_sample: int
 ) -> Dict[str, Any]:
@@ -269,15 +281,21 @@ def workflow_analytics(
         ),
         "tokens": _spread([run_tokens(r["run_id"]) for r in counted], min_sample),
     }
-    trend = _trend(
-        "success_rate",
-        [r for r in counted if r["run_id"] in recent_ids],
-        [r for r in counted if r["run_id"] not in recent_ids],
-        success_rate,
-        delta,
-        min_executions,
-    )
-    workflow["trend"] = [trend] if trend else []
+
+    def first_pass_rate(runs: List[Record]) -> Optional[float]:
+        passes = _first_passes(runs, by_run)
+        return _rate(sum(passes), len(passes), min_executions)
+
+    newest = [r for r in counted if r["run_id"] in recent_ids]
+    before = [r for r in counted if r["run_id"] not in recent_ids]
+    moved = [
+        _trend(metric, newest, before, value, delta, min_executions)
+        for metric, value in (
+            ("success_rate", success_rate),
+            ("first_pass_rate", first_pass_rate),
+        )
+    ]
+    workflow["trend"] = [t for t in moved if t]
 
     baseline_ids = {r["run_id"] for r in counted}
     executions: Dict[str, List[Record]] = defaultdict(list)
@@ -427,27 +445,21 @@ def workflow_history(
             versions.append({"version": version, "index": index, "since": run["started_at"]})
 
     by_run: Dict[str, List[Record]] = defaultdict(list)
-    node_ids: List[str] = []
+    node_types: Dict[str, str] = {}  # in the order the nodes first ran
     for node in sorted(_node_executions(status, runs), key=lambda n: n.get("started_at") or ""):
         by_run[node["run_id"]].append(node)
-        if node["node_id"] not in node_ids:
-            node_ids.append(node["node_id"])
+        node_types.setdefault(node["node_id"], node.get("node_type", "task"))
 
     def tokens(run: Record) -> float:
         return sum(n.get("total_tokens") or 0 for n in by_run.get(run["run_id"], []))
 
-    def first_pass(run: Record) -> Optional[bool]:
-        """Whether every task node of the run passed first time (None: it ran none)."""
-        tasks = [n for n in by_run.get(run["run_id"], []) if n.get("llm_attempts") is not None]
-        return all(_first_pass(n) for n in tasks) if tasks else None
-
     points: List[Dict[str, Any]] = []
-    node_points: Dict[str, List[Dict[str, Any]]] = {node_id: [] for node_id in node_ids}
+    node_points: Dict[str, List[Dict[str, Any]]] = {node_id: [] for node_id in node_types}
     for end in range(window - 1, len(runs)):
         part = runs[end - window + 1 : end + 1]
         point = {"index": end, "run_id": runs[end]["run_id"], "started_at": runs[end]["started_at"]}
         durations = [r["duration_ms"] for r in part if r.get("duration_ms") is not None]
-        passes = [p for p in map(first_pass, part) if p is not None]
+        passes = _first_passes(part, by_run)
         points.append(
             {
                 **point,
@@ -463,7 +475,7 @@ def workflow_history(
         for run in part:
             for node in by_run.get(run["run_id"], []):
                 executions[node["node_id"]].append(node)
-        for node_id in node_ids:
+        for node_id in node_types:
             records = executions.get(node_id, [])
             kpis = _node_kpis(records, [], min_sample)
             used = [n["memory"]["used"] for n in records if isinstance(n.get("memory"), dict)]
@@ -485,7 +497,10 @@ def workflow_history(
         "window": window,
         "versions": versions,
         "workflow": points,
-        "nodes": [{"node_id": n, "points": node_points[n]} for n in node_ids],
+        "nodes": [
+            {"node_id": n, "node_type": kind, "points": node_points[n]}
+            for n, kind in node_types.items()
+        ],
     }
 
 

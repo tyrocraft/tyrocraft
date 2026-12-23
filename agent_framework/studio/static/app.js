@@ -116,6 +116,14 @@ function errorText(error, cause = window.studioLib.errorCause(error)) {
 }
 
 // Related buttons joined into one segmented control
+// The columns of a list, on the page's grid (style.css): the width of each in grid columns
+// (0.5 is half of one), then how many share the side column. Narrower windows size them by content
+function gridColumns(widths, side) {
+  return el("colgroup", { class: "grid" },
+    widths.map((width) => el("col", { style: `--span: ${width}` })),
+    Array.from({ length: side }, () => el("col", { class: "side", style: `--of: ${side}` })));
+}
+
 function group(label, ...buttons) {
   return el("div", { class: "btn-group", role: "group", "aria-label": label }, buttons);
 }
@@ -129,9 +137,10 @@ function dryRunBadge(run) {
   return (run.tags || []).includes("dry-run") ? [" ", badge("skipped", "dry run")] : null;
 }
 
+// Only what is invalid says so
 function validity(valid, errorCount) {
   return valid
-    ? badge("succeeded", "valid")
+    ? null
     : badge("failed", `invalid${errorCount ? ` (${errorCount})` : ""}`);
 }
 
@@ -280,35 +289,36 @@ function graphElement(graph, missing, options = {}) {
     canvas.append(el("p", { class: "error" }, `The graph can't be drawn: ${error.message}`));
     return canvas;
   }
-  const view = el("div", { class: "graph-frame" }); // the tools in a strip above the canvas
+  const view = el("div", { class: "graph-frame" }); // the tools on the canvas; Fit leaves room for them
   const state = { graph, options, view, drawing };
   if (options.edit) editable(drawing, graph, options.edit);
   const { width, height } = drawing.viewBox.baseVal; // what Fit shows: the whole graph
   const fit = { x: width / 2, y: height / 2, zoom: 1 };
-  let at = fit; // the graph point in the middle of the canvas, and the zoom relative to Fit
+  let at = fit; // the graph point in the middle of the canvas below its tools, and the zoom relative to Fit
+  const toolsHeight = () => view.querySelector(".graph-tools").offsetHeight;
   // Pixels per graph unit: fitted, never larger than 1:1
-  const scaleOf = (rect, zoom) => Math.min(1, rect.width / width, rect.height / height) * zoom;
+  const scaleOf = (rect, zoom) => Math.min(1, rect.width / width, (rect.height - toolsHeight()) / height) * zoom;
   const show = () => {
     const rect = drawing.getBoundingClientRect();
     if (!rect.width || !rect.height) return; // not on the page
     const scale = scaleOf(rect, at.zoom);
     const [w, h] = [rect.width / scale, rect.height / scale];
-    drawing.setAttribute("viewBox", `${at.x - w / 2} ${at.y - h / 2} ${w} ${h}`);
+    drawing.setAttribute("viewBox", `${at.x - w / 2} ${at.y - (h + toolsHeight() / scale) / 2} ${w} ${h}`);
   };
   new ResizeObserver(show).observe(drawing); // also once it is on the page
-  // Zoom by factor (> 1: in) around a point given as fractions of the view (default: its centre)
-  const zoomBy = (factor, fx = 0.5, fy = 0.5) => {
+  // Zoom by factor (> 1: in) around a point given in pixels from that middle
+  const zoomBy = (factor, dx = 0, dy = 0) => {
     const rect = drawing.getBoundingClientRect();
     const zoom = Math.min(8, Math.max(1 / 4, at.zoom * factor));
     const shift = 1 / scaleOf(rect, at.zoom) - 1 / scaleOf(rect, zoom);
-    at = { x: at.x + (fx - 0.5) * rect.width * shift, y: at.y + (fy - 0.5) * rect.height * shift, zoom };
+    at = { x: at.x + dx * shift, y: at.y + dy * shift, zoom };
     show();
   };
   drawing.addEventListener("wheel", (event) => {
     if (!event.ctrlKey && !event.metaKey) return; // plain scrolling scrolls the page
     event.preventDefault();
     const rect = drawing.getBoundingClientRect();
-    zoomBy(Math.exp(-event.deltaY / 300), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+    zoomBy(Math.exp(-event.deltaY / 300), event.clientX - (rect.left + rect.right) / 2, event.clientY - (rect.top + toolsHeight() + rect.bottom) / 2);
   }, { passive: false });
 
   // Drag to pan (mouse; touch scrolls the page). A press that doesn't move is a click.
@@ -513,13 +523,11 @@ function jsonScalar(value, key) {
 }
 
 // One captured input or output: its size, Copy and Download (saved as <name>.json; not when
-// truncated) and its JSON tree (or a truncated preview)
+// truncated) in the corner of its JSON tree (or a truncated preview)
 function payloadPanel(payload, title, key, name) {
   if (!payload) return el("div", { class: "payload" }, el("h4", {}, title), el("p", { class: "muted" }, "Not recorded."));
   return el("div", { class: "payload" },
     el("h4", {}, title, el("span", { class: "muted" }, ` ${bytes(payload.size_bytes)}`)),
-    payload.truncated ? null
-      : jsonActions(title, { text: () => JSON.stringify(payload.data, null, 2), filename: `${name}.json` }),
     payload.truncated
       ? [
         el("p", { class: "muted" },
@@ -527,7 +535,9 @@ function payloadPanel(payload, title, key, name) {
           "since the payload was larger than the status logger's max_payload_bytes."),
         el("pre", { class: "json" }, payload.preview),
       ]
-      : el("div", { class: "json" }, jsonTree(payload.data, key)));
+      : el("div", { class: "json-box" },
+        el("div", { class: "json" }, jsonTree(payload.data, key)),
+        jsonActions(title, { text: () => JSON.stringify(payload.data, null, 2), filename: `${name}.json` })));
 }
 
 function memoryCounts(used, learned) {
@@ -709,11 +719,33 @@ function tile(label, value, { href = null, tone = null, title = null, note = nul
   return href ? el("a", { ...attrs, href }, content) : el("div", attrs, content);
 }
 
-// A run's row in a run list (status, workflow, started, duration, nodes); longest: the
+// A node as a small shape, as the graph draws its type; attrs: e.g. its status as a class
+const MINI_DIAMOND = ["path", { d: "M6 1 11 6 6 11 1 6z" }];
+const MINI_SHAPES = {
+  human: ["circle", { cx: 6, cy: 6, r: 4.5 }],
+  aggregator: ["path", { d: "M1.5 2h9L6 10.5z" }],
+  conditional: MINI_DIAMOND, switch: MINI_DIAMOND, group: MINI_DIAMOND,
+  loop: ["rect", { x: 1.5, y: 2.5, width: 9, height: 7, "stroke-dasharray": "2 1.4" }],
+};
+function miniNode(type, status) {
+  const [tag, attrs] = MINI_SHAPES[type] || ["rect", { x: 1.5, y: 2.5, width: 9, height: 7 }];
+  return svgNode("svg", { viewBox: "0 0 12 12", class: `mini-node ${status}`, "aria-hidden": "true" }, svgNode(tag, attrs));
+}
+// A run's nodes in the order they ran, in the colours of their statuses
+function routeOf(run) {
+  const stops = run.route || [];
+  if (!stops.length) return null;
+  const say = (separator) => stops.map((stop) => `${stop.node_id}: ${stop.status}`).join(separator);
+  return el("div", { class: "route", role: "img", "aria-label": say(", "), title: say("\n") },
+    stops.map((stop, i) => [i ? el("span", { class: "route-line" }) : null, miniNode(stop.node_type, stop.status)]));
+}
+
+// A run's row in a run list (status, workflow, its nodes, started, duration, node counts); longest: the
 // longest listed duration, which the duration bars are relative to
 function runRow(run, longest, { workflow = true } = {}) {
   const lib = window.studioLib;
   const open = () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; };
+  const failed = (run.route || []).filter((stop) => stop.status === "failed").length; // those its mini nodes show
   return el("tr", {
     class: "clickable",
     tabindex: "0",
@@ -729,22 +761,23 @@ function runRow(run, longest, { workflow = true } = {}) {
     el("div", { class: workflow ? "run-meta" : "run-meta solo" },
       run.version ? `v${run.version}` : null, run.version ? " · " : null, lib.trigger(run),
       run.error ? el("span", { class: "run-error", title: run.error }, ` · ${window.studioLib.errorCause(run.error)}`) : null)),
-  el("td", {}, el("span", { title: time(run.started_at) }, lib.ago(run.started_at))),
+  el("td", { class: "route-cell" }, routeOf(run)),
+  el("td", { class: "nowrap" }, el("span", { title: time(run.started_at) }, lib.ago(run.started_at))),
   el("td", { class: "num" },
     el("span", { class: "duration" },
       run.duration_ms ? el("span", { class: "duration-bar", "aria-hidden": "true" },
         el("span", { style: `width:${Math.max(3, (run.duration_ms / longest) * 100)}%` })) : null,
       el("span", { class: "duration-value" }, duration(run.duration_ms) || "–"))),
-  el("td", { class: "num", "data-label": "Nodes" }, run.nodes_executed ?? "",
-    run.nodes_failed ? el("span", { class: "nodes-failed" }, ` · ${run.nodes_failed} failed`) : null));
+  el("td", { class: "num", "data-label": "Nodes" }, run.route?.length || "",
+    failed ? el("span", { class: "nodes-failed" }, ` · ${failed} failed`) : null));
 }
 
 function runTable(rows, { workflow = true } = {}) {
   return el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+    gridColumns([0.5, 1.5, 1], 3),
     el("thead", {}, el("tr", {},
-      el("th", { style: "width:14%" }, "Status"), el("th", {}, workflow ? "Workflow" : "Run"),
-      el("th", { style: "width:13%" }, "Started"),
-      el("th", { class: "num", style: "width:16%" }, "Duration"), el("th", { class: "num", style: "width:12%" }, "Nodes"))),
+      el("th", {}, "Status"), el("th", {}, workflow ? "Workflow" : "Run"), el("th", {}, "Route"),
+      el("th", {}, "Started"), el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Nodes"))),
     el("tbody", {}, rows)));
 }
 
@@ -977,7 +1010,7 @@ function nodePanel(run, nodeId) {
     el("div", { class: "panel-head" },
       el("div", {}, badge(chosen.status), " ", el("span", { class: "muted" }, chosen.node_type)),
       close),
-    el("h3", { class: "mono" }, nodeId),
+    el("h3", { class: "mono" }, miniNode(chosen.node_type, "kind"), nodeId),
     executions.length > 1
       ? el("label", { class: "panel-execution" }, "Execution",
         choice(chosen.node_run_id, executions.map((node, i) => [node.node_run_id,
@@ -1222,7 +1255,6 @@ async function renderRun(run) {
   show(
     crumbs(["#/", "Runs"], run.workflow_file ? [`#/workflows/${workflowPath(run.workflow_file)}`, name] : name),
     el("section", { class: `run-hero ${head.tone}` },
-      el("div", { class: "hero-mark", "aria-hidden": "true" }),
       el("div", { class: "hero-text" },
         el("h2", {}, head.node_id
           ? ["Failed at ", el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
@@ -1377,18 +1409,18 @@ function renderWorkflows(data) {
     el("td", { class: "workflow-cell" },
       el("span", { class: "run-name" }, workflow.workflow_name || workflow.workflow_id || workflow.file),
       workflow.prebuilt ? badge("unset", "prebuilt") : null,
+      validity(workflow.valid, workflow.error_count),
       workflow.description ? el("span", { class: "workflow-text" }, workflow.description) : null,
       el("span", { class: "run-meta mono" }, [workflow.file.replace(/^prebuilt:/, ""), workflow.version ? `v${workflow.version}` : null,
         workflow.revision ? `revision ${workflow.revision}` : null].filter(Boolean).join(" · "))),
     el("td", { "data-label": "Last run" }, last
-      ? el("a", { href: `#/runs/${encodeURIComponent(last.run_id)}`, onclick: (event) => event.stopPropagation() },
-        badge(last.status), " ", el("span", { class: "muted" }, lib.ago(last.started_at)))
+      ? [badge(last.status), " ",
+        el("a", { class: "muted", href: `#/runs/${encodeURIComponent(last.run_id)}`, onclick: (event) => event.stopPropagation() }, lib.ago(last.started_at))]
       : el("span", { class: "muted" }, "never")),
     el("td", { class: "num", "data-label": "Success" }, stat?.success_rate === null || !stat
       ? el("span", { class: "muted" }, "–")
       : el("span", { title: `${stat.finished} finished runs` }, `${Math.round(stat.success_rate * 100)}%`)),
     el("td", { class: "num", "data-label": "Nodes" }, workflow.node_count ?? ""),
-    el("td", { "data-label": "Checks" }, validity(workflow.valid, workflow.error_count)),
     el("td", { class: "row-action" }, workflow.valid
       ? linkButton(`${href}`, "Run", { iconName: "play", title: "Open it to run it" })
       : linkButton(`${href}`, "Fix", { iconName: "edit", title: "Open it to see what to fix" })));
@@ -1404,9 +1436,10 @@ function renderWorkflows(data) {
     const filtered = workflowFilter.query.trim() || workflowFilter.kind !== "all";
     fill(body, shown.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs workflows" },
+        gridColumns([2, 1], 3),
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", {}, "Last run"), el("th", { class: "num" }, "Success"),
-          el("th", { class: "num" }, "Nodes"), el("th", {}, "Checks"), el("th", {}, el("span", { class: "sr-only" }, "Action")))),
+          el("th", { class: "num" }, "Nodes"), el("th", {}, el("span", { class: "sr-only" }, "Action")))),
         el("tbody", {}, shown.map(row))))
       : filtered
         ? el("p", { class: "empty" }, "No workflows match. ", el("button", { type: "button", class: "link", onclick: () => {
@@ -1442,7 +1475,7 @@ function requirements(node, key) {
 // A workflow's last 50 runs, newest first (none without a workflow_id or when they can't be read)
 async function workflowRecentRuns(workflowId) {
   return workflowId
-    ? fetchJson(`api/runs?${new URLSearchParams({ workflow_id: workflowId, limit: "50" })}`).then((data) => data.runs, () => [])
+    ? fetchJson(`api/runs?${new URLSearchParams({ workflow_id: workflowId, limit: "50", route: "true" })}`).then((data) => data.runs, () => [])
     : [];
 }
 
@@ -1467,7 +1500,7 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
         Object.keys(definition).length
           ? group("Change this workflow",
             el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
-              detail.prebuilt ? "Edit a copy" : "Edit as new version"),
+              detail.prebuilt ? "Edit a copy" : "Edit"),
             el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
           : null,
         workflowDownloads(detail.file, downloadMessage))),
@@ -1694,7 +1727,7 @@ async function workflowSections(detail) {
       ["Workflow ID", definition.workflow_id ?? ""],
       ["Version", definition.version ?? ""],
       ["Strategy", definition.execution_strategy ?? ""],
-      ["Validation", validity(detail.valid, detail.errors.length)],
+      ["Validation", validity(detail.valid, detail.errors.length) || "valid"],
       ["Description", definition.description ?? ""],
     ]);
 
@@ -1852,6 +1885,7 @@ function renderSchemas(data) {
     });
     fill(body, shown.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+        gridColumns([3], 1),
         el("thead", {}, el("tr", {}, el("th", {}, "Schema"), el("th", { class: "num" }, "Used by"))),
         el("tbody", {}, shown.map(row))))
       : el("p", { class: "empty" }, words.length || schemaFilter.source !== "all"
@@ -2401,8 +2435,8 @@ function renderCreate(data) {
 
   // Undo and redo: the JSON text at each check (typing, a form or canvas edit)
   const history = { past: [], future: [], last: textarea.value };
-  const undoButton = el("button", { title: "Undo (Ctrl+Z)", onclick: () => travel(history.past, history.future) }, icon("undo"), "Undo");
-  const redoButton = el("button", { title: "Redo (Ctrl+Shift+Z)", onclick: () => travel(history.future, history.past) }, icon("redo"), "Redo");
+  const undoButton = el("button", { title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => travel(history.past, history.future) }, icon("undo"));
+  const redoButton = el("button", { title: "Redo (Ctrl+Shift+Z)", "aria-label": "Redo", onclick: () => travel(history.future, history.past) }, icon("redo"));
   const record = () => {
     if (textarea.value !== history.last) {
       history.past.push(history.last);
@@ -2734,7 +2768,8 @@ function renderCreate(data) {
       status,
       el("span", { class: "muted small draft-note" }, "Draft · kept in this browser"),
       el("span", { class: "spacer" }),
-      undoButton, redoButton, jsonButton, dryRunButton, saveButton),
+      el("div", { class: "editor-history" }, undoButton, redoButton),
+      el("div", { class: "editor-actions" }, jsonButton, dryRunButton, saveButton)),
     el("div", { class: "studio-editor" },
       el("nav", { class: "editor-palette", "aria-label": "Add a node" },
         el("span", { class: "eyebrow" }, "Add a node"),
@@ -2845,6 +2880,7 @@ const INBOX_FILTERS = {
   unassigned: { label: "Unassigned", query: () => ({ status: "open" }) },
   resolved: { label: "Resolved", query: () => ({ status: "resolved,expired,cancelled" }) },
 };
+const SEVERITIES = ["critical", "high", "medium", "low"];
 const responseDrafts = new Map(); // "<escalation>:<action>" -> response being edited (kept across redraws)
 
 // Who acts (claims, resolves, cancels): the name set in Settings, kept in this browser
@@ -2939,28 +2975,35 @@ async function recommendationItems(filter) {
       el("td", { class: "num" }, `${count}`),
       el("td", {}, badge(item.status === "open" ? "open" : item.status === "acknowledged" ? "resolved" : "unset", item.status)),
       el("td", {}, time(item.updated_at)),
-      el("td", {}, item.status === "open"
+      el("td", { class: "row-action" }, item.status === "open"
         ? el("button", { onclick: acknowledge }, icon("check"), "Acknowledge")
         : el("span", { class: "muted" }, item.acknowledged_by ?? "")));
   });
   return [
     el("div", { class: "log-heading" }, el("h3", {}, "Workflow recommendations"), message),
-    el("table", {},
+    el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+      gridColumns([1.5, 0.5, 0.5, 0.5], 1),
       el("thead", {}, el("tr", {},
         el("th", {}, "Workflow"), el("th", { class: "num" }, "Recommendations"), el("th", {}, "Status"),
         el("th", {}, "Updated"), el("th", {}, filter === "open" ? "" : "By"))),
-      el("tbody", {}, rows)),
+      el("tbody", {}, rows))),
   ];
 }
 
-async function renderInbox(data, filter) {
+async function renderInbox(data, filter, severity) {
+  const address = (name, level) => `#/inbox?filter=${name}${level ? `&severity=${level}` : ""}`;
   const recommended = await recommendationItems(filter);
   const tabs = el("nav", { class: "chips", "aria-label": "Which escalations" },
     Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
-      el("a", { href: `#/inbox?filter=${name}`, class: name === filter ? "chip on" : "chip",
+      el("a", { href: address(name, severity), class: name === filter ? "chip on" : "chip",
         ...(name === filter ? { "aria-current": "page" } : {}) }, label)));
+  // At most one severity: a click on the one shown shows all again
+  const severities = el("nav", { class: "chips", "aria-label": "Severity" },
+    SEVERITIES.map((level) =>
+      el("a", { href: address(filter, level === severity ? "" : level), class: level === severity ? "chip on" : "chip",
+        ...(level === severity ? { "aria-current": "true", title: "Show all severities" } : {}) }, `${level[0].toUpperCase()}${level.slice(1)}`)));
   const open = (e) => { location.hash = `#/escalations/${encodeURIComponent(e.escalation_id)}`; };
-  const rows = data.escalations.map((e) =>
+  const rows = data.escalations.filter((e) => !severity || e.severity === severity).map((e) =>
     el("tr", {
       class: "clickable",
       tabindex: "0",
@@ -2986,17 +3029,18 @@ async function renderInbox(data, filter) {
     pageHead("Inbox", "Runs waiting for a person, and workflows with new recommendations from their analytics."),
     name ? null : el("p", { class: "notice warning" }, "To claim and answer escalations, ",
       el("a", { href: "#/settings" }, "set your name in Settings"), "."),
-    tabs,
+    el("div", { class: "toolbar" }, tabs, severities),
     recommended,
     recommended ? el("h3", {}, "Escalations") : null,
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+        gridColumns([1.5, 0.5, 1], 3),
         el("thead", {}, el("tr", {},
           el("th", {}, "Escalation"), el("th", {}, "Severity"), el("th", {}, "Workflow / node"),
           el("th", {}, "Status"), el("th", {}, filter === "resolved" ? "Done" : "Waiting"),
           el("th", {}, filter === "resolved" ? "By" : "Claimed by"))),
         el("tbody", {}, rows)))
-      : el("p", { class: "empty" }, empty ?? ["Set your name in ", el("a", { href: "#/settings" }, "Settings"), " to claim escalations."]));
+      : el("p", { class: "empty" }, data.escalations.length ? `Nothing here with ${severity} severity.` : empty ?? ["Set your name in ", el("a", { href: "#/settings" }, "Settings"), " to claim escalations."]));
 }
 
 // A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of
@@ -3226,9 +3270,12 @@ function renderEscalation(e) {
     el("h3", {}, "Run"),
     graph,
     el("h3", {}, "History"),
-    el("ul", { class: "history" }, e.events.map((event) =>
-      el("li", {}, time(event.at), " · ", event.event, event.by ? ` by ${event.by}` : "",
-        event.data?.action ? ` (${event.data.action})` : ""))));
+    el("div", { class: "table-scroll" }, el("table", { class: "history" },
+      gridColumns([1, 1, 1], 1),
+      el("thead", {}, el("tr", {}, ["Time", "Event", "By", "Answer"].map((name) => el("th", {}, name)))),
+      el("tbody", {}, e.events.map((event) => el("tr", {},
+        el("td", { class: "log-time" }, time(event.at)), el("td", {}, event.event), el("td", {}, event.by ?? ""),
+        el("td", {}, event.data?.action ?? "")))))));
   if (e.node_id) selectNode(e.node_id);
 }
 
@@ -3618,10 +3665,11 @@ async function route() {
     const params = new URLSearchParams(hash.split("?")[1] || "");
     const filter = INBOX_FILTERS[params.get("filter")] ? params.get("filter")
       : INBOX_FILTERS[prefs().inboxFilter] ? prefs().inboxFilter : "open";
+    const severity = SEVERITIES.find((level) => level === params.get("severity")) ?? "";
     page = {
       url: `api/escalations?${new URLSearchParams(INBOX_FILTERS[filter].query())}`,
       events: "api/events",
-      render: (data) => renderInbox(data, filter),
+      render: (data) => renderInbox(data, filter, severity),
       interval: () => listRefreshMs(),
     };
   } else if (hash === "/schedules") {
@@ -3650,7 +3698,7 @@ async function route() {
     };
   } else {
     const params = new URLSearchParams(hash.split("?")[1] || "");
-    const query = new URLSearchParams();
+    const query = new URLSearchParams({ route: "true" });
     if (params.get("workflow_id")) query.set("workflow_id", params.get("workflow_id")); // status: filtered here
     if (prefs().runsLimit) query.set("limit", prefs().runsLimit);
     page = {
@@ -3736,4 +3784,4 @@ setInterval(tickElapsed, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();
 });
-route();
+Promise.all(["13px Overpass", "12px Overpass Mono"].map((font) => document.fonts.load(font))).then(route, route); // a graph measures its labels in it

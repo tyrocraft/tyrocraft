@@ -31,14 +31,17 @@ async def list_runs(
     workflow_id: Optional[str] = None,
     status: Optional[str] = None,
     limit: Optional[str] = None,
+    route: bool = False,
 ) -> RunList:
-    """Runs, most recent first, and the workflow IDs of all runs (for filters)."""
+    """Runs, most recent first, and the workflow IDs of all runs (for filters);
+    ``route``: each run with the nodes it ran, as its graph shows them."""
     return await run_in_threadpool(
         runs_uc.list_runs,
         ctx,
         workflow_id=workflow_id or None,
         status=status or None,
         limit=int(limit) if limit and limit.isdigit() else None,
+        route=route,
     )
 
 

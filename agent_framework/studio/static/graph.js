@@ -16,6 +16,8 @@
   const BOX_LABEL = 20; // room for a box's label above its contents
   const DUMMY_WIDTH = 8; // a long edge's bend point, kept clear of nodes
   const MARGIN = 8;
+  // Drawn in the text's colour instead of as an emoji
+  const MARKERS = { "👤": "○" };
   const GATEWAYS = new Set(["exclusive_gateway", "parallel_split", "parallel_join"]);
   const EDGE_STATUSES = ["succeeded", "rejected"]; // edge.status: data passed, input rejected
 
@@ -23,7 +25,7 @@
   // gateways show it inside the diamond
   function text(element) {
     if (element.kind === "task" || element.kind === "box") {
-      return element.marker ? `${element.marker} ${element.label}` : element.label;
+      return element.marker ? `${MARKERS[element.marker] || element.marker} ${element.label}` : element.label;
     }
     return GATEWAYS.has(element.kind) ? element.label : "";
   }
@@ -398,7 +400,7 @@
     const context = document.createElement("canvas").getContext("2d");
     if (!context) return undefined;
     const style = getComputedStyle(document.documentElement);
-    context.font = `13px ${style.fontFamily || "system-ui, sans-serif"}`;
+    context.font = `500 ${style.getPropertyValue("--text-s") || "13px"} ${style.fontFamily || "system-ui, sans-serif"}`;
     return (s) => Math.ceil(context.measureText(s).width);
   }
 
@@ -411,7 +413,7 @@
     // One arrowhead per edge status (an arrowhead can't take its edge's colour everywhere)
     const markers = ["none", ...EDGE_STATUSES].map((status) => svg("marker", {
       id: `${arrow}-${status}`, class: `arrow status-${status}`, viewBox: "0 0 10 10", refX: 9, refY: 5,
-      markerWidth: 10, markerHeight: 10, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse",
+      markerWidth: 7, markerHeight: 7, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse",
     }, svg("path", { d: "M0,0 L10,5 L0,10 z" })));
     const root = svg("svg", {
       class: "graph",

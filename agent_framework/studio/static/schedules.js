@@ -34,7 +34,7 @@ function lastRun(schedule) {
   if (!schedule.last_outcome) return el("span", { class: "muted" }, "–");
   const status = { started: "succeeded", skipped: "skipped", failed: "failed" }[schedule.last_outcome];
   return el("span", {},
-    badge(status, schedule.last_outcome), " ", time(schedule.last_run_at),
+    badge(status, schedule.last_outcome), " ", el("span", { title: time(schedule.last_run_at) }, window.studioLib.ago(schedule.last_run_at)),
     schedule.last_run_id && schedule.last_outcome === "started"
       ? el("div", {}, el("a", { href: `#/runs/${encodeURIComponent(schedule.last_run_id)}`, class: "mono" }, "Run ›"))
       : null,
@@ -58,9 +58,9 @@ async function renderSchedules(data) {
       el("div", { class: "run-meta mono" }, s.workflow_file.replace(/^prebuilt:/, ""))),
     el("td", {}, window.studioLib.cronText(s.cron) ?? el("code", { class: "nowrap" }, s.cron),
       el("div", { class: "muted" }, window.studioLib.cronText(s.cron) ? el("code", {}, s.cron) : null, " ", s.timezone)),
-    el("td", { "data-label": "Next run" }, s.enabled ? time(s.next_run_at) : el("span", { class: "muted" }, "paused")),
+    el("td", { "data-label": "Next run" }, s.enabled ? new Date(s.next_run_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : el("span", { class: "muted" }, "paused"),
+      el("div", { class: "muted", title: OVERLAP_LABELS[s.overlap] || s.overlap }, s.overlap === "skip" ? "skips overlaps" : "may overlap")),
     el("td", { "data-label": "Last run" }, lastRun(s)),
-    el("td", {}, OVERLAP_LABELS[s.overlap] || s.overlap),
     el("td", {},
       el("label", { class: "toggle-label" },
         toggle(s.enabled, `Enabled: ${s.workflow_file} (${s.cron})`, (event) => act("PUT", s, { enabled: event.target.checked })),
@@ -87,9 +87,10 @@ async function renderSchedules(data) {
       rows.length ? el("button", { type: "button", class: "primary", onclick: newSchedule }, icon("plus"), "New schedule") : null),
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+        gridColumns([1, 0.5, 0.5, 0.5, 0.5], 1),
         el("thead", {}, el("tr", {},
           el("th", {}, "Workflow"), el("th", {}, "Cron"), el("th", {}, "Next run"), el("th", {}, "Last run"),
-          el("th", {}, "Overlap"), el("th", {}, "Enabled"), el("th", {}, ""))),
+          el("th", {}, "Enabled"), el("th", {}, ""))),
         el("tbody", {}, rows)))
       : el("p", { class: "empty" }, "No schedules yet: create one below to run a workflow every day, hour or week."),
     message,

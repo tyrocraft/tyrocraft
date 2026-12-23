@@ -14,8 +14,9 @@ or, in Python, ``create_app(store_path, workflows_dir)`` for any ASGI server.
 
 JSON API (``GET`` unless noted):
 
-- ``/api/runs?workflow_id=&status=&limit=``: runs, most recent first, and the
-  workflow IDs of all runs (for filters)
+- ``/api/runs?workflow_id=&status=&limit=&route=``: runs, most recent first, and the
+  workflow IDs of all runs (for filters); with ``route=true`` each run's nodes, in the
+  order they first ran, with their type and status
 - ``/api/runs/{run_id}``: one run with its ``nodes``, ``tool_calls``, ``build``
   (for a run of the prebuilt workflow builder, or of one whose workflow node runs
   it such as *Clarify and build a workflow*: the builder run's ``status``
