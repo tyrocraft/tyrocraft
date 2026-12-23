@@ -56,7 +56,7 @@ To run the workflow again, click **Re-run**: its page opens with the same input 
 
 A schedule starts a real run by itself, such as every weekday at 9:00.
 
-1. Open **Schedules** and, if the form isn't open yet, click **New schedule**.
+1. Open **Schedules** and click **New schedule**.
 2. Choose the **Workflow**.
 3. Enter the time under **Cron**. The Studio shows in words what you typed, such as *At 09:00 on weekdays*.
 4. Enter your **Time zone**, such as `Europe/Berlin`, unless the one shown is right.

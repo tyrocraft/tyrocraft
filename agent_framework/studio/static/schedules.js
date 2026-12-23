@@ -1,9 +1,9 @@
 "use strict";
-// Workflow Studio: schedules (#/schedules). Lists the schedules (GET api/schedules) and
+// Workflow Studio: schedules (#/schedules, #/schedules/new, #/schedules/<id>). Lists the schedules (GET api/schedules) and
 // creates, changes and deletes them (POST, PUT, DELETE api/schedules[/<id>]); the form's
 // hint compares the cron interval with the p95 duration of the workflow's runs
-// (GET api/schedules/check). Uses el, fill, show, badge, problems, fetchJson,
-// workflowPath and time from app.js, and settingRow from settings.js (loaded after this file, called later).
+// (GET api/schedules/check). Uses el, fill, show, crumbs, pageHead, linkButton, badge, problems,
+// fetchJson, workflowPath and time from app.js, and settingRow from settings.js (loaded after this file, called later).
 
 const OVERLAP_LABELS = { skip: "Skip while the last run is active", allow: "Allow overlapping runs" };
 
@@ -44,7 +44,6 @@ function lastRun(schedule) {
 async function renderSchedules(data) {
   const workflows = (await fetchJson("api/workflows")).workflows;
   const message = el("div", {});
-  const form = el("div", {});
   const act = async (method, schedule, body) => {
     const { response, body: answer } = await sendSchedule(method, `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body);
     if (response.ok) route(); else fill(message, ...problems(answer));
@@ -66,25 +65,15 @@ async function renderSchedules(data) {
         toggle(s.enabled, `Enabled: ${s.workflow_file} (${s.cron})`, (event) => act("PUT", s, { enabled: event.target.checked })),
         s.enabled ? "On" : el("span", { class: "muted" }, "Off"))),
     el("td", { class: "row-action" }, group("This schedule",
-      el("button", { onclick: () => {
-        fill(form, scheduleForm(workflows, data.timezone, s));
-        form.scrollIntoView({ behavior: "smooth", block: "start" });
-      } }, icon("edit"), "Edit"),
+      linkButton(`#/schedules/${encodeURIComponent(s.schedule_id)}`, "Edit", { iconName: "edit" }),
       el("button", {
         onclick: () => { if (confirm(`Delete the schedule of ${s.workflow_file} (${s.cron})?`)) act("DELETE", s); },
       }, icon("bin"), "Delete")))));
-  // The form opens from the page head (and is open when there is no schedule yet)
-  const newSchedule = () => {
-    fill(form, scheduleForm(workflows, data.timezone));
-    form.scrollIntoView({ behavior: "smooth", block: "start" });
-    form.querySelector("select")?.focus();
-  };
-  if (!rows.length) fill(form, scheduleForm(workflows, data.timezone));
   show(
     pageHead("Schedules",
       "Each schedule runs a workflow with the studio's model whenever its cron expression comes due, " +
       "while the studio is running: runs missed while it was stopped are skipped. Scheduled runs are tagged “scheduled”.",
-      rows.length ? el("button", { type: "button", class: "primary", onclick: newSchedule }, icon("plus"), "New schedule") : null),
+      linkButton("#/schedules/new", "New schedule", { primary: true, iconName: "plus" })),
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         gridColumns([1, 0.5, 0.5, 0.5, 0.5], 1),
@@ -92,13 +81,23 @@ async function renderSchedules(data) {
           el("th", {}, "Workflow"), el("th", {}, "Cron"), el("th", {}, "Next run"), el("th", {}, "Last run"),
           el("th", {}, "Enabled"), el("th", {}, ""))),
         el("tbody", {}, rows)))
-      : el("p", { class: "empty" }, "No schedules yet: create one below to run a workflow every day, hour or week."),
-    message,
-    form);
+      : el("p", { class: "empty" }, "No schedules yet: create one to run a workflow every day, hour or week."),
+    message);
+}
+
+// The page of one schedule's form: a new one (no id) or a change
+async function renderSchedule(data, id) {
+  const schedule = id === null ? null : data.schedules.find((s) => s.schedule_id === id);
+  if (schedule === undefined) throw new Error("This schedule doesn't exist (any more).");
+  const { workflows } = await fetchJson("api/workflows");
+  const title = schedule ? "Edit schedule" : "New schedule";
+  show(crumbs(["#/schedules", "Schedules"], title),
+    pageHead(title, schedule ? schedule.workflow_file : null),
+    scheduleForm(workflows, data.timezone, schedule));
 }
 
 // Create (no schedule) or edit form
-function scheduleForm(workflows, defaultTimezone, schedule = null) {
+function scheduleForm(workflows, defaultTimezone, schedule) {
   const file = el("select", {}, workflows.map((w) => el("option", {
     value: w.file, ...(schedule?.workflow_file === w.file ? { selected: "" } : {}),
   }, w.workflow_name ? `${w.workflow_name} (${w.file})` : w.file)));
@@ -155,10 +154,9 @@ function scheduleForm(workflows, defaultTimezone, schedule = null) {
     const { response, body: answer } = schedule
       ? await sendSchedule("PUT", `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body)
       : await sendSchedule("POST", "api/schedules", body);
-    if (response.ok) route(); else fill(message, ...problems(answer));
+    if (response.ok) location.hash = "#/schedules"; else fill(message, ...problems(answer));
   };
-  return el("details", { class: "run-form", open: "" },
-    el("summary", {}, schedule ? `Edit schedule of ${schedule.workflow_file}` : "New schedule"),
+  return el("div", { class: "settings" }, el("section", { class: "settings-card" },
     settingRow("Workflow", file),
     settingRow("Cron", cron, el("span", {},
       words, " minute hour day-of-month month day-of-week, e.g. 0 9 * * 1-5 (weekdays at 9:00). ", hint)),
@@ -168,6 +166,6 @@ function scheduleForm(workflows, defaultTimezone, schedule = null) {
     settingRow("Enabled", enabled),
     el("div", { class: "create-actions setting-actions" },
       el("button", { class: "primary", onclick: save }, icon(schedule ? "save" : "plus"), schedule ? "Save" : "Create schedule"),
-      schedule ? el("button", { onclick: () => route() }, icon("close"), "Cancel") : null),
-    message);
+      linkButton("#/schedules", "Cancel", { iconName: "close" })),
+    message));
 }

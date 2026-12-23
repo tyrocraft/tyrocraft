@@ -59,7 +59,7 @@ SHOTS: Dict[str, Shot] = {
     "edit-answer": Shot("/escalations/{waiting}", clip=".answer", click="Edit and approve"),
     "run-panel": Shot("/workflows/reply_approval.json", clip=".run-panel"),
     "run-result": Shot("/runs/{done}"),
-    "schedule": Shot("/schedules", clip=".run-form", fill="0 9 * * 1-5"),
+    "schedule": Shot("/schedules/new", clip=".settings-card", fill="0 9 * * 1-5"),
     "new-workflow": Shot("/create?start"),
     "editor": Shot("/workflows/reply_approval.json", click="Edit"),
     "failed-run": Shot("/runs/{rejected_run}"),

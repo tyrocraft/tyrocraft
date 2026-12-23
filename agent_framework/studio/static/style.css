@@ -282,12 +282,12 @@ button.icon:not(.link) { min-width: var(--control-h); width: var(--control-h); p
 
 /* Segmented groups: related buttons joined into one control */
 .btn-group { display: inline-flex; border-radius: var(--radius-sm); vertical-align: middle; }
-.btn-group > button:not(.link) { border-radius: 0; box-shadow: none; }
-.btn-group > button:not(.link) + button:not(.link) { margin-left: calc(-1 * var(--line)); }
-.btn-group > button:not(.link):first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
-.btn-group > button:not(.link):last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
-.btn-group > button:not(.link):only-child { border-radius: var(--radius-sm); }
-.btn-group > button:not(.link):focus-visible { position: relative; z-index: 1; }
+.btn-group > :is(button:not(.link), a.button) { border-radius: 0; box-shadow: none; }
+.btn-group > :is(button:not(.link), a.button) + :is(button:not(.link), a.button) { margin-left: calc(-1 * var(--line)); }
+.btn-group > :is(button:not(.link), a.button):first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.btn-group > :is(button:not(.link), a.button):last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.btn-group > :is(button:not(.link), a.button):only-child { border-radius: var(--radius-sm); }
+.btn-group > :is(button:not(.link), a.button):focus-visible { position: relative; z-index: 1; }
 /* An escalation's answers: the main one first, those that fail the node at the far end */
 .answer-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .answer-actions > button.danger { margin-left: auto; }
@@ -496,12 +496,7 @@ textarea.draft {
 }
 textarea.draft.dragging { border: var(--line-strong) dashed var(--accent); background: var(--accent-soft); }
 textarea.invalid, textarea.invalid:focus { border-color: var(--bad-line); box-shadow: 0 0 0 var(--line-mark) var(--bad-bg); }
-.run-form { margin: var(--space-5) 0 var(--space-6); padding: var(--space-4) var(--space-5); background: var(--surface);
-  border: var(--line) solid var(--border); border-radius: var(--radius); }
-.run-form[open] > summary { margin-bottom: var(--space-2); }
-.run-form .create-actions { margin-bottom: var(--space-2); }
-.run-form > .btn-group { margin: var(--space-2) 0 var(--space-3); }
-.run-form summary, .node-card summary { cursor: pointer; font-weight: var(--strong); }
+.node-card summary { cursor: pointer; font-weight: var(--strong); }
 .create-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; align-items: center; margin: var(--space-4) 0 var(--space-5); }
 .save { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-3); }
 .save label { flex: 1 1 var(--w-xl); display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }

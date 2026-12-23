@@ -1,7 +1,7 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 //         #/workflows[/<file>]   #/create   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
-//         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules   #/logs   #/help[/<page>?section=]
+//         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
 "use strict";
 
 const view = document.getElementById("view");
@@ -3587,11 +3587,12 @@ async function route() {
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
   const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
   const helpMatch = hash.match(/^\/help(?:\/([\w-]+))?(?:\?(.*))?$/);
+  const scheduleMatch = hash.match(/^\/schedules\/(.+)$/);
   const analyticsMatch = hash.match(/^\/analytics\/([^?]+)(?:\?(.*))?$/);
   const section = hash.startsWith("/workflows") ? "workflows" : hash.startsWith("/create") ? "create"
     : hash.startsWith("/analytics") ? "analytics" : helpMatch ? "help"
     : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
-    : hash === "/schedules" ? "schedules" : hash === "/logs" ? "logs"
+    : hash.startsWith("/schedules") ? "schedules" : hash === "/logs" ? "logs"
       : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
   const help = document.getElementById("help");
   help.href = helpFor(hash);
@@ -3651,8 +3652,11 @@ async function route() {
       render: (data) => renderInbox(data, filter, severity),
       interval: () => listRefreshMs(),
     };
+  } else if (scheduleMatch) {
+    const id = scheduleMatch[1] === "new" ? null : decodeURIComponent(scheduleMatch[1]);
+    page = { url: "api/schedules", render: (data) => renderSchedule(data, id), interval: () => null }; // a form: rendered once
   } else if (hash === "/schedules") {
-    page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // a form: rendered after changes
+    page = { url: "api/schedules", render: renderSchedules, interval: () => null }; // rendered after changes
   } else if (hash === "/logs") {
     page = { url: logsUrl(), render: renderLogs, interval: () => null }; // it follows the log itself
   } else if (hash === "/settings") {

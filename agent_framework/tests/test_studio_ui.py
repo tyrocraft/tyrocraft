@@ -1032,7 +1032,7 @@ const [url, run] = process.argv.slice(1);
   // Every section starts at one left edge, and its controls share a height
   out.edges = {};
   out.heights = {};
-  for (const hash of ["/", "/workflows", "/inbox", "/analytics", "/schedules", "/logs", "/schemas", "/settings", workflow, run]) {
+  for (const hash of ["/", "/workflows", "/inbox", "/analytics", "/schedules", "/schedules/new", "/logs", "/schemas", "/settings", workflow, run]) {
     page = await open(1400, hash, "main h2");
     await page.locator("main > :nth-child(2)").waitFor({ state: "attached" });
     out.edges[hash] = await page.evaluate(() => document.querySelector("main h2").closest("main > *").getBoundingClientRect().x);
@@ -1158,6 +1158,89 @@ def test_page_layouts(tmp_path: Path) -> None:
     editor = layout["editor"]
     assert editor["textarea"] == editor["input"]
     assert all(label[0].isupper() for label in editor["types"])
+
+
+_SCHEDULE_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(String(error)));
+  const form = page.locator(".settings-card");
+  const button = (name) => form.getByRole("button", { name });
+  const open = page.locator(".page-actions").getByRole("link", { name: "New schedule" });
+  const cron = form.getByPlaceholder("0 9 * * 1-5");
+  const hash = () => page.evaluate(() => location.hash);
+  const shot = (name) => shots && page.screenshot({ path: `${shots}/${name}.png` });
+  await page.goto(`${url}/#/schedules`);
+  await page.locator(".empty").waitFor();
+  out.atFirst = await page.locator("main textarea").count();
+  await open.click();
+  await cron.waitFor();
+  out.new = [await hash(), await page.locator(".breadcrumb").textContent(), await page.locator("nav a.active").textContent()];
+  await form.getByRole("link", { name: "Cancel" }).click();
+  await page.locator(".empty").waitFor();
+  await page.goBack();
+  await cron.fill("nonsense");
+  await button("Create schedule").click();
+  await form.locator(".error, .problem").first().waitFor(); // a refused schedule keeps the form
+  await cron.fill("0 9 * * 1-5");
+  await shot("schedule-new");
+  await button("Create schedule").click();
+  await page.locator("td.row-action").waitFor();
+  out.afterCreate = await hash();
+  await shot("schedule-list");
+  await page.locator("td.row-action").getByRole("link", { name: "Edit" }).click();
+  await cron.waitFor();
+  await page.reload(); // the form has its own address
+  await cron.waitFor();
+  out.edited = [await page.locator("h2").textContent(), await cron.inputValue()];
+  await cron.fill("0 8 * * *");
+  await button("Save").click();
+  await page.locator("td code", { hasText: "0 8 * * *" }).waitFor();
+  out.afterSave = await hash();
+  await page.goto(`${url}/#/schedules/gone`);
+  out.gone = await page.locator("main .error").textContent();
+  await page.setViewportSize({ width: 390, height: 740 });
+  await page.goto(`${url}/#/schedules/new`);
+  await cron.waitFor();
+  out.phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  await shot("schedule-phone");
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_schedules_are_created_and_edited_on_their_own_page(tmp_path: Path) -> None:
+    app = create_app(
+        tmp_path / "status.sqlite",
+        EXAMPLES_DIR,
+        llm_client=_FailingClient(),
+        default_model="m",
+        schedule_interval_seconds=None,
+    )
+    with TestClient(app) as client, _serving(app) as url:
+        client.get("/api/schedules").raise_for_status()  # creates the store
+        done = subprocess.run(
+            ["node", "-e", _SCHEDULE_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["errors"] == []
+    assert out["atFirst"] == 0  # the list has no form
+    assert out["new"] == ["#/schedules/new", "Schedules/New schedule", "Schedules"]
+    assert out["edited"] == ["Edit schedule", "0 9 * * 1-5"]
+    assert out["afterCreate"] == out["afterSave"] == "#/schedules"
+    assert "doesn't exist" in out["gone"]
+    assert out["phoneOverflow"] <= 0
 
 
 _ANALYTICS_SCRIPT = r"""
