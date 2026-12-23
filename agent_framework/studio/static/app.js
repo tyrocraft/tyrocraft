@@ -480,8 +480,14 @@ function jsonScalar(value, key) {
       el("button", { class: "link", onclick: toggle(true) }, `show all ${value.length} characters`));
 }
 
-// One captured input or output: its size, Copy and Download (saved as <name>.json; not when
-// truncated) in the corner of its JSON tree (or a truncated preview)
+// A JSON tree with Copy and Download (saved as <name>.json) in its corner
+function jsonBox(value, key, title, name, openLevels = null) {
+  return el("div", { class: "json-box" },
+    el("div", { class: "json" }, jsonTree(value, key, 0, null, openLevels)),
+    jsonActions(title, { text: () => JSON.stringify(value, null, 2), filename: `${name}.json` }));
+}
+
+// One captured input or output: its size and its JSON (or a truncated preview)
 function payloadPanel(payload, title, key, name) {
   if (!payload) return el("div", { class: "payload" }, el("h4", {}, title), el("p", { class: "muted" }, "Not recorded."));
   return el("div", { class: "payload" },
@@ -493,9 +499,7 @@ function payloadPanel(payload, title, key, name) {
           "since the payload was larger than the status logger's max_payload_bytes."),
         el("pre", { class: "json" }, payload.preview),
       ]
-      : el("div", { class: "json-box" },
-        el("div", { class: "json" }, jsonTree(payload.data, key)),
-        jsonActions(title, { text: () => JSON.stringify(payload.data, null, 2), filename: `${name}.json` })));
+      : jsonBox(payload.data, key, title, name));
 }
 
 function memoryCounts(used, learned) {
@@ -1345,7 +1349,7 @@ function logSection(logs) {
     el("td", { class: "mono" }, r.logged_at.slice(11, 23)),
     el("td", { class: ["ERROR", "CRITICAL"].includes(r.level) ? "error" : "" }, r.level),
     el("td", { class: "mono" }, r.logger),
-    el("td", {}, r.message, r.exception ? el("pre", { class: "mono" }, r.exception) : null)));
+    logMessage(r)));
   const count = el("span", { class: "muted" });
   const apply = (level) => {
     const minimum = LOG_LEVELS.indexOf(level);
@@ -1358,10 +1362,10 @@ function logSection(logs) {
   apply(prefs().logLevel);
   return [
     el("div", { class: "log-heading" }, el("h3", {}, "Log"), level, count),
-    el("table", {},
+    el("div", { class: "log-run" }, el("table", {},
       el("thead", {}, el("tr", {},
         el("th", {}, "Time"), el("th", {}, "Level"), el("th", {}, "Logger"), el("th", {}, "Message"))),
-      el("tbody", {}, rows)),
+      el("tbody", {}, rows))),
   ];
 }
 

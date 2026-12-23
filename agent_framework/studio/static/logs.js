@@ -3,12 +3,13 @@
 // (GET api/logs). The page follows the newest records while its list is at the bottom;
 // scrolling up, opening a record or selecting text stops that, and older records load on the
 // way up. Uses el, fill, show, pageHead, choice, copyButton, fetchJson, setLive, prefs,
-// setPref and generation from app.js and settings.js (called after both are loaded).
+// setPref, generation, treeState, jsonTree and jsonBox from app.js and settings.js (called after both are loaded).
 
 const LOG_PAGE = 100; // records per request
 const LOG_POLL_MS = 2000;
 const LOG_ROWS = 2000; // while following, older rows above these are dropped (they load again)
 const LOG_EDGE = 24; // px from the bottom that count as "at the bottom"
+const LOG_LINE = 500; // characters of a message its line holds, more than fit in one
 const logFilter = { source: "", q: "" }; // kept while the page is open; the level is a preference
 let logPage = null; // the page on screen: { generation, catchUp }
 
@@ -25,21 +26,47 @@ function logRow(record, onopen) {
     ? el("a", { href: `#/runs/${encodeURIComponent(record.run_id)}`, title: `Open run ${record.run_id}` },
       record.workflow_name || record.workflow_id || record.run_id.slice(0, 8))
     : el("span", { class: "muted" }, lib.logOrigin(record.logger));
-  const details = el("div", { class: "log-details", hidden: "" });
-  const message = el("button", { type: "button", class: "link log-message", "aria-expanded": "false" }, record.message);
-  message.addEventListener("click", () => {
-    if (!document.getSelection().isCollapsed) return; // selected its text, e.g. to copy it
-    details.hidden = !details.hidden;
-    message.setAttribute("aria-expanded", String(!details.hidden));
-    if (!details.hidden && !details.childNodes.length) fill(details, logDetails(record));
-    onopen();
-  });
   return el("tr", { "data-seq": record.seq, "data-level": record.level },
     el("td", { class: "mono log-time", title: new Date(record.logged_at).toLocaleString() }, lib.logTime(record.logged_at, Date.now())),
     el("td", {}, el("span", { class: `log-level ${record.level.toLowerCase()}` }, record.level)),
     el("td", { class: "log-origin" }, origin),
     el("td", { class: "mono log-node" }, record.node_id || ""),
-    el("td", {}, message, details));
+    logMessage(record, onopen));
+}
+
+// A record's cell with its message on one line; a click opens it in full, the JSON in it as
+// trees, with its details. What is open stays open when the page is drawn again (treeState).
+function logMessage(record, onopen = () => {}) {
+  const key = `log:${record.run_id}:${record.seq ?? record.logged_at}`;
+  const details = el("div", { class: "log-details" });
+  const message = el("button", { type: "button", class: "link log-message" });
+  let parts = null; // read once it opens
+  const draw = () => {
+    const open = treeState.get(key) === true;
+    if (open && !parts) {
+      parts = window.studioLib.messageParts(record.message);
+      const [first, ...rest] = parts;
+      fill(details, (first.text === undefined ? parts : rest).map((part, i) => logPart(part, `${key}/${i}`)), logDetails(record));
+    }
+    message.textContent = open ? parts[0].text ?? "JSON" : record.message.slice(0, LOG_LINE);
+    message.setAttribute("aria-expanded", String(open));
+    details.hidden = !open;
+  };
+  message.addEventListener("click", () => {
+    if (!document.getSelection().isCollapsed) return; // selected its text, e.g. to copy it
+    treeState.set(key, treeState.get(key) !== true);
+    draw();
+    onopen();
+  });
+  draw();
+  return el("td", { class: "log-cell" }, message, details);
+}
+
+// A part of an open message: text, or JSON with its nested objects and arrays folded
+function logPart(part, key) {
+  return part.text === undefined
+    ? jsonBox(part.value, key, "JSON", "log", 1)
+    : part.text.trim() ? el("p", { class: "mono log-text" }, part.text.trim()) : null;
 }
 
 function logDetails(record) {

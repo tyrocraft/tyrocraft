@@ -64,6 +64,53 @@ def _lib(*calls: Tuple[str, List[Any]]) -> List[Any]:
     return json.loads(done.stdout)  # type: ignore[no-any-return]
 
 
+@needs_node
+def test_message_parts_finds_json_and_python_data() -> None:
+    options = {
+        "url": "/chat",
+        "files": None,
+        "stream": False,
+        "timeout": 1799.94,
+        "messages": [{"role": "user", "content": "It's \"new\"\n\\ caf\xe9 \x07 {'a': ["}],
+        "empty": {},
+    }
+    cases: List[Tuple[str, Any]] = [
+        (f"Request options: {options!r}", [{"text": "Request options: "}, {"value": options}]),
+        (json.dumps(options), [{"value": options}]),
+        (
+            "Response: 200 Headers({'etag': 'W/\"4\"'}) done",
+            [{"text": "Response: 200 Headers("}, {"value": {"etag": 'W/"4"'}}, {"text": ") done"}],
+        ),
+        (
+            "value=(b'HTTP/1.1', 200, [(b'a', b'b')])",
+            [{"text": "value="}, {"value": ["HTTP/1.1", 200, [["a", "b"]]]}],
+        ),
+        (
+            "{'cast': <class 'a.B'>, 'at': f(1, 'x)'), 'id': 12345678901234567890, 3: 1}",
+            [
+                {
+                    "value": {
+                        "cast": "<class 'a.B'>",
+                        "at": "f(1, 'x)')",
+                        "id": "12345678901234567890",
+                        "3": 1,
+                    }
+                }
+            ],
+        ),
+    ]
+    # Text without any, or with data that is cut off, stays as it is
+    for text in [
+        "",
+        "Node a (run b) started [1/2] {x}",
+        "('one')",
+        "['a' is b]",
+        "{'a': [{'b': 1}, {'c",
+    ]:
+        cases.append((text, [{"text": text}]))
+    assert _lib(*[("messageParts", [text]) for text, _ in cases]) == [parts for _, parts in cases]
+
+
 NOW = 1_800_000_000_000  # ms
 HOUR = 3600 * 1000
 
@@ -1618,6 +1665,9 @@ app = create_app(sys.argv[1], schedule_interval_seconds=None)
 logger = logging.getLogger("agent_framework.tests.log_page")
 written = itertools.count(1)
 
+def request():
+    logger.info("Request options: %s", {"messages": [{"content": "long " * 400}], "files": None})
+
 def log(count: int):
     for n in itertools.islice(written, count):
         if n == 1:
@@ -1627,8 +1677,9 @@ def log(count: int):
                 logger.exception("could not claim a job")
         logger.info("entry %d", n)
 
-app.router.add_api_route("/log", log, methods=["POST"])
-app.router.routes.insert(0, app.router.routes.pop())  # before the static files
+for path, logs in (("/log", log), ("/request", request)):
+    app.router.add_api_route(path, logs, methods=["POST"])
+    app.router.routes.insert(0, app.router.routes.pop())  # before the static files
 sock = socket.socket()
 sock.bind(("127.0.0.1", 0))
 sock.listen()
@@ -1695,6 +1746,33 @@ const [url, shots] = process.argv.slice(1);
   await page.getByLabel("Lowest level shown").selectOption("WARNING");
   await page.waitForFunction(() => document.querySelectorAll(".log-box tbody tr").length === 1);
 
+  // A message takes one line until it opens: then its data is a tree, nested values folded.
+  // The run page's table shows the same
+  await page.getByLabel("Lowest level shown").selectOption("");
+  await page.request.post(`${url}/request`);
+  await page.getByLabel("Search the log").fill("options");
+  await page.waitForFunction(() => {
+    const messages = [...document.querySelectorAll(".log-box .log-message")];
+    return messages.length === 1 && messages[0].textContent.startsWith("Request options");
+  });
+  const opened = async (row) => {
+    const message = row.locator(".log-message");
+    const height = async () => (await message.boundingBox()).height;
+    const line = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".log-message")).lineHeight));
+    const closed = await height();
+    await message.click();
+    return { oneLine: closed < 1.5 * line, text: await message.textContent(),
+      tree: await row.locator(".json-node > summary").evaluateAll((all) => all.filter((s) => s.checkVisibility()).map((s) => s.textContent)),
+      wide: await page.evaluate(() => document.documentElement.scrollWidth) };
+  };
+  out.logged = await opened(rows.first());
+  if (shots) await page.screenshot({ path: `${shots}/logs-json.png` });
+  await page.evaluate(async () => {
+    const { records } = await (await fetch("api/logs?q=options")).json();
+    document.querySelector("main").replaceChildren(...logSection(records.map((r) => ({ ...r, run_id: "r1" }))));
+  });
+  out.ofRun = await opened(page.locator("main tbody tr"));
+
   const phone = await (await browser.newContext({ viewport: { width: 360, height: 740 } })).newPage();
   await phone.goto(`${url}/#/logs`);
   await phone.locator(".log-box tbody tr").first().waitFor();
@@ -1739,6 +1817,13 @@ def test_the_log_page_follows_until_you_read(tmp_path: Path) -> None:
     assert result["jumped"]["last"] == "entry 255"
     assert result["error"] == "OSError: database is locked"
     assert result["folded"] and result["unfolded"] and result["stopped"]
+    assert result["logged"] == result["ofRun"]
+    assert result["logged"] == {
+        "oneLine": True,
+        "text": "Request options: ",
+        "tree": ["{2 keys}", "messages: [1 item]"],
+        "wide": 1280,
+    }
     assert result["phoneWidth"] == 360 and result["tabs"]
     assert result["errors"] == []
 

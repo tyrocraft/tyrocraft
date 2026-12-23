@@ -1402,9 +1402,13 @@ td[data-label="Last run"] { white-space: nowrap; }
 .log-level.info { color: var(--info); }
 .log-level.warning { color: var(--warn); }
 .log-level:is(.error, .critical) { color: var(--bad); }
+.log-cell { width: 100%; max-width: 0; } /* the rest of the table's width, whatever is in it */
 button.link.log-message {
-  color: var(--fg); font: var(--regular) var(--text-xs)/var(--leading) var(--mono); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  color: var(--fg); font: var(--regular) var(--text-xs)/var(--leading) var(--mono); text-align: left; white-space: nowrap; user-select: text;
 }
+button.link.log-message[aria-expanded="true"], .log-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-text { margin: var(--space-2) 0; font-size: var(--text-xs); line-height: var(--leading); }
 button.link.log-message:hover { color: var(--accent); text-decoration: none; }
 .log-details { padding: var(--space-2) 0 var(--space-3); }
 .log-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-5); margin: var(--space-2) 0; }
@@ -1423,11 +1427,11 @@ button.primary.log-jump { position: absolute; left: 50%; bottom: var(--space-5);
 @media (max-width: 1240px) { .log-node { display: none; } }
 @media (max-width: 640px) {
   .log-box { height: calc(100vh - var(--log-top) - var(--space-9) - var(--space-6)); }
-  .log-box thead { display: none; }
-  .log-box :is(table, tbody) { display: block; }
-  .log-box tr { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: var(--line) solid var(--border); }
-  .log-box td { padding: 0; border: 0; }
-  .log-box td:last-child { flex-basis: 100%; }
+  :is(.log-box, .log-run) thead { display: none; }
+  :is(.log-box, .log-run) :is(table, tbody) { display: block; }
+  :is(.log-box, .log-run) tr:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: var(--line) solid var(--border); }
+  :is(.log-box, .log-run) td { padding: 0; border: 0; }
+  :is(.log-box, .log-run) td:last-child { flex-basis: 100%; max-width: none; min-width: 0; }
   /* Six sections in the tab bar */
   header nav > a, header nav details.more > summary { min-width: 0; padding: 0 var(--line); font-size: var(--text-2xs); }
 }

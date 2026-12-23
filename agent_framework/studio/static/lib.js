@@ -312,6 +312,110 @@
     return lines.slice(stack + 1).find((line) => /^\S/.test(line)) ?? lines[lines.length - 1];
   }
 
+  // A log message split into its text and the JSON objects and arrays in it, in order:
+  // [{ text } | { value }]. Python's notation counts too (dicts, tuples, bytes, None), as
+  // libraries log their requests; what has none in JSON (<object at …>) becomes its text.
+  function messageParts(message) {
+    const parts = [];
+    const start = /[{[(]\s*(?:b?["']|[{[(])/g;
+    let from = 0;
+    let match;
+    for (let tries = 0; tries < 20 && (match = start.exec(message)); tries++) {
+      const found = readLiteral(message, match.index);
+      if (found.cut) break; // the message ends within it: its pieces stay text
+      if (!found.end) { start.lastIndex = match.index + 1; continue; }
+      if (match.index > from) parts.push({ text: message.slice(from, match.index) });
+      parts.push({ value: found.value });
+      from = start.lastIndex = found.end;
+    }
+    if (from < message.length || !parts.length) parts.push({ text: message.slice(from) });
+    return parts;
+  }
+
+  // The object, array or tuple at text[at]: { value, end }, or {} if it isn't one ({ cut: true }: not closed)
+  function readLiteral(text, at) {
+    const CLOSING = { "{": "}", "[": "]", "(": ")" };
+    const ESCAPES = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", "\n": "" };
+    const WORDS = { None: null, null: null, True: true, true: true, False: false, false: false };
+    let i = at;
+    const fail = () => { throw new SyntaxError(i >= text.length ? "cut" : "not a literal"); };
+    const space = () => { while (/\s/.test(text[i] ?? "")) i++; };
+
+    function string() {
+      const quote = text[i++];
+      let value = "";
+      for (;;) {
+        if (i >= text.length) fail();
+        const c = text[i++];
+        if (c === quote) return value;
+        if (c !== "\\") { value += c; continue; }
+        const code = /^(?:x[\da-f]{2}|u[\da-f]{4}|U[\da-f]{8})/i.exec(text.slice(i, i + 9))?.[0];
+        const point = code ? parseInt(code.slice(1), 16) : NaN;
+        if (point <= 0x10ffff) { value += String.fromCodePoint(point); i += code.length; continue; }
+        const escaped = text[i++] ?? "";
+        value += ESCAPES[escaped] ?? (/["'\\/]/.test(escaped) ? escaped : `\\${escaped}`);
+      }
+    }
+
+    // A number, a constant or any other expression, up to the next separator outside its brackets
+    function word(isKey) {
+      const begin = i;
+      const angled = text[i] === "<";
+      let depth = 0;
+      for (; ; i++) {
+        if (i >= text.length) fail();
+        const c = text[i];
+        if (depth === 0 && (/[,}\])]/.test(c) || (isKey && c === ":"))) break;
+        if (/["']/.test(c)) { string(); i--; }
+        else if (/[{[(]/.test(c) || (angled && c === "<")) depth++;
+        else if (/[}\])]/.test(c) || (angled && c === ">")) depth--;
+      }
+      const raw = text.slice(begin, i).trim();
+      if (!raw) fail();
+      if (Object.hasOwn(WORDS, raw)) return WORDS[raw];
+      const number = /^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw) ? Number(raw) : NaN;
+      return Number.isFinite(number) && (!Number.isInteger(number) || Number.isSafeInteger(number)) ? number : raw;
+    }
+
+    function value(depth, isKey = false) {
+      space();
+      if (/^b?["']/.test(text.slice(i, i + 2))) {
+        if (text[i] === "b") i++;
+        return string();
+      }
+      return CLOSING[text[i]] && !isKey ? collection(depth + 1) : word(isKey);
+    }
+
+    function collection(depth) {
+      if (depth > 100) fail();
+      const open = text[i++];
+      const items = [];
+      let pairs = open === "{";
+      let commas = 0;
+      for (;;) {
+        space();
+        if (text[i] === CLOSING[open]) break;
+        const item = value(depth, pairs);
+        space();
+        if (pairs && text[i] === ":") { i++; items.push([String(item), value(depth)]); space(); }
+        else if (pairs && items.length) fail();
+        else { pairs = false; items.push(item); } // a list, a tuple or a set
+        if (text[i] === ",") { i++; commas++; }
+        else if (text[i] !== CLOSING[open]) fail();
+      }
+      i++;
+      if (open === "(" && items.length === 1 && !commas) fail(); // only in brackets
+      return pairs ? Object.fromEntries(items) : items;
+    }
+
+    try {
+      return { value: collection(0), end: i };
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return { cut: error.message === "cut" };
+    }
+  }
+
   // A metric's newest measured value in a history's points, or null
   function latestValue(points, key) {
     return [...points].reverse().find((point) => (point[key] ?? null) !== null)?.[key] ?? null;
@@ -387,7 +491,7 @@
     return found;
   }
 
-  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, cronText, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, currentExecutions, failedNode, prefill, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
