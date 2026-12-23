@@ -55,8 +55,7 @@ function actionIcon(action) {
 
 // A page's key facts as a grid of tiles: [term, value] pairs (null skipped). Long values
 // span two columns (WIDE_FACTS) or the whole row (Description).
-const WIDE_FACTS = new Set(["Workflow", "Run ID", "Run", "File", "Source", "Started", "Finished", "Created", "Times out",
-  "Critical path"]);
+const WIDE_FACTS = new Set(["Workflow", "Run ID", "Run", "File", "Source", "Started", "Finished", "Created", "Times out"]);
 function facts(pairs) {
   return el("dl", { class: "summary facts" }, pairs.filter(Boolean).map(([term, value]) =>
     el("div", { class: term === "Description" ? "fact full" : WIDE_FACTS.has(term) ? "fact wide" : "fact" },
@@ -1519,7 +1518,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
         : el("aside", { class: "run-panel" }, el("h3", {}, "Run this workflow"),
           el("p", { class: "muted" }, "Fix the validation errors to run it: Edit opens a copy to fix on the Create page.")))],
     nodes: nodesSection || el("p", { class: "empty" }, "No nodes."),
-    plan: [el("h3", {}, "Execution plan"), planSection],
+    plan: planSection,
     definition: definitionSection,
     runs: recent.length
       ? [runTable(recent.map((run) => runRow(run, Math.max(1, ...recent.map((r) => r.duration_ms || 0)), { workflow: false })),
@@ -1684,6 +1683,102 @@ function runPanel(detail, params) {
   return panel;
 }
 
+// The Plan tab's KPI cards
+function planTiles(definition, plan) {
+  const { oneByOne, stages, widest } = window.studioLib.planItems(definition, plan);
+  const inside = plan.total_nodes - plan.execution_order.length;
+  const atOnce = Math.min(widest, definition.global_config?.max_parallel_nodes ?? widest);
+  const outputs = plan.output_nodes;
+  return el("section", { class: "tiles side-tiles", "aria-label": "Execution plan" },
+    tile(oneByOne ? "Steps" : "Stages", stages, { note: oneByOne ? "one after the other" : "each starts when the one before it is done" }),
+    tile("At once", atOnce, { note: oneByOne ? `runs one node at a time (${definition.execution_strategy})` : "the most nodes that run together" }),
+    tile("Nodes", plan.total_nodes, { note: inside ? `${inside} of them inside other nodes` : "none inside other nodes" }),
+    tile("Returns", outputs.length === 1 ? outputs[0] : `${outputs.length} nodes`,
+      { note: outputs.length === 1 ? "its output is the workflow's result" : outputs.join(", ") }));
+}
+
+// The plan as a list of nodes in the order they run, beside the selected node's connections
+const planStates = new Map(); // workflow -> { selected: node_id, open: containers whose nodes show }
+function planBrowser(detail, context) {
+  const lib = window.studioLib;
+  const { oneByOne, items } = lib.planItems(detail.definition, detail.plan);
+  if (!planStates.has(context)) planStates.set(context, { selected: null, open: new Set() });
+  const state = planStates.get(context);
+  const chosen = items.find((item) => item.node_id === state.selected) || items[0];
+  const browser = el("div", { class: "workflow-layout plan" });
+  const redraw = (focus) => {
+    const next = planBrowser(detail, context);
+    browser.replaceWith(next);
+    [...next.querySelectorAll("[data-focus]")].find((e) => e.dataset.focus === focus)?.focus();
+  };
+  const select = (id) => {
+    state.selected = id;
+    for (let up = items.find((item) => item.node_id === id)?.parent; up; up = items.find((item) => item.node_id === up)?.parent) state.open.add(up);
+    redraw(`select:${id}`);
+  };
+  const before = lib.planReach(items, chosen, "before");
+  const after = lib.planReach(items, chosen, "after");
+  const roleOf = (item) => {
+    if (item.node_id === chosen.node_id) return "selected";
+    if (item.parent !== chosen.parent) return null;
+    return before.has(item.node_id) ? "before" : after.has(item.node_id) ? "after" : null;
+  };
+  const word = oneByOne ? "Step" : "Stage";
+  const shown = new Set(); // the containers whose nodes show: open, and so are those around them
+  const rows = items.filter((item) => {
+    const visible = !item.parent || shown.has(item.parent);
+    if (visible && state.open.has(item.node_id)) shown.add(item.node_id);
+    return visible;
+  }).map((item, i, all) => {
+    const starts = item.stage !== all[i - 1]?.stage;
+    const role = roleOf(item);
+    const open = state.open.has(item.node_id);
+    return el("li", { class: ["plan-row", starts ? "starts" : null, role].filter(Boolean).join(" "), style: `--depth: ${item.depth}` },
+      el("span", { class: "plan-stage" }, starts ? `${word} ${item.stage}` : ""),
+      el("button", {
+        type: "button", class: "plan-node", "data-focus": `select:${item.node_id}`, "aria-pressed": String(role === "selected"),
+        onclick: () => select(item.node_id),
+      }, typeIcon(item.type), el("span", { class: "plan-name" }, item.node_id),
+      item.returns ? el("span", { class: "muted" }, "returns") : item.fallback ? el("span", { class: "muted" }, "fallback") : null,
+      role && role !== "selected" ? el("span", { class: "plan-role" }, role) : null),
+      item.note
+        ? el("button", {
+          type: "button", class: "link plan-toggle", "data-focus": `open:${item.node_id}`, "aria-expanded": String(open),
+          "aria-label": `${item.node_id}: ${item.note}`,
+          onclick: () => { state.open[open ? "delete" : "add"](item.node_id); redraw(`open:${item.node_id}`); },
+        }, item.note)
+        : null);
+  });
+
+  const typeOf = (id) => items.find((item) => item.node_id === id)?.type;
+  const links = (title, ids, none) => (ids.length || none
+    ? el("div", {}, el("h4", {}, title),
+      ids.length
+        ? el("div", { class: "plan-links" }, ids.map((id) =>
+          el("button", { type: "button", class: "plan-node", onclick: () => select(id) }, typeIcon(typeOf(id)), el("span", { class: "plan-name" }, id))))
+        : el("p", { class: "muted" }, none))
+    : null);
+  const inside = items.filter((item) => item.parent === chosen.node_id).map((item) => item.node_id);
+  const node = detail.definition.nodes.find((n) => n.node_id === chosen.node_id) || {};
+  fill(browser,
+    el("ol", { class: "workflow-main plan-list", "aria-label": "Nodes in the order they run" }, rows),
+    el("div", { class: "panel-slot" }, el("aside", { class: "node-panel", "aria-label": "Selected node" },
+      el("h3", { class: "mono" }, typeIcon(chosen.type), chosen.node_id),
+      el("p", { class: "muted" }, `${chosen.type} · ${word.toLowerCase()} ${chosen.stage}`),
+      node.description ? el("p", {}, node.description) : null,
+      chosen.parent ? links("Runs inside", [chosen.parent]) : null,
+      links("Waits for", chosen.before, chosen.parent ? null : "Nothing: it can start right away."),
+      oneByOne ? null : links("Runs at the same time", chosen.beside),
+      links("Needed by", chosen.after, chosen.parent ? null : "No other node."),
+      after.size > chosen.after.length
+        ? el("p", { class: "muted" }, `${after.size} later nodes depend on it, directly or through others.`) : null,
+      inside.length ? links(`Inside it: ${chosen.note}`, inside) : null,
+      detail.file
+        ? el("p", {}, el("a", { href: `#/workflows/${workflowPath(detail.file)}?tab=nodes` }, "Model requirements and prompts"))
+        : null)));
+  return browser;
+}
+
 // The sections of a workflow page for a describe() response (GET /api/workflows/{file},
 // POST /api/validate): summary, errors, names left to the engine, plan, nodes (the pages
 // draw the graph above it: the Workflow page read-only, the Create page as its canvas)
@@ -1704,15 +1799,7 @@ async function workflowSections(detail) {
     ]);
 
   const planSection = plan
-    ? [
-      el("p", { class: "muted" }, "Stages: the nodes in a stage can run in parallel (top-level nodes only)."),
-      facts([
-        ...plan.parallel_groups.map((group, index) => [`Stage ${index + 1}`, group.join(", ")]),
-        ...Object.entries(plan.contained_nodes).map(([container, children]) => [`${container} runs`, children.join(", ")]),
-        ["Critical path", plan.critical_path.join(" → ")],
-        ["Output nodes", plan.output_nodes.join(", ")],
-      ]),
-    ]
+    ? [planTiles(definition, plan), planBrowser(detail, context)]
     : el("p", { class: "muted" }, "No execution plan until the validation errors are fixed.");
 
   // Task nodes: a "Prompt" toggle opens a full-width row with the prompt template

@@ -321,7 +321,64 @@
       .sort(([a], [b]) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).map(([, node]) => node);
   }
 
-  const api = { latestValue, worstFirst, logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  // How a node runs the nodes inside it (count of them), in words
+  function insideNote(type, count) {
+    if (type === "loop") return `repeats ${count} node${count === 1 ? "" : "s"}`;
+    if (type === "group") return `runs all ${count}`;
+    if (type === "conditional" || type === "switch") return count > 1 ? `one of ${count}` : "if needed";
+    return "has a fallback";
+  }
+
+  // What the Plan tab shows of a valid definition and its execution_plan(): one item per node, in
+  // the order they run, the nodes inside a container following it (parent, depth). Stages are the
+  // plan's parallel groups; a sequential workflow runs one node at a time, so each is a step of its own.
+  // before / after: the nodes beside it (same parent) that it waits for / that wait for it
+  function planItems(definition, plan) {
+    const nodes = Object.fromEntries(definition.nodes.map((node) => [node.node_id, node]));
+    const oneByOne = ["sequential", "single_task"].includes(plan.execution_strategy ?? "sequential");
+    const stages = oneByOne ? plan.execution_order.map((id) => [id]) : plan.parallel_groups;
+    const within = (id, found = new Set()) => {
+      for (const child of plan.contained_nodes[id] || []) if (!found.has(child)) within(child, found.add(child));
+      return found;
+    };
+    // A loop's body also lists the nodes its own containers run: those belong to the inner one
+    const children = (id) => (plan.contained_nodes[id] || []).filter((child, _, all) =>
+      child !== id && !all.some((other) => other !== child && within(other).has(child) && !within(child).has(other)));
+    const items = [];
+    const add = (ids, siblings, stage, parent, depth) => {
+      for (const id of ids) {
+        const inside = children(id);
+        const fallback = nodes[id]?.error_handling?.fallback_node;
+        const before = [...new Set((nodes[id]?.dependencies || [])
+          .map((dep) => siblings.find((other) => other === dep || within(other).has(dep))))].filter((dep) => dep && dep !== id);
+        const own = inside.filter((child) => child !== fallback).length;
+        items.push({
+          node_id: id, type: nodes[id]?.node_type ?? "task", stage, parent, depth, before, after: [],
+          beside: parent ? [] : ids.filter((other) => other !== id),
+          inside: within(id).size, note: inside.length ? insideNote(own ? nodes[id]?.node_type : null, own) : null,
+          fallback: Boolean(parent) && nodes[parent]?.error_handling?.fallback_node === id,
+          returns: plan.output_nodes.includes(id),
+        });
+        add(inside, inside, stage, id, depth + 1);
+      }
+    };
+    stages.forEach((ids, index) => add(ids, stages.flat(), index + 1, null, 0));
+    for (const item of items) {
+      for (const dep of item.before) items.find((other) => other.node_id === dep && other.parent === item.parent)?.after.push(item.node_id);
+    }
+    return { oneByOne, stages: stages.length, widest: Math.max(0, ...stages.map((ids) => ids.length)), items };
+  }
+
+  // The nodes reached from one along key ("before" or "after"), directly or through others
+  function planReach(items, item, key, found = new Set()) {
+    for (const id of item[key]) {
+      const next = items.find((other) => other.node_id === id && other.parent === item.parent);
+      if (next && !found.has(id)) planReach(items, next, key, found.add(id));
+    }
+    return found;
+  }
+
+  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, currentExecutions, failedNode, prefill, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;

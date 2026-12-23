@@ -23,6 +23,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from agent_framework.core.dependency_graph import execution_plan  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_studio import (  # noqa: E402
     _finished,
@@ -698,6 +699,63 @@ def test_kpi_cards_are_consistent_across_pages() -> None:
     assert "analyticsTiles(data.workflows)" in _function(analytics, "renderAnalyticsOverview")
 
 
+def _plan_items(definition: Dict[str, Any]) -> Dict[str, Any]:
+    plan = execution_plan(definition)
+    return _lib(("planItems", [definition, plan]))[0]  # type: ignore[no-any-return]
+
+
+@needs_node
+def test_plan_items_follow_the_stages_and_nest_containers() -> None:
+    definition = json.loads((EXAMPLES_DIR / "support_ticket_triage.json").read_text())
+    plan = _plan_items(definition)
+    assert (plan["oneByOne"], plan["stages"], plan["widest"]) == (False, 4, 3)
+    items = {item["node_id"]: item for item in plan["items"]}
+    assert len(items) == len(plan["items"]) == len(definition["nodes"])
+    gather = items["gather_context"]
+    assert gather["before"] == ["classify_ticket"]
+    assert gather["after"] == ["assemble_context"]
+    assert gather["beside"] == ["route_by_category", "check_urgency"]
+    assert gather["note"] == "runs all 2"
+    assert items["route_by_category"]["note"] == "one of 3"
+    assert items["summarize_history"]["note"] == "repeats 1 node"
+    assert items["find_articles"]["parent"] == "gather_context"
+    assert (items["find_articles"]["stage"], items["find_articles"]["depth"]) == (2, 1)
+    assert [i["node_id"] for i in plan["items"] if i["returns"]] == ["compose_reply"]
+
+
+@needs_node
+def test_plan_items_of_a_sequential_workflow_are_one_step_each() -> None:
+    definition = {
+        "execution_strategy": "sequential",
+        "nodes": [
+            {"node_id": "a", "node_type": "task", "error_handling": {"fallback_node": "spare"}},
+            {"node_id": "spare", "node_type": "task"},
+            {"node_id": "b", "node_type": "task"},
+            # Depends on a node inside a: it waits for a
+            {"node_id": "c", "node_type": "task", "dependencies": ["spare", "b"]},
+        ],
+    }
+    plan = _plan_items(definition)
+    assert (plan["oneByOne"], plan["stages"], plan["widest"]) == (True, 3, 1)
+    items = {item["node_id"]: item for item in plan["items"]}
+    assert items["a"]["note"] == "has a fallback"
+    assert items["spare"]["fallback"] and items["spare"]["parent"] == "a"
+    assert sorted(items["c"]["before"]) == ["a", "b"]
+    assert items["c"]["stage"] == 3
+
+
+@needs_node
+def test_plan_items_put_nested_nodes_under_their_own_container() -> None:
+    # The loop's body also names the nodes its conditional and switch run
+    path = Path(__file__).resolve().parents[1] / "workflows" / "workflow_builder.json"
+    items = _plan_items(json.loads(path.read_text()))["items"]
+    assert len({item["node_id"] for item in items}) == len(items) == 16
+    parents = {item["node_id"]: (item["parent"], item["depth"]) for item in items}
+    assert parents["tool_selector"] == ("select_tools_if_available", 2)
+    assert parents["rice_prompt_builder"] == ("route_to_prompt_builder", 2)
+    assert parents["model_recommender"] == ("subtask_processing", 1)
+
+
 @needs_node
 def test_fingerprint_ignores_heartbeats() -> None:
     def run(beat: str, status: str = "suspended") -> Dict[str, Any]:
@@ -1170,6 +1228,83 @@ def test_page_layouts(tmp_path: Path) -> None:
     assert all(label[0].isupper() for label in editor["types"])
 
 
+_PLAN_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(String(error)));
+  const shot = (name) => shots && page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
+  const list = page.locator(".plan-list");
+  const node = (name) => list.locator(".plan-node").filter({ hasText: name });
+  const names = () => list.locator(".plan-name").allTextContents();
+  const roles = () => list.evaluate((e) => Object.fromEntries([...e.querySelectorAll(".plan-role")]
+    .map((role) => [role.closest("li").querySelector(".plan-name").textContent, role.textContent])));
+  const panel = page.locator(".plan .node-panel");
+  await page.goto(`${url}/#/workflows/support_ticket_triage.json?tab=plan`);
+  await list.waitFor();
+  out.tiles = await page.locator(".tiles .tile-value").allTextContents();
+  out.closed = await names();
+  out.icons = await list.locator(".plan-node > svg.i").count();
+  await node("gather_context").click();
+  out.roles = await roles();
+  out.focus = await page.evaluate(() => document.activeElement.dataset.focus);
+  await shot("plan");
+  await panel.getByRole("button", { name: "find_articles" }).click(); // opens its container
+  out.opened = await names();
+  out.inner = await panel.locator("h3").textContent();
+  const toggle = page.getByRole("button", { name: "gather_context: runs all 2" });
+  out.expanded = await toggle.getAttribute("aria-expanded");
+  await shot("plan-inner");
+  await toggle.click();
+  out.closedAgain = await names();
+  await page.setViewportSize({ width: 390, height: 800 });
+  out.phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  await shot("plan-phone");
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto(`${url}/#/workflows/simple_sequential_workflow.json?tab=plan`);
+  await page.getByText("Step 3").waitFor();
+  out.sequential = [await page.locator(".tiles .tile-label").allTextContents(), await page.getByText("Runs at the same time").count()];
+  await shot("plan-sequential");
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_the_plan_shows_what_a_node_waits_for(tmp_path: Path) -> None:
+    app = create_app(tmp_path / "status.json", EXAMPLES_DIR)
+    with _serving(app) as url:
+        done = subprocess.run(
+            ["node", "-e", _PLAN_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["errors"] == []
+    assert out["tiles"] == ["4", "3", "15", "compose_reply"]
+    assert len(out["closed"]) == 7 and "find_articles" not in out["closed"]
+    assert out["icons"] == 7  # each node has its type's icon, as in the graph
+    assert out["roles"] == {
+        "classify_ticket": "before",
+        "assemble_context": "after",
+        "compose_reply": "after",
+    }
+    assert out["focus"] == "select:gather_context"
+    assert out["inner"] == "find_articles" and "find_articles" in out["opened"]
+    assert out["expanded"] == "true"
+    assert out["closedAgain"] == out["closed"]
+    assert out["phoneOverflow"] <= 0
+    labels, beside = out["sequential"]
+    assert labels[0] == "Steps" and beside == 0
+
+
 _SCHEDULE_SCRIPT = r"""
 const { chromium } = require("playwright");
 const [url, shots] = process.argv.slice(1);
@@ -1414,6 +1549,7 @@ def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) ->
 _LOG_SERVER = """
 import itertools, logging, socket, sys
 import uvicorn
+from agent_framework.core.dependency_graph import execution_plan  # noqa: E402
 from agent_framework.studio import create_app
 
 app = create_app(sys.argv[1], schedule_interval_seconds=None)
