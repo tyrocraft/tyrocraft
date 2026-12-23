@@ -43,7 +43,7 @@ REPLY = (
 
 @dataclass(frozen=True)
 class Shot:
-    """A screenshot: the page (``{waiting}``, ``{done}``: the demo's IDs) and what to do on it."""
+    """A screenshot: the page (``{waiting}``, ``{done}``, ...: :func:`_seed`'s IDs) and what to do on it."""
 
     page: str
     clip: str = ""  # CSS selector of the part to show (default: the window)
@@ -60,6 +60,10 @@ SHOTS: Dict[str, Shot] = {
     "run-panel": Shot("/workflows/reply_approval.json", clip=".run-panel"),
     "run-result": Shot("/runs/{done}"),
     "schedule": Shot("/schedules", clip=".run-form", fill="0 9 * * 1-5"),
+    "new-workflow": Shot("/create?start"),
+    "editor": Shot("/workflows/reply_approval.json", click="Edit"),
+    "failed-run": Shot("/runs/{rejected_run}"),
+    "analytics": Shot("/analytics/reply_approval"),
 }
 
 
@@ -87,10 +91,13 @@ def _wait_for(check: Any, timeout: float = 30) -> Any:
 
 
 def _seed(client: Any) -> Dict[str, str]:
-    """An approved, a rejected and a waiting run; the IDs the pages need."""
+    """Earlier runs for the analytics, then an approved, a rejected and a waiting run;
+    the IDs the pages need."""
     example = json.loads(WORKFLOW.read_text(encoding="utf-8"))["workflow_input"]["examples"][0]
     ids: Dict[str, str] = {}
-    for name, action in (("done", "approve"), ("rejected", "reject"), ("waiting", None)):
+    earlier = [(f"earlier{i}", "reject" if i in (3, 4, 8, 13) else "approve") for i in range(20)]
+    last = [("done", "approve"), ("rejected", "reject"), ("waiting", None)]
+    for name, action in [*earlier, *last]:
         started = client.post("/api/runs", json={"file": WORKFLOW.name, "input": example})
         started.raise_for_status()
         ids[f"{name}_run"] = run_id = started.json()["run_id"]
@@ -161,7 +168,7 @@ def take(images: Path) -> List[str]:
         shots = {
             name: {**asdict(shot), "page": shot.page.format(**ids)} for name, shot in SHOTS.items()
         }
-        runs = [ids["done_run"], ids["rejected_run"], ids["waiting_run"]]
+        runs = [run_id for name, run_id in ids.items() if name.endswith("_run")]
         job = {
             "url": url,
             "images": str(images),

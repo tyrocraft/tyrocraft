@@ -15,6 +15,10 @@ const steady = (text) => text
   .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)/g, (iso) => new Date(
     DEMO_START + Math.floor((Date.parse(iso) - job.seededAt) / STEP) * STEP).toISOString())
   .replace(/"duration_ms":\s*[\d.]+/g, '"duration_ms":2400')
+  .replace(/"duration_ms":\s*\{[^{}]*\}/g, (spread) => spread.replace(/:\s*[\d.]+/g, ":2400"))
+  .replace(/"duration_p95":\s*[\d.]+/g, '"duration_p95":2400')
+  .replace(/\[[^[\]]*"duration_ms"[^[\]]*\]/g, "[]") // marked as slower than usual
+  .replace(/"p95_seconds":\s*[\d.]+/g, '"p95_seconds":2.4')
   .replace(/"timezone":\s*"[^"]*"/g, '"timezone":"Etc/UTC"'); // the server's
 
 // In the page: is a visible part of the new PNG different from the old image? The new one as WebP
@@ -48,16 +52,15 @@ async function compare([png, old]) {
     colorScheme: "light", reducedMotion: "reduce", locale: "en-GB", timezoneId: "UTC",
   });
   await context.addInitScript(() => localStorage.setItem("workflow-studio.responder", "Alex Kim"));
+  await context.clock.setFixedTime(DEMO_NOW);
   await context.route(/\/api\//, async (route) => {
     if (/\/events(\?|$)/.test(route.request().url())) return route.continue();
     const response = await route.fetch();
     return route.fulfill({ response, body: steady(await response.text()) });
   });
   const blank = await browser.newPage();
-  const changed = [];
-  for (const [name, shot] of Object.entries(job.shots)) {
+  const take = async ([name, shot]) => {
     const page = await context.newPage();
-    await page.clock.setFixedTime(DEMO_NOW);
     await page.goto(`${job.url}/#${shot.page}`);
     await page.locator("#view > *").first().waitFor();
     if (shot.click) await page.getByRole("button", { name: shot.click, exact: true }).click();
@@ -70,7 +73,7 @@ async function compare([png, old]) {
       const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       while (texts.nextNode()) {
         runs.forEach((id, i) => {
-          const fixed = `${i + 1}`.repeat(id.length);
+          const fixed = `${i + 1}`.repeat(id.length).slice(0, id.length);
           const node = texts.currentNode;
           const text = node.data.replaceAll(id, fixed).replaceAll(id.slice(0, 8), fixed.slice(0, 8));
           if (text !== node.data) node.data = text;
@@ -82,12 +85,11 @@ async function compare([png, old]) {
     const file = path.join(job.images, `${name}.webp`);
     const old = fs.existsSync(file) ? `data:image/webp;base64,${fs.readFileSync(file, "base64")}` : null;
     const webp = await blank.evaluate(compare, [`data:image/png;base64,${png}`, old]);
-    if (webp) {
-      fs.writeFileSync(file, Buffer.from(webp.split(",")[1], "base64"));
-      changed.push(name);
-    }
+    if (webp) fs.writeFileSync(file, Buffer.from(webp.split(",")[1], "base64"));
     await page.close();
-  }
+    return webp ? name : null;
+  };
+  const changed = (await Promise.all(Object.entries(job.shots).map(take))).filter(Boolean);
   await browser.close();
   process.stdout.write(JSON.stringify(changed));
 })().catch((error) => { console.error(error); process.exit(1); });

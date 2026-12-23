@@ -1,0 +1,40 @@
+# Track Quality
+
+How to see whether your workflows do well, notice when one gets worse, and use the Studio's recommendations. Open **Analytics**.
+
+## See how all workflows do
+
+Each row is a workflow with its last finished runs. Dry runs, cancelled runs and runs that aren't finished don't count.
+
+| Column | Meaning |
+|---|---|
+| **Success rate** | How many of the finished runs succeeded. A run that a person rejected counts as failed |
+| **Duration p50 / p95** | Half of the runs were faster than the first value, and 95 of 100 were faster than the second |
+| **Tokens p50 / p95** | The same for the amount of text the AI model processed, which usually decides the cost |
+| **Degrading** | The steps that do worse than before |
+| **Recommendations** | How many suggestions there are for this workflow |
+
+Workflows that are getting worse come first. **–** means that there are too few runs to say, not that something is wrong: give it a few more runs.
+
+An arrow beside a rate means that it moved clearly in the newest 10 runs compared with those before. Red means worse. Point at it to see both values.
+
+## Look at one workflow
+
+Click a workflow to see how it developed. Beside the heading **Workflow** you choose how many runs the charts cover.
+
+<!-- screenshot: analytics | The Analytics page of one workflow, with its charts -->
+
+- Each point in a chart sums up 10 runs. A chart is red while its value is getting worse, and a dashed line marks a new version of the workflow. If a rate drops right after one, that change is the likely cause.
+- **First-pass rate** shows how often the model's answers were usable at the first attempt. When it falls, runs may still succeed, but they take longer and cost more.
+- **Nodes** lists the steps, with those getting worse first. Click one to see its charts and its most frequent errors.
+
+## Use the recommendations
+
+When the runs show clearly enough what would help, the workflow's page lists it under **Recommendations**, with the evidence. New ones also appear in the **Inbox**.
+
+- **A button with the change**, such as *Try …* with the name of a model, opens a copy of the workflow with that change made. Nothing changes until you [save it](create-workflows.md#try-it-and-save-it).
+- Suggestions without such a button, for example to improve a step's instructions, need someone to edit the workflow.
+- **Dismiss** hides one suggestion until the numbers behind it change clearly.
+- **Acknowledge** takes the workflow's suggestions off the open Inbox list, and they stay on this page.
+
+After a change, look here again once the new version has run at least 10 times.

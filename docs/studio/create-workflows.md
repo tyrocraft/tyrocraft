@@ -1,0 +1,65 @@
+# Create a Workflow
+
+How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. Click **New workflow** at the top right to begin.
+
+<!-- screenshot: new-workflow | The ways to start a new workflow -->
+
+| Start with | When |
+|---|---|
+| **Describe it** | You know what you want done, but not how to build it. The best way for a first workflow |
+| **Start from a template** | A workflow in your Studio is close to what you need. You get a copy; the original stays as it is |
+| **Blank canvas** | You want to build it step by step yourself |
+| **Import JSON** | Someone sent you a workflow as a file or text |
+
+## Describe it in a chat
+
+This needs an AI model: without one, only a dry run can start, which doesn't build anything useful.
+
+1. Click **Describe it**. The page of *Clarify and build a workflow* opens: choose **Real run** and start it.
+2. Describe the task in your own words and click **Send**. Say what goes in, what should come out, and where a person should decide.
+3. Answer the questions. The number beside the message box shows how clear the task is, up to 100.
+4. When the assistant proposes the task, click **Build**, or write what to change.
+5. Wait until **Your workflow** shows the finished workflow. You can leave the page and come back to it from **Runs**.
+6. Click **Create as new workflow**. It opens in the editor: check it, try it and save it as described below.
+
+After 20 messages the assistant builds from what it knows so far.
+
+## Edit the steps
+
+The editor shows the steps as a graph. Everything you change is checked at once: **valid** at the top means that the workflow can run, **problems** are listed on the right. Click one to go to its step.
+
+<!-- screenshot: editor | The editor with a workflow's graph -->
+
+| To | Do this |
+|---|---|
+| Change a step | Click it and edit its form on the right, such as its instructions to the model (the system prompt) |
+| Add a step | Click its type under **Add a node**. It is placed after the selected step |
+| Reuse a step | Choose a workflow and a step under **Reuse** and click **Copy**. Then check where its input comes from |
+| Make a step wait for another | Drag the earlier step onto the later one |
+| Put a step into a group or loop | Drag it onto the group or loop and choose **Move … into …**. Drag it onto the empty canvas to take it out |
+| Remove a step or a line | Click it and press Delete |
+| Undo | Ctrl+Z, or the arrow at the top |
+
+The types you need most are **Task (LLM)**, a step the AI model does, and **Human**, a step that [asks a person](answer-requests.md). For branches and for what is passed from step to step you also need the **JSON** view: ask a developer if you aren't used to it.
+
+Your draft is kept in this browser until you save or discard it, also when you close the page. There is only one draft at a time, so save it before you start another.
+
+## Try it and save it
+
+1. Click **Dry run** to [try the steps](getting-started.md#try-a-dry-run) without a model.
+2. Click **Save as…**, check the name and click **Save**.
+3. Open the saved workflow and [start a real run](run-workflows.md#start-a-run).
+
+Both buttons work only while the workflow is valid.
+
+## Change a saved workflow
+
+Open it under **Workflows**:
+
+- **Edit** opens a copy with the next version number. Save it as a new version.
+- **Edit a copy** is the same for a prebuilt workflow, which can't be changed itself.
+- **Duplicate** opens a copy as a separate workflow.
+
+A [schedule](run-workflows.md#run-on-a-schedule) keeps using the workflow file chosen in it, so choose the new version there if you saved it under a new name.
+
+To give a workflow to someone else, use **Self-contained** on its page: the file it downloads has everything the workflow needs. They open it with **Import JSON**.

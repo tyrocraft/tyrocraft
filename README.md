@@ -150,8 +150,11 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | Document | About |
 |---|---|
 | [Answer Requests](docs/studio/answer-requests.md) | How to answer what runs ask people in the Inbox: approve, edit, reject, or decide what happens after a problem. |
+| [Create a Workflow](docs/studio/create-workflows.md) | How to make a workflow of your own: describe it in a chat or start from an existing one, adapt it, try it and save it. |
+| [When a Run Fails](docs/studio/failed-runs.md) | How to find out why a run stopped, and whether to resume it, start it again or ask for help. |
 | [Getting Started with the Studio](docs/studio/getting-started.md) | What the Workflow Studio is for, the words it uses and your first steps in it. |
 | [Run a Workflow](docs/studio/run-workflows.md) | How to start a workflow with your own input, follow it, read its result, and run it on a schedule. |
+| [Track Quality](docs/studio/track-quality.md) | How to see whether your workflows do well, notice when one gets worse, and use the Studio's recommendations. |
 
 **Guides**
 
