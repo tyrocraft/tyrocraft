@@ -1,6 +1,9 @@
 """Tests for NoSQL Engine classes."""
 
 import re
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -750,6 +753,35 @@ class TestSQLiteStore:
         assert is_sqlite_store(tmp_path / "u.json")  # by content from now on
         with open_store(lite) as engine:
             assert isinstance(engine, SQLiteEngine) and engine.count("c") == 1
+
+    def test_plain_path_shared_with_another_process(self, tmp_path):
+        # Reading the header of an open store dropped its locks: the other process
+        # then removed the WAL in use, and the store ended up malformed (#395)
+        path = tmp_path / "s.db"
+        SQLiteEngine(str(path)).close()
+        (tmp_path / "link.db").symlink_to(path)
+        write = (
+            "import sys; from agent_framework.core.nosql_engine import open_store\n"
+            "with open_store(sys.argv[1]) as store: store.insert('c', {'by': 'other'})"
+        )
+        with open_store(path) as held:
+            for i in range(1, 4):
+                held.insert("c", {"by": "held"})
+                for location in (path, tmp_path / "link.db"):
+                    with open_store(location) as again:
+                        assert isinstance(again, SQLiteEngine)
+                subprocess.run([sys.executable, "-c", write, str(path)], check=True)
+                assert (tmp_path / "s.db-wal").exists()  # still in use here
+                with open_store(path) as again:
+                    assert again.count("c") == held.count("c") == 2 * i
+
+    def test_detection_after_a_failed_open(self, tmp_path):
+        tiny = tmp_path / "tiny.json"
+        with TinyDBEngine(str(tiny)) as engine:
+            engine.insert("c", {"x": 1})
+        with pytest.raises(sqlite3.DatabaseError) as error:
+            open_store(f"sqlite:///{tiny}")
+        assert not is_sqlite_store(tiny), error  # the error keeps the failed engine alive
 
     def test_queried_fields_get_an_index_with_the_next_write(self, tmp_path):
         with open_store(tmp_path / "s.sqlite") as engine:

@@ -35,6 +35,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+import weakref
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -617,7 +618,17 @@ class SQLiteEngine(NoSQLEngine):
         self._wanted: Set[str] = set()  # fields the next write indexes
         if db_path != ":memory:" and auto_create_dir:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
+        with _open_sqlite_lock:
+            self._conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
+            _open_sqlite.add(self)
+        try:
+            self._prepare()
+        except BaseException:
+            self.close()
+            raise
+
+    def _prepare(self) -> None:
+        """Configure the connection; create the table if it is missing."""
         self._conn.create_function("json_equal", 2, _json_equal, deterministic=True)
         self._conn.execute("PRAGMA busy_timeout = 30000")
         self._conn.execute("PRAGMA journal_mode = WAL")
@@ -794,6 +805,8 @@ class SQLiteEngine(NoSQLEngine):
         """Close the database connection."""
         with self._lock:
             self._conn.close()
+        with _open_sqlite_lock:
+            _open_sqlite.discard(self)
 
 
 def _literal(text: str) -> str:
@@ -885,6 +898,14 @@ SQLITE_SCHEME = "sqlite:///"
 SQLITE_SUFFIXES = (".sqlite", ".sqlite3")
 _SQLITE_HEADER = b"SQLite format 3\x00"
 
+# The SQLite engines open in this process. Closing any descriptor of a file drops
+# all POSIX locks the process holds on it, SQLite's included, and other processes
+# may then corrupt the database (https://www.sqlite.org/howtocorrupt.html, 2.2).
+# So is_sqlite_store() never reads a file that one of them has open; the lock
+# keeps one from connecting during the read.
+_open_sqlite: "weakref.WeakSet[SQLiteEngine]" = weakref.WeakSet()
+_open_sqlite_lock = threading.Lock()
+
 
 class StoreNotEmpty(ValueError):
     """The store a copy would write to already holds documents."""
@@ -937,6 +958,13 @@ def resolve_store(root: Path, location: Optional[str]) -> Optional[str]:
     return scheme + str(root / Path(store_file(location)).expanduser())
 
 
+def _is_same_file(path: Path, other: str) -> bool:
+    try:
+        return path.samefile(other)
+    except OSError:  # ":memory:", or the file is gone
+        return False
+
+
 def is_sqlite_store(location: Union[str, Path]) -> bool:
     """Whether :func:`open_store` opens ``location`` with :class:`SQLiteEngine`.
 
@@ -947,9 +975,13 @@ def is_sqlite_store(location: Union[str, Path]) -> bool:
     if str(location).startswith(SQLITE_SCHEME):
         return True
     path = Path(location)
-    if str(location) != ":memory:" and path.is_file() and path.stat().st_size:
-        with path.open("rb") as file:
-            return file.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
+    if str(location) != ":memory:" and path.is_file():
+        with _open_sqlite_lock:
+            if any(_is_same_file(path, engine._db_path) for engine in _open_sqlite):
+                return True
+            if path.stat().st_size:
+                with path.open("rb") as file:
+                    return file.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
     return path.suffix.lower() in SQLITE_SUFFIXES
 
 
