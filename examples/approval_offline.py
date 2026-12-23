@@ -36,8 +36,9 @@ def reviewer(escalations: EscalationStore, status: WorkflowStatusLogger) -> None
     while not escalations.query(status="open"):
         time.sleep(0.05)
     escalation = escalations.query(status="open")[0]
-    run = status.get_run(escalation.run_id)
-    assert run is not None
+    # The run is marked suspended just after its escalation opens
+    while (run := status.get_run(escalation.run_id)) is None or run.status != "suspended":
+        time.sleep(0.05)
     print(f"Run status while it waits: {run.status}")
     print(f"Escalation: {escalation.title} (node {escalation.node_id})")
     print(f"  context: {json.dumps(escalation.context)}")
