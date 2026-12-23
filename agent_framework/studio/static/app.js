@@ -1,7 +1,7 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
 //         #/workflows[/<file>]   #/create   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
-//         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules   #/logs
+//         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules   #/logs   #/help[/<page>?section=]
 "use strict";
 
 const view = document.getElementById("view");
@@ -3614,12 +3614,15 @@ async function route() {
   const workflowMatch = hash.match(/^\/workflows\/(.+)$/);
   const escalationMatch = hash.match(/^\/escalations\/(.+)$/);
   const schemaMatch = hash.match(/^\/schemas\/(.+)$/);
+  const helpMatch = hash.match(/^\/help(?:\/([\w-]+))?(?:\?(.*))?$/);
   const analyticsMatch = hash.match(/^\/analytics\/([^?]+)(?:\?(.*))?$/);
   const section = hash.startsWith("/workflows") ? "workflows" : hash.startsWith("/create") ? "create"
-    : hash.startsWith("/analytics") ? "analytics"
+    : hash.startsWith("/analytics") ? "analytics" : helpMatch ? "help"
     : hash.startsWith("/schemas") ? "schemas" : hash === "/settings" ? "settings"
     : hash === "/schedules" ? "schedules" : hash === "/logs" ? "logs"
       : hash.startsWith("/inbox") || escalationMatch ? "inbox" : "runs";
+  const help = document.getElementById("help");
+  help.href = helpFor(hash);
   updateInboxCount();
   for (const link of document.querySelectorAll("nav a")) {
     link.classList.toggle("active", link.dataset.section === section);
@@ -3630,7 +3633,11 @@ async function route() {
     more.open = false;
   }
   let page;
-  if (analyticsMatch) {
+  if (helpMatch) {
+    const name = helpMatch[1] ?? HELP_PAGES[0][0];
+    const at = new URLSearchParams(helpMatch[2] || "").get("section");
+    page = { url: `guide/${name}.md`, load: fetchGuide, render: (text) => renderHelp(text, name, at), interval: () => null };
+  } else if (analyticsMatch) {
     const workflowId = decodeURIComponent(analyticsMatch[1]);
     const asked = new URLSearchParams(analyticsMatch[2] || "").get("last");
     const last = ANALYTICS_RANGES.some(([value]) => value === asked) ? asked : "200";
@@ -3715,8 +3722,9 @@ async function route() {
     if (current !== generation || document.hidden) return; // resumed on visibilitychange
     let interval;
     try {
-      const data = await fetchJson(page.url);
+      const data = await (page.load ?? fetchJson)(page.url);
       if (current !== generation) return;
+      help.href = helpFor(hash, data);
       const text = window.studioLib.fingerprint(data);
       if (text !== shown) {
         await page.render(data);

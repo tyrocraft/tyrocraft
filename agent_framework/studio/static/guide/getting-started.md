@@ -1,6 +1,6 @@
 # Getting Started with the Studio
 
-What the Workflow Studio is for, the words it uses and your first steps in it. You need a web browser and the Studio's address, which the person who set it up can give you (setting it up: [Workflow Studio](../guide/studio.md)).
+What the Workflow Studio is for, the words it uses and your first steps in it. You need a web browser and the Studio's address, which the person who set it up can give you (setting it up: [Workflow Studio](../../../../docs/guide/studio.md)).
 
 ## What the Studio does
 
@@ -42,7 +42,9 @@ On the same card you can choose a light or dark theme, and **Notify me of new In
 
 In a narrow window the sections show as icons, and on a phone they are at the bottom of the screen.
 
-At the top right, **Live** means that the page updates by itself, so you don't need to reload it. **Reconnecting…** means that the Studio can't be reached at the moment, and **Idle** that this page doesn't change by itself.
+The **?** at the top right opens the part of this guide for the page you are on, in a new tab.
+
+At the far right, **Live** means that the page updates by itself, so you don't need to reload it. **Reconnecting…** means that the Studio can't be reached at the moment, and **Idle** that this page doesn't change by itself.
 
 ## Try a dry run
 

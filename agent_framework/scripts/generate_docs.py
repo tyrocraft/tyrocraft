@@ -40,6 +40,7 @@ DOC_GLOBS = (
     "docs/**/*.md",
     "examples/README.md",
     "agent_framework/docs/*.md",
+    "agent_framework/studio/static/guide/*.md",
     "agent_framework/schemas/**/README.md",
 )
 
@@ -93,7 +94,7 @@ def summary(text: str) -> Tuple[str, str]:
 
 #: Index sections, in order: a document is in the first whose files or folders hold it (else "Other").
 INDEX_GROUPS = (
-    ("Studio user guide", ("docs/studio",)),
+    ("Studio user guide", ("agent_framework/studio/static/guide",)),
     ("Guides", ("docs/guide",)),
     ("Reference", ("agent_framework/docs", "agent_framework/schemas/common", "examples")),
     ("Project", ("docs/DEVELOPMENT.md", "docs/ROADMAP.md", "docs/refactor")),

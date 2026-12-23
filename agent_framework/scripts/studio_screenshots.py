@@ -1,4 +1,4 @@
-"""Take the screenshots of the Studio's user guide (``docs/studio/``), for a release.
+"""Take the screenshots of the Studio's user guide, for a release.
 
     python -m agent_framework.scripts.studio_screenshots
 
@@ -7,7 +7,7 @@ A page asks for a screenshot with a comment on a line of its own, which readers 
     <!-- screenshot: inbox | The Inbox with one open request -->
 
 This script serves a Studio with demo data (no model needed), takes each of :data:`SHOTS`
-into ``docs/studio/images/`` and puts the image, with the comment's text as its alternative
+into the guide's ``images/`` and puts the image, with the comment's text as its alternative
 text, on the line below the comment. An image that looks the same as before isn't written
 again, so git history only grows with visible changes. Needs the ``studio`` extra, Node.js
 and Playwright with a Chromium.
@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[2]
-GUIDE = ROOT / "docs" / "studio"
+GUIDE = ROOT / "agent_framework" / "studio" / "static" / "guide"
 WORKFLOW = ROOT / "agent_framework" / "examples" / "workflows" / "reply_approval.json"
 MARKER = re.compile(
     r"^<!-- screenshot: (?P<name>[\w-]+) \| (?P<alt>.+?) -->\n(?:!\[[^\]\n]*\]\([^)\n]*\)\n)?", re.M

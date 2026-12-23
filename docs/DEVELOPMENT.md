@@ -69,7 +69,7 @@ Write docstrings (Google style) for public classes and functions.
 
 The documentation describes what the code does today, and changes in the same pull request as the code.
 
-- **One topic, one page.** Each fact is written once, on the page of its topic, and other pages link to it. The [README](../README.md) only introduces the framework, installs it and points to the pages; guides for using the framework are in [`docs/guide/`](guide/), the guide for people who use the Studio in [`docs/studio/`](studio/) (tasks in plain words: no API, flags or files; those are in the [Studio's developer page](guide/studio.md)), field references next to the code in [`agent_framework/docs/`](../agent_framework/docs/), design notes in `docs/`, and planned work only in the [Roadmap](ROADMAP.md).
+- **One topic, one page.** Each fact is written once, on the page of its topic, and other pages link to it. The [README](../README.md) only introduces the framework, installs it and points to the pages; guides for using the framework are in [`docs/guide/`](guide/), the guide for people who use the Studio in [`agent_framework/studio/static/guide/`](../agent_framework/studio/static/guide/), which the Studio shows as its [Help](guide/studio.md#help) (tasks in plain words: no API, flags or files; those are in the [Studio's developer page](guide/studio.md)), field references next to the code in [`agent_framework/docs/`](../agent_framework/docs/), design notes in `docs/`, and planned work only in the [Roadmap](ROADMAP.md).
 - **Generated sections.** What the code can say itself is generated into the pages: the CLI reference from the `agent-framework` parser, the MCP server's tools from their signatures and docstrings, the execution strategies and node types from `schemas/common/enums.json`, each page's table of contents and the README's documentation index (each page's title and first sentence, so start a page with a sentence that says what it covers). A generated section sits between `<!-- BEGIN GENERATED: name -->` and `<!-- END GENERATED: name -->`; change the code, then regenerate:
 
   ```bash
@@ -85,4 +85,4 @@ The documentation describes what the code does today, and changes in the same pu
   python -m agent_framework.scripts.studio_screenshots   # needs the studio extra, Node.js and Playwright
   ```
 
-  and commit what it changes: the images in `docs/studio/images/` that look different from the last release's, and the links to new ones below their comments.
+  and commit what it changes: the images in its `images/` folder that look different from the last release's, and the links to new ones below their comments.

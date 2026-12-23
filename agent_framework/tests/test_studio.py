@@ -243,6 +243,8 @@ def test_serves_the_ui(client: TestClient) -> None:
     assert client.get("/analytics.js").status_code == 200
     assert client.get("/schedules.js").status_code == 200
     assert client.get("/logs.js").status_code == 200
+    assert client.get("/help.js").status_code == 200
+    assert client.get("/guide/getting-started.md").status_code == 200
     # Graphs are drawn by graph.js: no third-party script; theme.js runs before the first paint
     assert re.findall(r"<script\b[^>]*>", index.text) == [
         '<script src="theme.js">',
@@ -253,6 +255,7 @@ def test_serves_the_ui(client: TestClient) -> None:
         '<script src="analytics.js" defer>',
         '<script src="schedules.js" defer>',
         '<script src="logs.js" defer>',
+        '<script src="help.js" defer>',
         '<script src="app.js" defer>',
     ]
     assert client.get("/vendor/mermaid.min.js").status_code == 404
