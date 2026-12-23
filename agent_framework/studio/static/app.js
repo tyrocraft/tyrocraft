@@ -1243,7 +1243,7 @@ async function renderRun(run) {
       el("div", { class: "hero-text" },
         el("h2", {}, head.node_id
           ? ["Failed at ", el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
-          : head.title, dryRunBadge(run)),
+          : head.title, run.status === "running" ? movingDots() : null, dryRunBadge(run)),
         el("p", { class: "hero-name" }, name),
         run.error ? errorText(run.error, lib.runErrorCause(run)) : null,
         el("p", { class: "hero-meta" }, meta.map((item, i) => [i ? " · " : "", item]))),
@@ -3498,11 +3498,16 @@ function messageAction(e) {
   return null;
 }
 
+// Three moving dots: something is at work, not frozen
+function movingDots() {
+  return el("span", { class: "dots", "aria-hidden": "true" }, el("i", {}), el("i", {}), el("i", {}));
+}
+
 // The assistant at work: its text, moving dots and the time since iso (kept up to date by
 // tickElapsed; hidden from screen readers, which would read out each second)
 function thinkingBubble(since, ...text) {
   return el("div", { class: "bubble assistant thinking" }, ...text,
-    el("span", { class: "dots", "aria-hidden": "true" }, el("i", {}), el("i", {}), el("i", {})),
+    movingDots(),
     since ? el("span", { class: "elapsed", "data-since": since, "aria-hidden": "true" }, window.studioLib.elapsed(since)) : null);
 }
 

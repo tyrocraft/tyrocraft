@@ -820,6 +820,12 @@ def test_thinking_bubble_moves_and_counts() -> None:
     assert "@keyframes dot" in css and "prefers-reduced-motion" in css
 
 
+def test_running_headline_has_the_thinking_dots() -> None:
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert "movingDots()" in _function(app, "thinkingBubble")
+    assert 'run.status === "running" ? movingDots() : null' in _function(app, "renderRun")
+
+
 def test_editor_has_timeout_fields_for_the_workflow_and_its_nodes() -> None:
     app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     assert "config.workflow_timeout = timeout" in _function(app, "workflowCard")
