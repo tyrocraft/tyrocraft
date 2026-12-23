@@ -346,6 +346,12 @@ class TestQuery:
         assert [r["run_id"] for r in plain(status.query(limit=1))] == [runs[2]]
         assert all("nodes" not in r for r in plain(status.query()))
 
+    def test_finished_after(self, status: WorkflowStatusLogger, runs: List[str]) -> None:
+        first = status.query()[-1].finished_at
+        assert [r["run_id"] for r in plain(status.query(finished_after=first))] == runs[:0:-1]
+        status.workflow_started("going", {"workflow_id": "two_steps"})
+        assert "going" not in [r.run_id for r in status.query(finished_after=first)]
+
     def test_time_range(self, status: WorkflowStatusLogger, runs: List[str]) -> None:
         now = datetime.now(UTC)
         assert len(plain(status.query(since=now - timedelta(minutes=1)))) == 3

@@ -21,6 +21,12 @@ There are three kinds of request:
 
 The Inbox may also list **Workflow recommendations**: suggestions for improving a workflow, for the people who maintain it. No run waits for them. **Acknowledge** takes one off the open list.
 
+## See which runs finished
+
+You don't have to watch a long run: once it ends, **Open** lists it under **Finished runs**. Click it to open the run with its result or its error. **Mark all as read** clears the list.
+
+Failed runs are listed unless you switch them off. For successful ones too, switch on **List successful runs in the Inbox** in **Settings**, under **You**. Both, and what you have read, are kept in this browser only, so others still see the runs in theirs. Dry runs and cancelled runs are not listed.
+
 ## Answer a request
 
 1. Click the request. Its question is at the top, with the information you need to decide below it.

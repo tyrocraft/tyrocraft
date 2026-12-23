@@ -40,7 +40,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework workflows export` | `file` `--mode MODE` | all | GET /api/workflows/{file}/export: a workflow file to download, as stored or self-contained (schema and prompt references inlined). Raises NotFound, BadRequest, Invalid (references that resolve to nothing). |
 | `agent-framework schemas list` |  | all | GET /api/schemas: every schema, and where it's used. |
 | `agent-framework schemas get` | `name` | all | GET /api/schemas/{name}: one schema. Raises NotFound. |
-| `agent-framework runs list` | `--workflow-id WORKFLOW_ID` `--status STATUS` `--limit LIMIT` | all | GET /api/runs: {"runs", "workflow_ids"}, most recent first. |
+| `agent-framework runs list` | `--workflow-id WORKFLOW_ID` `--status STATUS` `--limit LIMIT` `--finished-after FINISHED_AFTER` | all | GET /api/runs: {"runs", "workflow_ids"}, most recent first (finished_after: only runs that ended after this UTC ISO time). |
 | `agent-framework runs get` | `run_id` | all | GET /api/runs/{run_id}: a run with its nodes. Raises NotFound. |
 | `agent-framework runs node` | `run_id` `node_run_id` | all | GET /api/runs/{run_id}/nodes/{node_run_id}. Raises NotFound. |
 | `agent-framework runs start` | `file` `--input JSON` `--dry-run` `--wait` | all | POST /api/runs: {"run_id"} of a run started in the background. Raises Unavailable, NotFound, Invalid. |

@@ -279,11 +279,15 @@ def list_runs(
     status: Optional[str] = None,
     limit: Optional[int] = None,
     route: bool = False,
+    finished_after: Optional[str] = None,
 ) -> RunList:
     """Runs, most recent first (``runs``), and every workflow ID with runs (``workflow_ids``);
-    ``route``: each with the nodes it ran, as its graph shows them."""
+    ``route``: each with the nodes it ran, as its graph shows them; ``finished_after``: only
+    those that ended after this time (UTC, ISO 8601)."""
     with ctx.status() as status_logger:
-        runs = status_logger.query(workflow_id=workflow_id, status=status, limit=limit)
+        runs = status_logger.query(
+            workflow_id=workflow_id, status=status, limit=limit, finished_after=finished_after
+        )
         workflow_ids = sorted({run.workflow_id for run in status_logger.query()})
         routes = _routes(status_logger, [run.run_id for run in runs]) if route else {}
     listed = [

@@ -24,6 +24,8 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from agent_framework.core.dependency_graph import execution_plan  # noqa: E402
+from agent_framework.core.nosql_engine import open_store  # noqa: E402
+from agent_framework.core.status_logger import WorkflowStatusLogger  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_studio import (  # noqa: E402
     _finished,
@@ -62,6 +64,33 @@ def _lib(*calls: Tuple[str, List[Any]]) -> List[Any]:
     )
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)  # type: ignore[no-any-return]
+
+
+@needs_node
+def test_unread_runs_are_top_level_runs_that_finished_since_they_were_read() -> None:
+    def run(run_id: str, status: str, minute: int, **fields: Any) -> Dict[str, Any]:
+        at = f"2026-01-01T12:{minute:02}:00.123456+00:00"
+        return {"run_id": run_id, "status": status, "finished_at": at, **fields}
+
+    runs = [
+        run("read", "failed", 1),
+        run("failed", "failed", 2),
+        run("abandoned", "abandoned", 5),
+        run("succeeded", "succeeded", 4),
+        run("cancelled", "cancelled", 4),
+        run("dry", "failed", 4, tags=["dry-run"]),
+        run("child", "failed", 4, parent_run_id="failed"),
+        {"run_id": "going", "status": "running"},
+    ]
+    since = runs[0]["finished_at"]
+    failed, both, none = _lib(
+        ("unreadRuns", [runs, {"failed": since, "succeeded": None}]),
+        ("unreadRuns", [runs, {"failed": since, "succeeded": since}]),
+        ("unreadRuns", [runs, {"failed": None, "succeeded": None}]),
+    )
+    assert [r["run_id"] for r in failed] == ["abandoned", "failed"]
+    assert [r["run_id"] for r in both] == ["abandoned", "succeeded", "failed"]
+    assert none == []
 
 
 @needs_node
@@ -1437,6 +1466,8 @@ const [url, shots] = process.argv.slice(1);
   await form.getByRole("link", { name: "Cancel" }).click();
   await page.locator(".empty").waitFor();
   await page.goBack();
+  await cron.waitFor();
+  await page.waitForFunction(() => document.querySelector("main textarea").value); // the example input, once loaded
   await cron.fill("nonsense");
   await button("Create schedule").click();
   await form.locator(".error, .problem").first().waitFor(); // a refused schedule keeps the form
@@ -1913,3 +1944,83 @@ def test_models_are_chosen_from_a_dropdown(tmp_path: Path) -> None:
     assert out["other"]["input"] and out["other"]["value"] == "large"
     assert not out["none"]["select"] and out["none"]["input"]
     assert '"selected_model": "small"' in out["draft"]
+
+
+_FINISHED_SCRIPT = r"""
+const { chromium } = require("playwright");
+const { execFileSync } = require("child_process");
+const [url, python, store, shots] = process.argv.slice(1);
+const finish = (runId, outcome) => execFileSync(python, ["-c", `
+import sys
+from agent_framework.core.nosql_engine import open_store
+from agent_framework.core.status_logger import WorkflowStatusLogger
+status = WorkflowStatusLogger(open_store(sys.argv[1]))
+status.workflow_started(sys.argv[2], {"workflow_id": "nightly", "workflow_name": "Nightly " + sys.argv[2]})
+ok = sys.argv[3] == "ok"
+status.workflow_finished(sys.argv[2], ok, error=None if ok else "Node 'a' failed: no answer")
+`, store, runId, outcome]);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(String(error)));
+  const rows = page.locator("table.runs tbody tr");
+  const count = page.locator("#inbox-count");
+  const box = (name) => page.getByRole("checkbox", { name });
+  await page.goto(`${url}/#/settings`);
+  out.defaults = [await box("List failed runs in the Inbox").isChecked(), await box("List successful runs in the Inbox").isChecked()];
+  await page.goto(`${url}/#/inbox?filter=open`);
+  await page.locator("p.empty").waitFor();
+  out.before = await rows.count(); // the run that failed before the first visit
+  finish("ok1", "ok");
+  finish("bad1", "failed");
+  await rows.filter({ hasText: "Nightly bad1" }).waitFor(); // by itself
+  out.failed = await rows.locator("td:first-child").allTextContents();
+  await page.goto(`${url}/#/settings`);
+  await box("List successful runs in the Inbox").check();
+  finish("ok2", "ok");
+  await page.goto(`${url}/#/inbox?filter=open`);
+  await rows.filter({ hasText: "Nightly ok2" }).waitFor();
+  await page.waitForFunction(() => document.getElementById("inbox-count").textContent === "2");
+  out.both = await rows.count();
+  if (shots) await page.screenshot({ path: `${shots}/finished.png` });
+  await rows.first().click();
+  await page.waitForFunction(() => location.hash.startsWith("#/runs/ok2"));
+  await page.goto(`${url}/#/inbox?filter=open`);
+  await page.getByRole("button", { name: "Mark all as read" }).click();
+  await page.waitForFunction(() => document.getElementById("inbox-count").textContent === "");
+  await page.waitForFunction(() => !document.querySelector("table.runs")); // drawn again
+  out.read = await rows.count();
+  await page.reload();
+  await page.locator("p.empty").waitFor();
+  out.reloaded = await rows.count();
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_the_inbox_lists_finished_runs_until_they_are_read(tmp_path: Path) -> None:
+    store = f"sqlite:///{tmp_path / 'status.sqlite'}"
+    with open_store(store) as opened:
+        status = WorkflowStatusLogger(opened)
+        status.workflow_started("old", {"workflow_id": "nightly"})
+        status.workflow_finished("old", False, error="earlier")
+    with _serving(create_app(store, EXAMPLES_DIR)) as url:
+        done = subprocess.run(
+            ["node", "-e", _FINISHED_SCRIPT, url, sys.executable, store]
+            + [os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["errors"] == []
+    assert out["defaults"] == [True, False]
+    assert out["before"] == 0
+    assert len(out["failed"]) == 1 and "no answer" in out["failed"][0]
+    assert out["both"] == 2
+    assert out["read"] == out["reloaded"] == 0

@@ -37,7 +37,7 @@ On the same card you can choose a light or dark theme, and **Notify me of new In
 | **Schedules** | Workflows that start by themselves |
 | **Analytics** | How well each workflow does over time |
 | **More** | Logs (technical messages, for whoever looks after the Studio) and Schemas |
-| **Inbox** | Requests waiting for a person; the number shows how many are open |
+| **Inbox** | Requests waiting for a person, and runs that finished; the number shows how many items are open |
 | **Settings** (the gear) | Your name and preferences, and the project's settings |
 
 In a narrow window the sections show as icons, and on a phone they are at the bottom of the screen.

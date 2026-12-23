@@ -2995,14 +2995,24 @@ function waited(iso) {
   return `${(seconds / 86400).toFixed(1)} d`;
 }
 
+// The runs that finished since they were last marked as read, as Settings lists them in the Inbox
+async function finishedRuns() {
+  const seen = finishedSeen();
+  const since = [seen.failed, seen.succeeded].filter(Boolean).sort()[0];
+  if (!since) return [];
+  const { runs } = await fetchJson(`api/runs?${new URLSearchParams({ finished_after: since })}`);
+  return window.studioLib.unreadRuns(runs, seen);
+}
+
 let shownOpenCount = null; // to notify of new items only
 async function updateInboxCount() {
   const count = document.getElementById("inbox-count");
   if (!count) return;
   try {
     const data = await fetchJson("api/escalations?status=open,claimed&limit=1");
-    // Open recommendations items count as Inbox items too
+    // Open recommendations items and unread finished runs count as Inbox items too
     data.open_count += (await fetchJson("api/recommendations?status=open")).open_count;
+    data.open_count += (await finishedRuns()).length;
     count.textContent = data.open_count ? String(data.open_count) : "";
     if (prefs().notify && shownOpenCount !== null && data.open_count > shownOpenCount
       && "Notification" in window && Notification.permission === "granted") {
@@ -3056,9 +3066,38 @@ async function recommendationItems(filter) {
   ];
 }
 
+// The Inbox's finished runs, each a link to its page; null without any
+function finishedItems(runs) {
+  if (!runs.length) return null;
+  const markRead = () => {
+    const seen = finishedSeen();
+    const read = (since) => since && runs[0].finished_at; // the latest shown: later ones stay unread
+    setPref("finishedSeen", { failed: read(seen.failed), succeeded: read(seen.succeeded) });
+    route();
+  };
+  const rows = runs.map((run) => {
+    const open = () => { location.hash = `#/runs/${encodeURIComponent(run.run_id)}`; };
+    return el("tr", { class: "clickable", tabindex: "0", onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
+      el("td", {}, run.workflow_name || run.workflow_id, run.error ? el("div", { class: "muted", title: run.error }, window.studioLib.errorCause(run.error)) : null),
+      el("td", {}, badge(run.status)),
+      el("td", {}, duration(run.duration_ms)),
+      el("td", {}, time(run.finished_at)));
+  });
+  return [
+    el("div", { class: "log-heading" }, el("h3", {}, "Finished runs"),
+      el("button", { onclick: markRead }, icon("check"), "Mark all as read")),
+    el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+      gridColumns([1.5, 0.5, 0.5], 1),
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Workflow"), el("th", {}, "Status"), el("th", {}, "Duration"), el("th", {}, "Finished"))),
+      el("tbody", {}, rows))),
+  ];
+}
+
 async function renderInbox(data, filter, severity) {
   const address = (name, level) => `#/inbox?filter=${name}${level ? `&severity=${level}` : ""}`;
   const recommended = await recommendationItems(filter);
+  const finished = finishedItems(data.finished);
   const tabs = el("nav", { class: "chips", "aria-label": "Which escalations" },
     Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
       el("a", { href: address(name, severity), class: name === filter ? "chip on" : "chip",
@@ -3092,13 +3131,14 @@ async function renderInbox(data, filter, severity) {
     resolved: "Nothing resolved yet.",
   }[filter] ?? "Nothing here.";
   show(
-    pageHead("Inbox", ["Runs waiting for a person, and workflows with new recommendations from their analytics.",
+    pageHead("Inbox", ["Runs waiting for a person, finished runs, and workflows with new recommendations from their analytics.",
       name ? [" You answer as ", el("a", { href: "#/settings", title: "Change your name in Settings" }, name), "."] : null]),
     name ? null : el("p", { class: "notice warning" }, "To claim and answer escalations, ",
       el("a", { href: "#/settings" }, "set your name in Settings"), "."),
     el("div", { class: "toolbar" }, tabs, severities),
+    finished,
     recommended,
-    recommended ? el("h3", {}, "Escalations") : null,
+    finished || recommended ? el("h3", {}, "Escalations") : null,
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         gridColumns([1.5, 0.5, 1], 3),
@@ -3748,6 +3788,8 @@ async function route() {
     const severity = SEVERITIES.find((level) => level === params.get("severity")) ?? "";
     page = {
       url: `api/escalations?${new URLSearchParams(INBOX_FILTERS[filter].query())}`,
+      // The finished runs with them, so that a new one redraws the page
+      load: async (url) => ({ ...await fetchJson(url), finished: filter === "open" ? await finishedRuns() : [] }),
       events: "api/events",
       render: (data) => renderInbox(data, filter, severity),
       interval: () => listRefreshMs(),
@@ -3862,7 +3904,7 @@ document.addEventListener("keydown", (event) => {
   const more = document.querySelector("nav details.more");
   if (event.key === "Escape" && more?.open) { more.open = false; more.querySelector("summary").focus(); }
 });
-setInterval(() => { if (prefs().notify) updateInboxCount(); }, 15000); // notifications while on any page
+setInterval(() => { if (prefs().notify || !document.hidden) updateInboxCount(); }, 15000); // hidden: only to notify
 setInterval(tickElapsed, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && resume) resume();

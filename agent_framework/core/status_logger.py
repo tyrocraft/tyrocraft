@@ -676,6 +676,7 @@ class WorkflowStatusLogger:
         since: Optional[Union[str, datetime]] = None,
         until: Optional[Union[str, datetime]] = None,
         limit: Optional[int] = None,
+        finished_after: Optional[Union[str, datetime]] = None,
     ) -> List[RunSummary]:
         """Workflow runs matching the filters, most recent first.
 
@@ -685,6 +686,7 @@ class WorkflowStatusLogger:
             since: Only runs started at or after this time (datetime or ISO string)
             until: Only runs started before this time (datetime or ISO string)
             limit: Maximum number of runs to return
+            finished_after: Only runs that ended after this time (datetime or ISO string)
         """
         filters: Dict[str, Any] = {}
         if workflow_id is not None:
@@ -698,6 +700,8 @@ class WorkflowStatusLogger:
             started["$lt"] = _iso(until)
         if started:
             filters["started_at"] = started
+        if finished_after is not None:
+            filters["finished_at"] = {"$gt": _iso(finished_after)}
         runs = [
             RunSummary.model_validate(_public(r))
             for r in self.store.find(self.runs_collection, filters)

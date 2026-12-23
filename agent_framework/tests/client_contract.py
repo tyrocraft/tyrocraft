@@ -273,6 +273,8 @@ class ClientContract:
         assert client.get_node_run(run_id, node_run_id).node_run_id == node_run_id
         listed = client.list_runs(workflow_id=run.workflow_id, limit=5)
         assert [r.run_id for r in listed.runs] == [run_id]
+        assert client.list_runs(finished_after=run.started_at).runs == listed.runs
+        assert client.list_runs(finished_after=run.finished_at).runs == []
         with self.raises(Conflict):
             client.cancel_run(run_id, "alex")
 

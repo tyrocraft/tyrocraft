@@ -263,11 +263,20 @@ class Operations:
         workflow_id: Optional[str] = None,
         status: Optional[str] = None,
         limit: Optional[int] = None,
+        finished_after: Optional[str] = None,
     ) -> Call[models.RunList]:
-        """``GET /api/runs``: ``{"runs", "workflow_ids"}``, most recent first."""
-        params = {"workflow_id": workflow_id, "status": status, "limit": limit}
+        """``GET /api/runs``: ``{"runs", "workflow_ids"}``, most recent first
+        (``finished_after``: only runs that ended after this UTC ISO time)."""
+        params = {
+            "workflow_id": workflow_id,
+            "status": status,
+            "limit": limit,
+            "finished_after": finished_after,
+        }
         return Call(
-            lambda ctx: runs_uc.list_runs(ctx, workflow_id, status, limit),
+            lambda ctx: runs_uc.list_runs(
+                ctx, workflow_id, status, limit, finished_after=finished_after
+            ),
             models.RunList,
             "GET",
             "/api/runs",

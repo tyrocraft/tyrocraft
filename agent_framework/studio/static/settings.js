@@ -19,6 +19,13 @@ function setPref(name, value) {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs(), [name]: value })); } catch { /* storage off */ }
 }
 
+// Which finished runs the Inbox lists: {failed, succeeded}, each the time up to which they are
+// read, or null (off). Failed ones are on from the first visit; earlier runs are never listed.
+function finishedSeen() {
+  if (!prefs().finishedSeen) setPref("finishedSeen", { failed: new Date().toISOString(), succeeded: null });
+  return prefs().finishedSeen ?? { failed: null, succeeded: null }; // storage off
+}
+
 // A labelled form row; hint below the control
 function settingRow(label, control, hint) {
   return el("label", { class: "setting" },
@@ -53,6 +60,12 @@ function preferencesSection() {
   });
   const dryRunFirst = el("input", { type: "checkbox", ...(p.dryRunFirst ? { checked: "" } : {}),
     onchange: () => setPref("dryRunFirst", dryRunFirst.checked) });
+  // Switched on, it lists the runs that finish from now on
+  const listFinished = (group) => {
+    const box = el("input", { type: "checkbox", ...(finishedSeen()[group] ? { checked: "" } : {}),
+      onchange: () => setPref("finishedSeen", { ...finishedSeen(), [group]: box.checked ? new Date().toISOString() : null }) });
+    return el("label", { class: "setting check" }, box, `List ${group === "failed" ? "failed" : "successful"} runs in the Inbox`);
+  };
   return el("section", { class: "settings-card" },
     el("h3", {}, "You"),
     el("p", { class: "muted" }, "Kept in this browser only."),
@@ -69,6 +82,8 @@ function preferencesSection() {
       choice(p.inboxFilter, Object.entries(INBOX_FILTERS).map(([k, { label }]) => [k, label]),
         (v) => setPref("inboxFilter", v))),
     el("label", { class: "setting check" }, dryRunFirst, "Offer a dry run first on workflow pages"),
+    listFinished("failed"),
+    listFinished("succeeded"),
     el("label", { class: "setting check" }, notify, "Notify me of new Inbox items", notifyHint));
 }
 

@@ -75,6 +75,15 @@
     return counts;
   }
 
+  // The finished runs the Inbox lists, latest first. seen: {failed, succeeded}, each the time
+  // up to which those runs are read (null: not listed). Dry runs and child runs are left out.
+  function unreadRuns(runs, seen) {
+    return runs
+      .filter((run) => !isDryRun(run) && !run.parent_run_id && seen[statusGroup(run.status)]
+        && new Date(run.finished_at) > new Date(seen[statusGroup(run.status)]))
+      .sort((a, b) => new Date(b.finished_at) - new Date(a.finished_at));
+  }
+
   // Nearest-rank percentile of numbers (null for none)
   function percentile(values, p) {
     if (!values.length) return null;
@@ -491,7 +500,7 @@
     return found;
   }
 
-  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile, overview,
     nodeTree, timeline, currentExecutions, failedNode, prefill, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
