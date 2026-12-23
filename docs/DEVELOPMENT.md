@@ -69,7 +69,7 @@ Write docstrings (Google style) for public classes and functions.
 
 The documentation describes what the code does today, and changes in the same pull request as the code.
 
-- **One topic, one page.** Each fact is written once, on the page of its topic, and other pages link to it. The [README](../README.md) only introduces the framework, installs it and points to the pages; guides for using the framework are in [`docs/guide/`](guide/), field references next to the code in [`agent_framework/docs/`](../agent_framework/docs/), design notes in `docs/`, and planned work only in the [Roadmap](ROADMAP.md).
+- **One topic, one page.** Each fact is written once, on the page of its topic, and other pages link to it. The [README](../README.md) only introduces the framework, installs it and points to the pages; guides for using the framework are in [`docs/guide/`](guide/), the guide for people who use the Studio in [`docs/studio/`](studio/) (tasks in plain words: no API, flags or files; those are in the [Studio's developer page](guide/studio.md)), field references next to the code in [`agent_framework/docs/`](../agent_framework/docs/), design notes in `docs/`, and planned work only in the [Roadmap](ROADMAP.md).
 - **Generated sections.** What the code can say itself is generated into the pages: the CLI reference from the `agent-framework` parser, the MCP server's tools from their signatures and docstrings, the execution strategies and node types from `schemas/common/enums.json`, each page's table of contents and the README's documentation index (each page's title and first sentence, so start a page with a sentence that says what it covers). A generated section sits between `<!-- BEGIN GENERATED: name -->` and `<!-- END GENERATED: name -->`; change the code, then regenerate:
 
   ```bash
@@ -79,3 +79,10 @@ The documentation describes what the code does today, and changes in the same pu
 
   Both fail on a relative link whose file or heading anchor doesn't exist, so a renamed heading or moved page shows up in CI. To generate a new kind of section, add a function to `GENERATORS` in [`agent_framework/scripts/generate_docs.py`](../agent_framework/scripts/generate_docs.py) and a test to `agent_framework/tests/test_generate_docs.py`.
 - **New page.** Add it under `docs/guide/` (or another documented folder in `DOC_GLOBS`); the index picks it up when you regenerate.
+- **Screenshots, at a release only.** A page of the Studio's user guide asks for a screenshot with a comment on a line of its own, `<!-- screenshot: inbox | The Inbox with one open request -->`: a name in `SHOTS` of [`agent_framework/scripts/studio_screenshots.py`](../agent_framework/scripts/studio_screenshots.py) and the alternative text. Don't take or commit images in other pull requests, and write the text so that it works without them. For a release, run
+
+  ```bash
+  python -m agent_framework.scripts.studio_screenshots   # needs the studio extra, Node.js and Playwright
+  ```
+
+  and commit what it changes: the images in `docs/studio/images/` that look different from the last release's, and the links to new ones below their comments.

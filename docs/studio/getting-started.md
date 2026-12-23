@@ -1,0 +1,60 @@
+# Getting Started with the Studio
+
+What the Workflow Studio is for, the words it uses and your first steps in it. You need a web browser and the Studio's address, which the person who set it up can give you (setting it up: [Workflow Studio](../guide/studio.md)).
+
+## What the Studio does
+
+The Studio runs **workflows**: step-by-step tasks in which an AI model does part of the work and people decide where it matters. This guide uses *Reply Approval* as its example: the model drafts a reply to a customer's message, then a person approves, edits or rejects it. Your Studio lists other workflows, but they all work the same way.
+
+| Word | Meaning |
+|---|---|
+| **Workflow** | The recipe: which steps run, in which order |
+| **Node** | One step of a workflow |
+| **Run** | One execution of a workflow, with its own input and result |
+| **Dry run** | A trial with placeholder answers, without a model |
+| **Inbox** | Where runs wait for a person's answer |
+| **Escalation** | One request in the Inbox |
+
+## Set your name
+
+Do this first: without a name you can't answer requests or cancel runs.
+
+1. Click **Set your name** at the top right.
+2. Type it under **Your name**. It is saved as soon as you leave the field.
+
+<!-- screenshot: your-name | The settings under You, with a name filled in -->
+
+Your name is recorded with everything you claim, answer or cancel. It is not a login: the Studio doesn't check who you are. It is kept in this browser only, so set it again when you use another browser or computer.
+
+On the same card you can choose a light or dark theme, and **Notify me of new Inbox items** to get a browser notification while the Studio is open in a tab.
+
+## Find your way around
+
+| Section | What you find there |
+|---|---|
+| **Runs** | Everything that ran or is running, newest first |
+| **Workflows** | The workflows you can start |
+| **Inbox** | Requests waiting for a person; the number shows how many are open |
+| **Analytics** | How well each workflow does over time |
+| **Schedules** | Workflows that start by themselves |
+| **Logs** | Technical messages, for whoever looks after the Studio |
+| **More** | Schemas and Settings |
+
+In a narrow window the sections show as icons, and on a phone they are at the bottom of the screen.
+
+At the top right, **Live** means that the page updates by itself, so you don't need to reload it. **Reconnecting…** means that the Studio can't be reached at the moment, and **Idle** that this page doesn't change by itself.
+
+## Try a dry run
+
+A dry run is a safe way to see how a workflow behaves: no model is used, and every AI step gives a placeholder answer.
+
+1. Open **Workflows** and click **Run** beside a workflow.
+2. Choose **Dry run**.
+3. Leave the example input as it is and click **Start dry run**.
+
+The run's page opens and shows each step as it finishes. If the workflow asks a person, the question appears on the same page: answer it there and the run goes on.
+
+## Next steps
+
+- [Answer requests](answer-requests.md) in the Inbox
+- [Run a workflow](run-workflows.md) with your own input, or on a schedule

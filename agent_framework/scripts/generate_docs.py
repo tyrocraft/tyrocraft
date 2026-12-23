@@ -93,6 +93,7 @@ def summary(text: str) -> Tuple[str, str]:
 
 #: Index sections, in order: a document is in the first whose files or folders hold it (else "Other").
 INDEX_GROUPS = (
+    ("Studio user guide", ("docs/studio",)),
     ("Guides", ("docs/guide",)),
     ("Reference", ("agent_framework/docs", "agent_framework/schemas/common", "examples")),
     ("Project", ("docs/DEVELOPMENT.md", "docs/ROADMAP.md", "docs/refactor")),

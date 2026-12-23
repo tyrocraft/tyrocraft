@@ -1,0 +1,83 @@
+# Run a Workflow
+
+How to start a workflow with your own input, follow it, read its result, and run it on a schedule.
+
+## Start a run
+
+1. Open **Workflows**. Search by name or description, or narrow the list to **Yours** or **Prebuilt** (those that come with the Studio).
+2. Click **Run** beside the workflow. Its page opens, with **Run this workflow** on it.
+3. Choose **Real run**, which uses the AI model, or **Dry run**, which only [tries the steps](getting-started.md#try-a-dry-run).
+4. Fill in the input. Fields marked * are required.
+5. Click **Run with …** (the name of the model) or **Start dry run**.
+
+<!-- screenshot: run-panel | The panel Run this workflow, with its input filled in -->
+
+You don't have to type everything:
+
+- **Example** fills in the workflow's example.
+- **From a past run…** uses the input of an earlier run.
+- **JSON** instead of **Form** lets you paste the input or open a file, if someone gave you one.
+
+If the run can't start, the reasons are listed under the button. **Run (needs a model)** means that no model is set up: ask the person who looks after your Studio.
+
+## Follow a run
+
+The run's page opens by itself, and the run goes on if you close it. To come back, open **Runs**.
+
+<!-- screenshot: runs | The Runs page with a waiting, a failed and a succeeded run -->
+
+| Status | Meaning |
+|---|---|
+| **queued** | Waiting to start |
+| **running** | Working |
+| **suspended** | Waiting for a person: [answer the request](answer-requests.md) |
+| **succeeded** | Finished, with a result |
+| **failed** | Stopped by an error or by an answer such as *Reject* |
+| **cancelled** | Stopped by a person |
+| **abandoned** | The program that ran it stopped before it was finished |
+
+The buttons above the list show one group at a time: **Running** includes queued runs, **Waiting** shows suspended ones, and **Failed** includes abandoned ones. **Hide dry runs** leaves out the trials. The small shapes under **Route** are the run's steps: green is done, red failed and orange waiting. Point at them to see their names.
+
+## Read the result
+
+<!-- screenshot: run-result | The page of a run that succeeded, with its graph -->
+
+The box at the top of the run's page says what happened. Below it:
+
+- **Input & output** has what went in and the result. **Copy** and **Download** are in the corner of each.
+- **Graph** shows the steps. Click one to see what it received and what it answered.
+- **Timeline** shows how long each step took.
+
+The result of a dry run is made of placeholders: don't use it as an answer.
+
+To run the workflow again, click **Re-run**: its page opens with the same input filled in, so that you can change it first.
+
+## Run on a schedule
+
+A schedule starts a real run by itself, such as every weekday at 9:00.
+
+1. Open **Schedules** and, if the form isn't open yet, click **New schedule**.
+2. Choose the **Workflow**.
+3. Enter the time under **Cron**. The Studio shows in words what you typed, such as *At 09:00 on weekdays*.
+4. Enter your **Time zone**, such as `Europe/Berlin`, unless the one shown is right.
+5. Check the **Input**: every run gets the same.
+6. Click **Create schedule**.
+
+<!-- screenshot: schedule | The form of a new schedule for every weekday at 9:00 -->
+
+The five parts of a **Cron** time are minute, hour, day of the month, month and day of the week; `*` means every:
+
+| Cron | Runs |
+|---|---|
+| `0 9 * * *` | Every day at 9:00 |
+| `0 9 * * 1-5` | Every weekday at 9:00 |
+| `30 7 * * 1` | Every Monday at 7:30 |
+| `0 8 1 * *` | On the first of every month at 8:00 |
+| `0 * * * *` | Every hour |
+
+Good to know:
+
+- Schedules only work while the Studio is running. Runs missed while it was stopped are not made up.
+- If the last run is still active when the next one is due, the next one is skipped, unless you choose **Allow overlapping runs**.
+- If a workflow usually takes longer than the time between its runs, the schedule is refused: choose a longer interval or allow overlapping runs.
+- Switch a schedule off under **Enabled** to pause it, or **Delete** it. **Last run** shows whether it started, and why not.

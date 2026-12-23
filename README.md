@@ -145,6 +145,14 @@ All examples are validated in CI, and the runnable ones are executed against a m
 Each topic has one page; this index is generated from the pages' titles and first sentences.
 
 <!-- BEGIN GENERATED: docs-index -->
+**Studio user guide**
+
+| Document | About |
+|---|---|
+| [Answer Requests](docs/studio/answer-requests.md) | How to answer what runs ask people in the Inbox: approve, edit, reject, or decide what happens after a problem. |
+| [Getting Started with the Studio](docs/studio/getting-started.md) | What the Workflow Studio is for, the words it uses and your first steps in it. |
+| [Run a Workflow](docs/studio/run-workflows.md) | How to start a workflow with your own input, follow it, read its result, and run it on a schedule. |
+
 **Guides**
 
 | Document | About |
