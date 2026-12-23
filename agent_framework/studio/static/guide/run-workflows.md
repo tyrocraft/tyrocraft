@@ -4,7 +4,7 @@ How to start a workflow with your own input, follow it, read its result, and run
 
 ## Start a run
 
-1. Open **Workflows**. Search by name or description, or narrow the list to **Yours** or **Prebuilt** (those that come with the Studio).
+1. Open **Workflows**. Search by name or description, or narrow the list to **Yours**, **Prebuilt** (the workflow builders that come with the Studio) or **Examples** (small workflows to try and copy).
 2. Click **Run** beside the workflow. Its page opens, with **Run this workflow** on it.
 3. Choose **Real run**, which uses the AI model, or **Dry run**, which only [tries the steps](getting-started.md#try-a-dry-run).
 4. Fill in the input. Fields marked * are required.

@@ -57,7 +57,7 @@ Both buttons work only while the workflow is valid.
 Open it under **Workflows**:
 
 - **Edit** opens a copy with the next version number. Save it as a new version.
-- **Edit a copy** is the same for a prebuilt workflow, which can't be changed itself.
+- **Edit a copy** is the same for a prebuilt workflow or an example, which can't be changed itself.
 - **Duplicate** opens a copy as a separate workflow.
 
 A [schedule](run-workflows.md#run-on-a-schedule) keeps using the workflow file chosen in it, so choose the new version there if you saved it under a new name.

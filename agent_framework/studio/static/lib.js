@@ -227,23 +227,29 @@
     };
   }
 
-  // The Workflows list: kind "all" | "yours" | "prebuilt", then a search in names, IDs, files
+  // Whose a listed workflow is: "yours", or the package's: an "example" (its templates) or
+  // "prebuilt" (its builders)
+  function workflowKind(workflow) {
+    if (!workflow.prebuilt) return "yours";
+    return workflow.file.startsWith("prebuilt:templates/") ? "example" : "prebuilt";
+  }
+
+  // The Workflows list: kind "all" or a workflowKind, then a search in names, IDs, files
   // and descriptions (case ignored; every word must match)
   function filterWorkflows(workflows, query = "", kind = "all") {
     const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
     return workflows.filter((w) => {
-      if (kind === "yours" && w.prebuilt) return false;
-      if (kind === "prebuilt" && !w.prebuilt) return false;
+      if (kind !== "all" && workflowKind(w) !== kind) return false;
       const text = [w.workflow_name, w.workflow_id, w.file, w.description].filter(Boolean).join(" ").toLowerCase();
       return words.every((word) => text.includes(word));
     });
   }
 
-  // The workflows to start a new one from: yours and the package's templates (not its builders),
-  // the simplest first; a template has its level, by its number of nodes
+  // The workflows to start a new one from: yours and the package's examples (not its builders),
+  // the simplest first; an example has its level, by its number of nodes
   function templates(workflows) {
     const level = (nodes) => (nodes <= 2 ? "Starter" : nodes <= 6 ? "Intermediate" : "Advanced");
-    return workflows.filter((w) => !w.prebuilt || w.file.startsWith("prebuilt:templates/"))
+    return workflows.filter((w) => workflowKind(w) !== "prebuilt")
       .map((w) => (w.prebuilt ? { ...w, level: level(w.node_count) } : w))
       .sort((a, b) => (a.node_count ?? Infinity) - (b.node_count ?? Infinity));
   }
@@ -500,7 +506,7 @@
     return found;
   }
 
-  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile, overview,
+  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile, overview,
     nodeTree, timeline, currentExecutions, failedNode, prefill, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;

@@ -571,6 +571,12 @@ WORKFLOWS = [
         "workflow_name": "Clarify a task",
         "prebuilt": True,
     },
+    {
+        "file": "prebuilt:templates/reply_approval.json",
+        "workflow_id": "reply_approval",
+        "workflow_name": "Reply Approval",
+        "prebuilt": True,
+    },
 ]
 
 
@@ -579,9 +585,10 @@ def test_filter_workflows_by_kind_and_words() -> None:
         (found,) = _lib(("filterWorkflows", [WORKFLOWS, *args]))
         return [w["file"] for w in found]
 
-    assert len(files()) == 3
+    assert len(files()) == 4
     assert files("", "yours") == ["triage.json", "notes.json"]
     assert files("", "prebuilt") == ["prebuilt:clarify_task.json"]
+    assert files("", "example") == ["prebuilt:templates/reply_approval.json"]
     assert files("TRIAGE") == ["triage.json"]  # case ignored
     assert files("meeting summarise") == ["notes.json"]  # every word, in any field
     assert files("build", "yours") == []

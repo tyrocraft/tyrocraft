@@ -1369,7 +1369,7 @@ function logSection(logs) {
   ];
 }
 
-// The Workflows list: search and Yours / Prebuilt, then each workflow by name with what it
+// The Workflows list: search and Yours / Prebuilt / Examples, then each workflow by name with what it
 // does, how it last ran and its success rate (its last real runs among the latest 500), and Run
 const workflowFilter = { query: "", kind: "all" };
 function renderWorkflows(data) {
@@ -1397,7 +1397,7 @@ function renderWorkflows(data) {
       onkeydown: (event) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); } },
     el("td", { class: "workflow-cell" },
       el("span", { class: "run-name" }, workflow.workflow_name || workflow.workflow_id || workflow.file),
-      workflow.prebuilt ? badge("unset", "prebuilt") : null,
+      workflow.prebuilt ? badge("unset", lib.workflowKind(workflow)) : null,
       validity(workflow.valid, workflow.error_count),
       workflow.description ? el("span", { class: "workflow-text" }, workflow.description) : null,
       el("span", { class: "run-meta mono" }, [workflow.file.replace(/^prebuilt:/, ""), workflow.version ? `v${workflow.version}` : null,
@@ -1416,11 +1416,10 @@ function renderWorkflows(data) {
   };
 
   function draw() {
-    const counts = { all: all.length, yours: all.filter((w) => !w.prebuilt).length, prebuilt: all.filter((w) => w.prebuilt).length };
-    fill(chips, [["all", "All"], ["yours", "Yours"], ["prebuilt", "Prebuilt"]].map(([kind, label]) => el("button", {
+    fill(chips, [["all", "All"], ["yours", "Yours"], ["prebuilt", "Prebuilt"], ["example", "Examples"]].map(([kind, label]) => el("button", {
       type: "button", class: workflowFilter.kind === kind ? "chip on" : "chip", "aria-pressed": String(workflowFilter.kind === kind),
       onclick: () => { workflowFilter.kind = kind; draw(); },
-    }, label, el("span", { class: "chip-count" }, counts[kind]))));
+    }, label, el("span", { class: "chip-count" }, lib.filterWorkflows(all, "", kind).length))));
     const shown = lib.filterWorkflows(all, workflowFilter.query, workflowFilter.kind);
     const filtered = workflowFilter.query.trim() || workflowFilter.kind !== "all";
     fill(body, shown.length
@@ -1442,10 +1441,10 @@ function renderWorkflows(data) {
   show(
     pageHead("Workflows",
       data.store
-        ? "Stored definitions: each save is a new revision, and earlier ones are kept. Prebuilt workflows come with the package."
+        ? "Stored definitions: each save is a new revision, and earlier ones are kept. Prebuilt workflows and examples come with the package."
         : data.directory
-          ? `Definitions in ${data.directory}: add or change a file there and it shows up here. Prebuilt workflows come with the package.`
-          : "Prebuilt workflows only: start the studio with --workflows DIR to see your own.",
+          ? `Definitions in ${data.directory}: add or change a file there and it shows up here. Prebuilt workflows and examples come with the package.`
+          : "Prebuilt workflows and examples only: start the studio with --workflows DIR to see your own.",
       linkButton("#/create?start", "New workflow", { primary: true, iconName: "create" })),
     el("div", { class: "toolbar" }, search, chips),
     body);
@@ -1480,7 +1479,7 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
     el("div", { class: "page-head" },
       el("div", { class: "page-title" },
         el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
-          detail.prebuilt ? badge("unset", "prebuilt") : null),
+          detail.prebuilt ? badge("unset", studioLib.workflowKind(detail)) : null),
         el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
           `${nodeCount} node${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
           el("span", { class: "mono", title: "Workflow file" }, detail.file)),
@@ -2584,7 +2583,7 @@ function renderCreate(data) {
         });
       },
     }, type)));
-  // Copy node from: a saved or prebuilt workflow, then one of its nodes (copied after the selected node)
+  // Copy node from: a saved, prebuilt or example workflow, then one of its nodes (copied after the selected node)
   const fromWorkflow = el("select", { "aria-label": "Workflow to copy a node from" },
     el("option", { value: "" }, "Copy a node from…"));
   const fromNode = el("select", { "aria-label": "Node to copy", disabled: "" });
@@ -2594,7 +2593,7 @@ function renderCreate(data) {
     for (const workflow of list.workflows) {
       const name = workflow.workflow_name || workflow.workflow_id || workflow.file;
       fromWorkflow.append(el("option", { value: workflow.file },
-        `${name} (${workflow.file.replace(/^prebuilt:/, "prebuilt: ")})`));
+        `${name} (${workflow.file.replace(/^prebuilt:/, `${studioLib.workflowKind(workflow)}: `)})`));
     }
   }).catch(() => { /* no list: nothing to copy from */ });
   fromWorkflow.addEventListener("change", async () => {
@@ -2891,7 +2890,7 @@ function renderCreateStart(data) {
     templates.length
       ? el("div", { class: "template-list" }, templates.map((w) => el("button", { type: "button", class: "template", title: w.description || "", onclick: () => useTemplate(w.file) },
         el("strong", {}, w.workflow_name || w.workflow_id || w.file),
-        el("span", { class: "muted small" }, `${w.level ? `${w.level} · ` : ""}${w.node_count ?? "?"} ${w.node_count === 1 ? "node" : "nodes"}${w.prebuilt ? " · prebuilt" : ""}`),
+        el("span", { class: "muted small" }, `${w.level ? `${w.level} · ` : ""}${w.node_count ?? "?"} ${w.node_count === 1 ? "node" : "nodes"}${w.prebuilt ? " · example" : ""}`),
         w.description ? el("span", { class: "muted small template-text" }, w.description) : null)))
       : el("p", { class: "muted" }, "No workflows to start from yet."));
 
@@ -2940,7 +2939,7 @@ function renderCreateStart(data) {
           "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.")
         : null,
       card({ onclick: showTemplates }, "template", "Start from a template",
-        `Copy one of ${templates.length} workflows, yours and the prebuilt ones, and adapt it.`),
+        `Copy one of ${templates.length} workflows, yours and the examples, and adapt it.`),
       card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
         "One task node to build on, with its input and output schemas set up."),
       card({ onclick: showImport }, "file", "Import JSON", "Paste a definition, open a file or drop one.")),
