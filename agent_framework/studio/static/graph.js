@@ -16,19 +16,26 @@
   const BOX_LABEL = 20; // room for a box's label above its contents
   const DUMMY_WIDTH = 8; // a long edge's bend point, kept clear of nodes
   const MARGIN = 8;
-  // Drawn in the text's colour instead of as an emoji
-  const MARKERS = { "👤": "○" };
+  // The markers of tasks and boxes, drawn as the icon (icons.js) of the node's type
+  const MARKER_ICONS = { "👤": "human", "↻": "loop", "Σ": "aggregator", "ƒ": "function", "⧉": "workflow" };
+  const MARK_SIZE = 14;
+  const MARK_GAP = 6;
   const GATEWAYS = new Set(["exclusive_gateway", "parallel_split", "parallel_join"]);
   const EDGE_STATUSES = ["succeeded", "rejected"]; // edge.status: data passed, input rejected
 
-  // The text drawn for an element: tasks and boxes show their marker before the label;
-  // gateways show it inside the diamond
-  function text(element) {
-    if (element.kind === "task" || element.kind === "box") {
-      return element.marker ? `${MARKERS[element.marker] || element.marker} ${element.label}` : element.label;
-    }
-    return GATEWAYS.has(element.kind) ? element.label : "";
+  // Tasks and boxes show their marker before the label (gateways inside the diamond): its width with the gap
+  function markWidth(element) {
+    return MARKER_ICONS[element.marker] ? MARK_SIZE + MARK_GAP : 0;
   }
+
+  // The marker's icon, its left edge at x and centred on y
+  function mark(element, x, y) {
+    if (!markWidth(element)) return null;
+    return drawIcon(svg("svg", { class: "mark", x, y: y - MARK_SIZE / 2, width: MARK_SIZE, height: MARK_SIZE }),
+      MARKER_ICONS[element.marker]);
+  }
+
+  const estimate = (s) => Math.ceil(s.length * CHAR_WIDTH);
 
   function leafSize(element, measure) {
     if (element.kind === "start" || element.kind === "end") return { w: EVENT_SIZE, h: EVENT_SIZE };
@@ -37,14 +44,14 @@
       const label = element.label ? measure(element.label) + GATEWAY_LABEL_GAP : 0;
       return { w: GATEWAY_SIZE + 2 * label, h: GATEWAY_SIZE };
     }
-    return { w: Math.max(TASK_MIN_WIDTH, measure(text(element)) + 2 * TASK_PADDING), h: TASK_HEIGHT };
+    return { w: Math.max(TASK_MIN_WIDTH, markWidth(element) + measure(element.label) + 2 * TASK_PADDING), h: TASK_HEIGHT };
   }
 
   // Positions for a graph: {width, height, nodes: Map id -> {x, y, w, h, element}, edges: [{edge, points, back}]}.
   // A box is laid out on its own first, then placed in its parent as one block. Within a box (and at
   // the top) nodes are layered: ranked by longest path (ignoring edges that close a cycle), long edges
   // bent through points in the layers they cross, layers ordered by barycenter, then x by neighbours.
-  function layout(graph, measure = (s) => Math.ceil(s.length * CHAR_WIDTH)) {
+  function layout(graph, measure = estimate) {
     const byId = new Map(graph.nodes.map((element) => [element.id, element]));
     const chains = new Map(); // id -> [its outermost box, ..., the element itself]
     for (const element of graph.nodes) {
@@ -75,7 +82,7 @@
         const element = byId.get(id);
         if (element.kind === "box") {
           const inner = layoutContainer(id);
-          const label = measure(text(element)) + 2 * TASK_PADDING;
+          const label = markWidth(element) + measure(element.label) + 2 * TASK_PADDING;
           sizes.set(id, {
             w: Math.max(inner.w + 2 * BOX_PADDING, label),
             h: inner.h + 2 * BOX_PADDING + BOX_LABEL,
@@ -364,7 +371,7 @@
     return `edge ${edge.kind} status-${edge.status || "none"}`;
   }
 
-  function shape(element, box, describe) {
+  function shape(element, box, describe, measure) {
     const cx = box.x + box.w / 2;
     const cy = box.y + box.h / 2;
     const group = svg("g", { class: nodeClass(element), "data-id": element.id, "data-node-id": element.node_id },
@@ -386,11 +393,13 @@
     } else if (element.kind === "box") {
       group.append(
         svg("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: 8 }),
-        svg("text", { x: box.x + 10, y: box.y + 14, class: "side" }, text(element)));
+        mark(element, box.x + 10, box.y + 14) ?? "",
+        svg("text", { x: box.x + 10 + markWidth(element), y: box.y + 14, class: "side" }, element.label));
     } else {
       group.append(
         svg("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: 10 }),
-        svg("text", { x: cx, y: cy }, text(element)));
+        mark(element, cx - (markWidth(element) + measure(element.label)) / 2, cy) ?? "",
+        svg("text", { x: cx + markWidth(element) / 2, y: cy }, element.label));
     }
     return group;
   }
@@ -398,7 +407,7 @@
   // Measures label widths with the font the graph is drawn in
   function canvasMeasure() {
     const context = document.createElement("canvas").getContext("2d");
-    if (!context) return undefined;
+    if (!context) return estimate;
     const style = getComputedStyle(document.documentElement);
     context.font = `500 ${style.getPropertyValue("--text-s") || "13px"} ${style.fontFamily || "system-ui, sans-serif"}`;
     return (s) => Math.ceil(context.measureText(s).width);
@@ -408,7 +417,8 @@
   // options.describe(nodeId): extra tooltip lines for a workflow node.
   function render(graph, options = {}) {
     const { describe } = options;
-    const placed = layout(graph, canvasMeasure());
+    const measure = canvasMeasure();
+    const placed = layout(graph, measure);
     const arrow = `graph-arrow-${graphCount++}`;
     // One arrowhead per edge status (an arrowhead can't take its edge's colour everywhere)
     const markers = ["none", ...EDGE_STATUSES].map((status) => svg("marker", {
@@ -430,7 +440,7 @@
     const shapes = svg("g", { class: "nodes" });
     const labels = svg("g", { class: "edge-labels" });
     for (const [, box] of placed.nodes) {
-      (box.element.kind === "box" ? boxes : shapes).append(shape(box.element, box, describe));
+      (box.element.kind === "box" ? boxes : shapes).append(shape(box.element, box, describe, measure));
     }
     // Coloured edges (data passed, input rejected) are drawn over the others
     const rank = (routed) => (routed.edge.status ? 1 : 0);

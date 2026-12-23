@@ -170,7 +170,7 @@ function analyticsTiles(workflows) {
       tone: worse.length ? "bad" : null,
       note: worse.length ? worse.map((w, i) => [i ? ", " : "", toWorkflow(w)]) : "success and node rates holding",
     }),
-    tile("Recommendations", recommendations ? `${recommendations} →` : "0", {
+    tile("Recommendations", recommendations ? [recommendations, " ", icon("arrow")] : "0", {
       href: recommendations ? "#/inbox" : null,
       tone: recommendations ? "attention" : null,
       note: recommendations ? "new, in the Inbox" : "nothing new to change",
@@ -285,7 +285,7 @@ function nodeTable(history, kpis, workflowId, last, redraw) {
       redraw();
       document.querySelector(`[id="node-${CSS.escape(id)}"] button`)?.focus({ preventScroll: true });
     };
-    const name = el("button", { type: "button", class: "link mono", "aria-expanded": String(open) }, miniNode(node.node_type, "kind"), `${open ? "▾" : "▸"} ${id}`);
+    const name = el("button", { type: "button", class: "link mono", "aria-expanded": String(open) }, typeIcon(node.node_type), id);
     const row = el("tr", { id: `node-${id}`, class: trend.some((t) => t.direction === "worse") ? "clickable degrading" : "clickable", onclick: toggle },
       el("td", { class: "workflow-cell" }, name),
       el("td", { class: "num", "data-label": "Executions" }, kpis?.[id] ? `${kpis[id].executions}` : "–"),

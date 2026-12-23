@@ -47,8 +47,8 @@ function el(tag, attrs = {}, ...children) {
 }
 
 // The icon for an escalation's action: by its id, else by its outcome
-const ACTION_ICONS = { approve: "check", continue: "check", edit: "edit", provide_output: "edit", reject: "close",
-  deny: "close", fail: "close", retry: "retry", skip: "skip" };
+const ACTION_ICONS = { approve: "check", continue: "check", edit: "edit", provide_output: "edit", reject: "reject",
+  deny: "reject", fail: "reject", retry: "retry", skip: "skip" };
 function actionIcon(action) {
   return icon(ACTION_ICONS[action.id] || ACTION_ICONS[action.outcome] || "send");
 }
@@ -155,7 +155,7 @@ function workflowDownloads(file, message) {
       type: "button",
       title: "Download with every schema and prompt file inlined, so it validates and runs without them",
       onclick: () => download("self_contained"),
-    }, icon("download"), "Self-contained"));
+    }, icon("package"), "Self-contained"));
 }
 
 // A JSON text's actions: Copy and Download (as filename, or what it returns) of text(); with
@@ -678,6 +678,16 @@ function tile(label, value, { href = null, tone = null, title = null, note = nul
   return href ? el("a", { ...attrs, href }, content) : el("div", attrs, content);
 }
 
+// The icon of a node's type, before its name
+function typeIcon(type) {
+  return icon(NODE_TYPES.includes(type) ? type : "task");
+}
+// What the marks in a workflow's graph mean, for its legend
+function graphMarks() {
+  return el("p", { class: "muted graph-marks" }, 
+    ["○ start, and end after each output node", "× decision", "+ parallel split and join"].map((text) => el("span", {}, text)),
+    ["human", "loop", "aggregator", "function", "workflow"].map((type) => el("span", {}, icon(type), type === "workflow" ? "child workflow" : type)));
+}
 // A node as a small shape, as the graph draws its type; attrs: e.g. its status as a class
 const MINI_DIAMOND = ["path", { d: "M6 1 11 6 6 11 1 6z" }];
 const MINI_SHAPES = {
@@ -685,6 +695,8 @@ const MINI_SHAPES = {
   aggregator: ["path", { d: "M1.5 2h9L6 10.5z" }],
   conditional: MINI_DIAMOND, switch: MINI_DIAMOND, group: MINI_DIAMOND,
   loop: ["rect", { x: 1.5, y: 2.5, width: 9, height: 7, "stroke-dasharray": "2 1.4" }],
+  function: ["path", { d: "M3.5 1.7h5L11 6 8.5 10.3h-5L1 6z" }],
+  workflow: ["path", { d: "M1.2 1.2h6.6v3h3v6.6H4.2v-3h-3z" }],
 };
 function miniNode(type, status) {
   const [tag, attrs] = MINI_SHAPES[type] || ["rect", { x: 1.5, y: 2.5, width: 9, height: 7 }];
@@ -787,7 +799,7 @@ function renderList(data, params) {
       tile("Runs", summary.runs, { note: "last 24 h, dry runs left out" }),
       tile("Success rate", summary.success_rate === null ? "–" : `${Math.round(summary.success_rate * 100)}%`,
         { title: "Succeeded of the runs that finished (succeeded or failed)", note: "of the finished runs, last 24 h" }),
-      tile("Waiting on you", summary.waiting ? `${summary.waiting} →` : "0",
+      tile("Waiting on you", summary.waiting ? [summary.waiting, " ", icon("arrow")] : "0",
         { href: "#/inbox", tone: summary.waiting ? "attention" : null, note: summary.waiting ? "in the Inbox" : "nothing waiting" }),
       tile("p95 duration", summary.p95_ms === null ? "–" : duration(summary.p95_ms), { note: "of the finished runs, last 24 h" })),
     el("div", { class: "toolbar" },
@@ -969,7 +981,7 @@ function nodePanel(run, nodeId) {
     el("div", { class: "panel-head" },
       el("div", {}, badge(chosen.status), " ", el("span", { class: "muted" }, chosen.node_type)),
       close),
-    el("h3", { class: "mono" }, miniNode(chosen.node_type, "kind"), nodeId),
+    el("h3", { class: "mono" }, typeIcon(chosen.node_type), nodeId),
     executions.length > 1
       ? el("label", { class: "panel-execution" }, "Execution",
         choice(chosen.node_run_id, executions.map((node, i) => [node.node_run_id,
@@ -1128,7 +1140,7 @@ async function renderRun(run) {
         if (set.has(node.node_run_id)) set.delete(node.node_run_id); else set.add(node.node_run_id);
         redraw();
       },
-    }, `${label} ${open ? "▾" : "▸"}`);
+    }, label);
     const row = el("tr", { "data-node-run": node.node_run_id, "data-node": node.node_id },
       el("td", {}, el("span", { class: "indent", style: `width:${level * 16}px` }), node.node_id,
         node.loop_iteration !== null && node.loop_iteration !== undefined
@@ -1269,7 +1281,7 @@ async function renderRun(run) {
                     el("span", { class: `status ${st}` }, st.replace("_", " "))),
                   el("span", { class: "edge-key succeeded" }, "data passed"),
                   el("span", { class: "edge-key rejected" }, "input rejected"),
-                  el("span", { class: "edge-key" }, "not run or failed")))
+                  el("span", { class: "edge-key" }, "not run or failed")), graphMarks())
               : null)],
           ["timeline", "Timeline", run.nodes.length ? timelineChart(run) : el("p", { class: "empty" }, "No node has run yet.")],
           ["nodes", `Nodes (${run.nodes.length})`, el("div", {},
@@ -1416,7 +1428,7 @@ function renderWorkflows(data) {
         : data.directory
           ? `Definitions in ${data.directory}: add or change a file there and it shows up here. Prebuilt workflows come with the package.`
           : "Prebuilt workflows only: start the studio with --workflows DIR to see your own.",
-      linkButton("#/create?start", "New workflow", { primary: true, iconName: "plus" })),
+      linkButton("#/create?start", "New workflow", { primary: true, iconName: "create" })),
     el("div", { class: "toolbar" }, search, chips),
     body);
   draw();
@@ -1460,7 +1472,7 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
           ? group("Change this workflow",
             el("button", { title: "Open a copy with the next version on the Create page", onclick: () => editCopy(detail) }, icon("edit"),
               detail.prebuilt ? "Edit a copy" : "Edit"),
-            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("copy"), "Duplicate"))
+            el("button", { title: "Open a copy with a new workflow_id on the Create page", onclick: () => duplicate(detail) }, icon("duplicate"), "Duplicate"))
           : null,
         workflowDownloads(detail.file, downloadMessage))),
   ];
@@ -1499,7 +1511,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
         el("div", { class: "card-section" },
           graphElement(detail.graph, "This file can't be drawn as a workflow graph.", { diagram: detail.diagram }),
           detail.graph ? el("details", { class: "legend-help" }, el("summary", {}, "Legend"),
-            el("p", { class: "muted" }, "○ start, ◎ end after each output node, × decision, + parallel split and join, ↻ loop.")) : null),
+            graphMarks()) : null),
         unchecked, schemas),
       detail.valid
         ? runPanel(detail, params)
@@ -1511,7 +1523,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
     runs: recent.length
       ? [runTable(recent.map((run) => runRow(run, Math.max(1, ...recent.map((r) => r.duration_ms || 0)), { workflow: false })),
         { workflow: false }),
-      el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` }, "All runs of this workflow →"))]
+      el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` }, "All runs of this workflow ", icon("arrow")))]
       : el("p", { class: "empty" }, "No runs of this workflow yet."),
   }[tab];
 
@@ -1647,7 +1659,7 @@ function runPanel(detail, params) {
       : el("p", { class: "muted small" }, "A draft runs as a dry run; save it to run it with a model."),
     real && !run.available
       ? el("p", { class: "notice warning" }, "No model is set up, so only dry runs can start. ",
-        el("a", { href: "#/settings" }, "Set up a model in Settings →"))
+        el("a", { href: "#/settings" }, "Set up a model in Settings ", icon("arrow")))
       : real
         ? el("p", { class: "muted small" }, `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`)
         : el("p", { class: "muted small" }, "Each task node answers with the smallest valid output for its schema: " +
@@ -1723,7 +1735,7 @@ async function workflowSections(detail) {
           current.replaceWith(row);
           if (extra) row.after(extra);
         },
-      }, open ? "Hide ▾" : "Prompt ▸")
+      }, "Prompt")
       : null;
     const row = el("tr", { "data-node": node.node_id },
       el("td", {}, node.node_id ?? ""),
@@ -1801,7 +1813,7 @@ async function workflowSections(detail) {
       : null,
     detail.file && definition.workflow_id
       ? el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` },
-        "Runs of this workflow →"))
+        "Runs of this workflow ", icon("arrow")))
       : null,
   ];
 }
@@ -2195,7 +2207,7 @@ function nodeForms(definition, commit, openCards) {
     const name = inlineIsJson && value.source_type === "file" && /\.json$/.test(value.file_path || "")
       ? value.file_path.replace(/^\.\//, "").replace(/\.json$/, "") : null;
     return el("div", { class: "field" }, el("span", {}, label),
-      el("div", { class: "source" }, kind, editor, name ? schemaLink(name, "open ↗") : null));
+      el("div", { class: "source" }, kind, editor, name ? schemaLink(name, ["open ", icon("arrow")]) : null));
   };
 
   const card = (node, index) => {
@@ -2282,13 +2294,13 @@ function nodeForms(definition, commit, openCards) {
             e.preventDefault();
             openCards.add(WorkflowEdit.duplicateNode(definition, node.node_id));
             commit({ redraw: true });
-          } }, icon("copy")),
+          } }, icon("duplicate")),
           el("button", { class: "link", title: "Remove", onclick: (e) => {
             e.preventDefault();
             if (!confirm(`Remove node '${node.node_id}'?`)) return;
             WorkflowEdit.removeNode(definition, node.node_id);
             commit({ redraw: true });
-          } }, icon("close")))),
+          } }, icon("bin")))),
       fields);
     details.addEventListener("toggle", () => {
       if (details.open) openCards.add(node.node_id); else openCards.delete(node.node_id);
@@ -2464,12 +2476,12 @@ function renderCreate(data) {
           selectedNode = id;
         });
       },
-    }, icon("plus"), type)));
+    }, type)));
   // Copy node from: a saved or prebuilt workflow, then one of its nodes (copied after the selected node)
   const fromWorkflow = el("select", { "aria-label": "Workflow to copy a node from" },
     el("option", { value: "" }, "Copy a node from…"));
   const fromNode = el("select", { "aria-label": "Node to copy", disabled: "" });
-  const copyNodeButton = el("button", { type: "button", disabled: "" }, icon("copy"), "Copy");
+  const copyNodeButton = el("button", { type: "button", disabled: "" }, icon("duplicate"), "Copy");
   let sourceNodes = [];
   fetchJson("api/workflows").then((list) => {
     for (const workflow of list.workflows) {
@@ -2717,7 +2729,7 @@ function renderCreate(data) {
     aggregator: "Aggregator", human: "Human", function: "Function", workflow: "Workflow" };
   for (const button of palette.querySelectorAll("button")) {
     const type = button.textContent;
-    fill(button, icon("plus"), nodeLabels[type] || type);
+    fill(button, icon(type), nodeLabels[type] || type);
   }
 
   show(
@@ -2809,7 +2821,7 @@ function renderCreateStart(data) {
           storeDraft();
           route();
         } }, "Discard"),
-        linkButton("#/create", "Resume draft", { primary: true })));
+        linkButton("#/create", "Resume draft", { primary: true, iconName: "play" })));
   }
 
   show(
@@ -2820,7 +2832,7 @@ function renderCreateStart(data) {
         ? card({ href: `#/workflows/${workflowPath(builder.file)}`, recommended: true }, "sparkles", "Describe it",
           "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.")
         : null,
-      card({ onclick: showTemplates }, "copy", "Start from a template",
+      card({ onclick: showTemplates }, "template", "Start from a template",
         `Copy one of ${templates.length} workflows, yours and the prebuilt ones, and adapt it.`),
       card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
         "One task node to build on, with its input and output schemas set up."),
@@ -3269,7 +3281,7 @@ function runActions(run) {
     el("button", {
       title: "Choose an earlier node or a changed version of the workflow; see first which nodes run again",
       onclick: () => (versions.childElementCount ? fill(versions) : resumeVersions(run, versions)),
-    }, "Resume from…")]
+    }, icon("play"), "Resume from…")]
     : null;
   const others = waiting.filter((e) => e !== shownQuestion(run));
   return {

@@ -36,7 +36,7 @@ function lastRun(schedule) {
   return el("span", {},
     badge(status, schedule.last_outcome), " ", el("span", { title: time(schedule.last_run_at) }, window.studioLib.ago(schedule.last_run_at)),
     schedule.last_run_id && schedule.last_outcome === "started"
-      ? el("div", {}, el("a", { href: `#/runs/${encodeURIComponent(schedule.last_run_id)}`, class: "mono" }, "Run ›"))
+      ? el("div", {}, el("a", { href: `#/runs/${encodeURIComponent(schedule.last_run_id)}`, class: "mono" }, "Run ", icon("arrow")))
       : null,
     schedule.last_error ? el("div", { class: "muted" }, schedule.last_error) : null);
 }
@@ -72,7 +72,7 @@ async function renderSchedules(data) {
       } }, icon("edit"), "Edit"),
       el("button", {
         onclick: () => { if (confirm(`Delete the schedule of ${s.workflow_file} (${s.cron})?`)) act("DELETE", s); },
-      }, icon("close"), "Delete")))));
+      }, icon("bin"), "Delete")))));
   // The form opens from the page head (and is open when there is no schedule yet)
   const newSchedule = () => {
     fill(form, scheduleForm(workflows, data.timezone));
@@ -168,6 +168,6 @@ function scheduleForm(workflows, defaultTimezone, schedule = null) {
     settingRow("Enabled", enabled),
     el("div", { class: "create-actions setting-actions" },
       el("button", { class: "primary", onclick: save }, icon(schedule ? "save" : "plus"), schedule ? "Save" : "Create schedule"),
-      schedule ? el("button", { onclick: () => route() }, "Cancel") : null),
+      schedule ? el("button", { onclick: () => route() }, icon("close"), "Cancel") : null),
     message);
 }

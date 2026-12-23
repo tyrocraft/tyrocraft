@@ -902,10 +902,83 @@ def test_every_icon_is_defined_once_in_icons_js() -> None:
     assert in_page.count("workflow") == 2
     code = "".join(scripts.values())
     assert set(in_page) | set(re.findall(r'\bicon\("(\w+)"\)', code)) <= names
+    code += "".join(f'"{name}"' for name in re.findall(r"\$\{ICONS\.(\w+)\}", icons_js))
     assert [name for name in sorted(names - set(in_page)) if f'"{name}"' not in code] == []
-    # No icon of their own in the scripts (graph.js maps the diagram's emoji to its own mark)
+    # Each node type has one, by its name
+    [types] = re.findall(r"^const NODE_TYPES = (\[.*\]);", scripts["app.js"], re.M)
+    assert set(json.loads(types)) <= names
+    # No icon of their own in the scripts (graph.js maps the diagram's emoji to the icon)
     for name in scripts.keys() - {"graph.js"}:
-        assert not re.search("<svg|[\U0001f300-\U0001faff]", scripts[name]), name
+        assert not re.search("<svg|[▸▾↗\U0001f300-\U0001faff]", scripts[name]), name
+
+
+_ICON_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, definition] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const out = {};
+  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  await context.addInitScript((text) => localStorage.setItem("workflow-studio.draft",
+    JSON.stringify({ text, name: "draft.json" })), definition);
+  const page = await context.newPage();
+  const sizes = (selector) => page.evaluate((s) => [...new Set([...document.querySelectorAll(s)]
+    .map((e) => e.getBoundingClientRect()).map((r) => `${r.width}x${r.height}`))], selector);
+  await page.goto(`${url}/#/create?start`);
+  await page.locator(".start-icon svg").first().waitFor();
+  out.start = await sizes(".start-icon svg");
+  out.help = await sizes("#help svg");
+  out.theme = await sizes("#theme svg.system");
+  out.bar = await sizes("header .new-workflow svg");
+  await page.setViewportSize({ width: 390, height: 800 });
+  out.phone = await sizes("header .new-workflow svg");
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto(`${url}/#/create`);
+  await page.locator("svg.graph svg.mark").first().waitFor();
+  out.history = await sizes(".editor-history svg");
+  out.button = await sizes(".editor-actions svg");
+  out.marks = await page.locator("svg.graph svg.mark").count();
+  // The marker and its label sit side by side, inside the node
+  out.fits = await page.evaluate(() => [...document.querySelectorAll("svg.graph .nodes g.node:has(svg.mark)")].every((g) => {
+    const [box, mark, text] = ["rect", "svg.mark", "text"].map((s) => g.querySelector(s).getBoundingClientRect());
+    return box.left < mark.left && mark.right < text.left && text.right < box.right;
+  }));
+  const chevron = () => page.evaluate(() => getComputedStyle(document.querySelector(".create-details > summary"), "::before").transform);
+  const closed = await chevron();
+  await page.locator(".create-details > summary").click();
+  out.turns = closed !== "none" && await chevron() === "none";
+  out.more = await page.evaluate(() => getComputedStyle(document.querySelector("nav .more > summary"), "::before").content);
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_icons_have_the_size_of_their_place(tmp_path: Path) -> None:
+    definition = (EXAMPLES_DIR / "reply_approval.json").read_text("utf-8")
+    with _inbox_app(tmp_path / "status.json") as client, _serving(client.app) as url:
+        done = subprocess.run(
+            ["node", "-e", _ICON_SCRIPT, url, definition],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        "start": ["20x20"],  # --icon-l
+        "phone": ["20x20"],
+        "help": ["16x16"],  # --icon: a button of only an icon
+        "theme": ["16x16"],
+        "history": ["16x16"],
+        "bar": ["14x14"],  # --icon-s: beside a label
+        "button": ["14x14"],
+        "marks": 1,
+        "fits": True,
+        "turns": True,
+        "more": "none",  # a menu: no chevron
+    }
 
 
 def test_tokens_are_defined_and_used() -> None:

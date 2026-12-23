@@ -273,7 +273,7 @@ function projectSection(data) {
         el("code", {}, data.root), "."]
         : "Read-only: the studio was started without a settings file."),
     Object.entries(groups).map(([name, rows]) => el("fieldset", { class: "settings-group" }, el("legend", {}, name), rows)),
-    editable ? el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, "Save"), dirty, message) : message);
+    editable ? el("div", { class: "create-actions settings-save" }, el("button", { class: "primary", onclick: save }, icon("save"), "Save"), dirty, message) : message);
   for (const kind of ["input", "change"]) {
     section.addEventListener(kind, (event) => {
       if (event.target.closest(".settings-group")) dirty.textContent = "Unsaved changes";
@@ -369,7 +369,7 @@ async function openPicker(field, start, onPick) {
       el("button", { type: "button", onclick: () => load(location_.value) }, "Go"),
       el("button", { type: "button", onclick: () => load(current?.home) }, "Home")),
     list, message,
-    el("div", { class: "create-actions" }, choose, el("button", { type: "button", onclick: close }, "Cancel")));
+    el("div", { class: "create-actions" }, choose, el("button", { type: "button", onclick: close }, icon("close"), "Cancel")));
   dialog.addEventListener("cancel", close);
   document.body.append(dialog);
   dialog.showModal();
