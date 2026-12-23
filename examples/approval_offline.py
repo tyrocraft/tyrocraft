@@ -25,8 +25,8 @@ from agent_framework.core.nosql_engine import TinyDBEngine
 WORKFLOW = (
     Path(__file__).resolve().parents[1]
     / "agent_framework"
-    / "examples"
     / "workflows"
+    / "templates"
     / "reply_approval.json"
 )
 

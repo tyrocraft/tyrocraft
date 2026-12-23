@@ -15,10 +15,17 @@ from openai import OpenAI
 
 from agent_framework.core import SchemaLoader, SchemaResolver, WorkflowEngine, WorkflowValidator
 
-EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples" / "workflows"
-BUILDER_DEFINITION = Path(__file__).resolve().parent.parent / "workflows" / "workflow_builder.json"
+PACKAGE_DIR = Path(__file__).resolve().parent.parent
+#: The examples the studio offers as templates, and those that only show a feature
+EXAMPLES_DIR = PACKAGE_DIR / "workflows" / "templates"
+FEATURE_EXAMPLES_DIR = PACKAGE_DIR / "examples" / "workflows"
+BUILDER_DEFINITION = PACKAGE_DIR / "workflows" / "workflow_builder.json"
 
-ALL_WORKFLOWS = sorted(EXAMPLES_DIR.glob("*.json")) + [BUILDER_DEFINITION]
+ALL_WORKFLOWS = [
+    *sorted(EXAMPLES_DIR.glob("*.json")),
+    *sorted(FEATURE_EXAMPLES_DIR.glob("*.json")),
+    BUILDER_DEFINITION,
+]
 
 # Examples whose nodes only use inline/bundled schemas and whose control flow
 # terminates with schema-minimal answers. The workflow builder needs real
@@ -123,6 +130,13 @@ def test_example_sources_resolve(path: Path) -> None:
 def test_example_needs_no_import_hooks(path: Path) -> None:
     engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
     assert engine.validate(_load(path)) == (True, [])
+
+
+@pytest.mark.parametrize("path", sorted(EXAMPLES_DIR.glob("*.json")), ids=lambda p: p.name)
+def test_a_template_is_described_and_has_an_example_input(path: Path) -> None:
+    workflow = _load(path)
+    assert workflow["workflow_name"] and workflow["description"]
+    assert workflow["workflow_input"]["examples"]  # else test_dry_run skips it
 
 
 def test_runnable_list_matches_files() -> None:

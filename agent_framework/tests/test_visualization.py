@@ -16,6 +16,7 @@ from agent_framework.core import (
 from agent_framework.tests.test_example_workflows import (
     ALL_WORKFLOWS,
     EXAMPLES_DIR,
+    FEATURE_EXAMPLES_DIR,
     schema_driven_llm,
 )
 from agent_framework.visualization import input_rejected, node_status, to_graph, to_mermaid
@@ -159,7 +160,7 @@ def test_sequential_groups_nesting_fallbacks_and_reserved_ids() -> None:
 
 
 def test_a_loop_without_a_body_is_a_task_with_a_loop_marker() -> None:
-    workflow = _load(EXAMPLES_DIR / "workflow_builder_template.json")
+    workflow = _load(FEATURE_EXAMPLES_DIR / "workflow_builder_template.json")
     diagram = to_mermaid(workflow)
 
     assert '    method_recommender_parallel("↻ method_recommender_parallel")\n' in diagram
@@ -415,7 +416,7 @@ def test_graph_of_nested_boxes_fallbacks_and_reserved_ids() -> None:
 
 
 def test_graph_of_a_loop_without_a_body_is_a_task_with_a_loop_marker() -> None:
-    graph = _graph(_load(EXAMPLES_DIR / "workflow_builder_template.json"))
+    graph = _graph(_load(FEATURE_EXAMPLES_DIR / "workflow_builder_template.json"))
     element = _elements(graph)["method_recommender_parallel"]
 
     assert (element["kind"], element["marker"]) == ("task", "↻")

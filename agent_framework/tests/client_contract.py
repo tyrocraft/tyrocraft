@@ -60,7 +60,7 @@ from agent_framework.tests.records import plain
 from agent_framework.tests.test_analytics import Recorder, _task
 from agent_framework.tests.test_escalations import ACTIONS
 
-EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "workflows"
+EXAMPLES = Path(__file__).resolve().parent.parent / "workflows" / "templates"
 FILE = "single_task_summary.json"
 RECOMMENDATION = "model:a:m1->m2"  # the one recommendation of the recorded ``flow`` runs
 RUNNING = "going"  # the ID of a run of workflow ``other`` that is still running

@@ -433,7 +433,7 @@ useful commands.
   Protocol for what it reads from `ctx` (see `application/assets.py`).
 - `pytest -n` isn't available in the venv; the studio tests take ~70 s.
 - Run status values are `succeeded`/`failed`/`running`/`suspended`; for a
-  quick dry run in tests copy `examples/workflows/single_task_summary.json`
+  quick dry run in tests copy `workflows/templates/single_task_summary.json`
   and use `workflows_uc.get_workflow(ctx, file)["run"]["input"]` as input
   (see `tests/test_application_runs.py`).
 - Escalation test helper: `ctx.escalations()` + `store.create("human_task",

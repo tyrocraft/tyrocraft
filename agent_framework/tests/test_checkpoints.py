@@ -18,7 +18,7 @@ from agent_framework.core.workflow_exceptions import WorkflowError
 from agent_framework.dry_run import DryRunClient
 from agent_framework.tests.records import plain
 
-EXAMPLES = Path(__file__).parents[1] / "examples" / "workflows"
+EXAMPLES = Path(__file__).parents[1] / "workflows" / "templates"
 
 
 class RecordingClient(DryRunClient):

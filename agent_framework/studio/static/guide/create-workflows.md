@@ -7,7 +7,7 @@ How to make a workflow of your own: describe it in a chat or start from an exist
 | Start with | When |
 |---|---|
 | **Describe it** | You know what you want done, but not how to build it. The best way for a first workflow |
-| **Start from a template** | A workflow in your Studio is close to what you need. You get a copy; the original stays as it is |
+| **Start from a template** | One of the ready-made templates, from *Starter* to *Advanced*, or a workflow of yours is close to what you need. You get a copy; the original stays as it is |
 | **Blank canvas** | You want to build it step by step yourself |
 | **Import JSON** | Someone sent you a workflow as a file or text |
 

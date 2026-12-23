@@ -11,7 +11,7 @@ from agent_framework.application.context import AppContext
 from agent_framework.application.errors import BadRequest, Conflict, Invalid, NotFound
 
 EXAMPLE = (
-    Path(__file__).resolve().parent.parent / "examples" / "workflows" / "single_task_summary.json"
+    Path(__file__).resolve().parent.parent / "workflows" / "templates" / "single_task_summary.json"
 ).read_bytes()
 
 

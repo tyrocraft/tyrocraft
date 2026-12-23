@@ -1365,8 +1365,8 @@ class TestWorkflowValidatorSingleTask:
 
     EXAMPLE = (
         Path(__file__).resolve().parent.parent
-        / "examples"
         / "workflows"
+        / "templates"
         / "single_task_summary.json"
     )
 

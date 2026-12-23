@@ -31,7 +31,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "agent_framework" / "studio" / "static" / "guide"
-WORKFLOW = ROOT / "agent_framework" / "examples" / "workflows" / "reply_approval.json"
+WORKFLOW = ROOT / "agent_framework" / "workflows" / "templates" / "reply_approval.json"
 MARKER = re.compile(
     r"^<!-- screenshot: (?P<name>[\w-]+) \| (?P<alt>.+?) -->\n(?:!\[[^\]\n]*\]\([^)\n]*\)\n)?", re.M
 )

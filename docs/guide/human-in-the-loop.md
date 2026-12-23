@@ -1,6 +1,6 @@
 # Human-in-the-Loop
 
-A `human` node asks a person and the run waits, `suspended`, until they answer. Example: a task drafts a reply, then a person approves, edits or rejects it before it is sent (the bundled [`reply_approval`](../../agent_framework/examples/workflows/reply_approval.json) workflow).
+A `human` node asks a person and the run waits, `suspended`, until they answer. Example: a task drafts a reply, then a person approves, edits or rejects it before it is sent (the bundled [`reply_approval`](../../agent_framework/workflows/templates/reply_approval.json) workflow).
 
 The node's fields (`human_config`: title, message, severity, timeout, actions and their outcomes) are in the [Human Node](../../agent_framework/docs/workflow_definition_schema.md#human-node) reference.
 

@@ -20,7 +20,7 @@ from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.runtime.worker import CLAIMED, DONE, QUEUED, JobQueue, Worker
 from agent_framework.tests.records import plain
 
-EXAMPLES = Path(__file__).parents[1] / "examples" / "workflows"
+EXAMPLES = Path(__file__).parents[1] / "workflows" / "templates"
 SUMMARY, APPROVAL = "single_task_summary.json", "approval.json"
 #: A model endpoint nothing calls: the approval workflow has only its human node
 MODEL = ["--base-url", "http://127.0.0.1:9/v1", "--model", "m"]

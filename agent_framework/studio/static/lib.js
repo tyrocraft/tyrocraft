@@ -230,6 +230,15 @@
     });
   }
 
+  // The workflows to start a new one from: yours and the package's templates (not its builders),
+  // the simplest first; a template has its level, by its number of nodes
+  function templates(workflows) {
+    const level = (nodes) => (nodes <= 2 ? "Starter" : nodes <= 6 ? "Intermediate" : "Advanced");
+    return workflows.filter((w) => !w.prebuilt || w.file.startsWith("prebuilt:templates/"))
+      .map((w) => (w.prebuilt ? { ...w, level: level(w.node_count) } : w))
+      .sort((a, b) => (a.node_count ?? Infinity) - (b.node_count ?? Infinity));
+  }
+
   // workflowStats of each workflow_id among runs (newest first): {workflow_id: stats}
   function statsByWorkflow(runs) {
     const groups = new Map();
@@ -378,7 +387,7 @@
     return found;
   }
 
-  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, cronText, filterWorkflows, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
+  const api = { planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, cronText, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, percentile, overview,
     nodeTree, timeline, currentExecutions, failedNode, prefill, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;

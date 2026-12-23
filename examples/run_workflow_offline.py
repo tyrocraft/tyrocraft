@@ -27,7 +27,7 @@ from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.records import RunNode
 from agent_framework.visualization import node_status, to_mermaid
 
-WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
+WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "workflows" / "templates"
 
 
 def load_workflow(name_or_path: str) -> Dict[str, Any]:

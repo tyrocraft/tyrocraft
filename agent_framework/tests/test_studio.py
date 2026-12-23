@@ -36,6 +36,7 @@ from agent_framework.studio import create_app, load_workflows  # noqa: E402
 from agent_framework.tests.test_agent_memory_engine import HEADER, LESSON, FlakyClient  # noqa: E402
 from agent_framework.tests.test_example_workflows import (  # noqa: E402
     EXAMPLES_DIR,
+    FEATURE_EXAMPLES_DIR,
     schema_driven_llm,
 )
 from agent_framework.tests.test_status_logger import _two_step_workflow  # noqa: E402
@@ -195,15 +196,20 @@ def test_failed_run_shows_the_failed_node(client: TestClient, runs: Dict[str, st
     )
 
 
-def test_no_diagram_without_a_matching_definition(
-    store_path: Path, runs: Dict[str, str], tmp_path: Path
-) -> None:
-    other = _load("support_ticket_triage") | {"version": "9.9.9"}
-    (tmp_path / "workflows").mkdir()
-    (tmp_path / "workflows" / "triage.json").write_text(json.dumps(other))
-    for workflows_dir in (None, tmp_path / "workflows"):
+def test_no_diagram_without_a_matching_definition(tmp_path: Path) -> None:
+    other = _load("support_ticket_triage") | {"version": "9.9.9"}  # in neither directory
+    store_path = tmp_path / "status.json"
+    with TinyDBEngine(str(store_path)) as store:
+        engine = WorkflowEngine(
+            default_model="gpt-4",
+            llm_client=schema_driven_llm(other),
+            status_logger=WorkflowStatusLogger(store=store),
+        )
+        run_id = engine.execute(other, other["workflow_input"]["examples"][0]).metadata["run_id"]
+
+    for workflows_dir in (None, EXAMPLES_DIR):
         with TestClient(create_app(store_path, workflows_dir)) as test_client:
-            run = test_client.get(f"/api/runs/{runs['triage']}").json()
+            run = test_client.get(f"/api/runs/{run_id}").json()
         assert run["diagram"] is None and run["graph"] is None
         assert run["nodes"]
 
@@ -407,7 +413,10 @@ def test_shows_a_run_in_progress_and_its_final_state(store_path: Path) -> None:
 
 PREBUILT = "prebuilt:workflow_builder.json"
 #: Every prebuilt workflow, as the studio lists them (after your own files)
-PREBUILT_FILES = sorted(f"prebuilt:{p.name}" for p in PREBUILT_WORKFLOWS_DIR.glob("*.json"))
+PREBUILT_FILES = [
+    f"prebuilt:{p.relative_to(PREBUILT_WORKFLOWS_DIR).as_posix()}"
+    for p in sorted(PREBUILT_WORKFLOWS_DIR.rglob("*.json"))
+]
 
 
 def _own(workflows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1205,7 +1214,7 @@ def test_cli_configures_the_model(
 
 
 def test_input_to_start_from_without_an_example(run_store_path: Path) -> None:
-    with TestClient(create_app(run_store_path, EXAMPLES_DIR)) as client:
+    with TestClient(create_app(run_store_path, FEATURE_EXAMPLES_DIR)) as client:
         run = client.get("/api/workflows/workflow_builder_template.json").json()["run"]
 
     assert set(run["input"]) >= {"task_description"}  # every input property, placeholders

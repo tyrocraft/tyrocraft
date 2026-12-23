@@ -22,7 +22,7 @@ from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.tests.records import plain
 from agent_framework.tests.test_escalations import ACTIONS
 
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "workflows"
+EXAMPLE = Path(__file__).resolve().parent.parent / "workflows" / "templates"
 FILE = "single_task_summary.json"
 
 

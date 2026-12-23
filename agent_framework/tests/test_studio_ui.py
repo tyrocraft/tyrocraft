@@ -36,7 +36,7 @@ from agent_framework.tests.test_studio import (  # noqa: E402
 )
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "studio" / "static"
-EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples" / "workflows"
+EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "workflows" / "templates"
 
 
 # ------------------------------------------------------------ helpers (lib.js), run in Node
@@ -212,16 +212,37 @@ def test_new_workflow_links_open_the_start_page() -> None:
     assert len(links) == 1 and "Resume draft" in links[0]
 
 
-def test_create_start_points_to_the_prebuilt_builders() -> None:
-    # The start chooser links "Describe it" to the builder and leaves both builders out of
-    # the templates, by their prebuilt file names
+def test_create_start_points_to_the_prebuilt_builder() -> None:
+    # The start chooser links "Describe it" to the builder by its prebuilt file name
     app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    prebuilt = STATIC_DIR.parents[1] / "workflows"
-    named = set(re.findall(r"prebuilt:\(?([a-z_|]+)\)?\\?\.json", app))
-    files = {name for group in named for name in group.split("|")}
-    assert {"clarify_and_build", "clarify_task", "workflow_builder"} <= files
-    for name in files:
-        assert (prebuilt / f"{name}.json").is_file(), name
+    assert '"prebuilt:clarify_and_build.json"' in app
+    assert (STATIC_DIR.parents[1] / "workflows" / "clarify_and_build.json").is_file()
+
+
+def test_templates_are_yours_and_the_packages_without_the_builders_simplest_first() -> None:
+    def workflow(file: str, nodes: Any) -> Dict[str, Any]:
+        return {"file": file, "node_count": nodes, "prebuilt": file.startswith("prebuilt:")}
+
+    shipped = [
+        workflow(f"prebuilt:templates/{p.name}", len(json.loads(p.read_text())["nodes"]))
+        for p in sorted(EXAMPLES_DIR.glob("*.json"))
+    ]
+    listed = [
+        workflow("broken.json", None),
+        workflow("mine.json", 4),
+        workflow("prebuilt:clarify_and_build.json", 2),
+        *shipped,
+    ]
+    (found,) = _lib(("templates", [listed]))
+    assert [(w["file"].removeprefix("prebuilt:templates/"), w.get("level")) for w in found] == [
+        ("single_task_summary.json", "Starter"),
+        ("reply_approval.json", "Starter"),
+        ("simple_sequential_workflow.json", "Intermediate"),
+        ("mine.json", None),
+        ("parallel_analysis_workflow.json", "Intermediate"),
+        ("support_ticket_triage.json", "Advanced"),
+        ("broken.json", None),
+    ]
 
 
 # ------------------------------------------------------------ run page helpers
@@ -1109,6 +1130,20 @@ const [url, run] = process.argv.slice(1);
       .map((e) => [e.textContent || e.className, e.getBoundingClientRect().height]).filter(([, height]) => height));
     await page.close();
   }
+  // The templates sit on the start cards' columns and share one height, at every width
+  out.templates = [];
+  for (const width of [390, 800, 1050, 1110, 1440, 1920]) {
+    page = await open(width, "/create?start", ".start-card");
+    await page.locator("button.start-card", { hasText: "Start from a template" }).click();
+    out.templates.push(await page.evaluate(() => {
+      const boxes = (selector) => [...document.querySelectorAll(selector)].map((e) => e.getBoundingClientRect());
+      const columns = (list) => [...new Set(list.map((b) => `${Math.round(b.x)}+${Math.round(b.width)}`))].sort();
+      const [cards, templates] = [boxes(".start-card"), boxes("button.template")];
+      return [templates.length, String(columns(templates)) === String(columns(cards)),
+        Math.max(...templates.map((b) => b.height)) - Math.min(...templates.map((b) => b.height)) < 1];
+    }));
+    await page.close();
+  }
   // Wide windows: what a page shows starts on its four columns (or a half of one), or, in the side
   // column, on an even share of it
   out.offGrid = [];
@@ -1217,6 +1252,8 @@ def test_page_layouts(tmp_path: Path) -> None:
     assert resume[2] < resume_from[2] == rerun[2]  # the alternatives share a row
     assert len(set(layout["edges"].values())) == 1, layout["edges"]
     assert layout["offGrid"] == []
+    count = 2 * len(list(EXAMPLES_DIR.glob("*.json")))  # the same files as yours and prebuilt
+    assert layout["templates"] == [[count, True, True]] * 6
     for page, controls in layout["heights"].items():
         # 28: a segment inside its 32 px control
         assert [c for c in controls if c[1] not in (28, 32)] == [], page

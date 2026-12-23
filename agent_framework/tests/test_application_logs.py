@@ -26,7 +26,7 @@ from agent_framework.core.status_logger import (
     current_run_id,
 )
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "workflows"
+EXAMPLES = Path(__file__).resolve().parents[1] / "workflows" / "templates"
 FRAMEWORK = logging.getLogger("agent_framework.tests.logs")
 LIBRARY = logging.getLogger("some_library")
 

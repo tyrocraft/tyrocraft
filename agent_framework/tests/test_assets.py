@@ -22,7 +22,7 @@ from agent_framework.core.assets import (
 )
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine, open_store
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "workflows"
+EXAMPLES = Path(__file__).resolve().parents[1] / "workflows" / "templates"
 SCHEMA = '{"type": "object"}'
 
 

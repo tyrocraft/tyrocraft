@@ -32,7 +32,7 @@ from agent_framework.application.context import AppContext
 from agent_framework.interfaces.client import AsyncLocalClient
 from agent_framework.mcp_server import build_server
 
-WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "examples" / "workflows"
+WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / "agent_framework" / "workflows" / "templates"
 
 
 def structured(result: Any) -> Any:

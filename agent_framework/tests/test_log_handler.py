@@ -21,7 +21,7 @@ from agent_framework.core.status_logger import current_node_run_id, current_run_
 from agent_framework.dry_run import DryRunClient
 from agent_framework.tests.records import plain
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "workflows"
+EXAMPLES = Path(__file__).resolve().parents[1] / "workflows" / "templates"
 
 
 @pytest.fixture(params=[":memory:", "sqlite:///:memory:"])

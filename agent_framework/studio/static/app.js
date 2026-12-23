@@ -2063,9 +2063,10 @@ function bumpVersion(version) {
   return match ? `${match[1]}.${match[2]}.${Number(match[3]) + 1}` : version;
 }
 
-// A file name in your folder for a copy of a listed file (prebuilt ones are "prebuilt:<file>")
+// A file name in your folder for a copy of a listed file (prebuilt ones are "prebuilt:<file>",
+// templates "prebuilt:templates/<file>")
 function ownFile(file) {
-  return file.replace(/^prebuilt:/, "");
+  return file.replace(/^prebuilt:(templates\/)?/, "");
 }
 
 // Edit: a copy with the next version, to save as a new file (files are never overwritten)
@@ -2853,7 +2854,7 @@ function renderCreate(data) {
 function renderCreateStart(data) {
   const workflows = data.workflows || [];
   const builder = workflows.find((w) => w.file === "prebuilt:clarify_and_build.json");
-  const templates = workflows.filter((w) => !/^prebuilt:(clarify_and_build|clarify_task|workflow_builder)\.json$/.test(w.file));
+  const templates = studioLib.templates(workflows);
   // One way to start: its icon, its title (the recommended one with a badge) and a line on it
   const card = (attrs, iconName, title, text) => el(attrs.href ? "a" : "button",
     { class: attrs.recommended ? "start-card recommended" : "start-card", ...(attrs.href ? {} : { type: "button" }),
@@ -2870,9 +2871,9 @@ function renderCreateStart(data) {
     el("h3", {}, "Start from a template"),
     el("p", { class: "muted small" }, "A copy with a new workflow_id opens in the editor; the original stays as it is."),
     templates.length
-      ? el("div", { class: "template-list" }, templates.map((w) => el("button", { type: "button", class: "template", onclick: () => useTemplate(w.file) },
+      ? el("div", { class: "template-list" }, templates.map((w) => el("button", { type: "button", class: "template", title: w.description || "", onclick: () => useTemplate(w.file) },
         el("strong", {}, w.workflow_name || w.workflow_id || w.file),
-        el("span", { class: "muted small" }, `${w.node_count ?? "?"} nodes${w.prebuilt ? " · prebuilt" : ""}`),
+        el("span", { class: "muted small" }, `${w.level ? `${w.level} · ` : ""}${w.node_count ?? "?"} ${w.node_count === 1 ? "node" : "nodes"}${w.prebuilt ? " · prebuilt" : ""}`),
         w.description ? el("span", { class: "muted small template-text" }, w.description) : null)))
       : el("p", { class: "muted" }, "No workflows to start from yet."));
 

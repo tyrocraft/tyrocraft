@@ -18,7 +18,10 @@ from agent_framework.components import WorkflowAssembler
 from agent_framework.core import OutputValidationError, WorkflowEngine
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
-EXAMPLE_WORKFLOWS = sorted((PACKAGE_DIR / "examples" / "workflows").glob("*.json"))
+EXAMPLE_WORKFLOWS = [
+    *sorted((PACKAGE_DIR / "workflows" / "templates").glob("*.json")),
+    *sorted((PACKAGE_DIR / "examples" / "workflows").glob("*.json")),
+]
 
 
 def _schema_example(name: str) -> Dict[str, Any]:

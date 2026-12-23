@@ -12,7 +12,7 @@ from agent_framework.application import workflows as workflows_uc
 from agent_framework.application.context import AppContext
 from agent_framework.application.errors import Conflict, Invalid, NotFound, Unavailable
 
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "workflows"
+EXAMPLE = Path(__file__).resolve().parent.parent / "workflows" / "templates"
 FILE = "single_task_summary.json"
 
 

@@ -140,7 +140,7 @@ class TestMemorySchema:
     @staticmethod
     def _workflow():
         path = (
-            Path(__file__).resolve().parent.parent / "examples/workflows/single_task_summary.json"
+            Path(__file__).resolve().parent.parent / "workflows/templates/single_task_summary.json"
         )
         return json.loads(path.read_text())
 

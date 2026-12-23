@@ -1025,7 +1025,8 @@ button.run-cta:not(.link) { width: 100%; height: var(--control-h-l); font-size: 
 
 /* ---- Create (start chooser and canvas-first editor) ---- */
 .eyebrow { font-size: var(--text-xs); font-weight: var(--strong); color: var(--muted); }
-.start-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--w-m), 1fr)); gap: var(--gap); margin: var(--space-3) 0 var(--space-6); }
+.start-grid, .template-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--w-m), 1fr)); gap: var(--gap); }
+.start-grid { margin: var(--space-3) 0 var(--space-6); }
 .start-grid > .start-card {
   display: flex; flex-direction: column; gap: var(--space-3); height: auto; min-height: var(--w-2xs); padding: var(--space-5); text-align: left;
   align-items: flex-start; justify-content: flex-start; white-space: normal; font: inherit; color: var(--fg);
@@ -1053,11 +1054,14 @@ button.run-cta:not(.link) { width: 100%; height: var(--control-h-l); font-size: 
 .start-more { display: flex; flex-direction: column; gap: var(--space-3); }
 .start-more h3 { margin: 0; }
 .start-more > button.primary { align-self: flex-start; }
-.template-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--w-m), 1fr)); gap: var(--space-3); }
+/* Templates: on the start cards' columns, all of one height (the full description is the tooltip) */
+.template-list { grid-auto-rows: 1fr; }
 .template-list > button.template {
-  display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); height: auto; padding: var(--space-3) var(--space-5);
-  text-align: left; white-space: normal;
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: var(--space-2); height: auto; padding: var(--space-5);
+  text-align: left; white-space: normal; line-height: 1.45; border-color: var(--border); border-radius: var(--radius);
 }
+.template-list > button.template:hover { border-color: var(--accent); }
+.template-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
 .editor-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: 0 0 var(--space-4); margin-bottom: var(--space-4);
@@ -1229,7 +1233,7 @@ td[data-label="Last run"] { white-space: nowrap; }
   main > .toolbar > select + .list-search { grid-column: span 2; }
   main > .toolbar > .spacer { display: none; }
   main > .toolbar > .switch-label { justify-self: end; }
-  main > .tiles, .start-grid, .settings-layout { grid-template-columns: var(--columns); }
+  main > .tiles, .start-grid, .template-list, .settings-layout { grid-template-columns: var(--columns); }
   /* Charts keep one height, also in the wider side column */
   .chart-grid.side-columns { container-type: inline-size; }
   .chart-grid.side-columns svg { max-width: calc(var(--pitch) - var(--gap)); }

@@ -55,7 +55,7 @@ flowchart TB
 
 ## Package layout
 
-The packages and modules of `agent_framework/`, by the first line of their docstrings (the `core` modules indented). Data directories: `schemas/` (JSON schemas, [common ones](../agent_framework/schemas/common/README.md)), `prompts/{component}/` (prompts of the bundled components), `workflows/` (prebuilt workflows, the builder's `workflow_builder.json` included), `examples/workflows/` and `tests/`.
+The packages and modules of `agent_framework/`, by the first line of their docstrings (the `core` modules indented). Data directories: `schemas/` (JSON schemas, [common ones](../agent_framework/schemas/common/README.md)), `prompts/{component}/` (prompts of the bundled components), `workflows/` (prebuilt workflows, the builder's `workflow_builder.json` included; the Studio's templates in `templates/`), `examples/workflows/` and `tests/`.
 
 <!-- BEGIN GENERATED: package-layout -->
 - `application/`: Use cases shared by the Studio API, the MCP server and the CLI.
