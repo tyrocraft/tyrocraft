@@ -617,22 +617,36 @@ function modelLabel(model) {
   ].filter(Boolean).join(" · ");
 }
 
-// Offers the listed models as choices for a model input (free text stays allowed): its
-// datalist, a Refresh button and a status that describe(listed) fills after each load
-let modelPickers = 0;
+// Offers the listed models in a dropdown that sets a model input. The input itself shows for
+// an ID that isn't listed: "Other…", or nothing is listed. With it, a Refresh button and a
+// status that describe(listed) fills after each load; the input's placeholder names "no model".
 function modelPicker(input, describe) {
-  const list = el("datalist", { id: `model-options-${++modelPickers}` });
-  input.setAttribute("list", list.id);
+  const other = "\0other";  // no model has this ID
+  const select = el("select", { "aria-label": "Listed models", hidden: "" });
+  select.disabled = input.readOnly;
   const status = el("span", { class: "model-status" });
   const load = async (refresh) => {
     const listed = await listedModels(refresh);
-    fill(list, listed.models.map((model) => el("option", { value: model.model_id }, modelLabel(model))));
     fill(status, describe(listed));
+    const ids = ["", ...listed.models.map((model) => model.model_id)];
+    fill(select, el("option", { value: "" }, input.placeholder || "None"),
+      listed.models.map((model) => el("option", { value: model.model_id }, [model.model_id, modelLabel(model)].filter(Boolean).join(" · "))),
+      el("option", { value: other }, "Other (type its ID)…"));
+    const value = input.value.trim();
+    select.value = ids.includes(value) ? value : other;
+    select.hidden = !listed.models.length;
+    input.hidden = !select.hidden && select.value !== other;
   };
+  select.addEventListener("change", () => {
+    input.hidden = select.value !== other;
+    if (!input.hidden) return input.select();
+    input.value = select.value;
+    for (const type of ["input", "change"]) input.dispatchEvent(new Event(type, { bubbles: true }));
+  });
   input.addEventListener("input", () => listedModels().then((listed) => fill(status, describe(listed))));
   load(false);
   const refresh = el("button", { type: "button", title: "Ask the server for its models again", onclick: () => load(true) }, "Refresh");
-  return { list, status, refresh };
+  return { select, status, refresh };
 }
 
 function show(...children) {
@@ -2252,7 +2266,7 @@ function nodeForms(definition, commit, openCards) {
       commit();
     });
     return el("div", { class: "field" }, el("span", {}, label),
-      el("div", { class: "path-input" }, input, picker.list, picker.refresh), picker.status);
+      el("div", { class: "path-input" }, picker.select, input, picker.refresh), picker.status);
   };
 
   // A schema or prompt reference: inline (JSON or text) or a file in your directories

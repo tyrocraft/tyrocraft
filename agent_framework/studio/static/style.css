@@ -645,7 +645,9 @@ table.history td { padding-block: var(--space-2); line-height: var(--leading); }
   .setting-error:not(:empty) { margin-left: 0; }
 }
 .path-input { display: flex; gap: var(--space-3); align-items: flex-start; }
-.path-input > :first-child { flex: 1; min-width: 0; }
+.path-input > :first-child, .path-input > select + input { flex: 1; min-width: 0; }
+.path-input:has(> select + input) { flex-wrap: wrap; }
+.path-input > select:not([hidden]) + input { flex-basis: 100%; order: 1; } /* a typed model ID: below the dropdown */
 .path-input > input[type="number"]::-webkit-inner-spin-button { display: none; } /* no arrows: they cut its placeholder off */
 dialog.picker {
   width: min(var(--w-2xl), 92vw); border: var(--line) solid var(--border); border-radius: var(--radius);

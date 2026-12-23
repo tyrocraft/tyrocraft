@@ -81,7 +81,7 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use." },
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models the workflow builder (Clarify and build a workflow) chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
-  { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the base URL lists, or type its ID." },
+  { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
   { group: "Runs", name: "log_level", label: "Log level", options: [["", "Default (INFO and above)"], ...LOG_LEVELS.map((l) => [l, `${l} and above`]), ["OFF", "Don't store logs"]], hint: "What the Studio and workers log from this level up is stored, and shown in their terminal; each run's page has its part. Libraries log warnings and errors only, except at DEBUG. A separate worker reads this when it starts." },
   { group: "Runs", name: "log_retention_days", number: true, placeholder: "30", label: "Log retention (days)", hint: "Stored log records older than this are deleted, also those of runs still going." },
   { group: "Runs", name: "event_retention_days", number: true, placeholder: "30", label: "Event retention (days)", hint: "The event log (live updates, runs events) drops events older than this, except those of runs still going." },
@@ -136,7 +136,7 @@ function projectSection(data) {
     const picker = field.models ? modelPicker(control, (listed) => el("span", { class: listed.discovery_error ? "error" : "muted" }, " ",
       listed.discovery_error ?? `${listed.models.length} listed${listed.discovered_from ? ` (server: ${listed.discovered_from})` : ""}.`)) : null;
     const row = browseButton ? el("div", { class: "path-input" }, control, browseButton)
-      : picker ? el("div", { class: "path-input" }, control, picker.list, editable ? picker.refresh : null)
+      : picker ? el("div", { class: "path-input" }, picker.select, control, editable ? picker.refresh : null)
       : control;
     errors[field.name] = el("span", { class: "error setting-error" }, data.problems[field.name] || "");
     let hint = field.hint;

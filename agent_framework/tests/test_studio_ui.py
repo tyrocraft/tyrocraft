@@ -1735,3 +1735,90 @@ def test_the_log_page_follows_until_you_read(tmp_path: Path) -> None:
     assert result["folded"] and result["unfolded"] and result["stopped"]
     assert result["phoneWidth"] == 360 and result["tabs"]
     assert result["errors"] == []
+
+
+_MODELS_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, definition, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  await context.addInitScript((text) => localStorage.setItem("workflow-studio.draft",
+    JSON.stringify({ text, name: "draft.json" })), definition);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  let models = [{ model_id: "small", source: "both", capabilities: [], context_window: 8192, loaded: true },
+    { model_id: "large", source: "registry", capabilities: ["function_calling"], context_window: null, loaded: null }];
+  await page.route("**/api/models*", (route) => route.fulfill({ json: {
+    models, default_model: "small", discovered_from: null, discovery_error: null } }));
+  const out = {};
+  const select = page.getByLabel("Listed models").first();
+  const input = page.locator(".path-input > select + input").first();
+  const state = async () => ({ select: await select.isVisible(), chosen: await select.inputValue(),
+    input: await input.isVisible(), value: await input.inputValue() });
+  await page.goto(`${url}/#/settings`);
+  await select.waitFor();
+  out.options = await select.locator("option").allTextContents();
+  out.unlisted = await state();
+  await select.selectOption("large");
+  out.listed = await state();
+  if (shots) await page.screenshot({ path: `${shots}/settings-model.png`, fullPage: true });
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Saved to").waitFor();
+  out.saved = (await (await page.request.get(`${url}/api/settings`)).json()).settings.model;
+  await select.selectOption({ label: "Other (type its ID)…" });
+  out.other = await state();
+  models = [];
+  await page.reload();
+  await page.getByText("0 listed").waitFor();
+  out.none = await state();
+  models = [{ model_id: "small", source: "both", capabilities: [], context_window: null, loaded: null }];
+  await page.goto(`${url}/#/create`);
+  await page.reload();
+  await page.locator(".diagram .nodes .node", { hasText: "extract_insights" }).click();
+  await page.locator('select[aria-label="Listed models"]:visible').selectOption("small");
+  if (shots) await page.screenshot({ path: `${shots}/editor-model.png` });
+  out.draft = await page.evaluate(() => JSON.parse(localStorage.getItem("workflow-studio.draft")).text);
+  await page.locator('select[aria-label="Listed models"]:visible').selectOption({ label: "Other (type its ID)…" });
+  if (shots) await page.screenshot({ path: `${shots}/editor-other.png` });
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_models_are_chosen_from_a_dropdown(tmp_path: Path) -> None:
+    """In Settings and the editor; an ID that isn't listed is typed."""
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"base_url": "http://127.0.0.1:9/v1", "model": "mine"}))
+    app = create_app(tmp_path / "status.json", settings_path=settings)
+    definition = json.loads((EXAMPLES_DIR / "simple_sequential_workflow.json").read_text("utf-8"))
+    with _serving(app) as url:
+        done = subprocess.run(
+            ["node", "-e", _MODELS_SCRIPT, url, json.dumps(definition)]
+            + [os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["options"] == [
+        "None",
+        "small · registry + server · loaded · 8k context",
+        "large · registry · tools",
+        "Other (type its ID)…",
+    ]
+    assert out["unlisted"] == {
+        "select": True,
+        "chosen": "\0other",
+        "input": True,
+        "value": "mine",
+    }
+    assert out["listed"] == {"select": True, "chosen": "large", "input": False, "value": "large"}
+    assert out["saved"] == "large"
+    assert out["other"]["input"] and out["other"]["value"] == "large"
+    assert not out["none"]["select"] and out["none"]["input"]
+    assert '"selected_model": "small"' in out["draft"]
