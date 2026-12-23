@@ -680,13 +680,14 @@ function tile(label, value, { href = null, tone = null, title = null, note = nul
 
 // The icon of a node's type, before its name
 function typeIcon(type) {
-  return icon(NODE_TYPES.includes(type) ? type : "task");
+  return NODE_TYPES.includes(type) ? icon(type) : null;
 }
 // What the marks in a workflow's graph mean, for its legend
 function graphMarks() {
-  return el("p", { class: "muted graph-marks" }, 
+  return el("p", { class: "muted graph-marks" },
     ["○ start, and end after each output node", "× decision", "+ parallel split and join"].map((text) => el("span", {}, text)),
-    ["human", "loop", "aggregator", "function", "workflow"].map((type) => el("span", {}, icon(type), type === "workflow" ? "child workflow" : type)));
+    [["task", "LLM task"], ["human", "human"], ["loop", "loop"], ["aggregator", "aggregator"], ["function", "function"], ["workflow", "child workflow"]]
+      .map(([type, label]) => el("span", {}, icon(type), label)));
 }
 // A node as a small shape, as the graph draws its type; attrs: e.g. its status as a class
 const MINI_DIAMOND = ["path", { d: "M6 1 11 6 6 11 1 6z" }];
@@ -1523,7 +1524,7 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
     runs: recent.length
       ? [runTable(recent.map((run) => runRow(run, Math.max(1, ...recent.map((r) => r.duration_ms || 0)), { workflow: false })),
         { workflow: false }),
-      el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` }, "All runs of this workflow ", icon("arrow")))]
+      el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` }, "All runs of this workflow"))]
       : el("p", { class: "empty" }, "No runs of this workflow yet."),
   }[tab];
 
@@ -1659,7 +1660,7 @@ function runPanel(detail, params) {
       : el("p", { class: "muted small" }, "A draft runs as a dry run; save it to run it with a model."),
     real && !run.available
       ? el("p", { class: "notice warning" }, "No model is set up, so only dry runs can start. ",
-        el("a", { href: "#/settings" }, "Set up a model in Settings ", icon("arrow")))
+        el("a", { href: "#/settings" }, "Set up a model in Settings"))
       : real
         ? el("p", { class: "muted small" }, `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`)
         : el("p", { class: "muted small" }, "Each task node answers with the smallest valid output for its schema: " +
@@ -1813,7 +1814,7 @@ async function workflowSections(detail) {
       : null,
     detail.file && definition.workflow_id
       ? el("p", {}, el("a", { href: `#/?${new URLSearchParams({ workflow_id: definition.workflow_id })}` },
-        "Runs of this workflow ", icon("arrow")))
+        "Runs of this workflow"))
       : null,
   ];
 }
@@ -2207,7 +2208,7 @@ function nodeForms(definition, commit, openCards) {
     const name = inlineIsJson && value.source_type === "file" && /\.json$/.test(value.file_path || "")
       ? value.file_path.replace(/^\.\//, "").replace(/\.json$/, "") : null;
     return el("div", { class: "field" }, el("span", {}, label),
-      el("div", { class: "source" }, kind, editor, name ? schemaLink(name, ["open ", icon("arrow")]) : null));
+      el("div", { class: "source" }, kind, editor, name ? schemaLink(name, "open") : null));
   };
 
   const card = (node, index) => {

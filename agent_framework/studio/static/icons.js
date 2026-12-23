@@ -43,7 +43,7 @@ const ICONS = {
   braces: "M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1",
   workflow: "M4.5 3h4A1.5 1.5 0 0 1 10 4.5v4A1.5 1.5 0 0 1 8.5 10h-4A1.5 1.5 0 0 1 3 8.5v-4A1.5 1.5 0 0 1 4.5 3zM15.5 14h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5zM6.5 10v7.5H14",
   // The types of workflow nodes, by their names (a node that runs a workflow: the icon above)
-  task: "M5 5h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z",
+  task: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   group: "M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9h6v6H9z",
   loop: "M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3",
   conditional: "M12 2l10 10-10 10L2 12zM9.5 9.5l5 5M14.5 9.5l-5 5",
@@ -82,10 +82,12 @@ function icon(name) {
   return drawIcon(svg, name);
 }
 
-// The chevron for style.css (selects, and what folds out: there a mask, in the text's colour)
-document.documentElement.style.setProperty("--chevron", `url("data:image/svg+xml,${encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#808080" stroke-width="4"
-  stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS.chevron}"/></svg>`)}")`);
+// Two for style.css: the chevron (selects; as a mask in the text's colour, what folds out) and a link's arrow (a mask)
+const cssIcon = (name, size, width) => `url("data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#808080"
+  stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[name]}"/></svg>`)}")`;
+document.documentElement.style.setProperty("--chevron", cssIcon("chevron", 12, 4));
+document.documentElement.style.setProperty("--arrow", cssIcon("arrow", 24, 2));
 
 // The page's own icons (this script is deferred: index.html is parsed), and the logo as the tab's icon
 for (const svg of document.querySelectorAll("svg[data-icon]")) drawIcon(svg, svg.dataset.icon);

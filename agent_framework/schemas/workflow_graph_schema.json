@@ -37,8 +37,8 @@
           "type": "string"
         },
         "marker": {
-          "description": "Σ aggregator, ↻ loop, 👤 human task, ƒ function, ⧉ workflow, × exclusive gateway, + parallel gateway",
-          "enum": ["Σ", "↻", "👤", "ƒ", "⧉", "×", "+", null]
+          "description": "💬 LLM task, Σ aggregator, ↻ loop, 👤 human task, ƒ function, ⧉ workflow, × exclusive gateway, + parallel gateway",
+          "enum": ["💬", "Σ", "↻", "👤", "ƒ", "⧉", "×", "+", null]
         },
         "node_id": {
           "description": "The workflow node the element belongs to (an end event: its output node; a join: its group); null for the start event",
@@ -81,7 +81,7 @@
       "nodes": [
         { "id": "START", "kind": "start", "label": "", "marker": null, "node_id": null, "parent": null, "status": null },
         { "id": "check", "kind": "exclusive_gateway", "label": "check", "marker": "×", "node_id": "check", "parent": null, "status": null },
-        { "id": "reply", "kind": "task", "label": "reply", "marker": null, "node_id": "reply", "parent": null, "status": null },
+        { "id": "reply", "kind": "task", "label": "reply", "marker": "💬", "node_id": "reply", "parent": null, "status": null },
         { "id": "END_reply", "kind": "end", "label": "", "marker": null, "node_id": "reply", "parent": null, "status": null }
       ],
       "edges": [

@@ -10,7 +10,7 @@ browser, with no extra dependency. Both follow BPMN where Mermaid allows:
 - a start event (``START``, thin circle) before every top-level node without
   dependencies, and an end event (``END_<node>``, thick circle) after each
   workflow output node
-- tasks as rounded rectangles (an aggregator marked ``Σ``)
+- tasks as rounded rectangles (an LLM task marked ``💬``, an aggregator ``Σ``)
 - conditional and switch nodes as exclusive gateways: diamonds marked ``×``,
   their outgoing edges labelled with the branch (``true``/``false``, the case
   or ``default``)
@@ -89,8 +89,15 @@ _SUBGRAPH_MEMBERS = {
 
 # Conditional and switch nodes are exclusive gateways (diamonds marked ×)
 _EXCLUSIVE_GATEWAYS = {"conditional", "switch"}
-# Markers before a task's label (a human node is a BPMN user task)
-_MARKERS = {"aggregator": "Σ", "loop": "↻", "human": "👤", "function": "ƒ", "workflow": "⧉"}
+# Markers before a task's label, by node type (a human node is a BPMN user task)
+_MARKERS = {
+    "task": "💬",
+    "aggregator": "Σ",
+    "loop": "↻",
+    "human": "👤",
+    "function": "ƒ",
+    "workflow": "⧉",
+}
 
 
 def _documents(node_runs: Iterable[NodeRunRecord]) -> List[Mapping[str, Any]]:
@@ -170,7 +177,7 @@ def to_graph(
         node ID); a ``kind`` (``start``, ``end``, ``task``,
         ``exclusive_gateway``, ``parallel_split``, ``parallel_join``, ``box``
         for a sequential group or loop with members); a ``label`` and a
-        ``marker`` (``Σ``, ``↻``, ``×``, ``+`` or None); the workflow
+        ``marker`` (``💬``, ``Σ``, ``↻``, ``👤``, ``ƒ``, ``⧉``, ``×``, ``+`` or None); the workflow
         ``node_id`` it belongs to (None for the start event); the ``parent``
         box it is drawn in (or None); and a ``status``: None without
         ``node_status``, otherwise the node's status or ``not_run``. Nodes are

@@ -298,8 +298,13 @@ button.link {
   cursor: pointer; white-space: nowrap;
 }
 button.link[aria-expanded], .card-actions button.link { text-decoration: none; } /* opens in place: its chevron or icon says so */
-/* An icon within text: a link's arrow, the type before a node's name */
-:is(a:not(.button), button.link, h3, .tile-value, .graph-marks span) > svg.i { width: 1em; height: 1em; vertical-align: -0.125em; }
+/* Every underlined link ends in an arrow: not those drawn as controls or cards, nor the sections. The no-break
+   space it is drawn on keeps it on the line of the link's last word */
+a:where(:not(.button, .tab, .chip, .tile, .start-card, .brand, .responder:not(.unset), nav:not(.breadcrumb) a))::after {
+  content: "\a0"; padding-left: 1em; background: currentColor; mask: var(--arrow) right center / 1em no-repeat;
+}
+/* An icon within text: a tile's arrow, the type before a node's name */
+:is(button.link, h3, .tile-value, .graph-marks span) > svg.i { width: 1em; height: 1em; vertical-align: -0.125em; }
 :is([aria-expanded], h3) > svg.i { margin-right: var(--space-2); }
 /* What folds out has a chevron before its label, down when open (a log line and the header's More have none) */
 summary { list-style: none; }
@@ -768,12 +773,13 @@ a.button.primary:hover { background: var(--accent-hover); border-color: var(--ac
 /* App bar: five sections, the rest under More; New workflow; your name */
 .bar-side { flex: 0 0 var(--side-w); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-width: 0; } /* over the side column */
 .bar-side > *, .avatar { flex: none; }
+.bar-side:has(> .responder.unset) { gap: var(--space-3); }
 .bar-side > .responder { flex: 0 1 auto; min-width: 0; } /* a long name gives way */
 header .responder .name { overflow: hidden; text-overflow: ellipsis; }
 #help { margin-left: auto; }
 header .responder { margin-left: 0; }
 header a.responder { display: inline-flex; align-items: center; gap: var(--space-3); }
-header a.responder.unset { color: var(--accent); font-weight: var(--medium); text-decoration-line: underline; }
+header a.responder.unset { display: inline; flex: none; color: var(--accent); font-weight: var(--medium); text-decoration-line: underline; }
 .avatar {
   display: inline-grid; place-items: center; width: var(--mark); height: var(--mark); border-radius: 50%;
   background: var(--accent-soft); color: var(--accent); font-size: var(--text-xs); font-weight: var(--bold);
@@ -854,7 +860,7 @@ table.runs td { vertical-align: middle; }
 
 .breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--text-s); color: var(--muted); margin-bottom: var(--space-4); }
 /* Plain links in line with the page's edge, not the top bar's padded tabs */
-nav.breadcrumb a { height: auto; padding: 0; border-radius: 0; color: var(--fg); text-decoration-line: underline; }
+nav.breadcrumb a { display: inline; height: auto; padding: 0; border-radius: 0; color: var(--fg); text-decoration-line: underline; }
 nav.breadcrumb a:hover { background: none; text-decoration-line: underline; }
 
 /* Run headline: what happened, the error, the facts, actions */

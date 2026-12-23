@@ -77,7 +77,7 @@ def test_triage_is_drawn_as_bpmn() -> None:
     assert "    START --> classify_ticket\n" in diagram
     assert "    START --> summarize_history\n" in diagram
     # Rounded tasks, aggregator marker
-    assert '    classify_ticket("classify_ticket")\n' in diagram
+    assert '    classify_ticket("💬 classify_ticket")\n' in diagram
     assert '    assemble_context("Σ assemble_context")\n' in diagram
     # Exclusive gateways with labelled branches
     assert '    route_by_category{"×<br/>route_by_category"}\n' in diagram
@@ -95,7 +95,7 @@ def test_triage_is_drawn_as_bpmn() -> None:
     assert "    classify_ticket --> gather_context\n" in diagram
     assert "    JOIN_gather_context --> assemble_context\n" in diagram
     # Loop: a dashed box marked ↻
-    assert _subgraph(diagram, "summarize_history") == ['summarize_message("summarize_message")']
+    assert _subgraph(diagram, "summarize_history") == ['summarize_message("💬 summarize_message")']
     assert '    subgraph summarize_history["↻ summarize_history"]\n' in diagram
     assert "    style summarize_history stroke-dasharray:5 4\n" in diagram
     # An end event after the output node, no output border
@@ -140,18 +140,18 @@ def test_sequential_groups_nesting_fallbacks_and_reserved_ids() -> None:
     assert _subgraph(diagram, "outer") == [
         'subgraph inner["↻ inner"]',
         'fan{"+<br/>fan"}',
-        'body("body")',
-        'other("other")',
+        'body("💬 body")',
+        'other("💬 other")',
         'JOIN_fan{"+"}',
         "end",
-        'first("first")',
+        'first("💬 first")',
     ]
     assert '    subgraph outer["outer"]\n' in diagram
     assert "    inner --> first\n" in diagram
     assert "    fan --> body\n" in diagram and "    other --> JOIN_fan\n" in diagram
     assert _classes(diagram)["box"] == {"outer", "inner"}
     # Reserved Mermaid word, fallback, quotes in labels
-    assert '    end_("end")\n' in diagram
+    assert '    end_("💬 end")\n' in diagram
     assert '    first -.->|"fallback"| end_\n' in diagram
     assert '    pick -->|"say #quot;hi#quot;"| first\n' in diagram
     assert "    outer --> pick\n" in diagram

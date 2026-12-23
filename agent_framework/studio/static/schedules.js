@@ -36,7 +36,7 @@ function lastRun(schedule) {
   return el("span", {},
     badge(status, schedule.last_outcome), " ", el("span", { title: time(schedule.last_run_at) }, window.studioLib.ago(schedule.last_run_at)),
     schedule.last_run_id && schedule.last_outcome === "started"
-      ? el("div", {}, el("a", { href: `#/runs/${encodeURIComponent(schedule.last_run_id)}`, class: "mono" }, "Run ", icon("arrow")))
+      ? el("div", {}, el("a", { href: `#/runs/${encodeURIComponent(schedule.last_run_id)}`, class: "mono" }, "Run"))
       : null,
     schedule.last_error ? el("div", { class: "muted" }, schedule.last_error) : null);
 }
