@@ -955,7 +955,9 @@ const [url, definition] = process.argv.slice(1);
     await page.waitForTimeout(300);
     out.links.push(...await page.evaluate((h) => [...document.querySelectorAll("a")].filter((a) => {
       const underlined = getComputedStyle(a).textDecorationLine === "underline";
-      return underlined !== (getComputedStyle(a, "::after").maskImage !== "none");
+      const after = getComputedStyle(a, "::after"); // a background colour would be a frame in Safari
+      const arrow = after.maskImage !== "none" && after.backgroundColor === "rgba(0, 0, 0, 0)";
+      return underlined !== arrow;
     }).map((a) => `${h}: ${a.outerHTML.slice(0, 120)}`), hash));
   }
   await page.goto(`${url}/#/`); // live: the widest state of the header

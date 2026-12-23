@@ -298,10 +298,12 @@ button.link {
   cursor: pointer; white-space: nowrap;
 }
 button.link[aria-expanded], .card-actions button.link { text-decoration: none; } /* opens in place: its chevron or icon says so */
-/* Every underlined link ends in an arrow: not those drawn as controls or cards, nor the sections. The no-break
-   space it is drawn on keeps it on the line of the link's last word */
+/* Every underlined link ends in an arrow: not those drawn as controls or cards, nor the sections. The word
+   joiner keeps it on the line of the link's last word. Only the arrow's square is painted: Safari doesn't mask the
+   edges of inline text, where a background colour would show as a frame */
 a:where(:not(.button, .tab, .chip, .tile, .start-card, .brand, .responder:not(.unset), nav:not(.breadcrumb) a))::after {
-  content: "\a0"; padding-left: 1em; background: currentColor; mask: var(--arrow) right center / 1em no-repeat;
+  content: "\2060"; padding-left: 1.25em; mask: var(--arrow) right center / 1em no-repeat;
+  background: linear-gradient(currentColor, currentColor) right center / 1em 1em no-repeat;
 }
 /* An icon within text: a tile's arrow, the type before a node's name */
 :is(button.link, h3, .tile-value, .graph-marks span) > svg.i { width: 1em; height: 1em; vertical-align: -0.125em; }
