@@ -5,13 +5,12 @@ This module provides validation functionality for workflow definitions.
 
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
-from jsonschema import Draft7Validator
 from jsonschema.exceptions import SchemaError
 
 from .data_router import DataRouter
 from .dependency_graph import collect_child_node_ids, get_child_node_ids, upstream_node_ids
 from .schema_loader import SchemaLoader
-from .schema_validator import SchemaValidator
+from .schema_validator import SchemaValidator, check_schema
 from .workflow_exceptions import (
     WorkflowValidationError,
 )
@@ -180,7 +179,7 @@ class WorkflowValidator:
                     )
                 elif field == "inline":
                     try:
-                        Draft7Validator.check_schema(source["inline"])
+                        check_schema(source["inline"])
                     except SchemaError as e:
                         errors.append(f"{prefix} is not a valid JSON Schema: {e.message}")
         return len(errors) == 0, errors
@@ -649,7 +648,7 @@ class WorkflowValidator:
                 if source.get("source_type") != "inline":
                     continue
                 try:
-                    Draft7Validator.check_schema(source.get("inline") or {})
+                    check_schema(source.get("inline") or {})
                 except SchemaError as e:
                     errors.append(
                         f"Human node '{node_id}' action '{action.get('id')}' response_schema "

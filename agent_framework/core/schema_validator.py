@@ -3,6 +3,7 @@
 This module provides schema validation and constraint extraction functionality.
 """
 
+import hashlib
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from jsonschema import Draft7Validator
@@ -13,6 +14,26 @@ from .schema_utils import (
     normalize_type,
     traverse_schema_properties,
 )
+
+#: Hashes of schemas found valid: the same ones are checked for every node and run
+_valid_schemas: Dict[bytes, None] = {}
+_MAX_VALID_SCHEMAS = 4096
+
+
+def check_schema(schema: Any) -> None:
+    """``Draft7Validator.check_schema``, once per content of a valid schema.
+
+    Raises:
+        SchemaError: If it is not a valid JSON Schema
+    """
+    # repr, unlike JSON, tells apart what the check does (a tuple from a list, 1 from "1")
+    key = hashlib.sha256(repr(schema).encode("utf-8", "surrogatepass")).digest()
+    if key in _valid_schemas:
+        return
+    Draft7Validator.check_schema(schema)
+    if len(_valid_schemas) >= _MAX_VALID_SCHEMAS:
+        _valid_schemas.clear()
+    _valid_schemas[key] = None
 
 
 class SchemaValidator:

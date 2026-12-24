@@ -10,13 +10,13 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 from urllib.parse import unquote, urlparse
 
-from jsonschema import Draft7Validator
 from jsonschema.exceptions import SchemaError
 from referencing import Registry, Resource
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT7
 
 from .assets import Asset, AssetCatalog, AssetError, DirectoryAssets
+from .schema_validator import check_schema
 
 if TYPE_CHECKING:
     from referencing._core import Resolver  # not re-exported by referencing
@@ -277,7 +277,7 @@ class SchemaLoader:
 
         # Validate the resolved schema
         try:
-            Draft7Validator.check_schema(resolved_schema)
+            check_schema(resolved_schema)
         except SchemaError as e:
             raise SchemaError(f"Invalid schema '{normalized_name}' after resolution: {e}") from e
 

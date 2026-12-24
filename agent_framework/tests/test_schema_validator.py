@@ -1,8 +1,11 @@
 """Tests for SchemaValidator class."""
 
 import pytest
+from jsonschema import Draft7Validator
+from jsonschema.exceptions import SchemaError
 
-from agent_framework.core import SchemaValidator
+from agent_framework.core import SchemaValidator, schema_validator
+from agent_framework.core.schema_validator import check_schema
 
 
 class TestSchemaValidator:
@@ -259,3 +262,46 @@ class TestSchemaValidatorEdgeCases:
         assert types["items"] == "array"
         assert types["items.items.id"] == "string"
         assert types["items.items.value"] == "number"
+
+
+class TestCheckSchema:
+    """Schemas are checked once per content (they come back for every node and run)."""
+
+    @pytest.fixture(autouse=True)
+    def checked(self, monkeypatch: pytest.MonkeyPatch) -> list:
+        checked: list = []
+        check = Draft7Validator.check_schema
+
+        def spy(schema):
+            checked.append(schema)
+            check(schema)
+
+        monkeypatch.setattr(schema_validator, "_valid_schemas", {})
+        monkeypatch.setattr(schema_validator.Draft7Validator, "check_schema", spy)
+        return checked
+
+    def test_a_valid_schema_is_checked_once_until_it_changes(self, checked: list) -> None:
+        schema = {"type": "object", "required": ["a"]}
+        check_schema(schema)
+        check_schema({"type": "object", "required": ["a"]})
+        assert len(checked) == 1
+        schema["required"] = "a"  # the same object, no longer valid
+        with pytest.raises(SchemaError):
+            check_schema(schema)
+
+    def test_an_invalid_schema_is_refused_every_time(self, checked: list) -> None:
+        for _ in range(2):
+            with pytest.raises(SchemaError):
+                check_schema({"type": "objekt"})
+        assert len(checked) == 2
+
+    def test_a_tuple_is_not_taken_for_a_list(self) -> None:
+        check_schema({"required": ["a"]})
+        with pytest.raises(SchemaError):
+            check_schema({"required": ("a",)})
+
+    def test_the_number_kept_is_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(schema_validator, "_MAX_VALID_SCHEMAS", 3)
+        for i in range(10):
+            check_schema({"minimum": i})
+        assert len(schema_validator._valid_schemas) <= 3

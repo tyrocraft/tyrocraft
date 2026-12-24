@@ -265,6 +265,7 @@ SchemaLoader provides thread-safe caching operations using locks.
 
 ### Performance
 - Schema caching for fast repeated access; resolved schemas are shared by the loaders of a process and resolved again when one of their files changed
+- Each distinct schema is checked (`check_schema`) once per process
 - Lazy loading with preload support
 - Efficient recursive algorithms
 
