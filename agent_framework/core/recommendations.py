@@ -17,9 +17,9 @@ last runs (see :func:`~agent_framework.core.analytics.node_analysis`):
 - ``speed`` (only with the workflow's ``definition``): a run would take less time, by
   ``delta`` of it and :data:`MIN_GAIN_MS`, if nodes that don't depend on each other ran at
   the same time, a node on the critical path didn't wait for one whose output it never
-  reads, or a ``for_each`` loop ran several iterations at the same time. The estimate is
-  an upper limit, from the nodes' median durations
-  (:func:`~agent_framework.core.analytics.node_durations`).
+  reads, or a ``for_each`` loop ran several iterations, or a ``sequential`` group its
+  members, at the same time, also inside other nodes. The estimate is an upper limit, from
+  the nodes' median durations (:func:`~agent_framework.core.analytics.node_durations`).
 
 A comparison needs ``min_executions`` on both sides. ``delta`` and
 ``min_executions`` are the trend thresholds of
@@ -41,14 +41,15 @@ acknowledged, ``acknowledged`` once a person has seen them, ``closed`` when
 none are left. A dismissed recommendation stays hidden until its ``value``
 moves by ``delta`` from the dismissed one, an applied one (:func:`accept_recommendation`)
 until the runs since then speak for it again. Both go to the decision log
-(:mod:`.decisions`); :func:`applied_effect` compares the node before and after.
+(:mod:`.decisions`); :func:`applied_effect` compares the node before and after, and for
+``speed`` the run time.
 """
 
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .agent_memory import CONTROL_GROUP, LESSONS_GROUP, checked_lesson
 from .analytics import (
@@ -56,20 +57,21 @@ from .analytics import (
     DEFAULT_MIN_EXECUTIONS,
     _analyze_node,
     _finished,
-    _node_executions,
     _node_kpis,
     _node_records,
     _percentile,
     _runs,
     _segments,
     _settings,
+    _waited,
+    _whole_executions,
     node_durations,
 )
 from .assets import content_hash
 from .decisions import RECOMMENDATION, RULES, record_decision, source_of
 from .dependency_graph import DependencyGraph, get_child_node_ids
 from .records import Decision, RecommendationItem
-from .status_logger import WorkflowStatusLogger
+from .status_logger import SUCCEEDED, WorkflowStatusLogger
 
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
 DEFAULT_RANGE = 200
@@ -384,7 +386,8 @@ def _speed_rules(
     delta: float,
     min_executions: int,
 ) -> List[Dict[str, Any]]:
-    """What would shorten the chain of top-level nodes that determines the run time.
+    """What would shorten the chain of top-level nodes that determines the run time, also
+    inside these nodes.
 
     Without durations of all of them, nothing: the longest may be missing.
     """
@@ -477,42 +480,176 @@ def _speed_rules(
             run_ms({**waits, node_id: others}, times),
             {"waits_for": before},
         )
-    for node_id in path:
-        iterations = _iterations(workflow, node_id, records)
-        if iterations < 2:
-            continue
-        rounds = math.ceil(iterations / PARALLEL_ITERATIONS)
-        effects = _side_effects(workflow, node_id)
-        add(
-            node_id,
-            "iterations",
-            f"Check whether {node_id} can run iterations at the same time"
-            if effects
-            else f"Run iterations of {node_id} at the same time",
-            f"The loop runs its iterations (median: {iterations}) one after the other. "
-            f"loop_config.max_parallel_iterations: {PARALLEL_ITERATIONS} runs that many at a time. "
-            + (
-                f"Only do so if the side effects of {', '.join(effects)} may happen in any order."
-                if effects
-                else "Its nodes read nothing of the iteration before, and none calls tools or "
-                "functions, which could have side effects."
-            ),
-            run_ms(waits, {**times, node_id: times[node_id] * rounds / iterations}),
-            {"iterations": iterations, "side_effects": effects},
-            None
-            if effects
-            else {
-                "label": f"Try {PARALLEL_ITERATIONS} iterations at a time",
-                "changes": [
-                    {
-                        "node_id": node_id,
-                        "path": "loop_config.max_parallel_iterations",
-                        "value": PARALLEL_ITERATIONS,
-                    }
-                ],
-            },
-        )
+    inside = _InnerTimes(status, workflow, runs, records, min_executions)
+    for top in path:
+        contained = workflow.get_contained_node_ids(top)
+        for node_id in [top, *(n for n in workflow.nodes if n in contained)]:
+            iterations = _iterations(workflow, node_id, records)
+            members = [] if at_once == 1 else _independent_members(workflow, node_id)
+            if iterations < 2 and not members:
+                continue
+            kept = math.ceil(iterations / PARALLEL_ITERATIONS) / iterations if iterations else 1.0
+            saved = inside.saved_share(top, node_id, kept, members)
+            estimated_ms = run_ms(waits, {**times, top: times[top] * (1 - saved)})
+            effects = _side_effects(workflow, node_id)
+            if iterations >= 2:
+                add(
+                    node_id,
+                    "iterations",
+                    f"Check whether {node_id} can run iterations at the same time"
+                    if effects
+                    else f"Run iterations of {node_id} at the same time",
+                    f"The loop runs its iterations (median: {iterations}) one after the other. "
+                    f"loop_config.max_parallel_iterations: {PARALLEL_ITERATIONS} runs that many "
+                    "at a time. "
+                    + (
+                        f"Only do so if the side effects of {', '.join(effects)} may happen in "
+                        "any order."
+                        if effects
+                        else "Its nodes read nothing of the iteration before, and none calls "
+                        "tools or functions, which could have side effects."
+                    ),
+                    estimated_ms,
+                    {"iterations": iterations, "side_effects": effects},
+                    None
+                    if effects
+                    else {
+                        "label": f"Try {PARALLEL_ITERATIONS} iterations at a time",
+                        "changes": [
+                            {
+                                "node_id": node_id,
+                                "path": "loop_config.max_parallel_iterations",
+                                "value": PARALLEL_ITERATIONS,
+                            }
+                        ],
+                    },
+                )
+                continue
+            ordered = _declared_order(workflow, members)
+            checks = [f"{after} depends on {before}" for after, before in ordered]
+            if effects:
+                checks.append(f"{', '.join(effects)} may have side effects")
+            add(
+                node_id,
+                "members",
+                f"Check whether {node_id} can run its members at the same time"
+                if checks
+                else f"Run the members of {node_id} at the same time",
+                f"The group runs {', '.join(members)} one after the other, but none seems to read "
+                "another's output. With group_execution: parallel they run at the same time, "
+                "and one that fails no longer keeps the later ones from running. "
+                + (
+                    f"Only do so if their order doesn't matter: {'; '.join(checks)}."
+                    if checks
+                    else "None calls tools or functions, which could have side effects."
+                ),
+                estimated_ms,
+                {
+                    "members": members,
+                    "side_effects": effects,
+                    "depends": [{"node_id": a, "waits_for": b} for a, b in ordered],
+                },
+                None
+                if checks
+                else {
+                    "label": "Try the members in parallel",
+                    "changes": [
+                        {"node_id": node_id, "path": "group_execution", "value": "parallel"}
+                    ],
+                },
+            )
     return found
+
+
+class _InnerTimes:
+    """How much of a top-level node's time a faster node inside it would save."""
+
+    def __init__(
+        self,
+        status: WorkflowStatusLogger,
+        workflow: DependencyGraph,
+        runs: List[Record],
+        records: List[Record],
+        min_executions: int,
+    ) -> None:
+        self._workflow = workflow
+        definition = {"nodes": list(workflow.nodes.values())}
+        self._outer = _whole_executions(status, definition, runs, records)
+        self._min_executions = min_executions
+        #: The time of each node in each run, over all its executions there
+        self._ms: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        for record in records:
+            self._ms[record["run_id"]][record["node_id"]] += record.get("duration_ms") or 0
+        #: The children that each container runs itself: not those a listed one runs
+        self._children = {
+            node_id: _run_children(workflow, get_child_node_ids(node))
+            for node_id, node in workflow.nodes.items()
+        }
+
+    def saved_share(self, top: str, node_id: str, kept: float, members: List[str]) -> float:
+        """The share of ``top``'s time that is saved if ``node_id``, which it runs (or is),
+        takes only as long as the longest of its ``members`` or, without any, ``kept`` of
+        its time. 0 if it ran in fewer than ``min_executions`` runs; runs in which it
+        didn't run count as well."""
+        times = self._outer[top][0]
+        if sum(node_id in self._ms[run_id] for run_id in times) < self._min_executions:
+            return 0.0
+        gain = 0.0
+        for run_id in times:
+            ms = self._ms[run_id]
+            together = [ms.get(n, 0.0) for n in members]
+            saved = sum(together) - max(together) if members else ms.get(node_id, 0.0) * (1 - kept)
+            gain += self._passed_on(top, node_id, saved, ms)
+        total = sum(times.values())
+        return gain / total if total else 0.0
+
+    def _passed_on(self, top: str, node_id: str, gain: float, ms: Dict[str, float]) -> float:
+        """What is left for ``top`` of the time that ``node_id`` takes less in a run."""
+        while node_id != top:
+            containers = [n for n, children in self._children.items() if node_id in children]
+            if len(containers) != 1:
+                return 0.0  # its time is not that of one place
+            [container] = containers
+            children = self._children[container]
+            if self._workflow.get_node(container).get("group_execution") == "parallel":
+                # The group still waits for its longest member
+                longest = max((ms.get(n, 0.0) for n in children if n != node_id), default=0.0)
+                gain = max(0.0, min(gain, ms.get(node_id, 0.0) - longest))
+            elif together := sum(ms.get(n, 0.0) for n in children):
+                # Less if the loop already runs iterations at the same time
+                gain *= min(1.0, ms.get(container, 0.0) / together)
+            node_id = container
+        return gain
+
+
+def _run_children(workflow: DependencyGraph, listed: List[str]) -> List[str]:
+    """The nodes a container runs of those it lists: as in the engine, without those that
+    another listed one runs."""
+    nested = {inner for n in listed for inner in workflow.get_contained_node_ids(n)}
+    return [n for n in dict.fromkeys(listed) if n in workflow and n not in nested]
+
+
+def _independent_members(workflow: DependencyGraph, node_id: str) -> List[str]:
+    """The members of a group that runs them one after the other although none seems to
+    read another's output; none for any other node."""
+    node = workflow.get_node(node_id)
+    if workflow.get_node_type(node_id) != "group" or node.get("group_execution") == "parallel":
+        return []
+    members = _run_children(workflow, node.get("group_nodes", []))
+    before = {n: set(members[:position]) for position, n in enumerate(members)}
+    return [] if len(members) < 2 or any(_named(workflow, before).values()) else members
+
+
+def _declared_order(workflow: DependencyGraph, members: List[str]) -> List[Tuple[str, str]]:
+    """Which of a group's members depend on which others, themselves or by a node they run."""
+    family = {n: {n, *workflow.get_contained_node_ids(n)} for n in members}
+    return [
+        (member, other)
+        for member in members
+        for other in members
+        if member != other
+        and any(family[other] & set(workflow.dependencies.get(n, [])) for n in family[member])
+    ]
 
 
 def _critical_path(waits: Dict[str, Set[str]], times: Dict[str, float]) -> List[str]:
@@ -532,8 +669,9 @@ def _upstream(waits: Dict[str, Set[str]], node_id: str) -> Set[str]:
 
 
 def _named(workflow: DependencyGraph, waits: Dict[str, Set[str]]) -> Dict[str, Set[str]]:
-    """For each top-level node, the others whose output it, or a node it runs, may read:
-    those it names, and upstream model recommenders, whose choice a task takes over."""
+    """For each node of ``waits`` (the top-level ones, or a group's members), the others
+    whose output it, or a node it runs, may read: those it names, and upstream model
+    recommenders, whose choice a task takes over."""
     family = {n: [n, *workflow.get_contained_node_ids(n)] for n in waits}
     owner = {member: n for n, members in family.items() for member in members}
     recommenders = {
@@ -580,7 +718,8 @@ def _iterations(workflow: DependencyGraph, node_id: str, records: List[Record]) 
 
 
 def _side_effects(workflow: DependencyGraph, node_id: str) -> List[str]:
-    """The nodes a loop runs that may do more than return an output, in definition order."""
+    """The nodes a loop or group runs that may do more than return an
+    output, in definition order."""
     inside = workflow.get_contained_node_ids(node_id)
     return [
         n
@@ -976,18 +1115,46 @@ def _words(recommendation: Record) -> str:
 def applied_effect(status: WorkflowStatusLogger, decision: Decision) -> Dict[str, Any]:
     """The node's executions (all nodes' if the decision is on the whole workflow),
     first-pass and failure rate in the :data:`EFFECT_RUNS` runs ``before`` a decision and
-    the first ones ``after`` it (rates None without executions)."""
+    the first ones ``after`` it (rates None without executions).
+
+    For ``speed`` also ``run_ms``, the median duration of the ``timed_runs`` among them:
+    those that succeeded (a failed run may have stopped early), waited for no person and
+    ran as a whole, not resumed after a stop."""
     _, _, counted = _runs(status, decision.workflow_id, None)
     after = [r for r in counted if r["started_at"] >= decision.at][-EFFECT_RUNS:]
     before = [r for r in counted if r["started_at"] < decision.at][:EFFECT_RUNS]
 
     def kpis(runs: List[Record]) -> Dict[str, Any]:
-        executions = _node_executions(status, runs)
-        return _kpis(
-            _node_kpis([n for n in executions if decision.node_id in (None, n["node_id"])], [], 1)
-        )
+        records = _node_records(status, runs)
+        executions = [n for n in _finished(records) if decision.node_id in (None, n["node_id"])]
+        rates = _kpis(_node_kpis(executions, [], 1))
+        if decision.kind != "speed":
+            return rates
+        times = _run_times(status, runs, records)
+        run_ms = _percentile(times, 0.5) if times else None
+        return {**rates, "timed_runs": len(times), "run_ms": run_ms}
 
     return {"before": kpis(before), "after": kpis(after)}
+
+
+def _run_times(
+    status: WorkflowStatusLogger, runs: List[Record], records: List[Record]
+) -> List[float]:
+    """How long the succeeded ones of some runs took, without those whose duration is not
+    the workflow's (see :func:`~agent_framework.core.analytics.node_durations`)."""
+    left_out = {n["run_id"] for n in _waited(status, records)}
+    started = Counter(
+        (n["run_id"], n["node_id"]) for n in records if n.get("parent_node_id") is None
+    )
+    left_out |= {run_id for (run_id, _), times in started.items() if times > 1}
+    return [
+        r["duration_ms"]
+        for r in runs
+        if r["status"] == SUCCEEDED
+        and r["run_id"] not in left_out
+        and not r.get("resumed_from")
+        and r.get("duration_ms") is not None
+    ]
 
 
 def recommendation_items(

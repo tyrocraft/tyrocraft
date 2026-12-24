@@ -240,6 +240,25 @@ def node_durations(
     of nodes that a run started twice. A node with fewer than ``min_executions`` others
     has no duration, or 0 if some waited: the time of people is not the workflow's.
     """
+    durations: Dict[str, float] = {}
+    for node_id, (times, waited) in _whole_executions(
+        status, workflow_definition, runs, records
+    ).items():
+        if len(times) >= min_executions:
+            durations[node_id] = _percentile(list(times.values()), 0.5)
+        elif waited:
+            durations[node_id] = 0.0
+    return durations
+
+
+def _whole_executions(
+    status: WorkflowStatusLogger,
+    workflow_definition: Dict[str, Any],
+    runs: List[Record],
+    records: List[Record],
+) -> Dict[str, Tuple[Dict[str, float], bool]]:
+    """For each top-level node with records, how long it took in each run that counts for
+    :func:`node_durations`, and whether it waited for a person in any."""
     resumed = {r["run_id"] for r in runs if r.get("resumed_from")}
     owner = top_level_containers(workflow_definition)
     waited = {
@@ -249,23 +268,20 @@ def node_durations(
     for record in records:
         if record["run_id"] not in resumed:
             by_node[record["node_id"]][record["run_id"]].append(record)
-    durations: Dict[str, float] = {}
+    found: Dict[str, Tuple[Dict[str, float], bool]] = {}
     for node in workflow_definition.get("nodes", []):
         node_id = node.get("node_id")
         if node_id in owner or node_id not in by_node:
             continue
-        times = [
-            executions[0]["duration_ms"]
+        times = {
+            run_id: executions[0]["duration_ms"]
             for run_id, executions in by_node[node_id].items()
             if len(executions) == 1
             and (run_id, node_id) not in waited
             and executions[0].get("duration_ms") is not None
-        ]
-        if len(times) >= min_executions:
-            durations[node_id] = _percentile(times, 0.5)
-        elif any((run_id, node_id) in waited for run_id in by_node[node_id]):
-            durations[node_id] = 0.0
-    return durations
+        }
+        found[node_id] = times, any((run_id, node_id) in waited for run_id in by_node[node_id])
+    return found
 
 
 def workflow_analytics(

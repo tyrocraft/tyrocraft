@@ -40,7 +40,7 @@ When the runs show clearly enough what would help, the workflow's page lists it 
 - **Dismiss** hides one suggestion until the numbers behind it change clearly.
 - **Acknowledge** takes the workflow's suggestions off the open Inbox list, and they stay on this page.
 
-After a change, look here again once the new version has run at least 10 times. **Decisions**, at the end of the page, compares the step before and after each change you applied. It also shows how often people agreed with the Studio's suggestions.
+After a change, look here again once the new version has run at least 10 times. **Decisions**, at the end of the page, compares the step before and after each change you applied. For a speed suggestion it also compares the typical run time, with the number of runs: longer inputs take longer too. It also shows how often people agreed with the Studio's suggestions.
 
 ## Look after the lessons
 

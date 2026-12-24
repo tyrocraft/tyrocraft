@@ -153,6 +153,12 @@ def _reads(source: str) -> Dict[str, Any]:
     return {"input_mapping": {"text": {"from": source}}}
 
 
+def _took(node_id: str, seconds: float, parent: Any = None, iteration: Any = None) -> Any:
+    """A node execution of so many seconds."""
+    record = {"node_id": node_id, "duration_ms": seconds * 1000}
+    return {**record, "parent_node_id": parent, "loop_iteration": iteration}
+
+
 class TestSpeed:
     """What would shorten a run, by the recorded durations and the workflow's definition."""
 
@@ -298,6 +304,122 @@ class TestSpeed:
     )
     def test_loop_that_is_no_candidate(self, config: Any, body: Any) -> None:
         assert self._speed("dag", self._loop(*body, **config), {"each": 10}, iterations=5) == []
+
+    def _inside(
+        self,
+        nodes: List[Dict[str, Any]],
+        *executions: Dict[str, Any],
+        config: Any = None,
+        runs: int = 10,
+        others: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """The recommendations after ``runs`` runs with these node executions, and
+        ``others`` with only the first one."""
+        rec = Recorder()
+        for i in range(runs + others):
+            rec.run([_task(**e) for e in (executions if i < runs else executions[:1])])
+        definition = {"workflow_id": "flow", "execution_strategy": "dag", "nodes": nodes}
+        definition["global_config"] = config or {}
+        return recommendations(rec.status, "flow", definition=definition)
+
+    def _group(self, *members: Dict[str, Any], **config: Any) -> List[Dict[str, Any]]:
+        ids = [n["node_id"] for n in members]
+        return [_node("all", node_type="group", group_nodes=ids, **config), *members]
+
+    #: A group of 10 s whose members a and b take 6 and 4 s
+    GROUP = (_took("all", 10), _took("a", 6, "all"), _took("b", 4, "all"))
+
+    def test_group_with_independent_members(self) -> None:
+        nodes = self._group(_node("a"), _node("b"), group_execution="sequential")
+        [found] = self._inside(nodes, *self.GROUP)
+        assert (found["id"], found["node_id"]) == ("speed:all:members", "all")
+        assert found["title"] == "Run the members of all at the same time"
+        assert found["evidence"]["estimated_ms"] == pytest.approx(6000)
+        assert found["evidence"]["members"] == ["a", "b"]
+        assert found["action"]["changes"] == [
+            {"node_id": "all", "path": "group_execution", "value": "parallel"}
+        ]
+        assert self._inside(nodes, *self.GROUP, config={"max_parallel_nodes": 1}) == []
+
+    @pytest.mark.parametrize(
+        "members, config",
+        [
+            ([_node("a"), _node("b")], {"group_execution": "parallel"}),
+            ([_node("a"), _node("b", **_reads("a.output"))], {}),
+            ([_node("a", **_reads("b.output")), _node("b")], {}),
+            ([_node("a")], {}),
+        ],
+        ids=["already parallel", "reads a member", "reads a later member", "one member"],
+    )
+    def test_group_that_is_no_candidate(self, members: Any, config: Any) -> None:
+        assert self._inside(self._group(*members, **config), *self.GROUP) == []
+
+    def test_group_whose_order_may_matter_gets_a_question(self) -> None:
+        nodes = self._group(_node("a"), _node("b", "a"))
+        [found] = self._inside(nodes, *self.GROUP)
+        assert found["title"].startswith("Check whether all ")
+        assert "b depends on a" in found["detail"]
+        assert found["evidence"]["depends"] == [{"node_id": "b", "waits_for": "a"}]
+        assert found["action"] is None
+
+        [found] = self._inside(self._group(_node("a"), _node("b", node_type="tool")), *self.GROUP)
+        assert "b may have side effects" in found["detail"]
+        assert found["action"] is None
+
+    def test_loop_inside_a_group(self) -> None:
+        nodes = [*self._group(_node("a"), _node("each")), *self._loop(_node("draft"))]
+        nodes = [n for n in nodes if n["node_id"] != "each" or n["node_type"] == "loop"]
+        nodes[0]["group_execution"] = "parallel"
+        drafts = [_took("draft", 3, "each", i) for i in range(3)]
+        # In parallel the group still waits for its longest other member
+        executions = [_took("all", 9), _took("a", 4, "all"), _took("each", 9, "all"), *drafts]
+        [found] = self._inside(nodes, *executions)
+        assert found["id"] == "speed:each:iterations"
+        assert found["evidence"]["estimated_ms"] == pytest.approx(4000)
+        assert found["action"]["changes"][0]["node_id"] == "each"
+        assert self._inside(nodes, _took("all", 9), _took("a", 9, "all"), *executions[2:]) == []
+
+        nodes[0]["group_execution"] = "sequential"
+        executions[0] = _took("all", 13)
+        found = self._inside(nodes, *executions)
+        estimates = {r["id"]: r["evidence"]["estimated_ms"] for r in found}
+        assert estimates == {
+            "speed:all:members": pytest.approx(9000),
+            "speed:each:iterations": pytest.approx(7000),
+        }
+
+    def test_loop_inside_a_loop(self) -> None:
+        inner = self._loop(_node("draft"))
+        outer = self._loop(inner[0], condition_type="count")
+        nodes = [{**outer[0], "node_id": "outer"}, *inner]
+        loops = [_took("each", 3, "outer", i) for i in range(2)]
+        drafts = [_took("draft", 1, "each", i) for _ in range(2) for i in range(3)]
+        executions = [_took("outer", 6), *loops, *drafts]
+        [found] = self._inside(nodes, *executions)
+        assert (found["id"], found["evidence"]["iterations"]) == ("speed:each:iterations", 3)
+        assert found["evidence"]["estimated_ms"] == pytest.approx(2000)
+        # Two at a time already: a faster one saves half as much
+        nodes[0]["loop_config"].update(condition_type="for_each", max_parallel_iterations=2)
+        [found] = self._inside(nodes, _took("outer", 3), *executions[1:])
+        assert found["evidence"]["estimated_ms"] == pytest.approx(1000)
+
+    def test_a_branch_counts_by_its_time_per_run(self) -> None:
+        config = {"condition": "$.workflow_input.x == 1", "if_true": "each"}
+        nodes = [_node("if", node_type="conditional", conditional_config=config)]
+        nodes += self._loop(_node("draft"))
+        drafts = [_took("draft", 3, "each", i) for i in range(3)]
+        executions = [_took("if", 9), _took("each", 9, "if"), *drafts]
+        [found] = self._inside(nodes, *executions)
+        assert found["value"] == pytest.approx(2 / 3)
+        # A loop body may list the branches of a node in it as well
+        outer = _node("outer", node_type="loop", loop_config={"loop_body": ["if", "each"]})
+        [found] = self._inside(
+            [outer, *nodes], _took("outer", 9), _took("if", 9, "outer"), *executions[1:]
+        )
+        assert found["value"] == pytest.approx(2 / 3)
+        [found] = self._inside(nodes, *executions, others=10)  # it ran in half of the runs
+        assert found["value"] == pytest.approx(1 / 3)
+        assert self._inside(nodes, *executions, runs=9, others=10) == []
 
     def test_deliberate_order_of_improve_target_gets_at_most_a_question(self) -> None:
         path = PREBUILT_WORKFLOWS_DIR / "improve_target.json"

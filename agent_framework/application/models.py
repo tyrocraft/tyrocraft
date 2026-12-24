@@ -677,6 +677,12 @@ class NodeRates(Model):
     executions: int
     first_pass_rate: Optional[Number]
     failure_rate: Optional[Number]
+    timed_runs: Optional[int] = Field(
+        None, description="Of a `speed` recommendation: the runs that `run_ms` is from"
+    )
+    run_ms: Optional[Number] = Field(
+        None, description="The median duration of the whole succeeded runs among them"
+    )
 
 
 class DecisionEffect(Model):

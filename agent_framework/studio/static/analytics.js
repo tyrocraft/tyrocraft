@@ -492,6 +492,9 @@ function decisionsSection(workflowId) {
     if (!data.total) return;
     const rates = ({ executions, first_pass_rate: first, failure_rate: failed }) => (executions
       ? `${percent(first)} first pass, ${percent(failed)} failed (${executions} executions)` : "no executions yet");
+    const runTime = ({ timed_runs: runs, run_ms: ms }) => (runs
+      ? `, median run time ${duration(ms)} (${runs} ${runs === 1 ? "run" : "runs"})` : "");
+    const side = (part) => rates(part) + runTime(part);
     fill(section,
       el("h3", {}, "Decisions"),
       el("p", { class: "muted" }, "What people decided on suggested lessons and recommendations, and how often they agreed."),
@@ -504,7 +507,7 @@ function decisionsSection(workflowId) {
         el("summary", {}, data.total > data.decisions.length ? `The latest ${data.decisions.length} of ${data.total}` : "Each decision"),
         el("ul", {}, data.decisions.map((d) => el("li", {},
           `${time(d.at)}: ${d.by || "someone"} ${d.accepted ? "accepted" : "declined"} “${d.text || d.lesson || d.item_id}” (${decisionKind(d)}, ${d.node_id ?? "whole workflow"})`,
-          d.effect ? el("div", { class: "muted" }, `Before: ${rates(d.effect.before)}. After: ${rates(d.effect.after)}.`) : null)))));
+          d.effect ? el("div", { class: "muted" }, `Before: ${side(d.effect.before)}. After: ${side(d.effect.after)}.`) : null)))));
   }, (error) => fill(section, el("p", { class: "error" }, `Can't load the decisions: ${error.message}`)));
   return section;
 }

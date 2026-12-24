@@ -1,6 +1,7 @@
 """Tests for the decision log: what is logged, acceptance rates, and applied recommendations."""
 
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
@@ -115,6 +116,41 @@ def test_the_effect_compares_the_runs_before_and_after(rec: Recorder) -> None:
     effect = applied_effect(rec.status, decision)
     assert (effect["before"]["executions"], effect["before"]["failure_rate"]) == (50, 1.0)
     assert (effect["after"]["executions"], effect["after"]["failure_rate"]) == (5, 0.0)
+
+
+def test_the_effect_of_a_speed_recommendation_has_the_run_time(rec: Recorder) -> None:
+    def run(seconds: float, *nodes: Any, **options: Any) -> str:
+        return rec.run([_task(), *nodes], duration_ms=seconds * 1000, **options)
+
+    run(8)
+    run(9)
+    accept_recommendation(rec.status, "flow", "speed::dag", "ana", value=0.5)
+    [decision] = decisions(rec.status.store)
+    effect = applied_effect(rec.status, decision)
+    assert (effect["before"]["timed_runs"], effect["before"]["run_ms"]) == (2, 8000)
+    assert (effect["after"]["timed_runs"], effect["after"]["run_ms"]) == (0, None)
+
+    # Not the workflow's time: stopped early, waited, started again, resumed, dry
+    run(1, status="failed")
+    run(900, _task(node_id="ask", escalation_id="e"))
+    run(900, _task())
+    resumed = run(1)
+    rec.status.store.update(
+        rec.status.runs_collection, {"run_id": resumed}, {"resumed_from": "run0"}
+    )
+    run(1, tags=["dry-run"])
+    run(3)
+    run(4, _task(node_id="in", parent_node_id="a"), _task(node_id="in", parent_node_id="a"))
+    after = applied_effect(rec.status, decision)["after"]
+    assert (after["timed_runs"], after["run_ms"]) == (2, 3000)
+    assert after["executions"] == 10  # the rates are of all runs but the dry one
+
+
+def test_the_effect_of_other_recommendations_has_no_run_time(rec: Recorder) -> None:
+    _runs(rec, 10, failing=True)
+    accept_recommendation(rec.status, "flow", ERROR, "ana", value=1.0)
+    [decision] = decisions(rec.status.store)
+    assert "run_ms" not in applied_effect(rec.status, decision)["before"]
 
 
 def test_a_dismissal_is_logged_as_declined(rec: Recorder) -> None:
