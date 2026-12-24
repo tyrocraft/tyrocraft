@@ -118,7 +118,7 @@ agent-framework mcp --server http://127.0.0.1:8765              # call a running
 | `propose_lesson(run_id, node_id, lesson, proposed_by)` | Propose a lesson for a task node, from what it did in the run `run_id`. |
 | `suggest_lesson_change(lesson_id, action, reason, text, duplicates, proposed_by)` | Suggest a change of a lesson (see get_lessons), for a person to accept or decline. |
 | `propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt, proposed_by)` | Recommend to change a task node's system prompt or output schema, for a person to apply or dismiss in the Studio. |
-| `get_improvement_targets(limit)` | The workflows with something to improve since their last review, the weakest first: new errors, proposed lessons, or lessons that may say the same. |
+| `get_improvement_targets(scope, limit)` | The workflows with something to improve since their last review, the weakest first: new errors, proposed lessons, or lessons that may say the same. |
 | `get_improvement_evidence(target_id)` | What is known about a target's nodes, without data of their runs. |
 | `record_improvement_review(target_id, summary)` | Record that you reviewed a target, with a `summary` of what you found: get_improvement_targets lists it again once there is something new. |
 <!-- END GENERATED: mcp-tools -->

@@ -31,7 +31,7 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 | 4 | MCP server on by default, default `mcp.json`, setting | done | #427 |
 | 5 | Tool node | done | #428 |
 | 6 | Shared core and workflow-level improvement, with its schedule | done | #429 |
-| 7 | Node-level improvement, with its schedule | open | |
+| 7 | Node-level improvement, with its schedule | done | #430 |
 
 ## Tasks
 
@@ -54,3 +54,10 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 - `test_a_node_starts_once_its_dependencies_are_done` depends on timing and fails now and then on a busy machine, also on `main` before this umbrella.
 - **#5.** `NodeToolbox.result_async` calls a tool without a model; `ToolResult.structured` is never cut. A call that is not approved is not retried. A dry run calls no tool.
 - **#6.** `core/improvement.py` (`Improvement`: `targets`, `evidence`, `reviewed`), `application/improvement.py`, `workflows/improve_workflows.json` and `improve_target.json`, prompt `improvement_analyst`. The evidence replaces tools for the model, so it needs no tool calling and sees no run data. `check_items` fails the run at the end if a review failed. `application/schedules.BUNDLED` ships schedules (`ship_schedules`); `ScheduleWaits` keeps one due. An app with a scheduler writes them into its store: tests that count documents or schedules see them.
+- **#7.** The scope `nodes` groups the latest state of each node by fingerprint: two or more workflows make it a target `node:<fingerprint>`, which leaves the targets of its workflows. The shared core, `improve_target.json`, is the same.
+
+## Open ends
+
+- A prompt that several workflows share inline has to be changed in each: a recommendation belongs to one workflow.
+- Nodes with the same prompt but another output schema are not seen as shared.
+- The acceptance rates are only shown; nothing stops a source whose suggestions are always declined.

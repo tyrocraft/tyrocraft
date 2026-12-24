@@ -44,6 +44,7 @@ SCHEDULED_TAG = "scheduled"
 #: The schedules every project gets: name -> workflow file and cron, in local time
 BUNDLED = {
     "improve_workflows": ("prebuilt:improve_workflows.json", "7 10 * * 1"),
+    "improve_nodes": ("prebuilt:improve_nodes.json", "7 10 * * 2"),
 }
 #: Which of them a project got, in the store's collection
 BUNDLED_COLLECTION = "bundled_schedules"

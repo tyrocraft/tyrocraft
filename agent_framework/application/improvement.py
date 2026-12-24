@@ -7,15 +7,15 @@ target, and what is known about it: :mod:`agent_framework.core.improvement`.
 """
 
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator
 
 from ..core.agent_memory import checked_lesson
 from ..core.analytics import DRY_RUN_TAG
-from ..core.improvement import Improvement, takes_part
+from ..core.improvement import SCOPES, WORKFLOWS, Improvement, takes_part
 from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_export import UnresolvedReferences, inline_references
 from .context import AppContext
-from .errors import Invalid, NotFound
+from .errors import BadRequest, Invalid, NotFound
 from .models import (
     ImprovementEvidence,
     ImprovementReview,
@@ -25,14 +25,22 @@ from .models import (
 from .workflows import by_id_and_version
 
 
-def list_improvement_targets(ctx: AppContext, limit: int = 20) -> ImprovementTargetList:
-    """The workflows with something to improve since their last review, the weakest first.
+def list_improvement_targets(
+    ctx: AppContext, scope: str = WORKFLOWS, limit: int = 20
+) -> ImprovementTargetList:
+    """The ``workflows`` with something to improve since their last review, or the ``nodes``
+    that several of them use, the weakest first.
 
     A workflow takes part if a listed file has the version it ran last, with agent memory
     on and ``global_config.memory.improve`` not off.
+
+    Raises:
+        BadRequest: Another scope
     """
+    if scope not in SCOPES:
+        raise BadRequest(f"scope must be {' or '.join(SCOPES)}")
     with ctx.status() as logger:
-        found = Improvement(logger, _definitions(ctx, logger)).targets()
+        found = Improvement(logger, _definitions(ctx, logger)).targets(scope)
     return ImprovementTargetList(
         targets=[ImprovementTarget.model_validate(t) for t in found[: max(limit, 0)]],
         total=len(found),
@@ -45,10 +53,20 @@ def improvement_evidence(ctx: AppContext, target_id: str) -> ImprovementEvidence
 
     Raises:
         NotFound: No such target, or it takes no part
+        Invalid: A prompt or schema its definition refers to is missing
     """
+    assets = ctx.catalog()
+
+    def inlined(definition: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return inline_references(
+                definition, ctx.schema_loader(assets), ctx.prompt_loader(assets)
+            )
+        except UnresolvedReferences as error:
+            raise Invalid("Some references can't be resolved", error.missing) from None
+
     with ctx.status() as logger, _known(target_id):
-        definitions = _definitions(ctx, logger, inline=target_id)
-        nodes = Improvement(logger, definitions).evidence(target_id)
+        nodes = Improvement(logger, _definitions(ctx, logger)).evidence(target_id, inlined)
     return ImprovementEvidence(target_id=target_id, nodes=nodes)
 
 
@@ -77,11 +95,8 @@ def _known(target_id: str) -> Iterator[None]:
         raise NotFound(f"No improvement target '{target_id}'") from None
 
 
-def _definitions(
-    ctx: AppContext, status: WorkflowStatusLogger, inline: Optional[str] = None
-) -> Dict[str, Dict[str, Any]]:
-    """The version each workflow ran last, if a listed file has it and it takes part;
-    ``inline``: with prompts and schemas of the target's workflows in place."""
+def _definitions(ctx: AppContext, status: WorkflowStatusLogger) -> Dict[str, Dict[str, Any]]:
+    """The version each workflow ran last, if a listed file has it and it takes part."""
     ran: Dict[str, Any] = {}
     for run in status.store.find(status.runs_collection, {}):
         latest = ran.get(run["workflow_id"])
@@ -95,14 +110,4 @@ def _definitions(
         entry = files.get((workflow_id, str(run.get("version"))))
         if entry is not None and takes_part(entry["definition"]):
             found[workflow_id] = entry["definition"]
-    if inline is not None:
-        assets = ctx.catalog()
-        for workflow_id in found:
-            if inline == f"workflow:{workflow_id}":
-                try:
-                    found[workflow_id] = inline_references(
-                        found[workflow_id], ctx.schema_loader(assets), ctx.prompt_loader(assets)
-                    )
-                except UnresolvedReferences as error:
-                    raise Invalid("Some references can't be resolved", error.missing) from None
     return found

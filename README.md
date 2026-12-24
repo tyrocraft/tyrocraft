@@ -20,7 +20,8 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 - **Graceful Degradation**: Nodes marked `can_fail_gracefully` (and not `critical_for_success`) may fail without failing the workflow
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
-- **MCP Server**: `agent-framework mcp` lets MCP clients such as Claude Code list, build, save, validate and run your workflows
+- **Scheduled Improvement**: Reviews your workflows once a week and suggests better lessons, prompts and output schemas, for a person to decide on
+- **MCP Server**: The Studio, or `agent-framework mcp`, lets MCP clients such as Claude Code list, build, save, validate and run your workflows
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
 - **Human-in-the-Loop**: Human nodes suspend a run until a person approves, edits or rejects, through an escalation store any application can answer
 - **Run History**: Optional status logging of every run, node execution and tool call

@@ -18,10 +18,13 @@ router = APIRouter(prefix="/api/improvement", tags=["improvement"])
 
 @router.get("/targets", **returns(ImprovementTargetList))
 async def list_improvement_targets(
-    ctx: Ctx, limit: int = Query(20, ge=1, description="How many targets")
+    ctx: Ctx,
+    scope: str = Query("workflows", description="workflows, or nodes: those several share"),
+    limit: int = Query(20, ge=1, description="How many targets"),
 ) -> ImprovementTargetList:
-    """The workflows with something to improve since their last review, the weakest first."""
-    return await run_in_threadpool(improvement_uc.list_improvement_targets, ctx, limit)
+    """The workflows (or shared nodes) with something to improve since their last review,
+    the weakest first."""
+    return await run_in_threadpool(improvement_uc.list_improvement_targets, ctx, scope, limit)
 
 
 @router.get("/targets/{target_id}", **returns(ImprovementEvidence))

@@ -70,7 +70,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework recommendations accept` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/accept: the change was made. Raises Invalid, NotFound. |
 | `agent-framework recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/dismiss. Raises Invalid, NotFound. |
 | `agent-framework decisions` | `--workflow-id WORKFLOW_ID` `--limit LIMIT` | all | GET /api/decisions: what people decided on lessons and recommendations, and the acceptance rates. |
-| `agent-framework improvement targets` | `--limit LIMIT` | all | GET /api/improvement/targets: the workflows with something to improve since their last review, the weakest first. |
+| `agent-framework improvement targets` | `--scope SCOPE` `--limit LIMIT` | all | GET /api/improvement/targets: the workflows (scope nodes: the nodes several workflows use) with something to improve since their last review, the weakest first. Raises BadRequest. |
 | `agent-framework improvement evidence` | `target_id` | all | GET /api/improvement/targets/{id}: what is known about its nodes, without data of the runs. Raises NotFound. |
 | `agent-framework improvement review` | `target_id` `summary` | all | POST /api/improvement/targets/{id}/review: it was reviewed, and is listed again once there is something new. Raises NotFound, Invalid. |
 | `agent-framework lessons list` | `--workflow-id WORKFLOW_ID` `--status STATUS` | all | GET /api/lessons: what nodes learned (status: active, proposed, rejected or waiting for a person). Raises BadRequest. |

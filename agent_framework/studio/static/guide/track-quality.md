@@ -56,7 +56,7 @@ Steps learn from their mistakes: when a model's answer had to be rejected, the s
 Once a week, the Studio reviews the workflows that have new errors or new lessons, and suggests what would help: clearer lessons, fewer duplicates, or better instructions for a step. You find the suggestions in the **Inbox** and on the workflow's page, with the reason for each. Nothing changes until someone accepts them.
 
 - It uses the model from the settings. Without one, it waits.
-- **Schedules** lists it as *Improve workflows*. Change the time there, or switch it off.
+- **Schedules** lists it as *Improve workflows*. *Improve shared nodes* does the same for steps that several workflows have in common. Change their time there, or switch them off.
 - To leave out one workflow, open a copy on the **Create** page and clear *Review this workflow on a schedule* in its **Memory** card.
 
 ## Why some executions run without lessons

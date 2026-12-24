@@ -10,7 +10,7 @@ from agent_framework.application import analytics as analytics_uc
 from agent_framework.application import improvement as uc
 from agent_framework.application import lessons as lessons_uc
 from agent_framework.application.context import AppContext
-from agent_framework.application.errors import Invalid, NotFound
+from agent_framework.application.errors import BadRequest, Invalid, NotFound
 from agent_framework.core import NodeMemory, WorkflowValidator, open_store
 from agent_framework.tests.test_analytics import Recorder, _task
 from agent_framework.tests.test_mcp_tools import ScriptedLLM, _answer, _workflow
@@ -36,14 +36,16 @@ class Project:
         definition["global_config"] = {"memory": memory}
         (self.root / f"{workflow_id}_{version}.json").write_text(json.dumps(definition))
 
-    def ran(self, workflow_id: str, count: int, fingerprint: str = "f", **node: Any) -> str:
-        """Record ``count`` runs with memory, each started after everything so far."""
+    def ran(self, workflow_id: str, count: int, fingerprint: str = "", **node: Any) -> str:
+        """Record ``count`` runs with memory, each started after everything so far; the node
+        is the workflow's own unless another has its ``fingerprint``."""
         with open_store(str(self.store_path)) as store:
             recorder = Recorder(store)
             for _ in range(count):
                 recorder.runs = self.runs = self.runs + 1
                 run_id = recorder.run([_task(**node)], workflow_id=workflow_id)
-                NodeMemory(store=store).record(workflow_id, "a", fingerprint, [], run_id=run_id)
+                memory = NodeMemory(store=store)
+                memory.record(workflow_id, "a", fingerprint or workflow_id, [], run_id=run_id)
         return run_id
 
 
@@ -59,8 +61,8 @@ def ctx(project: Project) -> Iterator[AppContext]:
     ctx.close()
 
 
-def _targets(ctx: AppContext) -> List[str]:
-    return [t.target_id for t in uc.list_improvement_targets(ctx).targets]
+def _targets(ctx: AppContext, scope: str = "workflows") -> List[str]:
+    return [t.target_id for t in uc.list_improvement_targets(ctx, scope).targets]
 
 
 class TestTargets:
@@ -111,7 +113,7 @@ class TestTargets:
         lessons_uc.review_lesson(ctx, lesson.lesson_id, "approve", "ana")
         assert _targets(ctx) == []  # one lesson in use has nothing to be merged with
         with ctx.run_store().transaction():
-            NodeMemory(store=ctx.run_store()).record("flow", "a", "f", ["Shorter"], run_id="r")
+            NodeMemory(store=ctx.run_store()).record("flow", "a", "flow", ["Shorter"], run_id="r")
         assert _targets(ctx) == ["workflow:flow"]
 
     def test_a_lesson_with_an_open_suggestion_waits(
@@ -128,6 +130,47 @@ class TestTargets:
             uc.record_improvement_review(ctx, "workflow:x", "Done")
         with pytest.raises(Invalid, match="A summary has"):
             uc.record_improvement_review(ctx, "workflow:x", " ")
+
+
+class TestSharedNodes:
+    def test_are_reviewed_once_and_not_with_their_workflows(
+        self, project: Project, ctx: AppContext
+    ) -> None:
+        for workflow_id, fingerprint in (("one", "f"), ("two", "f"), ("own", "g")):
+            project.workflow(workflow_id)
+            project.ran(workflow_id, 5, fingerprint, **BROKEN)
+        assert _targets(ctx) == ["workflow:own"]
+        [target] = uc.list_improvement_targets(ctx, "nodes").targets
+        assert target.target_id == "node:f"
+        assert [n.workflow_id for n in target.nodes] == ["one", "two"]
+        uc.record_improvement_review(ctx, "node:f", "Done")
+        assert _targets(ctx, "nodes") == []
+        with pytest.raises(BadRequest, match="workflows or nodes"):
+            uc.list_improvement_targets(ctx, "prompts")
+
+    def test_the_evidence_has_one_prompt_and_every_use(
+        self, project: Project, ctx: AppContext
+    ) -> None:
+        for workflow_id, node in (("fine", {}), ("weak", BROKEN)):
+            project.workflow(workflow_id)
+            project.ran(workflow_id, 5, "f", **node)
+        [asked] = uc.improvement_evidence(ctx, "node:f").nodes
+        assert "You are the a step." in asked["system_prompt"]
+        assert [use["workflow_id"] for use in asked["uses"]] == ["weak", "fine"]
+
+    def test_are_no_longer_shared_once_only_one_takes_part_or_a_prompt_changes(
+        self, project: Project, ctx: AppContext
+    ) -> None:
+        for workflow_id in ("one", "two"):
+            project.workflow(workflow_id)
+            project.ran(workflow_id, 5, "f", **BROKEN)
+        assert _targets(ctx) == []
+        project.ran("two", 5, "changed", **BROKEN)
+        assert _targets(ctx) == ["workflow:one", "workflow:two"]
+        assert _targets(ctx, "nodes") == []
+        project.ran("two", 5, "f", **BROKEN)
+        project.workflow("two", improve=False)
+        assert _targets(ctx) == ["workflow:one"]
 
 
 def test_evidence_has_what_is_known_but_no_data_of_runs(project: Project, ctx: AppContext) -> None:
@@ -165,7 +208,9 @@ def test_evidence_has_what_is_known_but_no_data_of_runs(project: Project, ctx: A
     assert "SECRET" not in json.dumps(asked)
 
 
-@pytest.mark.parametrize("file", ["improve_target.json", "improve_workflows.json"])
+@pytest.mark.parametrize(
+    "file", ["improve_target.json", "improve_workflows.json", "improve_nodes.json"]
+)
 def test_the_prebuilt_workflows_are_valid_and_never_improve_themselves(file: str) -> None:
     path = Path(uc.__file__).parent.parent / "workflows" / file
     definition = json.loads(path.read_text())
@@ -207,7 +252,13 @@ def _suggestions(lesson_id: str, run_id: str) -> Dict[str, Any]:
 
 class TestReviewOverMcp:
     @staticmethod
-    def _run(project: Project, monkeypatch: Any, llm: ScriptedLLM, **run_input: Any) -> Any:
+    def _run(
+        project: Project,
+        monkeypatch: Any,
+        llm: ScriptedLLM,
+        file: str = "improve_workflows.json",
+        **run_input: Any,
+    ) -> Any:
         pytest.importorskip("mcp")
         httpx = pytest.importorskip("httpx")
         from agent_framework.studio import create_app
@@ -215,7 +266,7 @@ class TestReviewOverMcp:
 
         app = create_app(project.store_path, project.root, llm_client=llm.client, default_model="m")
         with serving(app, monkeypatch) as url:
-            body = {"file": "prebuilt:improve_workflows.json", "input": run_input}
+            body = {"file": f"prebuilt:{file}", "input": run_input}
             started = httpx.post(f"{url}/api/runs", json=body)
             assert started.status_code == 202, started.text
             return _finished(url, started.json()["run_id"])
@@ -266,3 +317,26 @@ class TestReviewOverMcp:
         assert run["status"] == "failed" and "1 of 2 items failed" in run["error"]
         assert _targets(ctx) == ["workflow:one"]  # tried again next time
         assert sorted(c["status"] for c in run["children"]) == ["failed", "succeeded"]
+
+    def test_a_shared_node_is_reviewed_with_all_its_uses(
+        self, project: Project, ctx: AppContext, monkeypatch: Any
+    ) -> None:
+        for workflow_id in ("one", "two"):
+            project.workflow(workflow_id)
+            run_id = project.ran(workflow_id, 5, "f", **BROKEN)
+        lesson = {"run_id": run_id, "node_id": "a", "lesson": "Always give `answer`."}
+        answer: Dict[str, Any] = {
+            "summary": "The answer is often missing.",
+            "lesson_changes": [],
+            "new_lessons": [{**lesson, "priority": 1}],
+            "recommendations": [],
+        }
+        llm = ScriptedLLM(_answer(**answer))
+        run = self._run(project, monkeypatch, llm, "improve_nodes.json")
+        assert run["status"] == "succeeded", run["error"]
+        assert len(llm.requests) == 1
+        prompt = str(llm.requests[0]["messages"])
+        assert "'one'" in prompt or '"one"' in prompt.replace("\\", "")
+        [proposed] = lessons_uc.list_lessons(ctx, status="proposed").lessons
+        assert (proposed.workflow_id, proposed.lesson) == ("two", "Always give `answer`.")
+        assert _targets(ctx, "nodes") == []

@@ -59,7 +59,7 @@ async function renderSchedules(data) {
       s.bundled ? el("div", { class: "muted" }, "Comes with the Studio") : null),
     el("td", {}, window.studioLib.cronText(s.cron) ?? el("code", { class: "nowrap" }, s.cron),
       el("div", { class: "muted" }, window.studioLib.cronText(s.cron) ? el("code", {}, s.cron) : null, " ", s.timezone)),
-    el("td", { "data-label": "Next run" }, s.enabled ? new Date(s.next_run_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : el("span", { class: "muted" }, "paused"),
+    el("td", { "data-label": "Next run" }, s.enabled && s.last_outcome === "waiting" ? "once it can" : s.enabled ? new Date(s.next_run_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : el("span", { class: "muted" }, "paused"),
       el("div", { class: "muted", title: OVERLAP_LABELS[s.overlap] || s.overlap }, s.overlap === "skip" ? "skips overlaps" : "may overlap")),
     el("td", { "data-label": "Last run" }, lastRun(s)),
     el("td", {},

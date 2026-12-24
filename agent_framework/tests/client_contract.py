@@ -477,6 +477,9 @@ class ClientContract:
         assert [use["node_id"] for use in found.nodes[0]["uses"]] == ["a"]
         assert client.record_improvement_review("workflow:flow", "Fine").summary == "Fine"
         assert client.list_improvement_targets().total == 0
+        assert client.list_improvement_targets("nodes").total == 0
+        with self.raises(BadRequest):
+            client.list_improvement_targets("prompts")
         with self.raises(NotFound):
             client.improvement_evidence("workflow:other")
         with self.raises(NotFound):

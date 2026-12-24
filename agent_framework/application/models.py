@@ -722,7 +722,8 @@ class ImprovementNode(Model):
 
 
 class ImprovementTarget(Model):
-    """What an improvement workflow reviews: the task nodes of a workflow."""
+    """What an improvement workflow reviews: the task nodes of a workflow, or the uses of a
+    node that several workflows share."""
 
     target_id: str
     nodes: List[ImprovementNode]

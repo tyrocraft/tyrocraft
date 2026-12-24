@@ -1,10 +1,13 @@
 """What could be improved: targets, the evidence for one, and when it was last reviewed.
 
-The prebuilt ``improve_workflows.json`` reviews every target on a schedule and
-suggests changes, for people to decide on; any MCP client can do the same with the
-tools of :mod:`agent_framework.mcp_server`.
+The prebuilt ``improve_workflows.json`` and ``improve_nodes.json`` review every target on
+a schedule and suggest changes, for people to decide on; any MCP client can do the same
+with the tools of :mod:`agent_framework.mcp_server`.
 
-A **target** is a workflow whose task nodes ran with agent memory. It is due
+A **target** is a workflow whose task nodes ran with agent memory, or a node that several
+workflows use: the same system prompt and output schema (their ``fingerprint``) in two
+or more. A shared node is reviewed once, with all its uses, and not again with each of its
+workflows. A target is due
 (:meth:`Improvement.targets`) once there is something to look at since its last review:
 validation errors in :data:`MIN_ERRORS` or more executions of a node, a proposed lesson,
 or a new lesson beside others of the node (they may say the same). Targets whose nodes
@@ -17,7 +20,7 @@ beside the node's system prompt and output schema. No input or output of a run i
 
 from collections import defaultdict
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .agent_memory import (
     ACTIVE,
@@ -35,8 +38,10 @@ from .recommendations import recommendation_item
 from .status_logger import WorkflowStatusLogger
 
 REVIEWS_COLLECTION = "improvement_reviews"
-#: The prefix of a target's ID
-WORKFLOW = "workflow"
+#: What is reviewed: workflows, or nodes that several workflows use; and the prefixes of a
+#: target's ID
+WORKFLOWS, NODES = SCOPES = ("workflows", "nodes")
+WORKFLOW, NODE = "workflow", "node"
 #: Counted runs of a workflow the evidence is from
 EVIDENCE_RUNS = 200
 #: Executions with validation errors that make a node worth a review
@@ -58,8 +63,7 @@ class Improvement:
 
     Args:
         status: The status logger whose store holds the runs and the agent memory
-        definitions: The definitions that take part, by workflow ID (see :func:`takes_part`),
-            with prompts and schemas inlined for :meth:`evidence`
+        definitions: The definitions that take part, by workflow ID (see :func:`takes_part`)
     """
 
     def __init__(self, status: WorkflowStatusLogger, definitions: Dict[str, Record]) -> None:
@@ -70,10 +74,13 @@ class Improvement:
         self._versions: Dict[str, Dict[str, str]] = {}
         self._lessons: Optional[Dict[Node, List[Record]]] = None
 
-    def targets(self, limit: Optional[int] = None) -> List[Record]:
-        """The targets that are due, the weakest first."""
+    def targets(self, scope: str = WORKFLOWS) -> List[Record]:
+        """The targets of a scope that are due, the weakest first."""
         found = []
+        prefix = f"{WORKFLOW if scope == WORKFLOWS else NODE}:"
         for target_id, states in self._groups().items():
+            if not target_id.startswith(prefix):
+                continue
             reviewed_at = self._reviewed_at(target_id)
             nodes = [(s["workflow_id"], s["node_id"]) for s in states]
             if not any(self._worth_a_look(node, reviewed_at) for node in nodes):
@@ -88,11 +95,14 @@ class Improvement:
                 }
             )
         found.sort(key=lambda t: (t["first_pass_rate"], t["target_id"]))
-        return found[:limit]
+        return found
 
-    def evidence(self, target_id: str) -> List[Record]:
-        """What is known about the target's nodes worth a look (else about all), the weakest
-        first: each system prompt and output schema with its ``uses``.
+    def evidence(self, target_id: str, inlined: Callable[[Record], Record]) -> List[Record]:
+        """What is known about the target's nodes, the weakest first: each system prompt and
+        output schema with its ``uses``. Of a workflow only the nodes worth a look, if any
+        is; of a shared node every use, as what helps one may help the others.
+
+        ``inlined`` gives a definition with its prompts and schemas in place.
 
         Raises:
             KeyError: No such target
@@ -100,7 +110,10 @@ class Improvement:
         states = self._groups()[target_id]
         since = self._reviewed_at(target_id)
         nodes = [s for s in states if self._worth_a_look((s["workflow_id"], s["node_id"]), since)]
-        nodes = nodes or states
+        if target_id.startswith(f"{NODE}:") or not nodes:
+            nodes = states
+        for workflow_id in {s["workflow_id"] for s in nodes}:
+            self.definitions[workflow_id] = inlined(self.definitions[workflow_id])
         nodes.sort(key=lambda s: self._first_pass_rate((s["workflow_id"], s["node_id"])))
         asked: Dict[str, Record] = {}
         for state in nodes[:MAX_NODES]:
@@ -138,11 +151,15 @@ class Improvement:
 
     def _groups(self) -> Dict[str, List[Record]]:
         """The state of the latest prompt and schema of each node, by target ID."""
+        states = [s for s in self.memory.nodes() if self._component(s["workflow_id"], s["node_id"])]
+        used_by: Dict[str, Set[str]] = defaultdict(set)
+        for state in states:
+            used_by[state["fingerprint"]].add(state["workflow_id"])
         groups: Dict[str, List[Record]] = defaultdict(list)
-        for state in self.memory.nodes():
-            workflow_id, node_id = state["workflow_id"], state["node_id"]
-            if self._component(workflow_id, node_id):
-                groups[f"{WORKFLOW}:{workflow_id}"].append(state)
+        for state in states:
+            fingerprint, workflow_id = state["fingerprint"], state["workflow_id"]
+            shared = len(used_by[fingerprint]) > 1
+            groups[f"{NODE}:{fingerprint}" if shared else f"{WORKFLOW}:{workflow_id}"].append(state)
         return dict(groups)
 
     def _component(self, workflow_id: str, node_id: str) -> Record:
@@ -272,4 +289,4 @@ def _lesson(lesson: Record) -> Record:
     }
 
 
-__all__ = ["Improvement", "takes_part"]
+__all__ = ["SCOPES", "Improvement", "takes_part"]

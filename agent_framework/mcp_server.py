@@ -46,7 +46,7 @@ or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
 - ``propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt)``:
   recommend to change a node's system prompt or output schema. Only people decide: no
   tool changes the lessons or prompts in use
-- ``get_improvement_targets(limit)``, ``get_improvement_evidence(target_id)`` and
+- ``get_improvement_targets(scope, limit)``, ``get_improvement_evidence(target_id)`` and
   ``record_improvement_review(target_id, summary)``: what to improve next, what is known
   about it, and that it was reviewed (the prebuilt improvement workflows use them)
 
@@ -461,21 +461,26 @@ def build_server(client: AsyncClient) -> MCPServer:
         )
 
     @server.tool()
-    async def get_improvement_targets(limit: int = 20) -> Dict[str, Any]:
+    async def get_improvement_targets(
+        scope: Literal["workflows", "nodes"] = "workflows", limit: int = 20
+    ) -> Dict[str, Any]:
         """The workflows with something to improve since their last review, the weakest first:
         new errors, proposed lessons, or lessons that may say the same.
+
+        ``nodes``: instead the nodes that several workflows use, with the same system prompt
+        and output schema. They are left out of the workflows' own reviews.
 
         Pass a ``target_id`` to get_improvement_evidence, suggest what helps (propose_lesson,
         suggest_lesson_change, propose_recommendation), then record_improvement_review.
         """
-        return await call(client.list_improvement_targets, limit)
+        return await call(client.list_improvement_targets, scope, limit)
 
     @server.tool()
     async def get_improvement_evidence(target_id: str) -> Dict[str, Any]:
         """What is known about a target's nodes, without data of their runs.
 
-        Each of ``nodes`` is a system prompt and output schema with its ``uses``: the node's
-        rates, with its lessons and without them, the fields and rules of its ``errors``, its
+        Each of ``nodes`` is a system prompt and output schema with its ``uses`` in
+        workflows: the node's rates, with its lessons and without them, the fields and rules of its ``errors``, its
         ``lessons``, open ``recommendations`` and earlier ``decisions``. ``run_id``: its
         latest run, for propose_lesson.
         """

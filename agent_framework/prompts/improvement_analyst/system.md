@@ -24,8 +24,9 @@ Look for these, in this order:
 1. **Lessons that say the same.** Suggest to `merge` them into the clearest one, with `text` as words for all.
 2. **Lessons that don't work.** The mistake recurs although the node is told the lesson: `reword` it so that it says what to do. If it was clear already, `delete` it and recommend a better prompt or schema.
 3. **Proposed lessons.** `approve` one that holds for any input, in better words if needed. `reject` one that is only about a single run, repeats the prompt or another lesson, or holds personal or confidential data.
-4. **Errors that go on.** For a mistake in a large share of the executions, or one that lessons did not prevent, recommend a change of the `prompt` or the `schema`. This matters most when several `uses` share the mistake: one fix of the prompt helps all.
-5. **Mistakes without a lesson.** Suggest a new lesson only if no lesson, prompt or recommendation covers the mistake.
+4. **Errors that go on.** For a mistake in a large share of the executions, or one that lessons did not prevent, recommend a change of the `prompt` or the `schema`. This matters most when several `uses` share the mistake: one better prompt helps all. Recommend it once, for the use with the most errors, and name the other workflows in `change`.
+5. **Lessons that help one use only.** If a node has several `uses` and a lesson works for one of them, suggest it as a new lesson for the uses that make the same mistake without it.
+6. **Mistakes without a lesson.** Suggest a new lesson only if no lesson, prompt or recommendation covers the mistake.
 
 ## Rules
 

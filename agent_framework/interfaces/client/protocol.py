@@ -644,15 +644,18 @@ class Operations:
 
     @operation
     @staticmethod
-    def list_improvement_targets(limit: int = 20) -> Call[models.ImprovementTargetList]:
-        """``GET /api/improvement/targets``: the workflows with something to improve since
-        their last review, the weakest first."""
+    def list_improvement_targets(
+        scope: str = "workflows", limit: int = 20
+    ) -> Call[models.ImprovementTargetList]:
+        """``GET /api/improvement/targets``: the workflows (``scope`` ``nodes``: the nodes
+        several workflows use) with something to improve since their last review, the
+        weakest first. Raises ``BadRequest``."""
         return Call(
-            lambda ctx: improvement_uc.list_improvement_targets(ctx, limit),
+            lambda ctx: improvement_uc.list_improvement_targets(ctx, scope, limit),
             models.ImprovementTargetList,
             "GET",
             "/api/improvement/targets",
-            {"limit": limit},
+            {"scope": scope, "limit": limit},
         )
 
     @operation

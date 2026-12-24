@@ -2,7 +2,7 @@
 
 The framework reviews your workflows on a schedule and suggests better lessons, prompts and output schemas, which people accept or decline. This page covers what is reviewed, how to change or switch it off, and the workflows and tools behind it.
 
-It needs nothing to set up: the [Workflow Studio](studio.md) ships the schedule, and the review runs with the project's model. Nothing changes by itself. Every suggestion waits in the Studio's Inbox.
+It needs nothing to set up: the [Workflow Studio](studio.md) ships the schedules, and the reviews run with the project's model. Nothing changes by itself. Every suggestion waits in the Studio's Inbox.
 
 ## What is reviewed
 
@@ -12,7 +12,9 @@ A workflow takes part if its task nodes ran with [agent memory](running-workflow
 - a proposed lesson that waits for a person, without a suggestion yet,
 - or a new lesson for a node that has others, as they may say the same.
 
-The workflows whose nodes gave the fewest valid first answers come first. A run without anything to review makes no LLM request.
+A **shared node** is reviewed on its own, with all its uses: one with the same system prompt and output schema in two or more workflows. It is left out of the reviews of its workflows. The model sees how each use does, so it can recommend a better prompt for all of them, or suggest a lesson that helps one use for the others. Lessons still belong to one workflow: nothing is shared before a person approves it. To change the prompt of every use, edit it where they share it (a [prompt file](project-assets.md)), or in each workflow.
+
+The workflows (or shared nodes) whose nodes gave the fewest valid first answers come first. A run without anything to review makes no LLM request.
 
 The model gets the node's system prompt and output schema, its rates with and without lessons, the fields and rules of its errors, its lessons, and what people decided before. It gets no input or output of a run, and no rejected value. Proposed lessons from people are included as they are, so they may hold business data.
 
@@ -28,17 +30,17 @@ What people decided is kept in the [decision log](analytics.md#recommendations),
 
 ## Changing or switching it off
 
-- **When and how much.** The *Schedules* page lists *Improve workflows*, Mondays at 10:07 local time. Change its time, its input (`max_targets`, default 20 per run; `max_suggestions`, default 3 per workflow), switch it off or delete it. A deleted one does not come back.
+- **When and how much.** The *Schedules* page lists *Improve workflows*, Mondays at 10:07 local time, and *Improve shared nodes*, Tuesdays at 10:07. Change their time, their input (`max_targets`, default 20 per run; `max_suggestions`, default 3 per target), switch them off or delete them. A deleted one does not come back. Each covers its own part: without *Improve shared nodes*, nodes that several workflows use are not reviewed.
 - **One workflow.** `"global_config": {"memory": {"improve": false}}` leaves a workflow out (the *Memory* card on the Create page). So does switching its memory off.
-- **Missed and waiting runs.** Unlike other schedules, this one catches up: if the Studio was not running when it came due, it runs once at the next start. Without a model, or with the [MCP server](mcp.md#mcp-server) switched off, it waits, says so on the *Schedules* page, and starts once it can.
+- **Missed and waiting runs.** Unlike other schedules, these catch up: if the Studio was not running when one came due, it runs once at the next start. Without a model, or with the [MCP server](mcp.md#mcp-server) switched off, they wait, say so on the *Schedules* page, and start once they can.
 
 ## How it works
 
-Two prebuilt workflows use the framework's own [MCP server](mcp.md#mcp-server), like any other MCP client would:
+Three prebuilt workflows use the framework's own [MCP server](mcp.md#mcp-server), like any other MCP client would:
 
-- `prebuilt:improve_workflows.json` lists the targets (`get_improvement_targets`) and runs a review of each. A review that fails doesn't stop the others, but fails the run at the end, and its target is tried again the next time.
+- `prebuilt:improve_workflows.json` and `prebuilt:improve_nodes.json` list the targets (`get_improvement_targets`, with the scope `workflows` or `nodes`) and run a review of each. A review that fails doesn't stop the others, but the run fails at the end, and its target is tried again the next time.
 - `prebuilt:improve_target.json` reviews one target: it loads the evidence (`get_improvement_evidence`), asks the model once, sends each suggestion (`suggest_lesson_change`, `propose_lesson`, `propose_recommendation`) and records the review (`record_improvement_review`). A suggestion that is refused, such as one for a lesson that already has one waiting, is skipped.
 
-Only the `analyse` node uses a model; the others are [tool nodes](../../agent_framework/docs/workflow_definition_schema.md#tool-node), so the model needs no tool calling. Both workflows have agent memory of their own, but are never reviewed themselves.
+Only the `analyse` node uses a model; the others are [tool nodes](../../agent_framework/docs/workflow_definition_schema.md#tool-node), so the model needs no tool calling. They have agent memory of their own, but are never reviewed themselves.
 
 An AI assistant connected to the MCP server can do the same with these tools. `agent-framework improvement targets`, `evidence` and `review` and `/api/improvement/targets` give the same data. In Python, `agent_framework.application.improvement` has the use cases and `agent_framework.core.improvement` what counts as a reason for a review.
