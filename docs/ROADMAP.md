@@ -2,9 +2,9 @@
 
 Planned work, each item with its GitHub issue, and [smaller ideas](#smaller-ideas) without one; what is implemented is documented in the guides, not here. Close the issue and remove the item when it is done.
 
-## Workflow Studio: Next Steps
+## Vision Nodes
 
-Logins and roles: the [Workflow Studio](guide/studio.md) has no login today; a name entered in the browser is recorded with claims, answers and cancels ([#144](https://github.com/mn567250/agent-framework/issues/144)).
+Images as input to a workflow step, for example a scanned invoice or a screenshot ([#380](https://github.com/mn567250/agent-framework/issues/380)). Model discovery already records which models accept images (`vision_understanding`).
 
 ## Data Retrieval Nodes
 
@@ -70,6 +70,7 @@ Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by 
 
 ## Smaller ideas
 
+- **Logins and roles for the Studio.** The [Workflow Studio](guide/studio.md) has no login; a name entered in the browser is recorded with claims, answers and cancels.
 - **Tool calls side by side.** Those of one model message run one after another. Only for tools without side effects.
 - **Compact input.** Models get their input as indented JSON, 6–25% more characters than compact JSON in the bundled examples. Measure the effect on the answers first.
 - **Fewer store writes.** SQLite's single writer limits how many short runs the workers of a store can do. Fewer, larger transactions would help, but weaken crash recovery.

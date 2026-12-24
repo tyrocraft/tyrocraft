@@ -2063,6 +2063,8 @@ const [url, shots] = process.argv.slice(1);
   // The Inbox: approve one proposal in other words, reject the other
   await page.goto(`${url}/#/inbox`);
   await cards.first().waitFor();
+  // Loaded on its own, maybe after the cards
+  await page.locator("#inbox-count:not(:empty)").waitFor();
   out.count = await page.locator("#inbox-count").textContent();
   out.proposed = await page.locator(".lesson textarea").evaluateAll((all) => all.map((e) => e.value).sort());
   await shot("inbox");

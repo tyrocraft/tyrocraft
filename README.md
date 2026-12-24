@@ -134,7 +134,7 @@ File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support
 | `reply_approval.json` | A human node: a person approves, edits or rejects a drafted reply ([Human-in-the-Loop](docs/guide/human-in-the-loop.md)) |
 | `simple_sequential_workflow.json` | Three-step `sequential` pipeline with inline schemas |
 | `parallel_analysis_workflow.json` | `dag` fan-out into four analyses plus an aggregator |
-| `support_ticket_triage.json` | Every node type but `human`: switch, conditional, group, loop, aggregator |
+| `support_ticket_triage.json` | Branches, groups and loops on the `dag` strategy: switch, conditional, group, loop, aggregator |
 | `model_recommender_with_auto_injection.json` | Recommended model and parameters injected into a task |
 | `model_recommender_with_template_strings.json` | The same, mapped explicitly with `${...}` templates |
 | `workflow_builder_template.json` | Example of an LLM-assembled builder layout (the `WorkflowAssembler` approach); not the real builder (that is `agent_framework/workflows/workflow_builder.json`, run by `engine.build()`) |

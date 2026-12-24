@@ -726,8 +726,10 @@ class SlowStore(TinyDBEngine):
         super().__init__()
         self.delay = delay
         self.saves = 0
+        self.threads: set = set()  # those that called it
 
     def _slow(self) -> None:
+        self.threads.add(threading.get_ident())
         time.sleep(self.delay)
 
     def insert(self, collection, document):
@@ -769,36 +771,22 @@ def test_a_slow_store_does_not_block_other_runs_on_the_loop(make_engine):
         )
 
     async def main():
-        gaps = []
-
-        async def ticker(done: asyncio.Event) -> None:
-            last = time.monotonic()
-            while not done.is_set():
-                await asyncio.sleep(0.005)
-                now = time.monotonic()
-                gaps.append(now - last)
-                last = now
-
-        done = asyncio.Event()
-        ticks = asyncio.create_task(ticker(done))
-        one, two = engine(), engine()
-        results = await asyncio.gather(
+        return await asyncio.gather(
             one.execute_async(workflow, {}, run_id="one"),
             two.execute_async(workflow, {}, run_id="two"),
         )
-        done.set()
-        await ticks
-        return results, gaps
 
     store.delay = 0  # a first run warms up imports and caches
     asyncio.run(engine().execute_async(workflow, {}, run_id="warm-up"))
-    store.delay, store.saves = delay, 0
+    one, two = engine(), engine()
+    store.delay, store.saves, store.threads = delay, 0, set()
 
-    results, gaps = asyncio.run(main())
+    results = asyncio.run(main())
+    threads = store.threads.copy()
 
     assert all(r.success for r in results), [r.error for r in results]
-    # The loop kept ticking while store calls slept in threads
-    assert max(gaps) < delay, f"the loop was blocked for {max(gaps):.3f}s"
+    # No store call slept on the loop's thread
+    assert threads and threading.get_ident() not in threads
     assert store.saves == 6  # per run: its start and one checkpoint per node
     for run_id in ("one", "two"):
         events = [(e.kind, e.status) for e in events_after(store, 0, run_id)]

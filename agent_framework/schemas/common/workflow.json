@@ -302,7 +302,7 @@
         },
         "success_condition": {
           "type": "string",
-          "description": "JSONPath or expression to evaluate for 'until_success' or 'until_condition'"
+          "description": "JSONPath or expression that ends an 'until_condition' loop, checked before each iteration"
         },
         "iterate_over": {
           "type": "string",
