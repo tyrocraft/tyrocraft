@@ -1,0 +1,44 @@
+# Performance handover
+
+The living handover between the tasks of the performance umbrella: scope, status and lessons learned. **Read this whole file first. Update it in your PR before you finish.**
+
+## Rules
+
+- **Branches.** The integration branch is `claude/perf-integration`. Each task has its own branch `claude/perf-<n>-<topic>`, created from the latest integration branch, and a PR **into the integration branch**, never into `main`.
+- **Strictly sequential**, in the order of the status table.
+- **Gate.** `scripts/ci_local.sh` must exit 0; post `.ci_local.md` as a PR comment (see `CLAUDE.md`), then squash-merge:
+  `gh api -X PUT repos/mn567250/agent-framework/pulls/<PR>/merge -f merge_method=squash`.
+  Faster, same checks and tests: `uv pip install -p .venv pytest-xdist` once, then `PYTEST_ADDOPTS="-n 4 --dist loadfile" scripts/ci_local.sh`.
+- **Never lose work.** Commit and push after every step.
+- **Token efficiency.** Targeted `grep` and partial reads; while iterating, only the relevant tests.
+- **Stay in scope.** Results and API responses stay the same unless the task says otherwise. Every task has a test that fails without it, by counting work or checking order, not by asserting wall-clock limits.
+
+## Status
+
+| # | Task | Status | PR |
+|---|---|---|---|
+| 1 | SQLite: `$in` uses the field's index | open | |
+| 2 | Share resolved schemas between engines | open | |
+| 3 | Check each JSON Schema once | open | |
+| 4 | DAG scheduler: start a node once its dependencies are done | open | |
+| 5 | Synchronous LLM clients: threads follow `max_parallel` | open | |
+| 6 | Studio reads don't take SQLite's write lock | open | |
+| 7 | Run lists: apply the limit in the store query | open | |
+| 8 | Run page: don't load the nodes' payload data | open | |
+
+## Tasks
+
+Numbers: 4 cores, Python 3.11, simulated LLM.
+
+1. `nosql_engine._condition` turns `$in` into a chain of `OR`s, and `ORDER BY id` makes SQLite prefer the collection index. `refresh_recommendations` (after every real run) took 1.1 s with 5,000 stored runs; `IN (...)` with `ORDER BY +id` took 41 ms. Same matches as `TinyDBEngine` (bool, number, None, mixed lists).
+2. Every job builds a `WorkflowEngine` with a new `SchemaLoader` (`application/runs.py: engine`), which resolves `workflow_definition_schema` again: 174 loads of 8 files, about 50 ms a run. Loaders are fresh on purpose (files and stored assets may change), so reuse must notice changed content.
+3. `Draft7Validator.check_schema` runs for the same schemas on every node and run (`agent_component`, `workflow_validator`, `schema_loader`): about 10 of the 21 ms left after task 2. Remember valid schemas by content, bounded.
+4. `WorkflowEngine._execute_parallel` collects a whole wave before it schedules again: 4.1 s where the critical path is 2.2 s. Keep: `max_parallel`, `parallel_candidate` order, token budget, timeout, cancellation, "in-flight nodes finish after a critical failure".
+5. `llm_client.create_async` runs a synchronous client in asyncio's default pool (CPU count + 4 threads), shared with store writes: 40 parallel nodes ran 8 at a time.
+6. `AppContext.status()` wraps reads in the run store's `transaction()`, on SQLite `BEGIN IMMEDIATE`: writers wait for readers. Only TinyDB needs it (half-written files).
+7. `WorkflowStatusLogger.query(limit=...)` loads every run, and `list_runs` loads all of them again for the workflow IDs.
+8. `application/runs.get_run` loads every payload of the run; the nodes only show `kind`, `size_bytes` and `truncated`.
+
+## Lessons learned
+
+- `ci_local.sh` takes about 6 minutes serially, nearly all of it pytest.
