@@ -114,6 +114,31 @@ class TestAgentMemoryInRuns:
         _run(llm, memory, workflow)
         assert HEADER not in llm.prompts_of("first")[0]
 
+    def test_invalid_input_teaches_the_node_it_comes_from(self) -> None:
+        memory, status = NodeMemory(), WorkflowStatusLogger()
+        workflow = without_control_group(_two_step_workflow())
+        second = workflow["nodes"][1]
+        second["input_mapping"] = {"text": {"from": "first.output.answer"}}
+        second["agent_component"]["input_schema"]["inline"] = {
+            "type": "object",
+            "properties": {"text": {"type": "string", "minLength": 10}},
+        }
+        llm = FlakyClient()
+        for _ in range(2):
+            llm._first_calls = 1  # a valid answer right away
+            result = WorkflowEngine(
+                default_model="gpt-4", llm_client=llm.client, memory=memory, status_logger=status
+            ).execute(workflow, {})
+            assert not result.success
+        taught = "`answer` must meet the rule minLength: 10 (node `second` takes it as input)."
+        (lesson,) = memory.recall("two_steps", "first")
+        assert (lesson["lesson"], lesson["count"]) == (taught, 2)
+        assert (lesson["injected"], lesson["recurred"]) == (1, 1)
+        assert f"- {taught}" in llm.prompts_of("first")[-1]
+        assert memory.recall("two_steps", "second") == []
+        _, recorded = _node_memory(status, result.metadata["run_id"], "second")
+        assert recorded is not None and recorded["learned"] == [f"[first] {taught}"]
+
     def test_a_failed_request_is_no_clean_run(self) -> None:
         memory = NodeMemory()
         _run(FlakyClient(), memory, _two_step_workflow())

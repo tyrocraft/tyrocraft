@@ -2,7 +2,8 @@
 
 After a task node runs, :func:`extract_lessons` turns its execution metadata
 into short lessons about the execution process (the rules of the output schema
-that outputs broke). :class:`NodeMemory` stores them in a
+that outputs broke, those of the input schema of a later node included: see
+:func:`lesson_for_upstream`). :class:`NodeMemory` stores them in a
 :class:`~agent_framework.core.nosql_engine.NoSQLEngine` and, on the node's next
 run, its most relevant lessons are appended to the system prompt.
 
@@ -57,8 +58,8 @@ def extract_lessons(metadata: Any, output_schema: Dict[str, Any]) -> List[str]:
     """Lessons about the execution process from an AgentComponent's ExecutionMetadata.
 
     One per mistake: which field of the output broke which rule of the schema
-    (see :func:`lesson_from_error`). Errors of invalid input are not lessons for
-    the node: its input comes from upstream.
+    (see :func:`lesson_from_error`). Errors of invalid input are lessons for the
+    node it comes from (:func:`lesson_for_upstream`).
     """
     if not metadata.input_valid:
         return []
@@ -77,21 +78,55 @@ def lesson_from_error(error: str, schema: Dict[str, Any]) -> str:
         return "The response was cut off by the token limit: keep it shorter."
     if error.startswith(DERIVED_FIELD_ERROR):
         return f"`{error[len(DERIVED_FIELD_ERROR) :].split(chr(39))[0]}` must not be empty."
-    message, marker, path = error.rpartition(" (schema path: ")
-    if not marker:
+    if " (schema path: " not in error:
         return "The response must be one valid JSON object and nothing else."
     try:
-        fields, rule, value = _locate(schema, path[:-1].split("."))
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        fields, requirement = _broken_rule(error, schema)
+    except _UNKNOWN_PATH:
         return "The output must match the output schema."
+    return f"{_quoted(fields)} {requirement}."
+
+
+def lesson_for_upstream(
+    error: str, input_schema: Dict[str, Any], input_mapping: Dict[str, Any], node_id: str
+) -> Optional[Tuple[str, str]]:
+    """What an error of a node's input teaches the node that made it: its ID and the lesson.
+
+    None if the field does not come straight from another node's output (from the
+    workflow input, through a ``transform``, or perhaps from a ``default``).
+    """
+    try:
+        fields, requirement = _broken_rule(error, input_schema)
+        mapping = input_mapping[fields[0]]
+        source = mapping["from"].removeprefix("${").removesuffix("}").split(".")
+    except _UNKNOWN_PATH:
+        return None
+    if source[0] in ("workflow_input", "available") or "transform" in mapping:
+        return None
+    if "default" in mapping:
+        return None
+    path = source[2:] if source[1:2] == ["output"] else source[1:]
+    subject = _quoted([*path, *fields[1:]])
+    return source[0], _truncate(f"{subject} {requirement} (node `{node_id}` takes it as input).")
+
+
+#: Raised for an error whose schema path does not lead to a field of the schema
+_UNKNOWN_PATH = (AttributeError, IndexError, KeyError, TypeError, ValueError)
+
+
+def _broken_rule(error: str, schema: Dict[str, Any]) -> Tuple[List[str], str]:
+    """The path of the field a schema validation error is about, and what the schema asks of it."""
+    message, _, path = error.rpartition(" (schema path: ")
+    fields, rule, value = _locate(schema, path[:-1].split("."))
     if rule == "required":
-        missing = next(
-            (n for n in value if message.endswith(f"{n!r} is a required property")), None
-        )
-        if missing is not None:
-            return f"`{'.'.join([*fields, missing])}` is required but was missing."
-    subject = f"`{'.'.join(fields)}`" if fields else "The output"
-    return f"{subject} {_requirement(rule, value)}."
+        for name in value:
+            if message.endswith(f"{name!r} is a required property"):
+                return [*fields, name], "is required but was missing"
+    return fields, _requirement(rule, value)
+
+
+def _quoted(fields: List[str]) -> str:
+    return f"`{'.'.join(fields)}`" if fields else "The output"
 
 
 def _locate(schema: Dict[str, Any], path: List[str]) -> Tuple[List[str], str, Any]:
@@ -226,29 +261,74 @@ class NodeMemory:
         with self.store.transaction():
             runs = self._count_run(node, run_id, now)
             for lesson in lessons:
-                key, existing = self._stored(node, lesson)
-                update: Dict[str, Any] = {
-                    "fingerprint": fingerprint,
-                    "last_seen": now,
-                    "last_run_id": run_id,
-                    "node_run_id": node_run_id,
-                    "seen_at": runs,
-                }
-                if existing is None:
-                    document = {**key, "count": 1, "score": 1.0, "injected": 0, "recurred": 0}
-                    document.update(pinned=False, first_seen=now, **update)
-                    self.store.insert(self.collection, document)
-                    continue
-                if existing["last_run_id"] != run_id:
-                    update["count"] = existing["count"] + 1
-                    update["score"] = _score(existing, runs) + 1
-                self.store.update_one(self.collection, key, update)
+                self._learn(node, lesson, runs, run_id, node_run_id, now)
             for lesson in (m["lesson"] for m in used if m["node_id"] == node_id):
                 key, stored = self._stored(node, lesson)
                 if stored is not None:
                     recurred = stored["recurred"] + (lesson in lessons)
                     effect = {"injected": stored["injected"] + 1, "recurred": recurred}
                     self.store.update_one(self.collection, key, effect)
+
+    def teach(
+        self,
+        workflow_id: str,
+        node_id: str,
+        lesson: str,
+        run_id: str,
+        node_run_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        used: bool = False,
+    ) -> bool:
+        """Store a lesson for a node that ran before and was recorded then: its
+        output turned out to be wrong later in the run.
+
+        ``fingerprint``: the node's (default: that of its latest run); ``used``:
+        whether the node had the lesson in its prompt. ``node_run_id``: the
+        execution that found the mistake. Returns False, storing nothing, for a
+        node that has not run with memory.
+        """
+        query = {"workflow_id": workflow_id, "node_id": node_id}
+        if fingerprint is not None:
+            query["fingerprint"] = fingerprint
+        with self.store.transaction():
+            states = self.store.find(self.nodes_collection, query)
+            if not states:
+                return False
+            state = max(states, key=lambda s: str(s["last_run_at"]))
+            node = {**query, "fingerprint": state["fingerprint"]}
+            key, stored = self._stored(node, lesson)
+            if used and stored is not None and stored["last_run_id"] != run_id:
+                self.store.update_one(self.collection, key, {"recurred": stored["recurred"] + 1})
+            self._learn(node, lesson, state["runs"], run_id, node_run_id, _now())
+        return True
+
+    def _learn(
+        self,
+        node: Dict[str, Any],
+        lesson: str,
+        runs: int,
+        run_id: str,
+        node_run_id: Optional[str],
+        now: str,
+    ) -> None:
+        """Store a lesson of the node's ``runs``-th run, or count it once more per run."""
+        key, existing = self._stored(node, lesson)
+        update: Dict[str, Any] = {
+            "fingerprint": node["fingerprint"],
+            "last_seen": now,
+            "last_run_id": run_id,
+            "node_run_id": node_run_id,
+            "seen_at": runs,
+        }
+        if existing is None:
+            document = {**key, "count": 1, "score": 1.0, "injected": 0, "recurred": 0}
+            document.update(pinned=False, first_seen=now, **update)
+            self.store.insert(self.collection, document)
+            return
+        if existing["last_run_id"] != run_id:
+            update["count"] = existing["count"] + 1
+            update["score"] = _score(existing, runs) + 1
+        self.store.update_one(self.collection, key, update)
 
     def _stored(
         self, node: Dict[str, Any], lesson: str

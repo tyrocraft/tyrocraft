@@ -16,6 +16,7 @@ from agent_framework.core.agent_memory import (
     extract_lessons,
     format_prompt,
     in_control_group,
+    lesson_for_upstream,
     lesson_from_error,
 )
 from agent_framework.core.nosql_engine import TinyDBEngine, open_store
@@ -118,6 +119,38 @@ def _record_runs(path, worker, start):
         memory.record("wf", "a", "1", ["L"], run_id=f"{worker}-{run}")
 
 
+class TestLessonForUpstream:
+    MAPPING = {
+        "answer": {"from": "draft.output.data.verdict"},
+        "items": {"from": "${draft.output.rows}"},
+        "note": {"from": "draft.note"},
+        "people": {"from": "draft.output.people", "transform": "x"},
+        "either": {"from": "workflow_input.either"},
+        "a.b": {"from": "draft.output.ab", "default": 1},
+    }
+
+    @pytest.mark.parametrize(
+        "data, taught",
+        [
+            ({"answer": "SECRET"}, '`data.verdict` must be one of: "yes", "no"'),
+            ({}, "`data.verdict` is required but was missing"),
+            ({"answer": "no", "items": [{}]}, "`rows.*.id` is required but was missing"),
+            ({"answer": "no", "note": 7}, "`note` must be of type string or null"),
+            ({"answer": "no", "people": 1}, None),  # transformed on the way
+            ({"answer": "no", "either": "x"}, None),  # not from a node
+            ({"answer": "no", "a.b": "x"}, None),  # may be the default
+            ({"answer": "no", "SECRET": 1}, None),  # no field
+        ],
+    )
+    def test_names_the_field_of_the_producers_output(self, data, taught):
+        schema = {**SCHEMA, "properties": {**SCHEMA["properties"], "people": {"type": "object"}}}
+        (error,) = SchemaValidator.validate(data, schema)[1]
+        found = lesson_for_upstream(error, schema, self.MAPPING, "review")
+        assert found == (
+            None if taught is None else ("draft", f"{taught} (node `review` takes it as input).")
+        )
+
+
 def test_control_group_is_random_with_the_given_share_and_stable():
     ids = [str(i) for i in range(5000)]
     picked = [i for i in ids if in_control_group(i, 0.1)]
@@ -196,6 +229,17 @@ class TestNodeMemory:
             for m in memory.recall("wf", "a", "1", workflow_scope=True)
         }
         assert effect == {"helps": (2, 0), "does not": (2, 2), "other": (0, 0)}
+
+    def test_teach_a_node_that_ran_before(self):
+        memory = NodeMemory()
+        assert not memory.teach("wf", "a", "L", run_id="r1")  # never ran with memory
+        for run in ("r1", "r2"):
+            used = memory.recall("wf", "a", "1")
+            memory.record("wf", "a", "1", [], run_id=run, used=used)
+            for _ in range(2):  # the later node is retried with the same input
+                assert memory.teach("wf", "a", "L", run_id=run, used=bool(used))
+        (lesson,) = memory.recall("wf", "a", retire_after=1)
+        assert (lesson["count"], lesson["injected"], lesson["recurred"]) == (2, 1, 1)
 
     def test_a_pinned_lesson_comes_first_never_retires_and_stays_with_the_node(self):
         memory = NodeMemory()

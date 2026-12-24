@@ -51,6 +51,7 @@ from .agent_memory import (
     fingerprint,
     format_prompt,
     in_control_group,
+    lesson_for_upstream,
 )
 from .assets import content_hash
 from .data_router import DataRouter
@@ -480,6 +481,8 @@ class NodeExecutor:
         self._default_model = default_model
         self._model_endpoints = dict(model_endpoints or {})
         self._memory = memory
+        # Each task node's fingerprint and the lessons its prompt got, in this run
+        self._recalled: Dict[str, Tuple[str, List[Dict[str, Any]]]] = {}
         self._workflow_version = workflow_version
         self._escalations = escalations
         self._functions = functions if functions is not None else {}
@@ -1358,6 +1361,7 @@ class NodeExecutor:
             if group == CONTROL_GROUP:
                 lessons = [m for m in lessons if m["pinned"]]
         self._log_memory(node_id, used=lessons, group=group)  # exactly what the prompt gets
+        self._recalled[node_id] = (node_fingerprint, lessons)
         return lessons
 
     def _log_memory(self, node_id: str, **memory: Any) -> None:
@@ -1422,10 +1426,14 @@ class NodeExecutor:
         component: AgentComponent,
         node_fingerprint: str,
         used: List[Dict[str, Any]],
+        input_mapping: Dict[str, Any],
     ) -> None:
         """Record what the node's run taught; a memory failure never fails the node."""
         metadata = component.get_execution_metadata()
-        if self._memory is None or not metadata.input_valid:
+        if self._memory is None:
+            return
+        if not metadata.input_valid:
+            self._teach_upstream(node_id, component, input_mapping)
             return
         if not metadata.output_valid and not metadata.validation_errors:
             return  # no answer (the request failed): neither a mistake nor a clean run
@@ -1445,6 +1453,36 @@ class NodeExecutor:
             return
         if lessons:
             self._log_memory(node_id, learned=lessons)
+
+    def _teach_upstream(
+        self, node_id: str, component: AgentComponent, input_mapping: Dict[str, Any]
+    ) -> None:
+        """Record why the node's input was invalid for the nodes whose output it is."""
+        taught = []
+        for error in component.get_execution_metadata().validation_errors:
+            found = lesson_for_upstream(error, component.input_schema, input_mapping, node_id)
+            if self._memory is None or found is None or found in taught:
+                continue
+            source, lesson = found
+            # Unknown in a resumed run that reuses the node's output: its latest run counts
+            source_fingerprint, used = self._recalled.get(source, (None, []))
+            try:
+                stored = self._memory.teach(
+                    self._workflow_id or "unknown",
+                    source,
+                    lesson,
+                    run_id=self._run_id,
+                    node_run_id=current_node_run_id.get(),
+                    fingerprint=source_fingerprint,
+                    used=any(m["lesson"] == lesson for m in used),
+                )
+            except Exception:
+                logger.warning(f"Node {node_id}: recording agent memory failed", exc_info=True)
+                return
+            if stored:
+                taught.append(found)
+        if taught:
+            self._log_memory(node_id, learned=[f"[{source}] {lesson}" for source, lesson in taught])
 
     def _get_node_timeout_from_constraints(self) -> Optional[float]:
         """The inherited ``max_node_execution_time_seconds`` (None if not set).
@@ -1814,7 +1852,12 @@ class NodeExecutor:
                 self._record_tokens(component.get_execution_metadata().total_tokens)
             if memory is not None:
                 await asyncio.to_thread(
-                    self._remember, node_id, component, node_fingerprint, lessons
+                    self._remember,
+                    node_id,
+                    component,
+                    node_fingerprint,
+                    lessons,
+                    node.get("input_mapping") or {},
                 )
             await asyncio.to_thread(
                 self._log_request,
