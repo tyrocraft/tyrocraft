@@ -23,7 +23,7 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 | # | Task | Status | PR |
 |---|---|---|---|
 | 1 | Lessons without output values, one per mistake; atomic counts | done | #411 |
-| 2 | Attempts 2 and 3 quote the previous errors | open | |
+| 2 | Attempts 2 and 3 quote the previous errors | done | #412 |
 | 3 | Lessons follow the node's prompt and schema; ranking, effect, retirement | open | |
 | 4 | Control group; analytics and recommendations based on it | open | |
 | 5 | Lessons for the upstream node that caused invalid input | open | |
@@ -44,3 +44,4 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 
 - `pytest` in three parts side by side takes a third of the time: files up to `test_status_logger`, `test_studio*`, the rest.
 - **#1.** `lesson_from_error(error, schema)` reads field and rule from the schema at the error's schema path; it never copies text of the error. Use it for every new source of lessons that starts from a validation error. The text is also the lesson's identity.
+- **#2.** `correction_errors` are now recorded from attempt 2 on, so analytics (`errors`) and the `error` recommendation also see mistakes a retry fixed.

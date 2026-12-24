@@ -19,7 +19,7 @@ also records the lessons its prompt got and those it learned
 process, but they are text from validation errors, which can quote parts of an
 output. A task node execution's record also holds what its last LLM request
 was built from (:meth:`WorkflowStatusLogger.node_request`): the LLM parameters
-as sent, the validation errors its correction prompt quoted and those of its
+as sent, the validation errors its prompt quoted on a retry and those of its
 response (which can likewise quote output), and hashes of its system prompt
 and of the MCP tool definitions it was offered.
 

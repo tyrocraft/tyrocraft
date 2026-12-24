@@ -119,11 +119,15 @@ def _error_rules(
     node_id: str, analysis: Dict[str, Any], min_executions: int, error_share: float
 ) -> List[Dict[str, Any]]:
     found = []
+    seen = set()
     for error in analysis["errors"]:
         if error["source"] == "failure":
             continue
         if error["executions"] < min_executions or error["share"] < error_share - _EPSILON:
             continue
+        if (error["field"], error["rule"]) in seen:
+            continue  # the same error of the last response and of the one before
+        seen.add((error["field"], error["rule"]))
         where = f"'{error['field']}'" if error["field"] else "the output"
         found.append(
             _rec(
@@ -133,7 +137,7 @@ def _error_rules(
                 f"Tighten the prompt or schema for {where} ({error['rule']})",
                 f"{error['executions']} of {analysis['executions']} executions "
                 f"({_percent(error['share'])}) got this validation error"
-                + (" in a correction prompt." if error["source"] == "correction" else "."),
+                + (" and tried again." if error["source"] == "correction" else "."),
                 error["share"],
                 {
                     k: error[k]

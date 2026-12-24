@@ -6,7 +6,7 @@
 
 const ANALYTICS_RANGES = [["50", "50 runs"], ["200", "200 runs"], ["1000", "1000 runs"], ["all", "All runs"]];
 const SEGMENT_LABELS = { model: "Model", system_prompt: "System prompt", capped: "Capped max_tokens", lessons: "Lessons used" };
-const ERROR_SOURCES = { response: "last response", correction: "correction prompt", failure: "failure" };
+const ERROR_SOURCES = { response: "last response", correction: "response before a retry", failure: "failure" };
 const asNumber = (digits) => (v) => (v === null || v === undefined ? "–" : Number(v).toFixed(digits));
 const openAnalyticsNodes = new Set(); // node ids whose charts, errors and segments are open
 const nodeAnalyses = new Map(); // "workflow|node|last" -> fetch promise of the node's analysis

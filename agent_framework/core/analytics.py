@@ -640,7 +640,7 @@ def node_analysis(
     LLM request fields count.
 
     ``errors`` groups the errors by ``source`` (``response``: of the last
-    response, ``correction``: quoted by a correction prompt, ``failure``: the
+    response, ``correction``: of the one before, quoted on a retry, ``failure``: the
     error type a failed execution ended with), ``field`` and ``rule`` (see
     :func:`error_group`), most executions first: ``executions``, ``count``,
     ``share`` of the node's executions, ``last_seen`` and the latest ``example``.

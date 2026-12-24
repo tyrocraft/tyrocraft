@@ -1360,7 +1360,7 @@ class NodeExecutor:
         rebuilds the last request but for the data (input, earlier response):
         ``llm_parameters`` as sent, ``max_tokens_configured`` when the token
         budget capped them, ``llm_attempts`` (the prompt's guidance level),
-        the errors the correction prompt quoted and those of the last response,
+        the errors a retry's prompt quoted and those of the last response,
         and hashes of the node's resolved system prompt and of each tool
         definition. The prompt's content is kept with ``capture_payloads``
         only (it can hold upstream data), tool definitions with ``record_assets``.

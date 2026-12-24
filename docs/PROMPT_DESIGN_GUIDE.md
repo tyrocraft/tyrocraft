@@ -192,9 +192,9 @@ The AgentComponent provides progressive validation and retry:
 | Attempt | Guidance Level | What's Injected |
 |---------|---------------|-----------------|
 | 1 | Simple | Basic constraints (enums, min/max, patterns) |
-| 2 | Enhanced | + Types + mandatory/optional flags |
+| 2 | Enhanced | + Types + mandatory/optional flags + the previous answer's errors |
 | 3 | Full | + JSON paths + field descriptions |
-| 4+ | Full + Correction | + Specific error messages |
+| 4+ | Full + Correction | + The previous answer; without the input data |
 
 **Implication**: Don't front-load schema details. Let the framework escalate as needed.
 
