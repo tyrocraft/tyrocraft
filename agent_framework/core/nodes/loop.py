@@ -18,7 +18,8 @@ class LoopNodes(ConditionBase):
         Args:
             node: Loop node definition
         Returns:
-            NodeExecutionResult with accumulated outputs
+            NodeExecutionResult with the iteration count and the iterations' outputs (the
+            last one's only with ``accumulate_results: false``)
         """
         node_id = node.get("node_id", "unknown")
         loop_config = node.get("loop_config", {})
@@ -43,11 +44,12 @@ class LoopNodes(ConditionBase):
                     items = []
                 filter_condition = loop_config.get("filter_condition")
                 filtered_out = 0
+                started = 0  # iterations, without the skipped items
 
                 # Iterate over each item
                 for iteration, item in enumerate(items):  # noqa: B007 - for LoopExecutionError
                     # max_iterations counts processed items, not skipped ones
-                    if len(iteration_results) >= max_iterations:
+                    if started >= max_iterations:
                         break
                     if filter_condition and not self._evaluate_condition(
                         filter_condition, node_id, {"item": item}
@@ -60,9 +62,8 @@ class LoopNodes(ConditionBase):
 
                     try:
                         # Execute loop body with current item available
-                        results = await self._run_loop_body(
-                            node_id, loop_body, len(iteration_results)
-                        )
+                        started += 1
+                        results = await self._run_loop_body(node_id, loop_body, started - 1)
 
                         # Store iteration output
                         iteration_output = {r.node_id: r.output for r in results}
@@ -71,18 +72,15 @@ class LoopNodes(ConditionBase):
                         # Clean up current item
                         self._data_router.clear_node_output(f"{node_id}_current_item")
 
-                # Adjust iteration count for metadata (enumerate is 0-based)
-                actual_iterations = len(iteration_results)
-
                 return NodeExecutionResult(
                     node_id=node_id,
                     node_type="loop",
-                    output={"iterations": actual_iterations, "results": iteration_results},
+                    output=_loop_output(loop_config, started, iteration_results),
                     success=True,
                     metadata={
                         "condition_type": condition_type,
                         "max_iterations": max_iterations,
-                        "actual_iterations": actual_iterations,
+                        "actual_iterations": started,
                         "items_total": len(items),
                         "items_filtered_out": filtered_out,
                     },
@@ -97,7 +95,7 @@ class LoopNodes(ConditionBase):
                     if self._evaluate_condition(condition, node_id):
                         break
                 # Execute loop body
-                results = await self._run_loop_body(node_id, loop_body, len(iteration_results))
+                results = await self._run_loop_body(node_id, loop_body, iteration - 1)
                 # Store iteration output
                 iteration_output = {r.node_id: r.output for r in results}
                 iteration_results.append(iteration_output)
@@ -114,7 +112,7 @@ class LoopNodes(ConditionBase):
             return NodeExecutionResult(
                 node_id=node_id,
                 node_type="loop",
-                output={"iterations": iteration, "results": iteration_results},
+                output=_loop_output(loop_config, iteration, iteration_results),
                 success=True,
                 metadata={
                     "condition_type": condition_type,
@@ -153,3 +151,13 @@ class LoopNodes(ConditionBase):
         finally:
             current_path.reset(path_token)
             current_loop_iteration.reset(token)
+
+
+def _loop_output(
+    loop_config: Dict[str, Any], iterations: int, results: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """A loop's output from its iterations' ``results`` in order; with
+    ``accumulate_results: false`` it holds only the last one's."""
+    if not loop_config.get("accumulate_results", True):
+        results = results[-1:]
+    return {"iterations": iterations, "results": results}

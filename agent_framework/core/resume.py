@@ -55,9 +55,10 @@ _IGNORED = (
     "human_config.timeout_seconds",
     "human_config.on_timeout",
 )
-# When a loop ends: checked again after its finished iterations
+# When a loop ends and its output: worked out again after its finished iterations
 _LOOP_END = tuple(
-    f"loop_config.{name}" for name in ("max_iterations", "count", "success_condition")
+    f"loop_config.{name}"
+    for name in ("max_iterations", "count", "success_condition", "accumulate_results")
 )
 _CHILD_WORKFLOW = ("workflow_config.workflow", "workflow_config.version")
 # Text that may mention a node's ID without reading its output

@@ -209,8 +209,7 @@ Iterates over items or repeats until a condition is met.
     "condition_type": "for_each",
     "iterate_over": "extract_items.output.items",
     "loop_body": ["process_item", "classify_item"],
-    "max_iterations": 50,
-    "accumulate_results": true
+    "max_iterations": 50
   }
 }
 ```
@@ -221,7 +220,9 @@ Iterates over items or repeats until a condition is met.
 - `until_condition`: Repeat until `success_condition` is true (checked before each iteration)
 - `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see [Filtering items](#filtering-items))
 
-`max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output.
+`max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output. With `accumulate_results: false` (default `true`), `results` holds only the last iteration's entry and `iterations` is still the full count: for long loops, or if only the last attempt matters.
+
+`loop_body` is required; a loop with an empty list does nothing.
 
 #### Filtering items
 

@@ -11,6 +11,7 @@ from agent_framework.core.node_executor import NodeExecutionResult, NodeExecutor
 from agent_framework.core.result_aggregator import ResultAggregator
 from agent_framework.core.schema_loader import DEFAULT_SCHEMA_DIRECTORY
 from agent_framework.core.schema_resolver import SchemaResolver
+from agent_framework.core.status_logger import current_loop_iteration
 from agent_framework.core.workflow_exceptions import (
     LoopExecutionError,
     NodeExecutionError,
@@ -489,6 +490,61 @@ class TestLoopNodeExecution:
         assert result.success is True
         # Should iterate until count is truthy (at least 1)
         assert iteration_count >= 1
+
+    @pytest.mark.parametrize(
+        "loop",
+        [
+            {"condition_type": "count"},
+            {"condition_type": "until_condition", "success_condition": "body.output.missing"},
+            {"condition_type": "until_success"},
+            {"condition_type": "for_each", "iterate_over": "workflow_input.items"},
+        ],
+        ids=lambda loop: loop["condition_type"],
+    )
+    @pytest.mark.parametrize(
+        "setting, kept",
+        [
+            ({}, [0, 1]),
+            ({"accumulate_results": True}, [0, 1]),
+            ({"accumulate_results": False}, [1]),
+        ],
+    )
+    def test_accumulate_results(self, node_executor, loop, setting, kept):
+        """Without it, the output holds the last iteration only; max_iterations and the
+        iterations' numbers (0, 1, ...) don't depend on it."""
+
+        def run_body(nodes, strategy):
+            output = {"n": current_loop_iteration.get()}
+            return [
+                NodeExecutionResult(
+                    node_id="body", node_type="task", output=output, success=False, error="no"
+                )
+            ]
+
+        node_executor.set_group_executor(run_body)
+        config = {**loop, **setting, "loop_body": ["body"], "max_iterations": 2}
+
+        result = node_executor.execute_node(
+            {"node_id": "loop", "node_type": "loop", "loop_config": config}
+        )
+
+        assert result.output == {"iterations": 2, "results": [{"body": {"n": n}} for n in kept]}
+        assert result.metadata["actual_iterations"] == 2
+
+    def test_accumulate_results_false_without_iterations(self, node_executor):
+        node_executor.set_group_executor(Mock())
+        config = {
+            "condition_type": "for_each",
+            "iterate_over": "workflow_input.nothing",
+            "loop_body": ["body"],
+            "accumulate_results": False,
+        }
+
+        result = node_executor.execute_node(
+            {"node_id": "loop", "node_type": "loop", "loop_config": config}
+        )
+
+        assert result.output == {"iterations": 0, "results": []}
 
 
 class TestGroupNodeExecution:

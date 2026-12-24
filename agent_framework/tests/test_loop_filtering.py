@@ -186,3 +186,12 @@ class TestValidation:
         is_valid, errors = engine.validate(workflow)
         assert not is_valid
         assert any("has no iterate_over" in e for e in errors)
+
+    def test_a_loop_needs_a_body(self, engine: WorkflowEngine) -> None:
+        workflow = _workflow(None, loop_body=[])  # as in the Studio's template of a new loop
+        del workflow["nodes"][1]
+        assert engine.validate(workflow) == (True, [])
+        del workflow["nodes"][0]["loop_config"]["loop_body"]
+        is_valid, [error] = engine.validate(workflow)
+        assert not is_valid
+        assert "'loop_body' is a required property" in error

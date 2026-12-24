@@ -283,7 +283,7 @@
     "loop_config": {
       "type": "object",
       "description": "Configuration for loop/iteration nodes",
-      "required": ["condition_type"],
+      "required": ["condition_type", "loop_body"],
       "properties": {
         "condition_type": {
           "$ref": "enums.json#/$defs/loop_condition_type"
@@ -324,7 +324,7 @@
         "accumulate_results": {
           "type": "boolean",
           "default": true,
-          "description": "Whether to accumulate results from each iteration"
+          "description": "Whether the loop's output keeps the results of every iteration; false: only the last one's"
         }
       },
       "additionalProperties": false
