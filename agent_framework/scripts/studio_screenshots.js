@@ -47,19 +47,20 @@ async function compare([png, old]) {
 
 (async () => {
   const browser = await chromium.launch();
-  const context = await browser.newContext({
-    viewport: { width: 1360, height: 800 }, deviceScaleFactor: 2, // wide enough for the sections' names
-    colorScheme: "light", reducedMotion: "reduce", locale: "en-GB", timezoneId: "UTC",
-  });
-  await context.addInitScript(() => localStorage.setItem("workflow-studio.responder", "Alex Kim"));
-  await context.clock.setFixedTime(DEMO_NOW);
-  await context.route(/\/api\//, async (route) => {
-    if (/\/events(\?|$)/.test(route.request().url())) return route.continue();
-    const response = await route.fetch();
-    return route.fulfill({ response, body: steady(await response.text()) });
-  });
   const blank = await browser.newPage();
   const take = async ([name, shot]) => {
+    // Its own context: the draft the editor stores would show up on the page for a new workflow
+    const context = await browser.newContext({
+      viewport: { width: 1360, height: 800 }, deviceScaleFactor: 2, // wide enough for the sections' names
+      colorScheme: "light", reducedMotion: "reduce", locale: "en-GB", timezoneId: "UTC",
+    });
+    await context.addInitScript(() => localStorage.setItem("workflow-studio.responder", "Alex Kim"));
+    await context.clock.setFixedTime(DEMO_NOW);
+    await context.route(/\/api\//, async (route) => {
+      if (/\/events(\?|$)/.test(route.request().url())) return route.continue();
+      const response = await route.fetch();
+      return route.fulfill({ response, body: steady(await response.text()) });
+    });
     const page = await context.newPage();
     await page.goto(`${job.url}/#${shot.page}`);
     await page.locator("#view > *").first().waitFor();
@@ -86,7 +87,7 @@ async function compare([png, old]) {
     const old = fs.existsSync(file) ? `data:image/webp;base64,${fs.readFileSync(file, "base64")}` : null;
     const webp = await blank.evaluate(compare, [`data:image/png;base64,${png}`, old]);
     if (webp) fs.writeFileSync(file, Buffer.from(webp.split(",")[1], "base64"));
-    await page.close();
+    await context.close();
     return webp ? name : null;
   };
   const changed = (await Promise.all(Object.entries(job.shots).map(take))).filter(Boolean);
