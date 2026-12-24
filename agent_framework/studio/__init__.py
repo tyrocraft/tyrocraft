@@ -107,6 +107,11 @@ JSON API (``GET`` unless noted):
   and ``open_count``; ``POST /api/recommendations/{workflow_id}/acknowledge``
   ``{"responder"}`` closes an item until a new recommendation comes, ``POST
   .../dismiss`` ``{"responder", "id"}`` hides one until its evidence moves
+- ``/api/lessons?workflow_id=&status=``: the lessons of the agent memory with
+  their effect, how many wait for approval (``proposed_count``) and how many of
+  an earlier format are left (``old_count``; ``DELETE /api/lessons/old``);
+  ``POST /api/lessons/{id}/approve|reject`` ``{"responder", "text"}``, ``PUT
+  /api/lessons/{id}`` ``{"text", "pinned"}`` and ``DELETE /api/lessons/{id}``
 - ``/api/analytics/workflows/{workflow_id}``: the workflow's KPIs over its last
   finished runs, all versions (:func:`~agent_framework.core.workflow_analytics`),
   with the analytics settings; ``?last=`` overrides how many runs, ``?run_id=``

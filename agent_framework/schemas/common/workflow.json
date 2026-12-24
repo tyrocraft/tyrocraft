@@ -637,7 +637,7 @@
         },
         "memory": {
           "type": "object",
-          "description": "Agent memory: lessons about the execution process of earlier runs, injected into task node prompts. Needs WorkflowEngine(memory=...). Lessons are kept per workflow_id, version and node; a new version starts with none.",
+          "description": "Agent memory: lessons about the execution process of earlier runs, injected into task node prompts. Needs WorkflowEngine(memory=...). Lessons are kept per workflow_id and node, for as long as the node's system prompt and output schema stay the same.",
           "properties": {
             "enabled": {
               "type": "boolean",
@@ -654,7 +654,25 @@
             "workflow_scope": {
               "type": "boolean",
               "default": false,
-              "description": "Whether nodes also get the lessons of the other nodes of this workflow version"
+              "description": "Whether nodes also get the lessons of the other nodes of this workflow"
+            },
+            "retire_after": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 30,
+              "description": "Runs in a row without the mistake after which a lesson is no longer used, until the mistake is made again (0: never)"
+            },
+            "control_share": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.5,
+              "default": 0.1,
+              "description": "Share of the node executions with lessons that run without them, picked at random, to measure whether lessons help (needs a status logger; 0: none). Pinned lessons are always used."
+            },
+            "learn_from_people": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether the note of a person that made a failed task node succeed on a retry, and an output a person provided for one, are proposed as lessons. They may hold business data: a person must approve each before it is used."
             }
           },
           "additionalProperties": false

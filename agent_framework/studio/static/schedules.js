@@ -21,7 +21,7 @@ function toggle(checked, label, onchange) {
   });
 }
 
-async function sendSchedule(method, url, body) {
+async function sendJson(method, url, body) {
   const response = await fetch(url, {
     method,
     headers: { "content-type": "application/json" },
@@ -45,7 +45,7 @@ async function renderSchedules(data) {
   const workflows = (await fetchJson("api/workflows")).workflows;
   const message = el("div", {});
   const act = async (method, schedule, body) => {
-    const { response, body: answer } = await sendSchedule(method, `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body);
+    const { response, body: answer } = await sendJson(method, `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body);
     if (response.ok) route(); else fill(message, ...problems(answer));
   };
   // Each schedule's workflow as in the other lists: its name in bold, its file below
@@ -152,8 +152,8 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
       ...(timezone.value.trim() ? { timezone: timezone.value.trim() } : {}),
     };
     const { response, body: answer } = schedule
-      ? await sendSchedule("PUT", `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body)
-      : await sendSchedule("POST", "api/schedules", body);
+      ? await sendJson("PUT", `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body)
+      : await sendJson("POST", "api/schedules", body);
     if (response.ok) location.hash = "#/schedules"; else fill(message, ...problems(answer));
   };
   return el("div", { class: "settings" }, el("section", { class: "settings-card" },

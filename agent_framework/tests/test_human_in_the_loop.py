@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
-from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core import NodeMemory, WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.escalations import EscalationStore, EscalationValidationError
 from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.dry_run import DryRunClient
@@ -416,7 +416,9 @@ def _failing_workflow(**escalation: Any) -> Dict[str, Any]:
 
 
 class FailureHarness(Harness):
-    def __init__(self, workflow: Dict[str, Any], client: FlakyClient):
+    def __init__(
+        self, workflow: Dict[str, Any], client: FlakyClient, memory: Optional[NodeMemory] = None
+    ):
         super().__init__(workflow)
         self.client = client
         self.notified: List[Dict[str, Any]] = []
@@ -425,6 +427,7 @@ class FailureHarness(Harness):
             default_model="m",
             status_logger=self.status,
             escalations=self.escalations,
+            memory=memory,
         )
         self.engine.register_escalation_handler("notify", self.notified.append)
 
@@ -445,6 +448,41 @@ def test_retry_with_a_note_adds_it_to_the_prompt() -> None:
     assert [a["id"] for a in escalation["actions"]] == ["retry", "provide_output", "skip", "fail"]
     assert harness.notified[0]["node_id"] == "first_task"  # the handler still notifies first
     assert result.node_results["first_task"].metadata["human_retries"] == 1
+
+
+@pytest.mark.parametrize("learns", [True, False])
+def test_what_a_person_did_for_a_failed_node_is_proposed_as_a_lesson(learns: bool) -> None:
+    workflow = _failing_workflow()
+    workflow.setdefault("global_config", {})["memory"] = {"learn_from_people": learns}
+    memory = NodeMemory()
+    note = {"note": "Use the backup plan"}
+    for answer in (("retry", note), ("provide_output", {"result": "good"})):
+        harness = FailureHarness(workflow, FlakyClient(needs="Use the backup plan"), memory)
+        harness.answer(harness.take(*answer))
+        assert harness.run().success
+
+    found = {m["lesson"]: m for m in memory.lessons()}
+    example = 'Example of a correct output, provided by a person: {"result": "good"}'
+    assert set(found) == ({"Use the backup plan", example} if learns else set())
+    if not learns:
+        return
+    assert {m["status"] for m in found.values()} == {"proposed"}
+    client = FlakyClient(failures=0)
+    assert FailureHarness(workflow, client, memory).run().success
+    assert "backup plan" not in client.prompts[0]  # not before a person approved it
+    memory.review(found["Use the backup plan"]["lesson_id"], approve=True)
+    assert FailureHarness(workflow, client, memory).run().success
+    assert "- Use the backup plan" in client.prompts[1] and example not in client.prompts[1]
+
+
+def test_a_note_that_did_not_help_is_not_proposed() -> None:
+    workflow = _failing_workflow()
+    workflow.setdefault("global_config", {})["memory"] = {"learn_from_people": True}
+    memory = NodeMemory()
+    harness = FailureHarness(workflow, FlakyClient(), memory)
+    harness.answer(harness.take("retry", {"note": "Try harder"}), harness.take("fail"))
+    assert not harness.run().success
+    assert memory.lessons() == []
 
 
 def test_a_failed_retry_asks_again() -> None:

@@ -388,6 +388,23 @@ class TestLLMComponent:
         assert metadata.attempts == 2
         assert metadata.confidence == 0.8  # Second attempt: 1.0 - (2-1) * 0.2
 
+    def test_every_retry_quotes_the_errors_of_the_response_before(self, component, mock_llm_client):
+        """Attempts 2 and 3 name the errors too, not only correction prompts (4+)."""
+        component.max_retries = 4
+        contents = ["no JSON", "{}", "{}", "{}"]
+        mock_llm_client.chat.completions.create.side_effect = [
+            Mock(choices=[Mock(message=Mock(content=c))], usage=None) for c in contents
+        ]
+        with pytest.raises(OutputValidationError):
+            component.execute({"task": "Analyze data"})
+        calls = mock_llm_client.chat.completions.create.call_args_list
+        first, second, third, fourth = (c.kwargs["messages"][0]["content"] for c in calls)
+        assert "## Validation Errors" not in first
+        assert "Failed to parse LLM response as JSON" in second
+        assert "Failed to parse" not in third and "is a required property" in third
+        assert fourth.count("## Validation Errors") == 1
+        assert component.get_execution_metadata().correction_errors
+
     @pytest.mark.parametrize(
         "content",
         ['{"result": "te', "", None, '{"result": "test"}'],

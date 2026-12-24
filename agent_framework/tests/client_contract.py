@@ -50,7 +50,7 @@ from agent_framework.application.errors import (
 )
 from agent_framework.application.models import Run, ScheduleList, dump
 from agent_framework.application.project_settings import StudioSettings, save_settings
-from agent_framework.core import PREBUILT_WORKFLOWS_DIR, WorkflowStatusLogger
+from agent_framework.core import PREBUILT_WORKFLOWS_DIR, NodeMemory, WorkflowStatusLogger
 from agent_framework.core.checkpoints import CheckpointStore
 from agent_framework.core.nosql_engine import open_store
 from agent_framework.core.recommendations import refresh_recommendations
@@ -409,6 +409,52 @@ class ClientContract:
             client.acknowledge("other", "ann")
         with self.raises(NotFound):
             client.dismiss("other", RECOMMENDATION, "ann")
+
+    # Lessons of the agent memory
+
+    def test_lessons(self, client: Client, project: Project) -> None:
+        with open_store(str(project.root / "status.sqlite")) as store:
+            memory = NodeMemory(store=store)
+            memory.record("flow", "a", "f", ["L"], run_id="r1")
+            memory.propose("flow", "a", "Be brief", run_id="r1", proposed_by="ann")
+            memory.propose("flow", "a", "Shout", run_id="r1")
+            memory.record("other", "a", "f", ["O"], run_id="r2")
+            for workflow_id in ("flow", "other"):
+                store.insert(memory.collection, {"workflow_id": workflow_id, "lesson": "SECRET"})
+        listed = client.list_lessons("flow")
+        assert (len(listed.lessons), listed.proposed_count, listed.old_count) == (3, 2, 1)
+        assert len(client.list_lessons().lessons) == 4
+        ids = {m.lesson: m.lesson_id for m in listed.lessons}
+        (learned,) = client.list_lessons("flow", "active").lessons
+        assert (learned.lesson, learned.current, learned.clean_runs) == ("L", True, 0)
+
+        approved = client.review_lesson(ids["Be brief"], "approve", "ben", "Answer briefly.")
+        assert (approved.status, approved.pinned, approved.text) == (
+            "active",
+            True,
+            "Answer briefly.",
+        )
+        assert client.review_lesson(ids["Shout"], "reject", "ben").status == "rejected"
+        assert client.change_lesson(ids["L"], pinned=True).pinned
+        assert client.change_lesson(ids["L"], text="Better").text == "Better"
+        with self.raises(Conflict):
+            client.review_lesson(ids["Shout"], "approve", "ben")
+        with self.raises(Conflict):
+            client.change_lesson(ids["Shout"], pinned=True)
+        with self.raises(Invalid):
+            client.change_lesson(ids["L"], text=" ")
+        with self.raises(Invalid):
+            client.review_lesson(ids["L"], "approve", "")
+        with self.raises(NotFound):
+            client.review_lesson(ids["L"], "forget", "ben")
+        with self.raises(BadRequest):
+            client.list_lessons(status="nope")
+
+        assert client.delete_lesson(ids["L"]).deleted == 1
+        with self.raises(NotFound):
+            client.delete_lesson(ids["L"])
+        assert client.delete_old_lessons("flow").deleted == 1
+        assert client.delete_old_lessons().deleted == 1
 
     # Escalations
 

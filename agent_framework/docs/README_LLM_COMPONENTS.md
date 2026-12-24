@@ -96,8 +96,8 @@ Set `llm_parameters["model"]` to the name your server serves; without it the cal
 ### Retry Strategy
 
 - **1st attempt**: Simple schema guide (constraints only)
-- **2nd attempt**: Enhanced schema guide (+ types, mandatory/optional)
-- **3rd attempt**: Full schema guide (+ paths, descriptions)
+- **2nd attempt**: Enhanced schema guide (+ types, mandatory/optional) and the errors of the previous answer
+- **3rd attempt**: Full schema guide (+ paths, descriptions) and the errors of the previous answer
 - **4th+ attempts**: Correction prompt with the full schema guidance, the previous answer and its errors; `custom_correction_prompt`, if set, replaces its default instruction
 
 `max_retries` is the total number of attempts. If none is valid, `OutputValidationError` is raised.

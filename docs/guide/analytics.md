@@ -33,8 +33,8 @@ node["errors"][0]                              # {"source": "response", "field":
 ```
 
 - **History.** Over the last `last` counted runs (default 200), one point per run from the `window`-th (default 10) on, over that window: the workflow's `success_rate`, `first_pass_rate` (runs whose task nodes all passed first time), `duration_p95` and `tokens` per run, and each node's `failure_rate`, `first_pass_rate`, `mean_llm_attempts` and `mean_lessons_used`. `versions` gives the run `index` where each version starts.
-- **Segments.** A node's executions compared by `model` and `system_prompt` among those whose other recorded settings (model, system prompt, LLM parameters but `max_tokens`, tool definitions) are equal, and by `capped` (`max_tokens` lowered by the token budget) and `lessons` (lessons in the prompt: `off`, `0`, `1–2`, `3–5`, `6+`) among those whose settings are all equal. Each comparison lists what it `held` equal and its segments' executions, failure and first-pass rate, mean LLM attempts, duration and tokens; `not_comparable` counts executions without another value to be compared with.
-- **Top errors.** Grouped by `source` (`response`: the last response's validation errors, `correction`: those a correction prompt quoted, `failure`: the error type a failed execution ended with), `field` and `rule` (`error_group`: array indices become `*`, quoted values are left out), most executions first, with `share`, `last_seen` and an `example`. Errors of attempts that a later attempt (2 or 3) fixed are not recorded.
+- **Segments.** A node's executions compared by `model` and `system_prompt` among those whose other recorded settings (model, system prompt, LLM parameters but `max_tokens`, tool definitions) are equal, and by `capped` (`max_tokens` lowered by the token budget) and `lessons` (executions with their [lessons](running-workflows.md#agent-memory) in the prompt, `lessons`, against the control group without, `control`; executions that had none to get are left out) among those whose settings are all equal. Each comparison lists what it `held` equal and its segments' executions, failure and first-pass rate, mean LLM attempts, duration and tokens; `not_comparable` counts executions without another value to be compared with.
+- **Top errors.** Grouped by `source` (`response`: the last response's validation errors, `correction`: those its prompt quoted from the response before, on a retry, `failure`: the error type a failed execution ended with), `field` and `rule` (`error_group`: array indices become `*`, quoted values are left out), most executions first, with `share`, `with_lessons` (executions that got the error with lessons in their prompt), `last_seen` and an `example`. Of the errors that retries fixed, those of the response before the last are recorded.
 
 The [Workflow Studio](studio.md) shows them on each run's page (`GET /api/analytics/workflows/{workflow_id}?last=&run_id=`), with the project settings `analytics_last_runs`, `degradation_delta` (percentage points) and `degradation_min_executions`, and in its **Analytics** section.
 
@@ -51,10 +51,10 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 
 | Kind | When | Recommends | Action |
 |---|---|---|---|
-| `error` | The same validation error (field and rule) in ≥ 20% (`error_share`) and ≥ 10 of a node's executions | Tighten the system prompt or schema for that field | – |
+| `error` | The same validation error (field and rule) in ≥ 20% (`error_share`) and ≥ 10 of a node's executions | Tighten the system prompt or schema for that field; says so when lessons in the prompt did not prevent it | – |
 | `model` | Under otherwise equal settings, another model's first-pass or failure rate is better than the model in use | Switch | `selected_model` set |
 | `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others | Raise the budget | `token_budget` × 1.5 |
-| `lessons` | Executions with more lessons in their prompt do worse than with fewer | Fewer lessons, or none for the node | `max_injected` lowered, or the node's `memory` off |
+| `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance (z-test, 2.6) | No lessons for the node | the node's `memory` off |
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
 
 A comparison needs `min_executions` (default 10) on both sides and a difference of `delta` (default 10 percentage points) in first-pass or failure rate: the [trend thresholds](#workflow-analytics).

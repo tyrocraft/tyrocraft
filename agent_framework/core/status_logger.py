@@ -19,7 +19,7 @@ also records the lessons its prompt got and those it learned
 process, but they are text from validation errors, which can quote parts of an
 output. A task node execution's record also holds what its last LLM request
 was built from (:meth:`WorkflowStatusLogger.node_request`): the LLM parameters
-as sent, the validation errors its correction prompt quoted and those of its
+as sent, the validation errors its prompt quoted on a retry and those of its
 response (which can likewise quote output), and hashes of its system prompt
 and of the MCP tool definitions it was offered.
 
@@ -48,6 +48,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
+from .agent_memory import lesson_text
 from .events import record_event
 from .nosql_engine import NoSQLEngine, open_store
 from .records import NodeMemory, Payload, RunNode, RunRecord, RunSummary, ToolCall
@@ -554,6 +555,7 @@ class WorkflowStatusLogger:
         node_id: str,
         used: Optional[List[Dict[str, Any]]] = None,
         learned: Optional[List[str]] = None,
+        group: Optional[str] = None,
     ) -> None:
         """Record the agent memory of a node execution, attempt by attempt.
 
@@ -562,7 +564,10 @@ class WorkflowStatusLogger:
         seen it); ``learned``: the lessons an attempt recorded. Each attempt of
         the node (a retry builds its prompt anew) adds the lessons not recorded
         yet; a used lesson keeps the ``attempt`` that first got it and its
-        ``count`` then. The node's record gets the counts (``memory``).
+        ``count`` then. ``group``: whether the execution got its lessons
+        (``lessons``) or was picked to run without (``control``); that of the first
+        attempt counts, as a retry may get the lesson of its own failure. The
+        node's record gets the counts and the group (``memory``).
         """
         key = {"run_id": run_id, "node_run_id": node_run_id}
         document = self.store.find_one(self.memory_collection, key)
@@ -581,21 +586,25 @@ class WorkflowStatusLogger:
             attempt = document["attempts"] + 1
             seen = {(m["node_id"], m["lesson"]) for m in document["used"]}
             changes["attempts"] = attempt
+            if attempt == 1 and group is not None:
+                changes["group"] = group
             changes["used"] = document["used"] + [
                 {
-                    "lesson": m["lesson"],
+                    "lesson": lesson_text(m),
                     "node_id": m["node_id"],
                     "count": m.get("count"),
                     "attempt": attempt,
                 }
                 for m in used
-                if (m["node_id"], m["lesson"]) not in seen
+                if (m["node_id"], lesson_text(m)) not in seen
             ]
         if learned is not None:
             changes["learned"] = list(dict.fromkeys([*document["learned"], *learned]))
         document = {**document, **changes}
         self.store.update(self.memory_collection, key, changes)
-        counts = {"used": len(document["used"]), "learned": len(document["learned"])}
+        counts: Dict[str, Any] = {k: len(document[k]) for k in ("used", "learned")}
+        if "group" in document:
+            counts["group"] = document["group"]
         self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts})
 
     def get_node_memory(self, run_id: str, node_run_id: str) -> Optional[NodeMemory]:

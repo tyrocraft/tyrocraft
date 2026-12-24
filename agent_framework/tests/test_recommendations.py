@@ -1,6 +1,6 @@
 """Tests for recommendations: the rules, their thresholds, and the per-workflow Inbox item."""
 
-from typing import Any, Dict, List
+from typing import Any, List
 
 import pytest
 
@@ -82,20 +82,31 @@ class TestRules:
             {"path": "inherited_constraints.token_budget", "scale": 1.5}
         ]
 
-    @pytest.mark.parametrize(
-        ("good", "change"),
-        [
-            (0, {"node_id": "a", "path": "agent_component.memory", "value": False}),
-            (2, {"path": "global_config.memory.max_injected", "value": 2}),
-        ],
-        ids=["memory_off", "fewer_lessons"],
-    )
-    def test_lessons_hurt(self, rec: Recorder, good: int, change: Dict[str, Any]) -> None:
-        _runs(rec, 10, memory={"used": good, "learned": 0})
-        _runs(rec, 10, memory={"used": 4, "learned": 0}, **BAD)
+    def test_lessons_hurt(self, rec: Recorder) -> None:
+        _runs(rec, 10, memory={"used": 0, "learned": 0, "group": "control"})
+        _runs(rec, 10, memory={"used": 4, "learned": 0, "group": "lessons"}, **BAD)
         [found] = recommendations(rec.status, "flow")
-        assert found["kind"] == "lessons"
-        assert found["action"]["changes"] == [change]
+        assert found["id"] == "lessons:a"
+        assert found["action"]["changes"] == [
+            {"node_id": "a", "path": "agent_component.memory", "value": False}
+        ]
+
+    def test_lessons_rule_ignores_chance_and_executions_before_the_first_lesson(
+        self, rec: Recorder
+    ) -> None:
+        _runs(rec, 20, memory={"used": 0, "learned": 0})  # no lessons yet, all fine
+        _runs(rec, 10, memory={"used": 0, "learned": 0, "group": "control"})
+        _runs(rec, 8, memory={"used": 1, "learned": 0, "group": "lessons"})
+        _runs(rec, 2, memory={"used": 1, "learned": 0, "group": "lessons"}, **BAD)
+        assert _kinds(rec) == []  # 80% against 100%, of 10 each
+
+    def test_error_that_lessons_do_not_prevent(self, rec: Recorder) -> None:
+        error = "At 'root': 'answer' is a required property (schema path: required)"
+        memory = {"used": 1, "learned": 1, "group": "lessons"}
+        _runs(rec, 10, memory=memory, correction_errors=[error])
+        [found] = recommendations(rec.status, "flow")
+        assert found["evidence"]["with_lessons"] == 10
+        assert "10 of them had lessons in the prompt" in found["detail"]
 
     def test_system_prompt_change_made_it_worse(self, rec: Recorder) -> None:
         _runs(rec, 10)

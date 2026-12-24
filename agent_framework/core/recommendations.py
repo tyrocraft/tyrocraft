@@ -10,8 +10,8 @@ last runs (see :func:`~agent_framework.core.analytics.node_analysis`):
   failure rate better by ``delta`` than the model in use: switch to it.
 - ``capping``: executions whose ``max_tokens`` the token budget lowered do worse
   by ``delta`` than the others: raise the budget.
-- ``lessons``: executions with more lessons in their prompt do worse by
-  ``delta`` than those with fewer: inject fewer lessons, or none for the node.
+- ``lessons``: executions with lessons in their prompt do worse by ``delta``,
+  and by more than chance, than the control group without: none for the node.
 - ``change``: the node's newest system prompt, workflow version or tool
   definitions do worse by ``delta`` than the ones before: review or revert it.
 
@@ -33,10 +33,12 @@ moves by ``delta`` from the dismissed one.
 """
 
 import json
+import math
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Sequence
 
+from .agent_memory import CONTROL_GROUP, LESSONS_GROUP
 from .analytics import (
     DEFAULT_DELTA,
     DEFAULT_MIN_EXECUTIONS,
@@ -57,7 +59,9 @@ OPEN, ACKNOWLEDGED, CLOSED = "open", "acknowledged", "closed"
 
 Record = Dict[str, Any]
 _EPSILON = 1e-9
-_LESSON_LIMITS = {"1–2": 2, "3–5": 5}
+#: How sure the ``lessons`` rule must be (2.6: 1 in 200 without any effect). It is
+#: applied after every run, so chance has many tries
+MIN_Z_SCORE = 2.6
 
 
 def _now() -> str:
@@ -119,11 +123,15 @@ def _error_rules(
     node_id: str, analysis: Dict[str, Any], min_executions: int, error_share: float
 ) -> List[Dict[str, Any]]:
     found = []
+    seen = set()
     for error in analysis["errors"]:
         if error["source"] == "failure":
             continue
         if error["executions"] < min_executions or error["share"] < error_share - _EPSILON:
             continue
+        if (error["field"], error["rule"]) in seen:
+            continue  # the same error of the last response and of the one before
+        seen.add((error["field"], error["rule"]))
         where = f"'{error['field']}'" if error["field"] else "the output"
         found.append(
             _rec(
@@ -133,11 +141,25 @@ def _error_rules(
                 f"Tighten the prompt or schema for {where} ({error['rule']})",
                 f"{error['executions']} of {analysis['executions']} executions "
                 f"({_percent(error['share'])}) got this validation error"
-                + (" in a correction prompt." if error["source"] == "correction" else "."),
+                + (" and tried again." if error["source"] == "correction" else ".")
+                + (
+                    f" {error['with_lessons']} of them had lessons in the prompt: they don't "
+                    "prevent it, so change the prompt or schema itself."
+                    if error["with_lessons"] >= min_executions
+                    else ""
+                ),
                 error["share"],
                 {
                     k: error[k]
-                    for k in ("source", "field", "rule", "executions", "share", "example")
+                    for k in (
+                        "source",
+                        "field",
+                        "rule",
+                        "executions",
+                        "share",
+                        "with_lessons",
+                        "example",
+                    )
                 },
             )
         )
@@ -234,50 +256,44 @@ def _lessons_rule(
     node_id: str, comparisons: List[Record], delta: float, min_executions: int
 ) -> List[Dict[str, Any]]:
     for comparison in comparisons:
-        usable = [
-            s
-            for s in comparison["segments"]
-            if s["value"] != "off" and s["executions"] >= min_executions
-        ]
-        if len(usable) < 2:
-            continue
-        fewer, more = usable[0], usable[-1]
-        gap = _gap(more, fewer, delta, min_executions)
-        if not gap:
+        groups = {s["value"]: s for s in comparison["segments"]}
+        taught, control = groups[LESSONS_GROUP], groups[CONTROL_GROUP]
+        gap = _gap(taught, control, delta, min_executions)
+        if not gap or not _significant(gap["metric"], taught, control):
             continue
         metric = gap["metric"]
-        limit = _LESSON_LIMITS.get(fewer["value"])
-        change: Dict[str, Any] = (
-            {"path": "global_config.memory.max_injected", "value": limit}
-            if limit is not None
-            else {"node_id": node_id, "path": "agent_component.memory", "value": False}
-        )
         return [
             _rec(
                 "lessons",
                 node_id,
-                f"{fewer['value']}->{more['value']}",
-                f"Fewer lessons for {node_id}"
-                if limit is not None
-                else f"Switch agent memory off for {node_id}",
-                f"With {more['value']} lessons in its prompt, {node_id}'s {_metric_text(metric)} "
-                f"was {_percent(more[metric])} against {_percent(fewer[metric])} with "
-                f"{fewer['value']}. Lower max_injected, switch workflow_scope off, or clear "
-                "the node's lessons.",
+                "",
+                f"Switch agent memory off for {node_id}",
+                f"With lessons in its prompt, {node_id}'s {_metric_text(metric)} was "
+                f"{_percent(taught[metric])} against {_percent(control[metric])} in the control "
+                "group, which ran without them. Switch memory off for the node, or delete the "
+                "lessons that mislead it.",
                 gap["value"],
                 {
                     "metric": metric,
-                    "segments": {s["value"]: _kpis(s) for s in (fewer, more)},
+                    "segments": {k: _kpis(s) for k, s in groups.items()},
                 },
                 {
-                    "label": f"Set max_injected to {limit}"
-                    if limit is not None
-                    else "Switch memory off for the node",
-                    "changes": [change],
+                    "label": "Switch memory off for the node",
+                    "changes": [
+                        {"node_id": node_id, "path": "agent_component.memory", "value": False}
+                    ],
                 },
             )
         ]
     return []
+
+
+def _significant(metric: str, a: Record, b: Record) -> bool:
+    """Whether two segments' rates differ by more than chance (two-proportion z-test)."""
+    n, m = a["executions"], b["executions"]
+    pooled = (a[metric] * n + b[metric] * m) / (n + m)
+    error = math.sqrt(pooled * (1 - pooled) * (1 / n + 1 / m))
+    return bool(abs(a[metric] - b[metric]) > MIN_Z_SCORE * error)
 
 
 def _change_rule(

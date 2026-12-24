@@ -206,10 +206,12 @@
   }
 
   // global_config.memory with the schema's defaults filled in
-  const MEMORY_DEFAULTS = { enabled: true, max_injected: 5, workflow_scope: false };
+  const MEMORY_DEFAULTS = {
+    enabled: true, max_injected: 5, workflow_scope: false, retire_after: 30, control_share: 0.1, learn_from_people: false,
+  };
   const memoryOf = (definition) => ({ ...MEMORY_DEFAULTS, ...definition.global_config?.memory });
 
-  // Writes changes ({enabled, max_injected, workflow_scope}) into global_config.memory
+  // Writes changes (e.g. {enabled, max_injected}) into global_config.memory
   function setMemory(definition, changes) {
     const config = definition.global_config ?? (definition.global_config = {});
     config.memory = { ...config.memory, ...changes };

@@ -54,6 +54,7 @@ from agent_framework.application import analytics as analytics_uc
 from agent_framework.application import assets as assets_uc
 from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import events as events_uc
+from agent_framework.application import lessons as lessons_uc
 from agent_framework.application import logs as logs_uc
 from agent_framework.application import models
 from agent_framework.application import runs as runs_uc
@@ -724,6 +725,77 @@ class Operations:
             models.Deleted,
             "DELETE",
             f"/api/schedules/{_segment(schedule_id)}",
+        )
+
+    # Lessons of the agent memory (application/lessons.py)
+
+    @operation
+    @staticmethod
+    def list_lessons(
+        workflow_id: Optional[str] = None, status: Optional[str] = None
+    ) -> Call[models.MemoryLessonList]:
+        """``GET /api/lessons``: what nodes learned (``status``: active, proposed or
+        rejected). Raises ``BadRequest``."""
+        return Call(
+            lambda ctx: lessons_uc.list_lessons(ctx, workflow_id, status),
+            models.MemoryLessonList,
+            "GET",
+            "/api/lessons",
+            {"workflow_id": workflow_id, "status": status},
+        )
+
+    @operation
+    @staticmethod
+    def review_lesson(
+        lesson_id: str, verb: str, responder: Any, text: Optional[str] = None
+    ) -> Call[models.MemoryLesson]:
+        """``POST /api/lessons/{id}/approve|reject``: decide on a proposed lesson (``text``:
+        in other words). Raises ``NotFound``, ``Conflict``, ``Invalid``."""
+        return Call(
+            lambda ctx: lessons_uc.review_lesson(ctx, lesson_id, verb, responder, text),
+            models.MemoryLesson,
+            "POST",
+            f"/api/lessons/{_segment(lesson_id)}/{_segment(verb)}",
+            body={"responder": responder, "text": text},
+        )
+
+    @operation
+    @staticmethod
+    def change_lesson(
+        lesson_id: str, text: Optional[str] = None, pinned: Optional[bool] = None
+    ) -> Call[models.MemoryLesson]:
+        """``PUT /api/lessons/{id}``: reword, pin or unpin a lesson in use. Raises
+        ``NotFound``, ``Conflict``, ``Invalid``."""
+        return Call(
+            lambda ctx: lessons_uc.change_lesson(ctx, lesson_id, text, pinned),
+            models.MemoryLesson,
+            "PUT",
+            f"/api/lessons/{_segment(lesson_id)}",
+            body={"text": text, "pinned": pinned},
+        )
+
+    @operation
+    @staticmethod
+    def delete_lesson(lesson_id: str) -> Call[models.DeletedLessons]:
+        """``DELETE /api/lessons/{id}``. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: lessons_uc.delete_lesson(ctx, lesson_id),
+            models.DeletedLessons,
+            "DELETE",
+            f"/api/lessons/{_segment(lesson_id)}",
+        )
+
+    @operation
+    @staticmethod
+    def delete_old_lessons(workflow_id: Optional[str] = None) -> Call[models.DeletedLessons]:
+        """``DELETE /api/lessons/old``: delete the lessons of the first format, which may
+        quote output values and are never used."""
+        return Call(
+            lambda ctx: lessons_uc.delete_old_lessons(ctx, workflow_id),
+            models.DeletedLessons,
+            "DELETE",
+            "/api/lessons/old",
+            {"workflow_id": workflow_id},
         )
 
     # Settings and browse (application/settings.py)

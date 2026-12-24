@@ -463,7 +463,12 @@ def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
         tool_calls = status_logger.get_tool_calls(run_id, node_run_id)
         memory = status_logger.get_node_memory(run_id, node_run_id)
     lessons = (
-        Lessons(used=memory.used, learned=memory.learned, attempts=memory.attempts)
+        Lessons(
+            used=memory.used,
+            learned=memory.learned,
+            attempts=memory.attempts,
+            group=memory.group,
+        )
         if memory
         else None
     )

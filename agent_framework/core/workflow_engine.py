@@ -265,7 +265,7 @@ class WorkflowEngine:
                 endpoint is recorded as ``endpoint_host`` in the node's metadata.
             memory: Optional NodeMemory: task nodes record lessons about their
                 runs and get the most relevant ones in their system prompt,
-                per workflow_id, version and node (see ``global_config.memory``)
+                per workflow_id and node (see ``global_config.memory``)
             recommendations: With a status logger and ``escalations``, refresh
                 the workflow's recommendations Inbox item after each run but
                 dry runs (see ``agent_framework.core.recommendations``); a

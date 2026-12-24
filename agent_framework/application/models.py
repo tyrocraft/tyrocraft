@@ -518,6 +518,64 @@ class NodeAnalysis(Model):
     errors: List[ErrorGroup]
 
 
+class MemoryLesson(Record):
+    """A lesson of the agent memory (``GET /api/lessons``)."""
+
+    lesson_id: str
+    workflow_id: str
+    node_id: str
+    status: str = Field(description="active, proposed (waits for approval) or rejected")
+    lesson: str = Field(description="As learned; identifies the mistake")
+    text: Optional[str] = Field(None, description="What prompts get instead, as a person wrote it")
+    pinned: bool = Field(description="Always used, whatever the node's prompt and schema")
+    current: Optional[bool] = Field(
+        None, description="Whether it holds for the node's latest prompt and schema (in a list)"
+    )
+    clean_runs: Optional[int] = Field(
+        None, description="Runs in a row without the mistake (in a list)"
+    )
+    count: int = Field(description="Runs with the mistake")
+    injected: int = Field(description="Executions with the lesson in their prompt")
+    recurred: int = Field(description="Those that made the mistake all the same")
+    first_seen: str
+    last_seen: str
+    last_run_id: str
+    node_run_id: Optional[str] = None
+    proposed_by: Optional[str] = None
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[str] = None
+
+
+class MemoryLessonList(Model):
+    """``GET /api/lessons``."""
+
+    lessons: List[MemoryLesson]
+    proposed_count: int = Field(description="How many wait for approval")
+    old_count: int = Field(
+        description="Lessons of the first format: they may quote output values and are never used"
+    )
+
+
+class LessonReviewRequest(Model):
+    """``POST /api/lessons/{id}/approve|reject``."""
+
+    responder: Optional[str] = None
+    text: Optional[str] = Field(None, description="The lesson in other words (approve)")
+
+
+class LessonChangeRequest(Model):
+    """``PUT /api/lessons/{id}``."""
+
+    text: Optional[str] = None
+    pinned: Optional[bool] = None
+
+
+class DeletedLessons(Model):
+    """``DELETE /api/lessons/{id}``, ``DELETE /api/lessons/old``."""
+
+    deleted: int
+
+
 class RecommendationList(Model):
     """``GET /api/recommendations``."""
 

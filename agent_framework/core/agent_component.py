@@ -22,6 +22,8 @@ from .workflow_exceptions import WorkflowCancelledError
 #: Added to the instruction when the component may call tools
 # Starts the error of an unusable response that the token limit cut off
 CUT_OFF_ERROR = "LLM response cut off by the token limit"
+# How the error of an empty derived field starts (the field follows)
+DERIVED_FIELD_ERROR = "Derived field '"
 
 TOOL_INSTRUCTION = (
     "\n\n## Tools\n\nYou can call the provided tools to look things up or act before you "
@@ -99,8 +101,8 @@ class ExecutionMetadata:
     total_tokens: int = 0
     execution_time_ms: float = 0
     tool_calls: int = 0
-    # The last request: validation errors its correction prompt quoted (attempt
-    # 4+), and those of its response (empty when it was valid)
+    # The last request: validation errors of the response before, which its prompt
+    # quoted (attempt 2+), and those of its response (empty when it was valid)
     correction_errors: list = field(default_factory=list)
     response_errors: list = field(default_factory=list)
 
@@ -178,8 +180,8 @@ class AgentComponent:
 
     Retry Strategy:
     - 1st attempt: Simple schema guide
-    - 2nd attempt: Enhanced schema guide
-    - 3rd attempt: Full schema guide
+    - 2nd attempt: Enhanced schema guide + validation errors
+    - 3rd attempt: Full schema guide + validation errors
     - 4th+ attempts: Full schema guide + custom correction prompt
 
     Attributes:
@@ -332,19 +334,30 @@ class AgentComponent:
         return self._validator.validate(input_data, self.input_schema)
 
     def _build_instruction_prompt(
-        self, input_data: Dict[str, Any], guidance_level: str = "simple"
+        self,
+        input_data: Dict[str, Any],
+        guidance_level: str = "simple",
+        errors: Optional[List[str]] = None,
     ) -> str:
         """Build instruction prompt from system prompt and schema guidance.
 
         Args:
             input_data: Validated input data
             guidance_level: Schema guidance level ("simple", "enhanced", "full")
+            errors: Validation errors of the previous response, on a retry
 
         Returns:
             Complete instruction prompt string
         """
-        return instruction_prompt(
+        instruction = instruction_prompt(
             self.system_prompt, self.output_schema, json.dumps(input_data, indent=2), guidance_level
+        )
+        if not errors:
+            return instruction
+        error_list = "\n".join(f"  - {e}" for e in errors)
+        return (
+            f"{instruction}\n\n## Validation Errors\n\n"
+            f"Your previous response was rejected. Avoid these errors:\n\n{error_list}"
         )
 
     def _generate_schema_guidance(self, level: str) -> str:
@@ -635,7 +648,7 @@ class AgentComponent:
                 if field_value is None and self._schema_allows_null(field_schema):
                     continue
                 if field_value is None or field_value == "":
-                    all_errors.append(f"Derived field '{field_path}' has empty value")
+                    all_errors.append(f"{DERIVED_FIELD_ERROR}{field_path}' has empty value")
 
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
@@ -796,7 +809,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
 
         for attempt in range(1, self.max_retries + 1):
             self._last_execution_metadata.attempts = attempt
-            self._last_execution_metadata.correction_errors = []
+            self._last_execution_metadata.correction_errors = list(errors) if attempt > 1 else []
             self._last_execution_metadata.response_errors = []
 
             # Build prompt based on attempt
@@ -806,15 +819,14 @@ Please provide a corrected response in valid JSON format that addresses all vali
                 response_text = yield from self._llm_steps(instruction, True)
             elif attempt == 2:
                 # 2nd attempt: Enhanced schema guide
-                instruction = self._build_instruction_prompt(input_data, "enhanced")
+                instruction = self._build_instruction_prompt(input_data, "enhanced", errors)
                 response_text = yield from self._llm_steps(instruction, True)
             elif attempt == 3:
                 # 3rd attempt: Full schema guide
-                instruction = self._build_instruction_prompt(input_data, "full")
+                instruction = self._build_instruction_prompt(input_data, "full", errors)
                 response_text = yield from self._llm_steps(instruction, True)
             else:
                 # 4th+ attempt: Correction with custom prompt
-                self._last_execution_metadata.correction_errors = list(errors)
                 instruction = self._build_correction_prompt(response_text or "", errors, attempt)
                 response_text = yield from self._llm_steps(instruction, True)
 
@@ -876,7 +888,7 @@ Please provide a corrected response in valid JSON format that addresses all vali
                 - execution_time_ms: Execution time in milliseconds
                 - tool_calls: Number of tool calls made
                 - correction_errors: Validation errors the last request's
-                  correction prompt quoted (4th+ attempt; else empty)
+                  prompt quoted (from the 2nd attempt on; else empty)
                 - response_errors: Validation errors of the last response
 
         Example:

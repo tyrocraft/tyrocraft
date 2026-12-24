@@ -686,7 +686,7 @@ class TestLastRequest:
         node = _first_node(status, result.metadata["run_id"])
         assert node["status"] == "failed"
         assert node["llm_attempts"] == 2
-        assert node["correction_errors"] == []  # attempts 1-3 get no errors
+        assert node["correction_errors"] == [REQUIRED_ANSWER]  # those of attempt 1
         assert node["validation_errors"] == [REQUIRED_ANSWER]
         assert node["llm_parameters"] == {"model": "test-model"}
 

@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 
 from ...application.context import AppContext
 from ...application.errors import ApplicationError
-from . import analytics, escalations, events, logs, runs, schedules, settings, workflows
+from . import analytics, escalations, events, lessons, logs, runs, schedules, settings, workflows
 from .base import application_error, error_response, validation_error
 
 __all__ = ["ROUTERS", "create_api", "error_response"]
@@ -25,6 +25,7 @@ ROUTERS = (
     analytics.router,
     escalations.router,
     schedules.router,
+    lessons.router,
     settings.router,
     workflows.router,
     events.router,
