@@ -25,6 +25,8 @@ status = WorkflowStatusLogger(store=store)
 
 For example, recording 2,000 runs with five status updates each took 36 s with a TinyDB file and 0.5 s with SQLite. Changing engines doesn't move existing data; [copy it](#moving-to-another-store).
 
+**Use one store per project.** The store doesn't keep projects apart: in a shared one, workflows with the same `workflow_id` mix their runs, analytics and lessons, and a worker takes the queued jobs of every project.
+
 ## The NoSQLEngine interface
 
 `NoSQLEngine` (`agent_framework.core.nosql_engine`) is the abstract document store; `TinyDBEngine` and `SQLiteEngine` implement it with the same query and update semantics (differences under [Choosing a store](#choosing-a-store)). Both are thread-safe, work as context managers (closed on exit) and add `_created_at` and `_updated_at` (ISO 8601) to every document.
