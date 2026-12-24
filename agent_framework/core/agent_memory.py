@@ -477,6 +477,20 @@ class NodeMemory:
         """Delete a lesson; whether there was one."""
         return self.store.delete_one(self.collection, {"lesson_id": lesson_id})
 
+    def count_old(self, workflow_id: Optional[str] = None) -> int:
+        """How many lessons of the first format, which quoted output values and are
+        never used, the store still holds."""
+        return self.store.count(self.collection, self._old(workflow_id))
+
+    def delete_old(self, workflow_id: Optional[str] = None) -> int:
+        """Delete them (see :meth:`count_old`); how many there were."""
+        return self.store.delete(self.collection, self._old(workflow_id))
+
+    @staticmethod
+    def _old(workflow_id: Optional[str]) -> Dict[str, Any]:
+        query: Dict[str, Any] = {"format": {"$exists": False}}
+        return query if workflow_id is None else {**query, "workflow_id": workflow_id}
+
     def _learn(
         self,
         node: Dict[str, Any],

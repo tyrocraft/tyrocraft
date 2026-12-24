@@ -28,7 +28,8 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 | 4 | Control group; analytics and recommendations based on it | done | #414 |
 | 5 | Lessons for the upstream node that caused invalid input | done | #415 |
 | 6 | Lessons from people, with approval | done | #416 |
-| 7 | Studio: view, edit, pin, approve and delete lessons | open | |
+| 7 | Lessons over the API, the client and the command line | done | #417 |
+| 8 | Studio: view, edit, pin, approve and delete lessons | open | |
 
 ## Tasks
 
@@ -38,7 +39,8 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 4. `global_config.memory.control_share` (0.1). Draw per node execution, the same for its retries. The group is that of the **first** attempt (`lessons` or `control`): a retry gets the lesson of its own failure. Executions without lessons to give belong to no group. Pinned lessons are always given. Replace the buckets by number of lessons in `analytics` and the `lessons` rule by this comparison, with a significance test: with lessons without any effect the old rule fired in 4–33% of simulated nodes. The `error` rule says when lessons did not prevent the error (a permanent fix is due).
 5. When a node's input is invalid, give the lesson to the node whose output the field was mapped from.
 6. `global_config.memory.learn_from_people` (false): the note of a retry that then succeeded and an output provided by a person are stored as `proposed`; approved lessons are pinned.
-7. Use cases in `application/`, API, Studio page, user guide.
+7. `application/lessons.py`, `/api/lessons`, client operations, `agent-framework lessons`: list, approve, reject, change, delete, delete those of the first format.
+8. Studio: a workflow's lessons (effect, current or not, pinned) with reword, pin and delete; proposals in the Inbox with approve (optionally reworded) and reject, counted there; the settings `retire_after`, `control_share` and `learn_from_people` in the memory card; user guide.
 
 ## Lessons learned
 
@@ -50,3 +52,4 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 - **#4.** Runs with a status logger draw a control group: tests that expect a lesson in a prompt wrap the workflow in `without_control_group` (`test_agent_memory_engine`). The `lessons` rule, simulated over 400 runs and checked every 10: fires in 0–3% of nodes when lessons have no effect (4–33% before), in 91–99% when they add 30–40 points of failures. `memory.group` on the node record says which group an execution was in.
 - **#5.** `NodeMemory.teach` stores a lesson for a node that ran before (`used` counts `recurred`); `record` stays for the node's own execution. The executor keeps each node's fingerprint and lessons of the run in `_recalled`. A lesson for another node shows as `[node_id] ...` under *learned* of the execution that found it.
 - **#6.** `NodeMemory` has `propose`, `lessons`, `get`, `review`, `change` and `delete` by `lesson_id`. A person's words go to `text` (`lesson_text`); `lesson` stays what identifies the mistake. A proposal has the status `proposed` and an empty fingerprint. Only lessons of the first format have no `lesson_id`; `clear` deletes them with the others, so task 7 needs a way to delete only them.
+- **#7.** An operation of the client protocol needs a call in `tests/client_contract.py`, its module in `MODULES` of `test_client_local` and its route in the count of `test_api`. Optional booleans are flags on the command line, hence `lessons pin` and `unpin`.

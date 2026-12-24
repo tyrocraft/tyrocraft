@@ -10,6 +10,8 @@ import pytest
 from agent_framework import cli
 from agent_framework.application.errors import ApplicationError, Conflict, Invalid, NotFound
 from agent_framework.application.models import RunEventPage
+from agent_framework.core import NodeMemory
+from agent_framework.core.nosql_engine import open_store
 from agent_framework.interfaces import commands
 from agent_framework.tests.client_contract import FILE, RECOMMENDATION, ClientContract, Project
 
@@ -169,6 +171,21 @@ def test_settings_recommendations_and_browse(run: Cli, project: Project) -> None
     assert RECOMMENDATION in dismissed["dismissed"]
     listed = run.json("browse", str(project.root), "--files")
     assert "studio.json" in listed["files"]
+
+
+def test_lessons(run: Cli, project: Project) -> None:
+    with open_store(str(project.root / "status.sqlite")) as store:
+        NodeMemory(store=store).propose("flow", "a", "Be brief", run_id="r1")
+    (proposed,) = run.json("lessons", "list", "--status", "proposed")["lessons"]
+    lesson_id = proposed["lesson_id"]
+    approved = run.json("lessons", "approve", lesson_id, "--responder", "ann", "--text", "Short")
+    assert (approved["pinned"], approved["text"]) == (True, "Short")
+    assert run.json("lessons", "unpin", lesson_id)["pinned"] is False
+    assert run.json("lessons", "pin", lesson_id)["pinned"] is True
+    assert run.json("lessons", "change", lesson_id, "--text", "Shorter")["text"] == "Shorter"
+    assert run("lessons", "reject", lesson_id, "--responder", "ann")[0] == 4  # not waiting
+    assert run.json("lessons", "delete", lesson_id) == {"deleted": 1}
+    assert run.json("lessons", "delete-old") == {"deleted": 0}
 
 
 def test_text_output(run: Cli) -> None:

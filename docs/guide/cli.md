@@ -67,6 +67,14 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework recommendations list` | `--status STATUS` | all | GET /api/recommendations: Inbox items (status: comma-separated). |
 | `agent-framework recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | POST /api/recommendations/{id}/acknowledge. Raises Invalid, NotFound. |
 | `agent-framework recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/dismiss. Raises Invalid, NotFound. |
+| `agent-framework lessons list` | `--workflow-id WORKFLOW_ID` `--status STATUS` | all | GET /api/lessons: what nodes learned (status: active, proposed or rejected). Raises BadRequest. |
+| `agent-framework lessons approve` | `lesson_id` `--responder RESPONDER` `--text TEXT` | all | POST /api/lessons/{id}/approve\|reject: decide on a proposed lesson (text: in other words). Raises NotFound, Conflict, Invalid. |
+| `agent-framework lessons reject` | `lesson_id` `--responder RESPONDER` | all | POST /api/lessons/{id}/approve\|reject: decide on a proposed lesson (text: in other words). Raises NotFound, Conflict, Invalid. |
+| `agent-framework lessons change` | `lesson_id` `--text TEXT` | all | PUT /api/lessons/{id}: reword, pin or unpin a lesson in use. Raises NotFound, Conflict, Invalid. |
+| `agent-framework lessons pin` | `lesson_id` | all | PUT /api/lessons/{id}: reword, pin or unpin a lesson in use. Raises NotFound, Conflict, Invalid. |
+| `agent-framework lessons unpin` | `lesson_id` | all | PUT /api/lessons/{id}: reword, pin or unpin a lesson in use. Raises NotFound, Conflict, Invalid. |
+| `agent-framework lessons delete` | `lesson_id` | all | DELETE /api/lessons/{id}. Raises NotFound. |
+| `agent-framework lessons delete-old` | `--workflow-id WORKFLOW_ID` | all | DELETE /api/lessons/old: delete the lessons of the first format, which may quote output values and are never used. |
 | `agent-framework models` | `--refresh` | all | GET /api/models: the models of the model registry and the base URL (refresh: ask the server again). |
 | `agent-framework tools` |  | all | GET /api/tools: the tools of the MCP servers. |
 | `agent-framework browse` | `[path]` `--files` | all | GET /api/browse: folder (and file) names. Raises NotFound, Forbidden. |
