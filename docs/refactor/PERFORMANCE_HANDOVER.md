@@ -22,7 +22,7 @@ The living handover between the tasks of the performance umbrella: scope, status
 | 4 | DAG scheduler: start a node once its dependencies are done | done | #401 |
 | 5 | Synchronous LLM clients: threads follow `max_parallel` | done | #402 |
 | 6 | Studio reads don't take SQLite's write lock | done | #403 |
-| 7 | Run lists: apply the limit in the store query | open | |
+| 7 | Run lists: apply the limit in the store query | done | #404 |
 | 8 | Run page: don't load the nodes' payload data | open | |
 
 ## Tasks
@@ -50,3 +50,4 @@ Numbers: 4 cores, Python 3.11, simulated LLM.
 - **#6.** `AppContext.status()` reads in `NoSQLEngine.snapshot()`: a WAL read transaction on SQLite; `None` (TinyDB, custom engines) means the writer's lock is held as before. Its engine is opened anew each time and never writes, so fields only it queries get no index (indexes are created by the instance that queried them, at its next write).
 - New store features must not add abstract methods or arguments to `NoSQLEngine`: users have their own engines. Give the base class a default built on `find`, and override it in `SQLiteEngine`.
 - Two browser tests are flaky on `main` too. `test_an_unchanged_studio_gives_no_new_images` fails about 1 in 8 times (the `new-workflow` image differs), the same on `main` and on task 6. `test_page_layouts` fails when a worker of the test before it logs "I/O operation on closed file" late, which its Logs page then shows. Run the checks again after such a failure, once it is clear that it is one of these; never skip the tests.
+- **#7.** `NoSQLEngine.find_latest` and `distinct` (defaults on `find`, SQL in `SQLiteEngine`). `list_runs(limit=20)` with 5,000 runs: 142 → 14 ms, peak 18.7 → 0.1 MB. Still loading every run: `analytics.analytics_overview` and `analytics._runs`.

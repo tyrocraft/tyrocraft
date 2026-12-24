@@ -18,7 +18,9 @@ from agent_framework.application import (
     Unavailable,
 )
 from agent_framework.application.project_settings import SettingsError
-from agent_framework.core.nosql_engine import open_store
+from agent_framework.application.runs import list_runs
+from agent_framework.core.nosql_engine import SQLiteEngine, open_store
+from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.studio import create_app, error_response
 
 
@@ -130,4 +132,19 @@ def test_apply_replaces_settings(tmp_path):
     assert ctx.settings is settings
     assert ctx.recommendation_options() == {"delta": 0.2}
     assert ctx.catalog() is not None
+    ctx.close()
+
+
+def test_a_limited_run_list_loads_only_those_runs(tmp_path, monkeypatch):
+    ctx = AppContext.from_store(f"sqlite:///{tmp_path}/runs.sqlite")
+    status = WorkflowStatusLogger(store=ctx.run_store())
+    for i in range(5):
+        status.workflow_started(f"r{i}", {"workflow_id": f"w{i % 2}"})
+    status.workflow_started("r0", {"workflow_id": "w0"})  # started again: the latest
+    monkeypatch.setattr(SQLiteEngine, "find", None)  # it would load every run
+
+    listed = list_runs(ctx, limit=2)
+
+    assert [run.run_id for run in listed.runs] == ["r0", "r4"]
+    assert listed.workflow_ids == ["w0", "w1"]
     ctx.close()

@@ -288,7 +288,8 @@ def list_runs(
         runs = status_logger.query(
             workflow_id=workflow_id, status=status, limit=limit, finished_after=finished_after
         )
-        workflow_ids = sorted({run.workflow_id for run in status_logger.query()})
+        store = status_logger.store
+        workflow_ids = store.distinct(status_logger.runs_collection, "workflow_id")
         routes = _routes(status_logger, [run.run_id for run in runs]) if route else {}
     listed = [
         ListedRun.model_validate(

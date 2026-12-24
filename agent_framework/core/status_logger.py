@@ -702,12 +702,12 @@ class WorkflowStatusLogger:
             filters["started_at"] = started
         if finished_after is not None:
             filters["finished_at"] = {"$gt": _iso(finished_after)}
-        runs = [
-            RunSummary.model_validate(_public(r))
-            for r in self.store.find(self.runs_collection, filters)
-        ]
-        runs.sort(key=lambda r: r.started_at or "", reverse=True)
-        return runs[:limit] if limit is not None else runs
+        if limit is not None:
+            found = self.store.find_latest(self.runs_collection, filters, "started_at", limit)
+        else:
+            found = self.store.find(self.runs_collection, filters)
+            found = sorted(found, key=lambda r: r.get("started_at") or "", reverse=True)
+        return [RunSummary.model_validate(_public(r)) for r in found]
 
     # ------------------------------------------------------------------ helpers
 

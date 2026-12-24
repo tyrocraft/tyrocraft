@@ -699,6 +699,22 @@ class TestEngineParity:
         assert self.ids(engine, {"v": {"$exists": True}}) == [1, 2, 3]
         assert self.ids(engine, {"v": {"$exists": False}}) == [4]
 
+    def test_find_latest(self, engine):
+        times = ["2026-01-02", None, "2026-01-03", "2026-01-01", "2026-01-03"]
+        engine.insert_many("t", [{"n": n, "at": at} for n, at in enumerate(times)])
+        engine.insert("t", {"n": 5})
+        latest = lambda query, limit: [  # noqa: E731
+            doc["n"] for doc in engine.find_latest("t", query, "at", limit)
+        ]
+        assert latest(None, 3) == [2, 4, 0]  # equal ones as inserted
+        assert latest({"n": {"$ne": 4}}, 10) == [2, 0, 3, 1, 5]
+        assert latest({}, 0) == []
+
+    def test_distinct(self, engine):
+        engine.insert_many("t", [{"w": w} for w in ("b", "a", "b", None, 1, ["a"])] + [{}])
+        assert engine.distinct("t", "w") == ["a", "b"]
+        assert engine.distinct("none", "w") == []
+
     def test_ne_needs_the_field(self, engine):
         assert self.ids(engine, {"v": {"$ne": 1}}) == [1, 3]
         assert self.ids(engine, {"v": {"$ne": None}}) == [2, 3]

@@ -258,6 +258,19 @@ class NoSQLEngine(ABC):
         """
         pass
 
+    def find_latest(
+        self, collection: str, query: Optional[Dict[str, Any]], field: str, limit: int
+    ) -> List[Dict[str, Any]]:
+        """The ``limit`` documents matching the query with the highest ``field`` (a string,
+        e.g. an ISO time), highest first; those without it last."""
+        found = self.find(collection, query)
+        return sorted(found, key=lambda doc: doc.get(field) or "", reverse=True)[:limit]
+
+    def distinct(self, collection: str, field: str) -> List[str]:
+        """The different strings that documents of a collection have as ``field``, sorted."""
+        values = (doc.get(field) for doc in self.find(collection))
+        return sorted({value for value in values if isinstance(value, str)})
+
     def transaction(self) -> ContextManager[Any]:
         """A re-entrant block whose reads and writes no other user of the store interleaves.
 
@@ -761,6 +774,29 @@ class SQLiteEngine(NoSQLEngine):
                 [*params, limit or -1, skip or 0],
             )
             return [json.loads(row[0]) for row in rows]
+
+    def find_latest(
+        self, collection: str, query: Optional[Dict[str, Any]], field: str, limit: int
+    ) -> List[Dict[str, Any]]:
+        """The ``limit`` documents with the highest ``field``; only those are loaded."""
+        with self._lock:
+            where, params = self._where(collection, query)
+            rows = self._conn.execute(
+                f"SELECT doc FROM documents WHERE {where}"
+                f" ORDER BY {_value(field)} DESC, id LIMIT ?",
+                [*params, max(0, limit)],
+            )
+            return [json.loads(row[0]) for row in rows]
+
+    def distinct(self, collection: str, field: str) -> List[str]:
+        """The different strings that documents of a collection have as ``field``, sorted."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT DISTINCT {_value(field)} FROM documents"
+                f" WHERE collection = ? AND {_type(field)} = 'text' ORDER BY 1",
+                [collection],
+            )
+            return [row[0] for row in rows]
 
     def find_one(self, collection: str, query: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Find a single document matching a query."""
