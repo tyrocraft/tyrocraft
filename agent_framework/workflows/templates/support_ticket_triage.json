@@ -539,6 +539,7 @@
         "condition_type": "for_each",
         "iterate_over": "workflow_input.history",
         "max_iterations": 20,
+        "max_parallel_iterations": 3,
         "loop_body": [
           "summarize_message"
         ]

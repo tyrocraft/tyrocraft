@@ -1,6 +1,6 @@
 """WorkflowEngine.build() with MCP tools: the tool selector chooses each subtask's tools."""
 
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import Mock
 
 import pytest
@@ -12,7 +12,9 @@ from agent_framework.tests.mcp_test_server import build_server
 from agent_framework.tests.test_workflow_build import (
     CLARIFIER_OUTPUT,
     builder_responder,
+    by_subtask,
     scripted_llm,
+    subtask_index,
 )
 
 #: One model that can call tools, one that cannot
@@ -68,14 +70,16 @@ def _engine(notes: List[str], **kwargs: Any) -> Callable[[Callable[[str, Any], A
 def _responder(
     selections: List[Any], model: str = "tool-caller", max_tool_calls: Optional[int] = 4
 ) -> Callable[[str, Any], Any]:
-    """Builder answers; the tool selector answers ``selections`` in turn (lists of tool ids)."""
-    answers: Iterator[Any] = iter(selections)
-    base = builder_responder(["RICE", "ReAct"] * 10)
+    """Builder answers; the tool selector answers ``selections`` (lists of tool ids, see
+    ``by_subtask``)."""
+    selection = by_subtask(selections) if selections else None
+    base = builder_responder(["RICE", "ReAct"])
 
     def respond(node_id: str, generated: Any) -> Any:
         generated = base(node_id, generated)
         if node_id == "tool_selector":
-            tool_ids = next(answers)
+            assert selection is not None
+            tool_ids = selection()
             generated["selected_tools"] = [
                 {"tool_id": tool_id, "purpose": f"use {tool_id}"} for tool_id in tool_ids
             ]
@@ -138,7 +142,7 @@ class TestToolSelection:
         result, client = _engine(notes)(_responder([["calc/lookup"], []]))
         assert result.success, result.error
         recommender = _prompts(client, "Model Selection Specialist")
-        assert "calc/lookup" in recommender[0] and "calc/lookup" not in recommender[1]
+        assert {subtask_index(p): "calc/lookup" in p for p in recommender} == {0: True, 1: False}
         builder_prompts = _prompts(client, "Tools of the Subtask's Agent")
         assert any("use calc/lookup" in p for p in builder_prompts)
 

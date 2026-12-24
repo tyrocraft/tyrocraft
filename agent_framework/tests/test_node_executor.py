@@ -488,8 +488,37 @@ class TestLoopNodeExecution:
         result = node_executor.execute_node(node)
 
         assert result.success is True
-        # Should iterate until count is truthy (at least 1)
-        assert iteration_count >= 1
+        assert iteration_count == 1  # count is truthy after the first one
+
+    @pytest.mark.parametrize(
+        "met_after, max_iterations, expected", [(0, 5, 0), (2, 5, 2), (2, 2, 2), (3, 2, 2)]
+    )
+    def test_until_condition_counts_the_iterations_that_ran(
+        self, node_executor, met_after, max_iterations, expected
+    ):
+        """Not the check that ended the loop."""
+        router = node_executor._data_router
+        router.store_output("body", {"n": 0})
+
+        def run_body(nodes, strategy):
+            output = {"n": router.get_output("body")["n"] + 1}
+            router.store_output("body", output)
+            return [NodeExecutionResult(node_id="body", node_type="task", output=output)]
+
+        node_executor.set_group_executor(run_body)
+        config = {
+            "condition_type": "until_condition",
+            "success_condition": f"body.output.n >= {met_after}",
+            "loop_body": ["body"],
+            "max_iterations": max_iterations,
+        }
+
+        result = node_executor.execute_node(
+            {"node_id": "loop", "node_type": "loop", "loop_config": config}
+        )
+
+        assert result.output["iterations"] == len(result.output["results"]) == expected
+        assert result.metadata["actual_iterations"] == expected
 
     @pytest.mark.parametrize(
         "loop",

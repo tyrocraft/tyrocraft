@@ -446,6 +446,7 @@ class WorkflowBuilder:
                     "model_recommender",
                 ],
                 "max_iterations": 20,
+                "max_parallel_iterations": 3,
                 "accumulate_results": True,
             },
             "output_mapping": {"consumed_by": ["assemble"], "is_workflow_output": False},

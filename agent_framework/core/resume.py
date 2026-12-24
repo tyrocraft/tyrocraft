@@ -10,7 +10,8 @@ whether the new run restores it:
   run), model, tools, input mapping, conditions, ... Not names, descriptions,
   timeouts, retries, token limits or orchestration hints.
 - A loop that hadn't finished keeps its finished iterations, whatever changed in its
-  body, and goes on after them; a different body or list of items starts it over.
+  body, and goes on with the others (iterations that ran side by side may leave gaps);
+  a different body or list of items starts it over.
 - A workflow node that hadn't finished resumes its child run by the same rules. A
   finished one runs again if its child workflow changed.
 - A node chosen to resume from (#358) runs again as if it had changed. In a loop
@@ -54,6 +55,7 @@ _IGNORED = (
     "human_config.presentation",
     "human_config.timeout_seconds",
     "human_config.on_timeout",
+    "loop_config.max_parallel_iterations",
 )
 # When a loop ends and its output: worked out again after its finished iterations
 _LOOP_END = tuple(
@@ -276,6 +278,7 @@ class _Walk:
         changes: Dict[str, _Change],
     ):
         self.resumption, self.run_id, self.changes = resumption, run_id, changes
+        self.edits = changes  # without the node chosen to run again
         self.nodes = {n["node_id"]: n for n in definition["nodes"]}
         docs = furthest(resumption.checkpoints.documents(run_id))
         self.docs = [
@@ -323,9 +326,11 @@ class _Walk:
             repeated.add(parts[at])
             dropped += [d for d in self.docs if d.get("path") == container]
             if self.nodes[parts[at]].get("node_type") == "loop":
+                config = self.nodes[parts[at]].get("loop_config") or {}
                 at += 1
-                # One more than has a checkpoint: its child runs may have started
-                for later in range(int(parts[at]) + 1, self._last_iteration(container) + 2):
+                # Also those without a checkpoint: their child runs may have started
+                end = max(self._last_iteration(container) + 1, config.get("max_iterations", 10))
+                for later in range(int(parts[at]) + 1, end):
                     self.result.fresh.append(f"{container}/{later}")
                     dropped += [d for d in self.docs if belongs_to(d, f"{container}/{later}")]
             at += 1
@@ -335,7 +340,7 @@ class _Walk:
         gone = {id(d) for d in dropped}
         self.docs = [d for d in self.docs if id(d) not in gone]
         self.finished = {p: d for p, d in self.finished.items() if id(d) not in gone}
-        self.changes[parts[-1]] = _Change("chosen to run again")
+        self.changes = {**self.edits, parts[-1]: _Change("chosen to run again")}
 
     def visit(self, node_id: str, path: str, parent: Optional[str]) -> None:
         inside = self._inside(node_id)
@@ -392,17 +397,39 @@ class _Walk:
                 self.visit(member, f"{path}/{member}", node_id)
 
     def _loop(self, node: Doc, path: str, entry: Dict[str, Any]) -> None:
-        """Keep the finished iterations; the nodes of the one that hadn't finished are
+        """Keep the finished iterations; the nodes of those that hadn't finished are
         reused as elsewhere (in body order: a node reads later ones from before)."""
-        members = self._members(node)
-        current = self._last_iteration(path)
+        members, changes = self._members(node), self.changes
+        last, chosen = self._last_iteration(path), None
         if self._chosen_in(path):
-            current = int(str(self.from_node)[len(path) + 1 :].split("/", 1)[0])
-        elif all(f"{path}/{current}/{member}" in self.finished for member in members):
-            current += 1
-        entry["iterations"] = current
-        for member in members:
-            self.visit(member, f"{path}/{current}/{member}", node["node_id"])
+            last = chosen = int(str(self.from_node)[len(path) + 1 :].split("/", 1)[0])
+        unfinished = [
+            i for i in range(last + 1) if i == chosen or not self._finished_iteration(path, i, node)
+        ]
+        entry["iterations"] = last + 1 - len(unfinished)
+        for iteration in unfinished or [last + 1]:
+            # The chosen node runs again in its iteration, not in earlier ones
+            self.changes = self.edits if chosen not in (None, iteration) else changes
+            before = len(self.result.nodes)
+            for member in members:
+                self.visit(member, f"{path}/{iteration}/{member}", node["node_id"])
+            if len(unfinished) > 1:
+                for added in self.result.nodes[before:]:
+                    added["reason"] += f" (iteration {iteration})"
+        self.changes = changes
+
+    def _finished_iteration(self, path: str, iteration: int, node: Doc) -> bool:
+        """Whether all nodes of the loop's iteration finished, or one failed that ends it."""
+        for member in self._members(node):
+            doc = self.finished.get(f"{path}/{iteration}/{member}")
+            if doc is None:
+                return False
+            hints = self.nodes[member].get("orchestration_hints") or {}
+            if not doc["result"]["success"] and (
+                hints.get("critical_for_success") or not hints.get("can_fail_gracefully")
+            ):
+                return True
+        return True
 
     def _last_iteration(self, path: str) -> int:
         """The last iteration of the loop at ``path`` that a checkpoint is from, -1 without."""

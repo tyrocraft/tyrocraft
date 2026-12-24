@@ -218,7 +218,7 @@ Iterates over items or repeats until a condition is met.
 - `count`: Run the body `count` times (at most `max_iterations`)
 - `until_success`: Repeat until every body node succeeds in an iteration
 - `until_condition`: Repeat until `success_condition` is true (checked before each iteration)
-- `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see [Filtering items](#filtering-items))
+- `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see [Filtering items](#filtering-items)), and `max_parallel_iterations` runs several at the same time (see [Parallel iterations](#parallel-iterations))
 
 `max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output. With `accumulate_results: false` (default `true`), `results` holds only the last iteration's entry and `iterations` is still the full count: for long loops, or if only the last attempt matters.
 
@@ -241,6 +241,26 @@ A `for_each` loop can skip items with a `filter_condition`, evaluated for each i
 - **Limit.** `max_iterations` counts the processed items, not the skipped ones. The loop's metadata reports `items_total` and `items_filtered_out`.
 - **Errors.** A condition that can't be evaluated for an item fails the loop.
 - **Scope.** `filter_condition` is only valid with `for_each`.
+
+#### Parallel iterations
+
+A `for_each` loop runs its iterations one after another. With `max_parallel_iterations` (default 1), up to that many run at the same time, each with the body's nodes in sequence:
+
+```json
+"loop_config": {
+  "condition_type": "for_each",
+  "iterate_over": "workflow_input.messages",
+  "loop_body": ["summarize_message"],
+  "max_parallel_iterations": 3
+}
+```
+
+- **Each iteration has its own data.** Its nodes read the current item, the outputs of their own iteration and those from before the loop, not the outputs of other iterations. Leave the default if an iteration builds on the one before; `filter_condition` can't read outputs of the loop's body either. The other loop types always run in sequence, and validation refuses the setting for them.
+- **Results.** `results` is in item order, whatever finishes first, and nodes after the loop that read a body node's output get the last item's.
+- **The limit is per loop** and separate from `max_parallel`: nested parallel loops, and loops that run in parallel, multiply. Mind what a local model server can take.
+- **Failure and limits.** Once an iteration fails, or the token budget or time is used up, no other starts. Those running finish, then the loop fails; its retry runs all of them again. A cancelled run stops them all.
+- **Side effects** happen side by side: tools that change something run in any order, and a person may get several questions of the loop at once.
+- **[Agent memory](../../docs/guide/running-workflows.md#agent-memory).** What one iteration learns no longer reaches those that already run.
 
 **Loop Context and Data Flow:**
 

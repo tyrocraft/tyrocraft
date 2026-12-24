@@ -146,7 +146,7 @@ class TaskNodes(NodeBase):
             if group == CONTROL_GROUP:
                 lessons = [m for m in lessons if m["pinned"]]
         self._log_memory(node_id, used=lessons, group=group)  # exactly what the prompt gets
-        self._recalled[node_id] = (node_fingerprint, lessons)
+        self._data_router.recalled[node_id] = (node_fingerprint, lessons)
         return lessons
 
     def _log_memory(self, node_id: str, **memory: Any) -> None:
@@ -271,7 +271,7 @@ class TaskNodes(NodeBase):
                 continue
             source, lesson = found
             # Unknown in a resumed run that reuses the node's output: its latest run counts
-            source_fingerprint, used = self._recalled.get(source, (None, []))
+            source_fingerprint, used = self._data_router.recalled.get(source, (None, []))
             try:
                 stored = self._memory.teach(
                     self._workflow_id or "unknown",

@@ -277,8 +277,6 @@ class NodeBase:
         self._default_model = default_model
         self._model_endpoints = dict(model_endpoints or {})
         self._memory = memory
-        # Each task node's fingerprint and the lessons its prompt got, in this run
-        self._recalled: Dict[str, Tuple[str, List[Dict[str, Any]]]] = {}
         self._workflow_version = workflow_version
         self._escalations = escalations
         self._functions = functions if functions is not None else {}

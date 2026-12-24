@@ -236,6 +236,7 @@
           "model_recommender"
         ],
         "max_iterations": 20,
+        "max_parallel_iterations": 3,
         "accumulate_results": true
       },
       "output_mapping": {
@@ -1022,7 +1023,7 @@
     "workflow_name": "Workflow Builder",
     "version": "4.0.0",
     "environment": "production",
-    "generated_at": "2026-12-21T18:00:06.357669+00:00",
+    "generated_at": "2026-12-24T17:54:54.737367+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

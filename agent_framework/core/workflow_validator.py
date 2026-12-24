@@ -877,7 +877,8 @@ class WorkflowValidator:
         """Validate loop node configuration.
 
         Checks:
-        - a filter_condition is only used with condition_type 'for_each'
+        - filter_condition and max_parallel_iterations are only used with condition_type
+          'for_each'
         - a 'for_each' loop names what to iterate over (iterate_over)
 
         Args:
@@ -892,11 +893,12 @@ class WorkflowValidator:
             node_id = node.get("node_id", "unknown")
             loop_config = node.get("loop_config", {})
             condition_type = loop_config.get("condition_type")
-            if "filter_condition" in loop_config and condition_type != "for_each":
-                errors.append(
-                    f"Loop node '{node_id}' has a filter_condition, which only applies to "
-                    f"condition_type 'for_each' (got '{condition_type}')"
-                )
+            for setting in ("filter_condition", "max_parallel_iterations"):
+                if setting in loop_config and condition_type != "for_each":
+                    errors.append(
+                        f"Loop node '{node_id}' has a {setting}, which only applies to "
+                        f"condition_type 'for_each' (got '{condition_type}')"
+                    )
             if condition_type == "for_each" and not loop_config.get("iterate_over"):
                 errors.append(f"Loop node '{node_id}' (for_each) has no iterate_over")
         return len(errors) == 0, errors

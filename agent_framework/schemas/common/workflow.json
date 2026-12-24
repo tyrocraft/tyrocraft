@@ -313,6 +313,12 @@
           "description": "Only for 'for_each': condition each item must meet to be processed, with the item as 'item' (e.g. \"item.method == 'RICE'\", \"item.score >= workflow_input.min_score\", \"$.item.tags[0] == 'urgent'\"). Items that fail it are skipped; max_iterations counts processed items.",
           "minLength": 1
         },
+        "max_parallel_iterations": {
+          "type": "integer",
+          "description": "Only for 'for_each': how many iterations run at the same time (1: one after another). An iteration that runs beside others can't read their outputs.",
+          "minimum": 1,
+          "default": 1
+        },
         "loop_body": {
           "type": "array",
           "items": {
