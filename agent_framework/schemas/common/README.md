@@ -160,7 +160,7 @@ Every definition of the common schemas, with its `description`:
 | `enums.json` | `operation_type` | Type of operation for subtask execution | `common/fields.json`, `task_decomposer_output_schema.json` |
 | `enums.json` | `prompt_method` | Prompt engineering method | `common/method_recommendation.json`, `method_recommender_input_schema.json`, `method_recommender_output_schema.json`, `workflow_assembler_input_schema.json` |
 | `enums.json` | `prompt_method_extended` | Extended prompt engineering methods | `common/method_recommendation.json` |
-| `enums.json` | `capability_dimension` | Model capability dimensions that can be scored (0-1 scale) |  |
+| `enums.json` | `capability_dimension` | Model capability dimensions that can be scored (0-1 scale) | `model_metadata_curator_output_schema.json`, `model_recommender_input_schema.json` |
 | `enums.json` | `model_capability` | AI model capabilities for requirements and filtering | `common/orchestration.json`, `model_recommender_input_schema.json` |
 | `enums.json` | `domain_tag` | Domain expertise tags for model filtering and matching | `common/orchestration.json`, `model_metadata_curator_output_schema.json` |
 | `enums.json` | `reasoning_depth` | Required reasoning capability level | `common/orchestration.json` |

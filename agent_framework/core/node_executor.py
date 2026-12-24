@@ -1581,12 +1581,7 @@ class NodeExecutor:
 
         # Check required capabilities
         for cap in required_caps:
-            cap_score = capability_scores.get(cap, 0.0)
-            if cap_score < ModelRegistry.CAPABILITY_THRESHOLD_REQUIRED:
-                logger.debug(
-                    f"Model {model_id} does not meet required capability {cap}: "
-                    f"score {cap_score} < {ModelRegistry.CAPABILITY_THRESHOLD_REQUIRED}"
-                )
+            if not ModelRegistry.meets_capability(model, cap):
                 return False
 
         # Check context window

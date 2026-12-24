@@ -212,6 +212,8 @@ for model in top_models:
 | Context window | 15% | A model below `min_context_window` is rejected; one that meets it (or no minimum) gets the full weight |
 | Domain tags | 10% | Share of the requested tags the model has; half weight when none are given |
 
+**Capability scores.** `capability_scores` counts first. The curator records no score for `function_calling`, `tool_use` and `streaming`: without one, `performance_characteristics.supports_function_calling` (for the first two) and `supports_streaming` count, `true` as 1.0 and `false` as 0.0. A capability that is `null` or missing is unknown and counts as not supported; when it is required, the log warns with the model's ID, so you know which entry to complete.
+
 **Requirements:**
 ```python
 requirements = {
@@ -243,8 +245,8 @@ Models are returned in `ModelRecommender` input format (available_models):
         "json_mode": True                            # json_output >= 0.6
     },
     "temperature_range": {
-        "recommended_min": 0.0,                      # From default_parameters
-        "recommended_max": 1.0,
+        "recommended_min": 0.0,                      # From default_parameters.temperature: a number is the default,
+        "recommended_max": 1.0,                      # an object has deterministic (min), creative (max), balanced
         "default": 0.7
     },
     "performance_characteristics": {

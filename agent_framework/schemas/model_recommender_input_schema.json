@@ -48,9 +48,12 @@
           },
           "capabilities": {
             "type": "array",
-            "description": "List of model capabilities (from model_capability enum)",
+            "description": "List of model capabilities and of scored dimensions the model is good at",
             "items": {
-              "$ref": "common/enums.json#/$defs/model_capability"
+              "anyOf": [
+                { "$ref": "common/enums.json#/$defs/model_capability" },
+                { "$ref": "common/enums.json#/$defs/capability_dimension" }
+              ]
             }
           },
           "context_window": {

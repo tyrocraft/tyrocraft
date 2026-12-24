@@ -68,6 +68,13 @@ class ModelRegistry:
     # Reasoning depth to score mapping
     REASONING_DEPTH_SCORES = {"basic": 0.4, "intermediate": 0.6, "advanced": 0.75, "expert": 0.9}
 
+    # Capabilities the curator records as a performance characteristic, not as a score
+    CAPABILITY_FLAGS = {
+        "function_calling": "supports_function_calling",
+        "tool_use": "supports_function_calling",
+        "streaming": "supports_streaming",
+    }
+
     def __init__(
         self,
         db_path: str = "./data/model_registry.db",
@@ -287,6 +294,46 @@ class ModelRegistry:
 
         return result
 
+    @classmethod
+    def capability_score(cls, model: Dict[str, Any], capability: str) -> Optional[float]:
+        """How well a model supports a capability.
+
+        Args:
+            model: Model metadata from registry
+            capability: Capability name
+
+        Returns:
+            Its score in ``capability_scores``; without one, 1.0 or 0.0 by the matching
+            ``supports_*`` flag; None if the entry records neither (support unknown)
+        """
+        score = model.get("capability_scores", {}).get(capability)
+        if score is None and capability in cls.CAPABILITY_FLAGS:
+            flags = model.get("performance_characteristics", {})
+            score = flags.get(cls.CAPABILITY_FLAGS[capability])
+        return None if score is None else float(score)
+
+    @classmethod
+    def meets_capability(cls, model: Dict[str, Any], capability: str) -> bool:
+        """Whether a model may be selected for a required capability; logs why not.
+
+        Unknown support counts as not supported. The warning names the model, so
+        that its entry can be completed.
+        """
+        score = cls.capability_score(model, capability)
+        if score is None:
+            logger.warning(
+                f"Model {model.get('model_id')} rejected: its registry entry does not say "
+                f"whether it supports the required capability {capability}"
+            )
+            return False
+        if score < cls.CAPABILITY_THRESHOLD_REQUIRED:
+            logger.debug(
+                f"Model {model.get('model_id')} rejected: "
+                f"capability {capability} score {score} < {cls.CAPABILITY_THRESHOLD_REQUIRED}"
+            )
+            return False
+        return True
+
     def _calculate_match_score(self, model: Dict[str, Any], requirements: Dict[str, Any]) -> float:
         """
         Calculate matching score between a model and requirements.
@@ -324,15 +371,9 @@ class ModelRegistry:
         if required_caps:
             required_score = 0.0
             for cap in required_caps:
-                cap_score = capability_scores.get(cap, 0.0)
-                if cap_score < self.CAPABILITY_THRESHOLD_REQUIRED:
-                    # Model doesn't meet required capability
-                    logger.debug(
-                        f"Model {model.get('model_id')} rejected: "
-                        f"capability {cap} score {cap_score} < {self.CAPABILITY_THRESHOLD_REQUIRED}"
-                    )
+                if not self.meets_capability(model, cap):
                     return 0.0  # Reject model
-                required_score += cap_score
+                required_score += self.capability_score(model, cap) or 0.0
             # Normalize by number of required capabilities
             required_score = (required_score / len(required_caps)) * 0.4
             score += required_score
@@ -343,7 +384,7 @@ class ModelRegistry:
         if optional_caps:
             optional_score = 0.0
             for cap in optional_caps:
-                cap_score = capability_scores.get(cap, 0.0)
+                cap_score = self.capability_score(model, cap) or 0.0
                 if cap_score >= self.CAPABILITY_THRESHOLD_OPTIONAL:
                     optional_score += cap_score
             # Normalize by number of optional capabilities
@@ -428,8 +469,8 @@ class ModelRegistry:
         # Get capabilities with score above threshold
         capabilities = [
             cap
-            for cap, score in capability_scores.items()
-            if score >= self.CAPABILITY_THRESHOLD_REQUIRED
+            for cap in dict.fromkeys([*capability_scores, *self.CAPABILITY_FLAGS])
+            if (self.capability_score(model, cap) or 0.0) >= self.CAPABILITY_THRESHOLD_REQUIRED
         ]
 
         # Determine structured output support
@@ -439,8 +480,10 @@ class ModelRegistry:
             "json_mode": json_output_score >= 0.6,
         }
 
-        # Get temperature range
+        # Get temperature range (the curator gives a number: the default)
         temp_config = default_params.get("temperature", {})
+        if isinstance(temp_config, (int, float)):
+            temp_config = {"balanced": temp_config}
         temperature_range = {
             "recommended_min": temp_config.get("deterministic", 0.0),
             "recommended_max": temp_config.get("creative", 1.0),
