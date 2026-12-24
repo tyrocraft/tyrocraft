@@ -883,7 +883,7 @@ def test_save_refuses_a_symlinked_folder_leading_outside(
 
 
 def test_save_needs_json_a_size_limit_and_a_folder(
-    save_client: TestClient, store_path: Path, workflows_dir: Path
+    save_client: TestClient, tmp_path: Path, workflows_dir: Path
 ) -> None:
     from agent_framework.studio import MAX_VALIDATE_BYTES
 
@@ -893,7 +893,8 @@ def test_save_needs_json_a_size_limit_and_a_folder(
     assert _save(save_client, "a.json", too_big).status_code == 413
     assert _save(save_client, "a.json", b"{").status_code == 400
     assert list(workflows_dir.iterdir()) == []
-    with TestClient(create_app(store_path, None)) as client:
+    # A store of its own: the first app still writes its TinyDB file
+    with TestClient(create_app(tmp_path / "other.sqlite", None)) as client:
         assert _save(client, "a.json", body).status_code == 404
 
 
