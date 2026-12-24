@@ -765,6 +765,7 @@ The example workflows, one per feature, are listed in the [Quick Start](../../RE
   - Nodes outside the loop may not use these loop-only references
 - **Config templates**: every `${...}` template in `execution_config` or `model_requirements.selected_model` references `workflow_input...` or `<node_id>.output...` of an existing upstream node (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node) or is a loop context reference, e.g. `Node 'summarize' execution_config.temperature template '${ghost.output.t}' references non-existent node 'ghost'`
 - **Component schemas**: agent component `input_schema`/`output_schema` sources are complete and inline schemas are valid JSON Schemas
+- **Node configs**: every task, group, conditional, aggregator and loop node has its `agent_component`, `group_nodes`, `conditional_config`, `aggregation_config` or `loop_config`, e.g. `Task node 'summarize' is missing agent_component`
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
 - **Tool nodes**: tool nodes and only they have a `tool_config`
 - **Function nodes**: function nodes and only they have a `function_config`; that it names a function the engine knows is checked by the engine
@@ -793,7 +794,7 @@ The `validation` block switches groups of these checks off; a missing flag (or b
 | `validate_data_flow` | **Data flow** and **Config templates** |
 | `validate_schemas` | **Component schemas**: each agent component `input_schema`/`output_schema` has the field its `source_type` needs (`inline`, `file_path` or `reference`) and an inline schema is a valid draft-07 JSON Schema |
 
-The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **Function nodes**, **Tool nodes**, **Workflow nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
+The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Node configs**, **Aggregators, switches and loops**, **Function nodes**, **Tool nodes**, **Workflow nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
 
 Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 

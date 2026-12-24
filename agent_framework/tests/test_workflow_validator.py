@@ -1009,17 +1009,34 @@ class TestWorkflowValidatorSwitchNodes:
             "workflow_name": "Prompt Method Routing Workflow",
             "version": "1.0.0",
             "nodes": [
-                {"node_id": "method_recommender", "node_type": "task", "dependencies": []},
-                {"node_id": "rice_builder", "node_type": "task", "dependencies": ["method_router"]},
+                {
+                    "node_id": "method_recommender",
+                    "node_type": "task",
+                    "agent_component": {},
+                    "dependencies": [],
+                },
+                {
+                    "node_id": "rice_builder",
+                    "node_type": "task",
+                    "agent_component": {},
+                    "dependencies": ["method_router"],
+                },
                 {
                     "node_id": "create_builder",
                     "node_type": "task",
+                    "agent_component": {},
                     "dependencies": ["method_router"],
                 },
-                {"node_id": "cot_builder", "node_type": "task", "dependencies": ["method_router"]},
+                {
+                    "node_id": "cot_builder",
+                    "node_type": "task",
+                    "agent_component": {},
+                    "dependencies": ["method_router"],
+                },
                 {
                     "node_id": "default_builder",
                     "node_type": "task",
+                    "agent_component": {},
                     "dependencies": ["method_router"],
                 },
                 {
@@ -1314,11 +1331,13 @@ class TestWorkflowValidatorLoopContext:
                 {
                     "node_id": "extract_sections",
                     "node_type": "task",
+                    "agent_component": {},
                     "dependencies": [],
                 },
                 {
                     "node_id": "process_section",
                     "node_type": "task",
+                    "agent_component": {},
                     "dependencies": [],
                     "input_mapping": {
                         "section": {"from": "section_processing_current_item.output.section_text"}
@@ -1327,6 +1346,7 @@ class TestWorkflowValidatorLoopContext:
                 {
                     "node_id": "classify_section",
                     "node_type": "task",
+                    "agent_component": {},
                     "dependencies": [],
                     "input_mapping": {
                         "processed": {"from": "process_section.output.result"},
@@ -1450,6 +1470,33 @@ class TestWorkflowValidatorOrchestrationHints:
     @pytest.mark.parametrize("graceful, critical", [(False, False), (True, False), (False, True)])
     def test_other_combinations_are_valid(self, validator, graceful, critical):
         assert validator.validate(self._workflow(graceful, critical)) == (True, [])
+
+
+class TestWorkflowValidatorNodeConfigs:
+    """A node without the config its node_type runs from is refused before the run (#438)."""
+
+    @pytest.mark.parametrize(
+        "node_type, key",
+        [
+            ("task", "agent_component"),
+            ("group", "group_nodes"),
+            ("conditional", "conditional_config"),
+            ("aggregator", "aggregation_config"),
+            ("loop", "loop_config"),
+        ],
+    )
+    def test_missing_config_is_refused(self, node_type, key):
+        workflow = json.loads(TestWorkflowValidatorSingleTask.EXAMPLE.read_text(encoding="utf-8"))
+        workflow["execution_strategy"] = "sequential"
+        first = workflow["nodes"][0]["node_id"]
+        workflow["nodes"].append(
+            {"node_id": "the_node", "node_type": node_type, "dependencies": [first]}
+        )
+        expected = [f"{node_type.capitalize()} node 'the_node' is missing {key}"]
+        engine = WorkflowEngine(llm_client=MagicMock(), default_model="gpt-4")
+
+        assert engine.validate(workflow) == (False, expected)
+        assert engine.preflight(workflow, {}) == expected
 
 
 class TestWorkflowValidatorConfigTemplates:
