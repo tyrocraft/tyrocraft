@@ -19,7 +19,6 @@ from openai import OpenAI
 from agent_framework.core import (
     ModelRegistry,
     SchemaLoader,
-    SchemaResolver,
     WorkflowEngine,
     WorkflowExecutionResult,
     get_workflow_builder_definition,
@@ -27,6 +26,7 @@ from agent_framework.core import (
 from agent_framework.core.functions import FunctionError
 from agent_framework.core.llm_client import openai_client
 from agent_framework.core.model_discovery import ModelDiscoveryError, assumed_model
+from agent_framework.core.schema_resolver import SchemaResolver
 from agent_framework.core.workflow_assembly import (
     WorkflowAssemblyError,
     assemble_workflow,

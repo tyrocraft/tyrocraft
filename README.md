@@ -114,6 +114,8 @@ print(f"Workflow completed: {result.success}")
 print(f"Output: {json.dumps(result.output, indent=2)}")
 ```
 
+**Imports.** What you need comes from `agent_framework.core`; the [public API](./docs/guide/public-api.md) lists the supported names.
+
 **Choosing the model.** The bundled example workflows set no model, so pass `default_model` (the model your server serves) to run them. How a task node's model is chosen otherwise (`selected_model`, the model registry, `suggested_model`) is in the [AgentComponent Configuration](./agent_framework/docs/workflow_definition_schema.md#agentcomponent-configuration) reference.
 
 **Your own schemas and prompts.** Keep them in your project, e.g. next to your workflow files, and pass their directories:
@@ -170,6 +172,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Model Registry](docs/guide/model-registry.md) | The model registry stores metadata about available models, enabling intelligent model selection based on task requirements. |
 | [Orchestrating Workflows with Prefect](docs/guide/prefect.md) | Prefect adds scheduling, monitoring and distributed execution around workflow runs: run `engine.execute()` inside a Prefect task. |
 | [Project assets](docs/guide/project-assets.md) | Your workflows, schemas, prompts and MCP configurations are *assets*: `(kind, path)` with text content, kept byte for byte. |
+| [Public API](docs/guide/public-api.md) | What library users import comes from `agent_framework.core`, and this page lists it: these names stay, or are deprecated before they go. |
 | [Running Workflows](docs/guide/running-workflows.md) | `engine.execute()` validates a workflow definition, runs it and returns its result; this page covers the run itself, its execution plan, failures, intermediate outputs and agent memory. |
 | [Serving LLMs with vLLM and SGlang](docs/guide/serving-models.md) | The framework integrates with LLM serving engines through OpenAI-compatible APIs. |
 | [Workflow Status Logging](docs/guide/status-logging.md) | A `WorkflowStatusLogger` records the status of every run and every node execution, including nodes run inside groups, loops, switches and conditionals. |

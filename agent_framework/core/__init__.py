@@ -20,14 +20,15 @@ This package provides the foundational components for building LLM-based agents:
 - workflow_analytics: KPIs per workflow and node over the last runs, trends, marks of a run
 - get_workflow_builder_definition: Meta-workflow for building agent workflows from task_clarifier output
 
+``__all__`` is the public API, described in ``docs/guide/public-api.md``.
 """
 
 import json
 import warnings
 from typing import TYPE_CHECKING, Any, Optional, cast
 
-from .agent_component import AgentComponent, ChatCompletionsClient
-from .agent_memory import NodeMemory
+from .agent_component import AgentComponent, ChatCompletionsClient, ExecutionMetadata
+from .agent_memory import LessonConflict, NodeMemory
 from .assets import (
     Asset,
     AssetCatalog,
@@ -39,13 +40,22 @@ from .assets import (
     bundled_assets,
     copy_assets,
 )
+from .checkpoints import CheckpointStore
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
-from .data_router import DataRouter
-from .dependency_graph import DependencyGraph
+from .dependency_graph import execution_plan
+from .escalations import (
+    EscalationConflict,
+    EscalationError,
+    EscalationNotFound,
+    EscalationStore,
+    EscalationValidationError,
+)
+from .functions import FunctionContext, FunctionError
 from .log_handler import StoreLogHandler, log_records
 from .mcp_tools import MCPConfigError, MCPToolManager, ToolConnectionError, load_mcp_config
+from .model_discovery import ModelDiscoveryError, discover_models
 from .model_registry import ModelRegistry
-from .node_executor import NodeExecutionResult, NodeExecutor
+from .node_executor import NodeExecutionResult
 from .nosql_engine import (
     NoSQLEngine,
     SQLiteEngine,
@@ -56,11 +66,16 @@ from .nosql_engine import (
 )
 from .prebuilt_agent_component import PrebuiltAgentComponent
 from .prompt_loader import PromptLoader
-from .result_aggregator import ResultAggregator
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
 from .schema_loader import SchemaLoader, SchemaReferenceError
-from .schema_resolver import SchemaResolver
+from .schema_utils import (
+    build_field_path,
+    extract_field_paths,
+    get_field_schema_by_path,
+    normalize_type,
+    traverse_schema_properties,
+)
 from .schema_validator import SchemaValidator
 from .status_logger import WorkflowStatusLogger
 from .subworkflows import PREBUILT_WORKFLOWS_DIR
@@ -123,18 +138,23 @@ def get_workflow_builder_definition() -> dict:
 
 
 if TYPE_CHECKING:
-    from .analytics import workflow_analytics
+    from .analytics import analytics_overview, node_analysis, workflow_analytics, workflow_history
 
     WORKFLOW_BUILDER_DEFINITION: dict
 else:  # hidden from type checkers, which would accept any name of a module with __getattr__
 
     def __getattr__(name: str) -> Any:
-        """``workflow_analytics``, loaded on first use, and the deprecated
+        """The analytics functions, loaded on first use, and the deprecated
         ``WORKFLOW_BUILDER_DEFINITION``."""
-        if name == "workflow_analytics":
-            from .analytics import workflow_analytics
+        if name in {
+            "analytics_overview",
+            "node_analysis",
+            "workflow_analytics",
+            "workflow_history",
+        }:
+            from . import analytics
 
-            return workflow_analytics
+            return getattr(analytics, name)
         if name == "WORKFLOW_BUILDER_DEFINITION":
             warnings.warn(
                 "WORKFLOW_BUILDER_DEFINITION is deprecated; use get_workflow_builder_definition()",
@@ -152,10 +172,16 @@ __all__ = [
     "SchemaValidator",
     "SchemaComparator",
     "SchemaGuidance",
+    "build_field_path",
+    "extract_field_paths",
+    "get_field_schema_by_path",
+    "normalize_type",
+    "traverse_schema_properties",
     # Agent components
     "AgentComponent",
     "ChatCompletionsClient",
     "PrebuiltAgentComponent",
+    "ExecutionMetadata",
     # Core exceptions
     "InputValidationError",
     "OutputValidationError",
@@ -179,6 +205,8 @@ __all__ = [
     "MCPConfigError",
     "MCPToolManager",
     "ModelRegistry",
+    "ModelDiscoveryError",
+    "discover_models",
     "ToolConnectionError",
     "load_mcp_config",
     # Prompts
@@ -190,13 +218,21 @@ __all__ = [
     "StoreLogHandler",
     "log_records",
     "NodeMemory",
+    "LessonConflict",
+    "CheckpointStore",
+    "EscalationStore",
+    "EscalationError",
+    "EscalationNotFound",
+    "EscalationConflict",
+    "EscalationValidationError",
+    "FunctionContext",
+    "FunctionError",
+    "analytics_overview",
+    "node_analysis",
     "workflow_analytics",
+    "workflow_history",
     "WorkflowValidator",
-    "DependencyGraph",
-    "SchemaResolver",
-    "DataRouter",
-    "ResultAggregator",
-    "NodeExecutor",
+    "execution_plan",
     "NodeExecutionResult",
     # Workflow exceptions
     "WorkflowError",

@@ -22,7 +22,7 @@ kpis = workflow_analytics(status, "feedback_pipeline", run_id=run_id)   # kpis["
 Over a longer history, and for one node in depth:
 
 ```python
-from agent_framework.core.analytics import analytics_overview, node_analysis, workflow_history
+from agent_framework.core import analytics_overview, node_analysis, workflow_history
 
 analytics_overview(status)                     # one row per workflow, degrading ones first
 history = workflow_history(status, "feedback_pipeline", last=200)   # last=None: all runs

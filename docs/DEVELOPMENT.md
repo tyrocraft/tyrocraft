@@ -25,6 +25,7 @@ Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config 
 - **Stores.** Users have their own `NoSQLEngine`s: give it no new abstract methods or arguments. Add a method with a default built on `find`, and override it in `SQLiteEngine` where SQL is faster. After a change to queries or indexes, measure all frequent queries, not only the one to fix.
 - **Models.** Responses are validated, so a field typed too narrowly turns a correct answer into a 500: use `Optional[...] = None` for what may be missing and `Number` for what may be whole.
 - **Dependencies.** Declare every package the code imports in `pyproject.toml`, also one that another dependency brings along (`test_packaging.py`).
+- **Public API.** `agent_framework.core` exports only what users need, listed on [its page](guide/public-api.md). Import anything else from its module, and change the export and the page together (`test_public_api.py`).
 - **JSON Schemas.** Check them with `schema_validator.check_schema`, which remembers valid ones, not with `Draft7Validator.check_schema`.
 - **Lessons from errors** ([agent memory](guide/running-workflows.md#agent-memory)) must not quote output values, which may be personal data: build their text with `agent_memory.lesson_from_error`.
 

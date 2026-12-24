@@ -6,7 +6,8 @@ from unittest.mock import Mock
 
 from openai import OpenAI
 
-from agent_framework.core import DataRouter, WorkflowEngine, get_workflow_builder_definition
+from agent_framework.core import WorkflowEngine, get_workflow_builder_definition
+from agent_framework.core.data_router import DataRouter
 from agent_framework.tests.test_workflow_build import (
     CLARIFIER_OUTPUT,
     MODELS,
