@@ -31,7 +31,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 | 2 | `validate()` refuses nodes without their config | #438 | done | #446 |
 | 3 | Curated models: tools and temperature | #442 | done | #447 |
 | 4 | Packaging: declare `pydantic` and `anyio`, no tests in the wheel | #439, #440 | done | #448 |
-| 5 | Workflow builder generator: `--check`, tests, CI | | open | |
+| 5 | Workflow builder generator: `--check`, tests, CI | | done | #449 |
 | 6 | Drop `strict` and `retry_failed_workflow`; implement `coerce_types` | #435, #437, #434 | open | |
 | 7 | Remove unused code | #441 step 4 | open | |
 | 8 | Share duplicated code, `RunLimits`, simpler type checks | #441 step 5 | open | |
@@ -50,7 +50,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 2. Done: `WorkflowValidator.validate_node_configs`.
 3. Done: `ModelRegistry.capability_score` and `meets_capability`.
 4. Done: `pyproject.toml`, held by `test_packaging.py`.
-5. `scripts/rebuild_workflow_builder.py` has no test. Its output differs from the shipped `workflow_builder.json` only in the timestamp, so add `--check` (as `generate_docs` has): exit 1 if the shipped file is out of date, ignoring the timestamp, and don't rewrite the file when only the timestamp would change. A test runs the check, so CI and `ci_local.sh` protect it. Bring the script up to date where its docstring or options no longer fit. Document it where `generate_docs` is (`docs/DEVELOPMENT.md`). From then on, change the workflow builder in the script only.
+5. Done: *Changing the workflow builder* in `docs/DEVELOPMENT.md`.
 6. Removing the settings makes the schema refuse workflows that set them, saved ones and templates too: check what the bundled files, the assembler, the Studio's editor and saved workflows of users contain, and give a helpful error or drop the two keys on load if they are common there (the assembler's output schema offered `strict`). Then `coerce_types` as in #434.
 7. As listed in #441 step 4, with decision 2. Tests of the removed methods go too; where a test only used one as a helper, keep the test.
 8. As listed in #441 step 5, except constructors and test helpers. Also the `WorkflowEngine` constructor: about 100 lines of repeated type checks become one small helper; the error messages stay the same.
@@ -76,3 +76,4 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **#2.** `method_recommender_parallel` in `examples/workflows/workflow_builder_template.json` is a loop node with an `agent_component` that never runs, so a config of another node type is not refused for the five types of #438. Many tests use a minimal workflow schema of their own; a node there still needs its config key (`"agent_component": {}` is enough for a validation test).
 - **#3.** `test_curated_models.curated()` builds a registry entry that is valid by the curator's schema; use it instead of a handwritten one.
 - **#4.** The wheel has everything in `agent_framework/` except `tests/`: code that the package needs at run time must not live there (task 9). `test_packaging.py` fails if a module imports a package that `pyproject.toml` doesn't declare. `test_save_needs_json_a_size_limit_and_a_folder` (`test_studio.py`) sometimes fails in an environment without `mcp` (two Studio apps on one TinyDB file); not seen in `.venv`.
+- **#5.** Change `workflow_builder.json` only in `scripts/rebuild_workflow_builder.py`, then run it; `test_rebuild_workflow_builder.py` fails otherwise. The script validates the definition with the bundled schemas, so change a schema first (task 12: the new limit in `loop_config`).

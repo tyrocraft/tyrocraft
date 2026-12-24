@@ -82,6 +82,17 @@ For a component that only your application uses, `PrebuiltAgentComponent` with y
 
 Write docstrings (Google style) for public classes and functions.
 
+## Changing the workflow builder
+
+`agent_framework/workflows/workflow_builder.json` is generated. Change it in [`agent_framework/scripts/rebuild_workflow_builder.py`](../agent_framework/scripts/rebuild_workflow_builder.py), never by hand, then regenerate:
+
+```bash
+python -m agent_framework.scripts.rebuild_workflow_builder           # rewrite the file if it is stale
+python -m agent_framework.scripts.rebuild_workflow_builder --check   # exit 1 if it is stale
+```
+
+Both validate the definition and ignore the timestamp in its `metadata`. `test_rebuild_workflow_builder.py` runs the check, so a change by hand or a forgotten regeneration fails in CI.
+
 ## Documentation
 
 The documentation describes what the code does today, and changes in the same pull request as the code.
