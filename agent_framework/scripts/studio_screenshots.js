@@ -56,10 +56,14 @@ async function compare([png, old]) {
     });
     await context.addInitScript(() => localStorage.setItem("workflow-studio.responder", "Alex Kim"));
     await context.clock.setFixedTime(DEMO_NOW);
+    let [inFlight, lastRequest] = [0, 0]; // the page's API requests, but for its event stream
     await context.route(/\/api\//, async (route) => {
       if (/\/events(\?|$)/.test(route.request().url())) return route.continue();
+      inFlight += 1;
       const response = await route.fetch();
-      return route.fulfill({ response, body: steady(await response.text()) });
+      await route.fulfill({ response, body: steady(await response.text()) });
+      inFlight -= 1;
+      lastRequest = Date.now();
     });
     const page = await context.newPage();
     await page.goto(`${job.url}/#${shot.page}`);
@@ -69,7 +73,9 @@ async function compare([png, old]) {
       await page.getByPlaceholder(shot.fill).fill(shot.fill);
       await page.getByPlaceholder(shot.fill).blur();
     }
-    await page.waitForTimeout(1000); // parts that load after the page
+    // Parts that load after the page, some with one request after the other
+    lastRequest = Date.now();
+    while (inFlight || Date.now() - lastRequest < 1000) await page.waitForTimeout(50);
     await page.evaluate((runs) => {
       const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       while (texts.nextNode()) {
@@ -87,6 +93,7 @@ async function compare([png, old]) {
     const old = fs.existsSync(file) ? `data:image/webp;base64,${fs.readFileSync(file, "base64")}` : null;
     const webp = await blank.evaluate(compare, [`data:image/png;base64,${png}`, old]);
     if (webp) fs.writeFileSync(file, Buffer.from(webp.split(",")[1], "base64"));
+    await context.unrouteAll({ behavior: "ignoreErrors" }); // a request may still be in flight
     await context.close();
     return webp ? name : null;
   };

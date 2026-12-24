@@ -200,7 +200,7 @@ def _named(node_id: str, dependencies=(), **fields: Any) -> Dict[str, Any]:
 
 @pytest.mark.parametrize("strategy", ["dag", "parallel"])
 def test_a_node_starts_once_its_dependencies_are_done(make_engine, strategy):
-    # slow is only answered once fast's successors ran: it must not hold them up
+    # slow is only answered once third was asked: it must not hold fast's successors up
     client = GatedClient({"slow": "third"})
     nodes = [
         _named("slow"),
@@ -212,7 +212,8 @@ def test_a_node_starts_once_its_dependencies_are_done(make_engine, strategy):
     result = make_engine(client).execute(_workflow(strategy, nodes), {})
 
     assert result.success, result.error
-    assert list(result.node_results) == ["fast", "second", "third", "slow"]
+    # third and slow then finish in either order
+    assert list(result.node_results)[:2] == ["fast", "second"]
 
 
 @pytest.mark.parametrize(

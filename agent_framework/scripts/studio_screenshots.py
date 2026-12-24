@@ -142,7 +142,9 @@ def _demo_studio(folder: Path) -> Iterator[tuple[str, Dict[str, str]]]:
         ids = _seed(client)
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off"))
+        # Idle connections stay open: Playwright may reuse one just as the server closes it
+        config = uvicorn.Config(app, log_level="warning", lifespan="off", timeout_keep_alive=300)
+        server = uvicorn.Server(config)
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:

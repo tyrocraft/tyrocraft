@@ -1301,14 +1301,16 @@ const [url, run] = process.argv.slice(1);
     };
   });
   // Undo and Redo span the graph's Copy as Mermaid below them, on the bar's one line
-  // The tools sit on the canvas, which shows the whole graph below them
+  // The tools sit on the canvas, which shows the whole graph below them (fitted a moment after it is drawn)
   await page.locator(".editor-canvas svg.graph g.node").first().waitFor();
-  out.canvas = await page.evaluate(() => {
+  const canvas = () => {
     const box = (e) => e.getBoundingClientRect();
     const [tools, svg] = [".graph-tools", "svg.graph"].map((s) => box(document.querySelector(`.editor-canvas ${s}`)));
     return [svg.top < tools.top + 1.6, [...document.querySelectorAll(".editor-canvas g.node")]
       .every((node) => box(node).top >= tools.bottom - 1 && box(node).bottom <= svg.bottom + 1)];
-  });
+  };
+  await page.waitForFunction(`(${canvas})().every(Boolean)`).catch(() => {}); // if never: the assertion shows which
+  out.canvas = await page.evaluate(canvas);
   out.history = [];
   await page.locator(".editor-canvas .graph-tools > button").waitFor();
   for (const width of [1241, 1440]) {
