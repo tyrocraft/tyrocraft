@@ -18,7 +18,8 @@ from agent_framework.application import (
     Unavailable,
 )
 from agent_framework.application.project_settings import SettingsError
-from agent_framework.application.runs import list_runs
+from agent_framework.application.runs import get_run, list_runs
+from agent_framework.core import nosql_engine
 from agent_framework.core.nosql_engine import SQLiteEngine, open_store
 from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.studio import create_app, error_response
@@ -147,4 +148,27 @@ def test_a_limited_run_list_loads_only_those_runs(tmp_path, monkeypatch):
 
     assert [run.run_id for run in listed.runs] == ["r0", "r4"]
     assert listed.workflow_ids == ["w0", "w1"]
+    ctx.close()
+
+
+def test_a_run_page_does_not_load_the_payloads_of_its_nodes(tmp_path, monkeypatch):
+    ctx = AppContext.from_store(f"sqlite:///{tmp_path}/runs.sqlite")
+    status = WorkflowStatusLogger(store=ctx.run_store())
+    status.workflow_started("r", {"workflow_id": "w"})
+    status.record_payload("r", "input", {"own": True})
+    node = status.node_started("r", "w", {"node_id": "n"})
+    status.record_payload("r", "output", {"secretly": "large"}, node_run_id=node, node_id="n")
+    loaded = []
+    monkeypatch.setattr(
+        nosql_engine.json,
+        "loads",
+        lambda text: loaded.append(text) or json.JSONDecoder().decode(text),
+    )
+
+    run = get_run(ctx, "r")
+
+    assert [p.data for p in run.payloads] == [{"own": True}]
+    assert [(p.kind, p.data) for p in run.nodes[0].payloads] == [("output", None)]
+    assert run.nodes[0].payloads[0].size_bytes == len('{"secretly": "large"}')
+    assert loaded and not any("secretly" in text for text in loaded)
     ctx.close()

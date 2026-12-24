@@ -710,6 +710,14 @@ class TestEngineParity:
         assert latest({"n": {"$ne": 4}}, 10) == [2, 0, 3, 1, 5]
         assert latest({}, 0) == []
 
+    def test_find_without(self, engine):
+        engine.insert_many("t", [{"n": 1, "a.b": 1, "big": {"x": [1]}}, {"n": 2}])
+        assert [
+            {k: v for k, v in doc.items() if not k.startswith("_")}
+            for doc in engine.find_without("t", {}, ("big", "a.b"))
+        ] == [{"n": 1}, {"n": 2}]
+        assert engine.find_one("t", {"n": 1})["big"] == {"x": [1]}  # still stored
+
     def test_distinct(self, engine):
         engine.insert_many("t", [{"w": w} for w in ("b", "a", "b", None, 1, ["a"])] + [{}])
         assert engine.distinct("t", "w") == ["a", "b"]

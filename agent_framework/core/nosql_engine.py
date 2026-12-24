@@ -50,6 +50,7 @@ from typing import (
     Literal,
     Optional,
     Self,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -265,6 +266,13 @@ class NoSQLEngine(ABC):
         e.g. an ISO time), highest first; those without it last."""
         found = self.find(collection, query)
         return sorted(found, key=lambda doc: doc.get(field) or "", reverse=True)[:limit]
+
+    def find_without(
+        self, collection: str, query: Optional[Dict[str, Any]], fields: Sequence[str]
+    ) -> List[Dict[str, Any]]:
+        """The documents matching the query without ``fields`` (large ones not needed)."""
+        found = self.find(collection, query)
+        return [{k: v for k, v in doc.items() if k not in fields} for doc in found]
 
     def distinct(self, collection: str, field: str) -> List[str]:
         """The different strings that documents of a collection have as ``field``, sorted."""
@@ -785,6 +793,18 @@ class SQLiteEngine(NoSQLEngine):
                 f"SELECT doc FROM documents WHERE {where}"
                 f" ORDER BY {_value(field)} DESC, id LIMIT ?",
                 [*params, max(0, limit)],
+            )
+            return [json.loads(row[0]) for row in rows]
+
+    def find_without(
+        self, collection: str, query: Optional[Dict[str, Any]], fields: Sequence[str]
+    ) -> List[Dict[str, Any]]:
+        """The documents matching the query without ``fields``, which are not loaded."""
+        with self._lock:
+            where, params = self._where(collection, query)
+            doc = ", ".join(["doc", *map(_path, fields)])
+            rows = self._conn.execute(
+                f"SELECT json_remove({doc}) FROM documents WHERE {where} ORDER BY id", params
             )
             return [json.loads(row[0]) for row in rows]
 

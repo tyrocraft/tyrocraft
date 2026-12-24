@@ -35,6 +35,7 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 - `find(collection, query, limit, skip)`: Find documents matching a query
 - `find_one(collection, query)`: Find first matching document
 - `find_latest(collection, query, field, limit)`: The matching documents with the highest `field` (e.g. a time), highest first; SQLite loads only those
+- `find_without(collection, query, fields)`: The matching documents without (large) fields; SQLite doesn't load them
 - `distinct(collection, field)`: The different strings documents have as `field`
 - `update(collection, query, update_data)`: Update all matching documents
 - `update_one(collection, query, update_data)`: Update first matching document

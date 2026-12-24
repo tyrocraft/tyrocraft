@@ -335,13 +335,14 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
         tool_calls = status_logger.get_tool_calls(run_id)
         logs = log_records(status_logger.store, run_id)
         # The run's own payloads; a node's come with its node execution (kind and size only)
-        payloads = status_logger.get_payloads(run_id)
+        payloads = status_logger.get_payloads(run_id, own=True)
+        sizes = status_logger.get_payload_sizes(run_id)
         nodes = [
             node.model_copy(
                 update={
                     "payloads": [
                         Payload(kind=p.kind, size_bytes=p.size_bytes, truncated=p.truncated)
-                        for p in payloads
+                        for p in sizes
                         if p.node_run_id == node.node_run_id
                     ]
                 }
@@ -411,7 +412,7 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             "nodes": nodes,
             "tool_calls": tool_calls,
             "logs": logs,
-            "payloads": [p for p in payloads if p.node_run_id is None],
+            "payloads": payloads,
             "escalations": [
                 e.model_copy(
                     update={"presentation": asks.get(e.run_id, {}).get(e.node_id or "", "form")}
@@ -809,11 +810,7 @@ def _build(
     }
     if builder.status == SUCCEEDED:
         output = next(
-            (
-                p.data
-                for p in status.get_payloads(builder.run_id)
-                if p.kind == "output" and p.node_run_id is None  # the run's own
-            ),
+            (p.data for p in status.get_payloads(builder.run_id, own=True) if p.kind == "output"),
             None,
         )
         if isinstance(output, dict):
