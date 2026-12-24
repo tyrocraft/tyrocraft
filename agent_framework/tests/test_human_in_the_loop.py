@@ -488,6 +488,77 @@ def test_a_note_that_did_not_help_is_not_proposed() -> None:
     assert memory.lessons() == []
 
 
+REASON = {
+    "source_type": "inline",
+    "inline": {"type": ["object", "null"], "properties": {"reason": {"type": "string"}}},
+}
+EDITED = "People often correct `result` before it is used: check it with extra care."
+
+
+def _answered(memory: NodeMemory, action: str, response: Any = None, **settings: Any) -> None:
+    """Run a task and the human node after it, which a person answers."""
+    workflow = _workflow()
+    workflow["nodes"][1]["human_config"]["actions"][-1]["response_schema"] = REASON
+    workflow["global_config"] = {"memory": {"learn_from_people": True, **settings}}
+    harness = FailureHarness(workflow, FlakyClient(failures=0), memory)
+    harness.answer(harness.take(action, response))
+    harness.run()
+
+
+def test_the_reason_of_a_rejection_is_proposed_for_the_node_that_wrote_the_draft() -> None:
+    memory = NodeMemory()
+    _answered(memory, "no", {"reason": "Never promise a refund"})
+    [lesson] = memory.lessons()
+    assert (lesson["node_id"], lesson["lesson"]) == ("first_task", "Never promise a refund")
+    assert (lesson["status"], lesson["proposed_by"]) == ("proposed", "alex")
+
+
+def test_a_field_edited_in_three_runs_is_proposed_without_its_values() -> None:
+    memory = NodeMemory()
+    for value in ("better", "best"):
+        _answered(memory, "edit", {"result": value})
+    _answered(memory, "edit", {"result": "x"})  # as the model wrote it: no edit
+    assert memory.lessons() == []
+    _answered(memory, "edit", {"result": "finest"})
+    [lesson] = memory.lessons()
+    assert (lesson["node_id"], lesson["lesson"], lesson["status"]) == (
+        "first_task",
+        EDITED,
+        "proposed",
+    )
+    memory.review(lesson["lesson_id"], approve=False)
+    _answered(memory, "edit", {"result": "other"})
+    assert [m["status"] for m in memory.lessons()] == ["rejected"]
+
+
+@pytest.mark.parametrize(
+    "action, response, settings",
+    [
+        ("no", {"reason": "Too long"}, {"learn_from_people": False}),
+        ("no", {"reason": "Too long"}, {"enabled": False}),
+        ("no", {"reason": "  "}, {}),
+        ("no", None, {}),
+        ("ok", None, {}),
+    ],
+)
+def test_an_answer_that_teaches_nothing(action: str, response: Any, settings: Any) -> None:
+    memory = NodeMemory()
+    _answered(memory, action, response, **settings)
+    assert memory.lessons() == []
+
+
+def test_a_failing_memory_does_not_fail_the_human_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(NodeMemory, "propose_from_human_node", broken)
+    workflow = _workflow()
+    workflow["global_config"] = {"memory": {"learn_from_people": True}}
+    harness = FailureHarness(workflow, FlakyClient(failures=0), NodeMemory())
+    harness.answer(harness.take("edit", {"result": "better"}))
+    assert harness.run().success
+
+
 def test_a_failed_retry_asks_again() -> None:
     harness = FailureHarness(_failing_workflow(), FlakyClient())
     harness.answer(harness.take("retry"), harness.take("fail"))

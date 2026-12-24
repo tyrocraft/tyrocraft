@@ -317,3 +317,12 @@ class AppContext:
         options = self.analytics_options()
         options.pop("last", None)  # recommendations look at 200 runs, not the baseline's
         return options
+
+    def hold_back_options(self) -> Dict[str, Any]:
+        """When suggestions are held back, as options of held_back (unset: its defaults)."""
+        options: Dict[str, Any] = {}
+        if self.settings.hold_back_decisions is not None:
+            options["last"] = self.settings.hold_back_decisions
+        if self.settings.hold_back_below is not None:
+            options["below"] = self.settings.hold_back_below / 100
+        return options

@@ -1,11 +1,13 @@
 """Human nodes: a question to a person."""
 
 import asyncio
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from ...dry_run import DryRunClient, full_instance
+from ..agent_memory import EDITED_RUNS, lesson_from_reason, lessons_from_edits
 from ..records import Resolution
-from .base import NodeBase, NodeExecutionResult
+from ..status_logger import current_node_run_id
+from .base import NodeBase, NodeExecutionResult, logger
 
 
 class HumanNodes(NodeBase):
@@ -62,6 +64,14 @@ class HumanNodes(NodeBase):
                 timeout_seconds=config.get("timeout_seconds"),
                 on_timeout=config.get("on_timeout"),
             )
+            await asyncio.to_thread(
+                self._learn_from_answer,
+                node_id,
+                node.get("input_mapping", {}),
+                context,
+                resolution.response,
+                resolution.responder,
+            )
         action, outcome, responder = resolution.action, resolution.outcome, resolution.responder
         metadata = {"escalation_id": escalation_id, "action": action, "responder": responder}
         if outcome == "fail":
@@ -85,3 +95,35 @@ class HumanNodes(NodeBase):
             },
             metadata=metadata,
         )
+
+    def _learn_from_answer(
+        self,
+        node_id: str,
+        input_mapping: Dict[str, Any],
+        shown: Dict[str, Any],
+        response: Any,
+        responder: Optional[str],
+    ) -> None:
+        """Propose what a person's answer teaches the nodes whose output they were shown, if
+        the workflow learns from people; a memory failure never fails the node."""
+        settings = self._global_config.get("memory") or {}
+        if self._memory is None or not settings.get("enabled", True):
+            return
+        if not settings.get("learn_from_people"):
+            return
+        try:
+            reason = lesson_from_reason(input_mapping, response)
+            found = [(*reason, 1)] if reason else []
+            edits = lessons_from_edits(input_mapping, shown, response)
+            for source, lesson, after_runs in [*found, *((*edit, EDITED_RUNS) for edit in edits)]:
+                self._memory.propose_from_human_node(
+                    self._workflow_id or "unknown",
+                    source,
+                    lesson,
+                    run_id=self._run_id,
+                    node_run_id=current_node_run_id.get(),
+                    proposed_by=responder,
+                    after_runs=after_runs,
+                )
+        except Exception:
+            logger.warning(f"Node {node_id}: recording agent memory failed", exc_info=True)

@@ -485,9 +485,18 @@ const decisionKind = (d) => (d.about === "lesson" ? PROPOSALS.lesson
 const decisionSource = (source) => ({ rules: "the Studio's rules", person: "people", mcp: "AI assistants (MCP)", "mcp:improvement": "the improvement workflows" }[source] ?? source.replace(/^mcp:/, ""));
 
 // What people decided on the workflow's lessons and recommendations, and how often they
-// accepted them; nothing while there are no decisions
+// accepted them, with a button to show again what the Inbox holds back; nothing while there
+// are no decisions
 function decisionsSection(workflowId) {
   const section = el("section", { class: "decisions", "aria-label": "Decisions" });
+  const message = el("span", {});
+  const showAgain = async ({ about, kind, source }) => {
+    if (needName(message)) return;
+    const { response, body } = await postJson("api/decisions/show-again", { workflow_id: workflowId, about, kind, source, responder: responder() });
+    if (!response.ok) return fill(message, el("span", { class: "error" }, body.error || "Not saved"));
+    updateInboxCount();
+    route();
+  };
   fetchJson(`api/decisions?workflow_id=${encodeURIComponent(workflowId)}&limit=20`).then((data) => {
     if (!data.total) return;
     const rates = ({ executions, first_pass_rate: first, failure_rate: failed }) => (executions
@@ -502,7 +511,10 @@ function decisionsSection(workflowId) {
         el("thead", {}, el("tr", {}, ["Suggested", "By", "Accepted"].map((h) => el("th", {}, h)))),
         el("tbody", {}, data.rates.map((r) => el("tr", {},
           el("td", {}, decisionKind(r)), el("td", {}, decisionSource(r.source)),
-          el("td", {}, `${r.accepted} of ${r.decisions} (${percent(r.rate)})`)))))),
+          el("td", {}, `${r.accepted} of ${r.decisions} (${percent(r.rate)})`,
+            r.held_back ? el("div", { class: "muted" }, "Held back: not shown in the Inbox, as people declined the latest ones. ",
+              el("button", { onclick: () => showAgain(r) }, "Show again")) : null)))))),
+      message,
       el("details", {},
         el("summary", {}, data.total > data.decisions.length ? `The latest ${data.decisions.length} of ${data.total}` : "Each decision"),
         el("ul", {}, data.decisions.map((d) => el("li", {},

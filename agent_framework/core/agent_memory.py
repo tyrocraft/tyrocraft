@@ -21,7 +21,9 @@ run, its most relevant lessons are appended to the system prompt.
   repeating an error does not inflate it. Lessons are ranked by that count, a run
   counting half as much :data:`SCORE_HALF_LIFE` runs later.
 - **People**: with ``learn_from_people``, the note of a person that made a failed
-  node succeed, and an output a person provided for it, are proposed as lessons.
+  node succeed, and an output a person provided for it, are proposed as lessons. So are
+  the reason a person gave at a human node (:func:`lesson_from_reason`), and which fields
+  of a draft people edited there in :data:`EDITED_RUNS` runs (:func:`lessons_from_edits`).
   They may hold business data, so a person must approve them first. An ``approved``
   lesson names no mistake to count: it holds for any prompt and schema, stays until it
   is deleted, and is left out for the control group like learned ones, unlike pinned ones.
@@ -59,6 +61,11 @@ DEFAULT_RETIRE_AFTER = 30
 #: Runs after which a mistake counts half as much for the ranking
 SCORE_HALF_LIFE = 10
 MAX_LESSON_LENGTH = 300
+#: Runs in which people edited the same field of a node's output before that is proposed as
+#: a lesson: a single edit may just add what the model couldn't know
+EDITED_RUNS = 3
+#: The fields of a response at a human node that hold a person's reason
+REASON_FIELDS = ("reason", "note")
 #: The same for what people write or provide
 MAX_NOTE_LENGTH = 1000
 #: A lesson in use; one from a person that waits for approval; one that did not get it
@@ -121,16 +128,61 @@ def lesson_for_upstream(
     try:
         fields, requirement = _broken_rule(error, input_schema)
         mapping = input_mapping[fields[0]]
-        source = mapping["from"].removeprefix("${").removesuffix("}").split(".")
+        source = _source(mapping)
     except _UNKNOWN_PATH:
         return None
-    if source[0] in ("workflow_input", "available") or "transform" in mapping:
+    if source is None or "transform" in mapping or "default" in mapping:
         return None
-    if "default" in mapping:
-        return None
-    path = source[2:] if source[1:2] == ["output"] else source[1:]
-    subject = _quoted([*path, *fields[1:]])
+    subject = _quoted([*source[1], *fields[1:]])
     return source[0], _truncate(f"{subject} {requirement} (node `{node_id}` takes it as input).")
+
+
+def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional[Tuple[str, str]]:
+    """The reason a person gave at a human node, for the node whose output they were shown:
+    its ID and the lesson.
+
+    None without a text in one of the :data:`REASON_FIELDS` (one that is part of what was
+    shown is no reason), or if the data shown comes from several nodes or none.
+    """
+    if not isinstance(response, dict):
+        return None
+    given = [response.get(name) for name in REASON_FIELDS if name not in input_mapping]
+    reason = next((text for text in given if isinstance(text, str) and text.strip()), None)
+    sources = {source[0] for source in map(_source, input_mapping.values()) if source}
+    return (sources.pop(), reason) if reason and len(sources) == 1 else None
+
+
+def lessons_from_edits(
+    input_mapping: Dict[str, Any], shown: Dict[str, Any], response: Any
+) -> List[Tuple[str, str]]:
+    """What a person's edits at a human node teach the nodes that wrote the fields: their IDs
+    and the lessons, which name the field and not its values.
+
+    An edited field has the name of one that was ``shown`` and another value. Filling an
+    empty one is no edit, and one with a ``transform`` or ``default`` may not be the node's.
+    """
+    if not isinstance(response, dict):
+        return []
+    found = []
+    for name, mapping in input_mapping.items():
+        if name not in response or shown.get(name) in (None, "", [], {}, response[name]):
+            continue
+        source = _source(mapping)
+        if source is None or "transform" in mapping or "default" in mapping:
+            continue
+        subject = _quoted(source[1]) if source[1] else "your output"
+        lesson = f"People often correct {subject} before it is used: check it with extra care."
+        found.append((source[0], _truncate(lesson)))
+    return found
+
+
+def _source(mapping: Dict[str, Any]) -> Optional[Tuple[str, List[str]]]:
+    """The node an ``input_mapping`` entry takes its value from and the path in its output;
+    None for the workflow input and the available models and tools."""
+    source = mapping["from"].removeprefix("${").removesuffix("}").split(".")
+    if source[0] in ("workflow_input", "available"):
+        return None
+    return source[0], source[2:] if source[1:2] == ["output"] else source[1:]
 
 
 #: Raised for an error whose schema path does not lead to a field of the schema
@@ -290,7 +342,7 @@ class NodeMemory:
     mistake), ``injected`` (executions with the lesson in their first prompt or a
     retry's), ``recurred`` (those that made the mistake all the same) and
     ``pinned``. ``<collection>_nodes`` counts each node's ``runs``, by which
-    lessons age.
+    lessons age, ``<collection>_edits`` the runs in which people edited its output.
 
     Args:
         store: NoSQL engine for the lessons (default: in-memory TinyDB); any
@@ -302,6 +354,7 @@ class NodeMemory:
         self.store = store if store is not None else open_store()
         self.collection = collection
         self.nodes_collection = f"{collection}_nodes"
+        self.edits_collection = f"{collection}_edits"
 
     def record(
         self,
@@ -397,6 +450,42 @@ class NodeMemory:
                     self.collection, key, {**seen, "count": existing["count"] + 1}
                 )
             return cast(Dict[str, Any], self.store.find_one(self.collection, key))
+
+    def propose_from_human_node(
+        self,
+        workflow_id: str,
+        node_id: str,
+        lesson: str,
+        run_id: str,
+        node_run_id: Optional[str] = None,
+        proposed_by: Optional[str] = None,
+        after_runs: int = 1,
+    ) -> bool:
+        """:meth:`propose` what a person's answer at a human node teaches the node whose output
+        they were shown, once ``after_runs`` runs with its latest prompt and schema did;
+        whether it was proposed. Never for a node that has not run with memory."""
+        node = {"workflow_id": workflow_id, "node_id": node_id}
+        with self.store.transaction():
+            states = self.store.find(self.nodes_collection, node)
+            if not states:
+                return False
+            latest = max(states, key=lambda s: str(s["last_run_at"]))["fingerprint"]
+            if after_runs > 1:
+                key = {**node, "fingerprint": latest, "lesson": lesson}
+                seen = self.store.find_one(self.edits_collection, key)
+                runs = 1 if seen is None else seen["runs"] + (seen["last_run_id"] != run_id)
+                if seen is None:
+                    self.store.insert(
+                        self.edits_collection, {**key, "runs": runs, "last_run_id": run_id}
+                    )
+                else:
+                    self.store.update_one(
+                        self.edits_collection, key, {"runs": runs, "last_run_id": run_id}
+                    )
+                if runs < after_runs:
+                    return False
+            self.propose(workflow_id, node_id, lesson, run_id, node_run_id, proposed_by)
+        return True
 
     def lessons(
         self, workflow_id: Optional[str] = None, status: Optional[str] = None
@@ -797,4 +886,5 @@ class NodeMemory:
             query["node_id"] = node_id
         with self.store.transaction():
             self.store.delete(self.nodes_collection, query)
+            self.store.delete(self.edits_collection, query)
             return self.store.delete(self.collection, query)

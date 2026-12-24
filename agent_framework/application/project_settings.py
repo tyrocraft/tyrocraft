@@ -33,6 +33,8 @@ INT_SETTINGS = {
     "analytics_last_runs": None,
     "degradation_delta": 100,  # percentage points
     "degradation_min_executions": None,
+    "hold_back_decisions": None,
+    "hold_back_below": 100,  # percent
     "event_retention_days": None,
     "log_retention_days": None,
     "checkpoint_retention_days": None,
@@ -80,6 +82,10 @@ class StudioSettings:
     analytics_last_runs: Optional[int] = None  # default 50
     degradation_delta: Optional[int] = None  # percentage points; default 10
     degradation_min_executions: Optional[int] = None  # default 10
+    # The Inbox holds back a source's suggestions of one kind when, of its last N decisions in
+    # the workflow, less than this percentage was accepted (no flags)
+    hold_back_decisions: Optional[int] = None  # default 10
+    hold_back_below: Optional[int] = None  # percent; default 10
     # Days the event log keeps the events of finished runs (no flag); default 30
     event_retention_days: Optional[int] = None
     # Days the checkpoints of a run that didn't succeed are kept to resume it (no flag); default 30

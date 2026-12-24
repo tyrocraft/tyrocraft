@@ -49,7 +49,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple
 
 from .agent_memory import CONTROL_GROUP, LESSONS_GROUP, checked_lesson
 from .analytics import (
@@ -68,9 +68,9 @@ from .analytics import (
     node_durations,
 )
 from .assets import content_hash
-from .decisions import RECOMMENDATION, RULES, record_decision, source_of
+from .decisions import RECOMMENDATION, RULES, Proposer, record_decision, source_of
 from .dependency_graph import DependencyGraph, get_child_node_ids
-from .records import Decision, RecommendationItem
+from .records import Decision, Recommendation, RecommendationItem
 from .status_logger import SUCCEEDED, WorkflowStatusLogger
 
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
@@ -991,10 +991,34 @@ def _new_item(status: WorkflowStatusLogger, workflow_id: str) -> Record:
     return item
 
 
+def without_held_back(item: RecommendationItem, held: Collection[Proposer]) -> RecommendationItem:
+    """The item as the Inbox shows it: without the recommendations of the sources ``held``
+    back (:func:`~agent_framework.core.decisions.held_back`), and with the status that the
+    others give it."""
+
+    def shown(found: List[Recommendation]) -> List[Recommendation]:
+        return [r for r in found if (RECOMMENDATION, r.kind, r.source or RULES) not in held]
+
+    left = shown(item.recommendations)
+    state = item.status
+    if any(r.id not in item.acknowledged_ids for r in left):
+        state = OPEN  # also one that was held back when the item was acknowledged
+    elif len(left) < len(item.recommendations):
+        state = ACKNOWLEDGED if left else CLOSED
+    update: Dict[str, Any] = {"recommendations": left, "status": state}
+    if item.proposed is not None:
+        update["proposed"] = shown(item.proposed)
+    return item.model_copy(update=update)
+
+
 def acknowledge_recommendations(
-    status: WorkflowStatusLogger, workflow_id: str, responder: str
+    status: WorkflowStatusLogger,
+    workflow_id: str,
+    responder: str,
+    held: Collection[Proposer] = (),
 ) -> RecommendationItem:
     """Mark the workflow's recommendations as seen: the item closes until a new one comes.
+    Those of the sources ``held`` back were not shown: they stay unseen.
 
     Raises:
         KeyError: The workflow has no recommendations item
@@ -1003,12 +1027,13 @@ def acknowledge_recommendations(
         item = _item(status, workflow_id)
         if item is None:
             raise KeyError(workflow_id)
+        seen = without_held_back(RecommendationItem.model_validate(_public(item)), held)
         status.store.update(
             RECOMMENDATIONS_COLLECTION,
             {"workflow_id": workflow_id},
             {
                 "status": ACKNOWLEDGED if item.get("recommendations") else CLOSED,
-                "acknowledged_ids": [r["id"] for r in item.get("recommendations") or []],
+                "acknowledged_ids": [r.id for r in seen.recommendations],
                 "acknowledged_by": responder,
                 "acknowledged_at": _now(),
             },
@@ -1186,4 +1211,5 @@ __all__ = [
     "recommendation_item",
     "refresh_recommendations",
     "without_dismissed",
+    "without_held_back",
 ]

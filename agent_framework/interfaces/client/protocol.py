@@ -640,6 +640,28 @@ class Operations:
             {"workflow_id": workflow_id, "limit": limit},
         )
 
+    @operation
+    @staticmethod
+    def show_again(
+        workflow_id: str, about: str, kind: str, source: str, responder: Any
+    ) -> Call[models.DecisionList]:
+        """``POST /api/decisions/show-again``: show the held back suggestions of a source in
+        the Inbox again (``about``, ``kind`` and ``source`` as the acceptance rates have
+        them). Raises ``Invalid``, ``Conflict``."""
+        return Call(
+            lambda ctx: analytics_uc.show_again(ctx, workflow_id, about, kind, source, responder),
+            models.DecisionList,
+            "POST",
+            "/api/decisions/show-again",
+            body={
+                "workflow_id": workflow_id,
+                "about": about,
+                "kind": kind,
+                "source": source,
+                "responder": responder,
+            },
+        )
+
     # Improvement (application/improvement.py)
 
     @operation

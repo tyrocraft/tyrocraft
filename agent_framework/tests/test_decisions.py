@@ -1,12 +1,20 @@
 """Tests for the decision log: what is logged, acceptance rates, and applied recommendations."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from agent_framework.core import NodeMemory, recommendations
-from agent_framework.core.decisions import acceptance_rates, decisions, source_of
+from agent_framework.core.decisions import (
+    acceptance_rates,
+    decisions,
+    held_back,
+    record_decision,
+    show_again,
+    source_of,
+)
+from agent_framework.core.nosql_engine import NoSQLEngine, open_store
 from agent_framework.core.recommendations import (
     accept_recommendation,
     applied_effect,
@@ -159,3 +167,76 @@ def test_a_dismissal_is_logged_as_declined(rec: Recorder) -> None:
     dismiss_recommendation(rec.status, "flow", ERROR, "ana")
     [decision] = decisions(rec.status.store)
     assert (decision.about, decision.accepted, decision.by) == ("recommendation", False, "ana")
+
+
+NOW = datetime(2026, 12, 1, tzinfo=UTC)
+WORDING = ("suggestion", "reword", "mcp")
+
+
+def _decide(store: NoSQLEngine, answers: str, days_ago: float = 1, **changes: Any) -> None:
+    """Decisions on suggested rewordings from ``mcp``: ``y`` accepted, ``n`` declined."""
+    for n, answer in enumerate(answers):
+        at = NOW - timedelta(days=days_ago) + timedelta(seconds=n)
+        values = {"about": "suggestion", "kind": "reword", "source": "mcp", **changes}
+        record_decision(
+            store,
+            accepted=answer == "y",
+            by="ana",
+            workflow_id="flow",
+            node_id="a",
+            item_id="x",
+            at=at.isoformat(),
+            **values,
+        )
+
+
+@pytest.mark.parametrize(
+    "answers, options, held",
+    [
+        ("n" * 9, {}, False),  # too few
+        ("n" * 10, {}, True),
+        ("y" + "n" * 9, {}, False),  # exactly 10%
+        ("y" * 20 + "n" * 10, {}, True),  # the latest ones count
+        ("n" * 3, {"last": 3}, True),
+        ("yn", {"last": 2, "below": 0.6}, True),
+        ("n" * 100, {"last": 100, "below": 0.07}, True),
+        ("y" * 7 + "n" * 93, {"last": 100, "below": 0.07}, False),
+    ],
+)
+def test_a_source_is_held_back_when_its_latest_proposals_were_declined(
+    answers: str, options: Any, held: bool
+) -> None:
+    store = open_store()
+    _decide(store, answers)
+    found = held_back(store, now=NOW, **options)
+    assert found == ({"flow": {WORDING}} if held else {})
+
+
+def test_people_are_never_held_back_and_kinds_and_workflows_count_alone() -> None:
+    store = open_store()
+    _decide(store, "n" * 20, source="person", about="lesson", kind="lesson")
+    _decide(store, "n" * 5)
+    _decide(store, "n" * 5, kind="delete")
+    assert held_back(store, now=NOW) == {}
+    _decide(store, "n" * 5)
+    assert held_back(store, "flow", now=NOW) == {"flow": {WORDING}}
+    assert held_back(store, "other", now=NOW) == {}
+
+
+def test_a_pause_shows_a_source_again_and_counts_afresh() -> None:
+    store = open_store()
+    _decide(store, "n" * 10, days_ago=40)
+    assert held_back(store, now=NOW - timedelta(days=20)) == {"flow": {WORDING}}
+    assert held_back(store, now=NOW) == {}
+    _decide(store, "n" * 9)
+    assert held_back(store, now=NOW) == {}
+    _decide(store, "n", days_ago=0.5)
+    assert held_back(store, now=NOW) == {"flow": {WORDING}}
+
+
+def test_showing_a_source_again_counts_afresh() -> None:
+    store = open_store()
+    _decide(store, "n" * 10)
+    show_again(store, "flow", WORDING, "ana")
+    show_again(store, "flow", WORDING, "ben")
+    assert held_back(store, now=NOW) == {}

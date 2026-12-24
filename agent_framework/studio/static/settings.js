@@ -113,6 +113,8 @@ const PROJECT_FIELDS = [
   { group: "Analytics", name: "analytics_last_runs", number: true, placeholder: "50", label: "Baseline runs", hint: "A run's page compares it with the workflow's last N finished runs (all versions; dry, cancelled and running runs don't count)." },
   { group: "Analytics", name: "degradation_delta", number: true, placeholder: "10", label: "Trend threshold (pp)", hint: "A node's failure or first-pass rate (a workflow's success rate) that moved by this many percentage points between the newest 10 runs and the earlier ones is marked ↑ or ↓." },
   { group: "Analytics", name: "degradation_min_executions", number: true, placeholder: "10", label: "Trend minimum", hint: "Executions (runs, for the workflow) both parts need before a trend is marked." },
+  { group: "Inbox", name: "hold_back_decisions", number: true, placeholder: "10", label: "Hold back after", hint: "When people declined nearly all of the last N suggestions of one kind from the same source in a workflow, its next ones are kept but not shown in the Inbox. The workflow's analytics page says so and can show them again. People's own suggestions are always shown." },
+  { group: "Inbox", name: "hold_back_below", number: true, placeholder: "10", label: "Accepted below (%)", hint: "Hold back when less than this percentage of them was accepted." },
   { group: "Model", name: "api_key_env", label: "API key variable", hint: "The environment variable the key is read from. The key itself is never stored." },
 ];
 

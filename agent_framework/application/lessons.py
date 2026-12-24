@@ -5,7 +5,7 @@ Each function takes an :class:`~.context.AppContext` and returns a model of
 """
 
 from contextlib import contextmanager
-from typing import Any, Iterator, List, Optional
+from typing import Any, Collection, Dict, Iterator, List, Optional
 
 from ..core.agent_memory import (
     ACTIVE,
@@ -16,6 +16,7 @@ from ..core.agent_memory import (
     NodeMemory,
     checked_lesson,
 )
+from ..core.decisions import LESSON, SUGGESTION, Proposer, held_back, source_of
 from .analytics import responder_name
 from .context import AppContext
 from .errors import BadRequest, Conflict, Invalid, NotFound
@@ -29,7 +30,8 @@ def list_lessons(
     ctx: AppContext, workflow_id: Optional[str] = None, status: Optional[str] = None
 ) -> MemoryLessonList:
     """The lessons of every workflow or one, newest first; ``status``: active, proposed,
-    rejected, or waiting (for a person: proposed, or with an open suggestion).
+    rejected, or waiting (for a person: proposed, or with an open suggestion; as the Inbox
+    shows them, without what is held back).
 
     Raises:
         BadRequest: Another status
@@ -40,11 +42,9 @@ def list_lessons(
         memory = NodeMemory(store=logger.store)
         found = memory.lessons(workflow_id)
         old = memory.count_old(workflow_id)
-    waiting = [
-        m
-        for m in found
-        if m["status"] == PROPOSED or (m.get("suggestion") or {}).get("status") == OPEN
-    ]
+        held = held_back(logger.store, workflow_id, **ctx.hold_back_options())
+    inbox = (_inbox_lesson(m, held.get(m["workflow_id"], ())) for m in found)
+    waiting = [m for m in inbox if m is not None]
     shown = waiting if status == WAITING else [m for m in found if status in (None, m["status"])]
     return MemoryLessonList(
         lessons=[MemoryLesson.model_validate(m) for m in shown],
@@ -52,6 +52,20 @@ def list_lessons(
         proposed_count=sum(m["status"] == PROPOSED for m in found),
         old_count=old,
     )
+
+
+def _inbox_lesson(lesson: Dict[str, Any], held: Collection[Proposer]) -> Optional[Dict[str, Any]]:
+    """The lesson as the Inbox shows it: None if nothing about it waits for a person or its
+    source is ``held`` back, and without an open suggestion whose source is."""
+    suggestion = lesson.get("suggestion") or {}
+    if suggestion.get("status") == OPEN:
+        source = source_of(suggestion.get("proposed_by"))
+        if (SUGGESTION, suggestion["action"], source) not in held:
+            return lesson
+        lesson = {**lesson, "suggestion": None}
+    proposed = lesson["status"] == PROPOSED
+    source = source_of(lesson.get("proposed_by"))
+    return lesson if proposed and (LESSON, LESSON, source) not in held else None
 
 
 def propose_lesson(

@@ -185,6 +185,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("recommendations", "accept", "accept"),
     Command("recommendations", "dismiss", "dismiss"),
     Command("decisions", None, "list_decisions"),
+    Command("show-again", None, "show_again"),
     Command("improvement", "targets", "list_improvement_targets"),
     Command("improvement", "evidence", "improvement_evidence"),
     Command("improvement", "review", "record_improvement_review"),

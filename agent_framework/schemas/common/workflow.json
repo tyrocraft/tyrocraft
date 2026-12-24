@@ -699,7 +699,7 @@
             "learn_from_people": {
               "type": "boolean",
               "default": false,
-              "description": "Whether the note of a person that made a failed task node succeed on a retry, and an output a person provided for one, are proposed as lessons. They may hold business data: a person must approve each before it is used."
+              "description": "Whether the note of a person that made a failed task node succeed on a retry, and an output a person provided for one, are proposed as lessons; also, for the task node whose output a human node shows, the text a person gives there as reason or note, and which fields people edited in 3 runs. They may hold business data: a person must approve each before it is used."
             },
             "improve": {
               "type": "boolean",

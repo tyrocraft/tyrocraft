@@ -2165,7 +2165,7 @@ function memoryForm(definition, commit, state) {
     el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"),
     el("label", { class: "field" }, el("span", {}, "Stop using a lesson after so many runs without the mistake (retire_after, 0: never)"), retire),
     el("label", { class: "field" }, el("span", {}, "Executions without lessons, to measure whether they help, in % (control_share, 0–50)"), control),
-    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed nodes; a person approves each (learn_from_people)"),
+    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed nodes, and from their reasons and edits at human nodes; a person approves each (learn_from_people)"),
     el("label", { class: "check field" }, improve, " Review this workflow on a schedule and suggest improvements; a person decides on each (improve)"));
   details.addEventListener("toggle", () => { state.open = details.open; });
   return el("div", { class: "node-forms" }, details);
@@ -3317,7 +3317,7 @@ function answerControls(e, act, enabled) {
       state.prefilled.length ? el("p", { class: "muted small" }, `Filled in from the context: ${state.prefilled.join(", ")}`) : null,
       schemaForm(action.response_schema, state),
       el("div", { class: "create-actions" },
-        el("button", { class: action.outcome === "fail" ? "danger" : "primary", onclick: () => act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }) }, icon("send"), `Submit: ${action.label}`),
+        el("button", { class: action.outcome === "fail" ? "danger" : "primary", onclick: () => { if (confirmAnswer(e, action)) act("resolve", { action: action.id, response: state.value ?? null, idempotency_key: state.key }); } }, icon("send"), `Submit: ${action.label}`),
         el("button", { onclick: () => { state.open = false; fill(actionArea); } }, icon("close"), "Cancel"))));
   };
   const main = e.actions.find((action) => action.outcome !== "fail");

@@ -26,7 +26,7 @@ The model gets the node's system prompt and output schema, its rates with and wi
 | A new lesson | *Lessons to review* in the Inbox |
 | A changed system prompt or output schema | The workflow's [recommendations](analytics.md#recommendations) |
 
-What people decided is kept in the [decision log](analytics.md#recommendations), from the source `mcp:improvement`. The next review reads it, so that it doesn't suggest what was declined, and the acceptance rates show whether the suggestions are any good.
+What people decided is kept in the [decision log](analytics.md#recommendations), from the source `mcp:improvement`. The next review reads it, so that it doesn't suggest what was declined, and the acceptance rates show whether the suggestions are any good. Kinds of suggestions that people keep declining in a workflow are [held back](analytics.md#recommendations) from the Inbox.
 
 ## Changing or switching it off
 

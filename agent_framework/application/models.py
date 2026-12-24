@@ -271,6 +271,16 @@ class DismissRequest(Model):
     value: Optional[Number] = Field(None, description="The evidence value it was dismissed at")
 
 
+class ShowAgainRequest(Model):
+    """``POST /api/decisions/show-again``: an acceptance rate that is ``held_back``."""
+
+    workflow_id: str
+    about: str = Field(description="lesson, suggestion or recommendation")
+    kind: str
+    source: str
+    responder: Optional[str] = None
+
+
 class RecommendationProposalRequest(Model):
     """``POST /api/recommendations/{workflow_id}``."""
 
@@ -607,7 +617,9 @@ class MemoryLessonList(Model):
 
     lessons: List[MemoryLesson]
     proposed_count: int = Field(description="How many wait for approval")
-    waiting_count: int = Field(description="Those, and lessons with an open suggestion")
+    waiting_count: int = Field(
+        description="Those, and lessons with an open suggestion, but not what is held back"
+    )
     old_count: int = Field(
         description="Lessons of the first format: they may quote output values and are never used"
     )
@@ -707,6 +719,11 @@ class AcceptanceRate(Model):
     decisions: int
     accepted: int
     rate: Number
+    held_back: bool = Field(
+        False,
+        description="Whether the Inbox holds back its suggestions, as people declined the last "
+        "ones (only for the decisions of one workflow)",
+    )
 
 
 class DecisionList(Model):

@@ -83,7 +83,21 @@
               }
             }
           },
-          { "id": "reject", "label": "Reject", "outcome": "fail" }
+          {
+            "id": "reject",
+            "label": "Reject",
+            "outcome": "fail",
+            "response_schema": {
+              "source_type": "inline",
+              "inline": {
+                "type": ["object", "null"],
+                "properties": {
+                  "reason": { "type": "string", "description": "What is wrong with the reply (optional)" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
         ]
       }
     }

@@ -461,6 +461,74 @@ class ClientContract:
         with self.raises(NotFound):
             client.propose_recommendation("flow", "nope", "prompt", "Other", "Why", "mcp")
 
+    def test_held_back_suggestions(self, client: Client, project: Project) -> None:
+        settings = client.get_settings().settings.to_dict()
+        client.save_settings({**settings, "hold_back_decisions": 2, "hold_back_below": 50})
+        mcp_prompts = ("flow", "recommendation", "prompt", "mcp")
+        with self.raises(Conflict):
+            client.show_again(*mcp_prompts, "ann")  # not held back
+
+        def propose(change: str) -> str:
+            item = client.propose_recommendation("flow", "a", "prompt", change, "Why", "mcp")
+            return item.recommendations[-1].id
+
+        for change in ("One", "Two"):
+            client.dismiss("flow", propose(change), "ann")
+        client.acknowledge("flow", "ann")
+        kept = propose("Three")
+
+        [item] = client.list_recommendations().items
+        assert (item.status, [r.id for r in item.recommendations]) == (
+            "acknowledged",
+            [RECOMMENDATION],
+        )
+        assert client.list_recommendations("open").open_count == 0
+        assert client.analytics_overview().workflows[0].recommendations == 1
+        page = client.workflow_recommendations("flow")
+        assert kept in [r.id for r in page.recommendations]  # still there
+        assert page.item and page.item.status == "acknowledged"
+        client.acknowledge("flow", "ann")  # doesn't count as seen
+        assert [(r.kind, r.held_back) for r in client.list_decisions("flow").rates] == [
+            ("prompt", True)
+        ]
+        assert not client.list_decisions().rates[0].held_back  # of every workflow
+        with self.raises(Invalid):
+            client.show_again(*mcp_prompts, " ")
+        assert not client.show_again(*mcp_prompts, "ann").rates[0].held_back
+        [item] = client.list_recommendations("open").items
+        assert kept in [r.id for r in item.recommendations]
+
+    def test_held_back_lessons(self, client: Client) -> None:
+        settings = client.get_settings().settings.to_dict()
+        client.save_settings({**settings, "hold_back_decisions": 1})
+        run_id = client.list_runs().runs[-1].run_id
+
+        def propose(text: str, by: str) -> str:
+            return client.propose_lesson(run_id, "a", text, by).lesson_id
+
+        def waiting() -> Any:
+            found = client.list_lessons(status="waiting")
+            assert found.waiting_count == len(found.lessons)
+            return {
+                m.lesson: bool(m.suggestion and m.suggestion.status == "open")
+                for m in found.lessons
+            }
+
+        client.review_lesson(propose("One", "mcp"), "reject", "ann")
+        propose("Two", "mcp")
+        mine = propose("Mine", "ann")
+        assert waiting() == {"Mine": False}  # people are never held back
+        assert len(client.list_lessons().lessons) == 3
+        suggested = client.suggest_lesson_change(mine, "reject", "Vague", "mcp").suggestion
+        assert suggested and waiting() == {"Mine": True}
+        client.review_suggestion(mine, suggested.suggestion_id, "decline", "ann")
+        client.suggest_lesson_change(mine, "reject", "Useless", "mcp")
+        other = propose("Other", "ann")
+        client.suggest_lesson_change(other, "reject", "Vague", "mcp")
+        assert waiting() == {"Mine": False, "Other": False}
+        client.show_again("flow", "lesson", "lesson", "mcp", "ann")
+        assert waiting() == {"Two": False, "Mine": False, "Other": False}
+
     def test_improvement(self, client: Client, project: Project) -> None:
         assert client.list_improvement_targets().total == 0  # no listed file of the workflow
         definition = json.loads((project.root / "workflows" / FILE).read_text())

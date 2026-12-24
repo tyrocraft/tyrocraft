@@ -16,6 +16,7 @@ from ...application.models import (
     RecommendationItem,
     RecommendationList,
     RecommendationProposalRequest,
+    ShowAgainRequest,
     WorkflowAnalytics,
     WorkflowHistory,
     WorkflowRecommendations,
@@ -129,6 +130,23 @@ async def list_decisions(
     """What people decided on lessons and recommendations, newest first, with the effect of
     applied recommendations and the acceptance rates."""
     return await run_in_threadpool(analytics_uc.list_decisions, ctx, workflow_id, limit)
+
+
+@router.post("/decisions/show-again", **returns(DecisionList), openapi_extra=body(ShowAgainRequest))
+async def show_again(request: Request, ctx: Ctx) -> DecisionList:
+    """Show the held back suggestions of a source in the Inbox again, and count the decisions
+    on them afresh."""
+    refused = BadRequest("Send a JSON object with workflow_id, about, kind, source and responder")
+    new = await request_model(request, ShowAgainRequest, refused)
+    return await run_in_threadpool(
+        analytics_uc.show_again,
+        ctx,
+        new.workflow_id,
+        new.about,
+        new.kind,
+        new.source,
+        new.responder,
+    )
 
 
 @router.post(

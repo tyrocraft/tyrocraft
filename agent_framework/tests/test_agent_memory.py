@@ -6,6 +6,7 @@ import threading
 import uuid
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,7 +22,9 @@ from agent_framework.core.agent_memory import (
     in_control_group,
     lesson_for_upstream,
     lesson_from_error,
+    lesson_from_reason,
     lesson_text,
+    lessons_from_edits,
 )
 from agent_framework.core.nosql_engine import TinyDBEngine, open_store
 from agent_framework.core.schema_validator import SchemaValidator
@@ -586,3 +589,59 @@ class TestSuggestions:
         with pytest.raises(KeyError):
             suggest(action="merge", duplicates=["nope"])
         assert memory.get(ids["L"]).get("suggestion") is None
+
+
+FROM_A, FROM_B = {"from": "a.output.text"}, {"from": "${b.output}"}
+TOPIC = {"from": "workflow_input.topic"}
+
+
+@pytest.mark.parametrize(
+    "mapping, response, expected",
+    [
+        ({"text": FROM_A, "topic": TOPIC}, {"reason": "Too long"}, ("a", "Too long")),
+        ({"text": FROM_A}, {"note": "Too long"}, ("a", "Too long")),
+        ({"text": FROM_A, "b": FROM_B}, {"reason": "Too long"}, None),  # whose fault?
+        ({"topic": TOPIC}, {"reason": "Too long"}, None),
+        ({"reason": FROM_A}, {"reason": "Edited"}, None),  # part of the draft
+        ({"text": FROM_A}, {"reason": 3}, None),
+        ({"text": FROM_A}, None, None),
+    ],
+)
+def test_a_reason_teaches_the_one_node_that_was_shown(
+    mapping: Any, response: Any, expected: Any
+) -> None:
+    assert lesson_from_reason(mapping, response) == expected
+
+
+def test_edits_teach_the_node_that_wrote_each_field() -> None:
+    mapping = {
+        "text": FROM_A,
+        "all": FROM_B,
+        "topic": TOPIC,
+        "changed": {**FROM_A, "transform": "upper"},
+        "maybe": {**FROM_A, "default": "none"},
+        "empty": {"from": "a.output.empty"},
+        "same": {"from": "a.output.same"},
+    }
+    shown = {name: "secret" for name in mapping} | {"empty": ""}
+    edited = {name: "new" for name in mapping} | {"same": "secret", "added": "new"}
+    found = lessons_from_edits(mapping, shown, edited)
+    assert [(node, "`text`" in lesson) for node, lesson in found] == [("a", True), ("b", False)]
+    assert not any("secret" in lesson or "new" in lesson for _, lesson in found)
+    assert lessons_from_edits(mapping, shown, None) == []
+
+
+def test_edits_count_once_per_run_and_for_the_latest_prompt() -> None:
+    memory = NodeMemory()
+
+    def edit(run_id: str) -> bool:
+        return memory.propose_from_human_node("wf", "a", "Check it", run_id, after_runs=2)
+
+    assert not edit("r1")  # the node never ran with memory
+    memory.record("wf", "a", "f1", [], "r1")
+    assert [edit("r1"), edit("r1")] == [False, False]
+    memory.record("wf", "a", "f2", [], "r2")
+    assert not edit("r2")  # another prompt: counted afresh
+    assert memory.clear("wf") == 0
+    memory.record("wf", "a", "f2", [], "r3")
+    assert [edit("r3"), edit("r4")] == [False, True]

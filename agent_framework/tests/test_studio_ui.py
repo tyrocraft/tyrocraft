@@ -1666,10 +1666,12 @@ const [url, run] = process.argv.slice(1);
   await edit.click();
   out.edited = await reply.inputValue();
   page.once("dialog", (dialog) => { out.asked.push(dialog.message()); dialog.dismiss(); });
-  await reject.click();
+  await reject.click(); // its form, for an optional reason
+  const submit = page.locator(".response-form button", { hasText: "Submit: Reject" });
+  await submit.click();
   out.postsDismissed = out.posts;
   page.once("dialog", (dialog) => { out.asked.push(dialog.message()); dialog.accept(); });
-  await reject.click();
+  await submit.click();
   await page.getByText("kim chose").waitFor();
   await browser.close();
   process.stdout.write(JSON.stringify(out));

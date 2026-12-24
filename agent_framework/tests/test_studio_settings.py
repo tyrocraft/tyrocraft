@@ -401,6 +401,8 @@ def test_analytics_settings_are_positive_integers() -> None:
         ("degradation_min_executions", -1),
         ("degradation_delta", 101),  # percentage points
         ("degradation_delta", 1.5),
+        ("hold_back_decisions", 0),
+        ("hold_back_below", 101),  # percent
     ]:
         with pytest.raises(SettingsError) as error:
             StudioSettings.from_dict({name: value})

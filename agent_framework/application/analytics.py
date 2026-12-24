@@ -6,7 +6,7 @@ first, applies its analytics settings (``analytics_options()``,
 :mod:`~agent_framework.application.errors`.
 """
 
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from ..core import analytics as core
 from ..core import decisions as log
@@ -52,7 +52,7 @@ def analytics_overview(ctx: AppContext) -> AnalyticsOverview:
     """
     with ctx.status() as logger:
         rows = core.analytics_overview(logger, **ctx.analytics_options())
-        items = {i.workflow_id: i for i in recs.recommendation_items(logger)}
+        items = {i.workflow_id: i for i in _inbox_items(ctx, logger)}
     for row in rows:
         item = items.get(row["workflow_id"])
         row["recommendations"] = len(item.recommendations) if item else 0
@@ -94,7 +94,8 @@ def _definition(
 def workflow_recommendations(
     ctx: AppContext, workflow_id: str, last: Optional[int]
 ) -> WorkflowRecommendations:
-    """The workflow's recommendations over ``last`` runs, without the dismissed ones."""
+    """The workflow's recommendations over ``last`` runs, without the dismissed ones. Those
+    held back are included, but the ``item`` is as the Inbox shows it."""
     options = ctx.recommendation_options()
     with ctx.status() as logger:
         options["definition"] = _definition(ctx, logger, workflow_id)
@@ -103,22 +104,35 @@ def workflow_recommendations(
         shown = recs.without_dismissed(
             logger, workflow_id, found, item.dismissed if item else {}, last=last, **options
         )
+        held = log.held_back(logger.store, workflow_id, **ctx.hold_back_options())
     return WorkflowRecommendations(
         workflow_id=workflow_id,
         last=last,
         recommendations=[Recommendation.model_validate(r) for r in shown]
         + ((item.proposed if item else None) or []),
         dismissed=len(found) - len(shown),
-        item=item,
+        item=recs.without_held_back(item, held.get(workflow_id, ())) if item else None,
     )
 
 
 def list_recommendations(ctx: AppContext, status: Optional[str] = None) -> RecommendationList:
-    """The recommendations Inbox items (``status``: comma-separated) and the open count."""
+    """The recommendations Inbox items (``status``: comma-separated) and the open count,
+    without the recommendations of sources that are held back."""
     with ctx.status() as logger:
-        items = recs.recommendation_items(logger, status)
-        open_count = len(recs.recommendation_items(logger, recs.OPEN))
-    return RecommendationList(items=items, open_count=open_count)
+        items = _inbox_items(ctx, logger)
+    return RecommendationList(
+        items=[i for i in items if not status or i.status in status.split(",")],
+        open_count=sum(i.status == recs.OPEN for i in items),
+    )
+
+
+def _inbox_items(ctx: AppContext, logger: WorkflowStatusLogger) -> List[RecommendationItem]:
+    """The workflows' items without what is held back."""
+    held = log.held_back(logger.store, **ctx.hold_back_options())
+    return [
+        recs.without_held_back(item, held.get(item.workflow_id, ()))
+        for item in recs.recommendation_items(logger)
+    ]
 
 
 def responder_name(responder: Any) -> str:
@@ -142,8 +156,12 @@ def acknowledge(ctx: AppContext, workflow_id: str, responder: Any) -> Recommenda
     responder = responder_name(responder)
     with ctx.escalations() as store:
         try:
+            held = log.held_back(store.store, workflow_id, **ctx.hold_back_options())
             item = recs.acknowledge_recommendations(
-                WorkflowStatusLogger(store=store.store), workflow_id, responder
+                WorkflowStatusLogger(store=store.store),
+                workflow_id,
+                responder,
+                held.get(workflow_id, ()),
             )
         except KeyError:
             raise NotFound(f"No such recommendation of '{workflow_id}'") from None
@@ -237,7 +255,8 @@ def list_decisions(
 ) -> DecisionList:
     """The newest ``limit`` decisions of people on lessons, suggested changes of lessons and
     recommendations, of every workflow or one, with the ``effect`` of applied
-    recommendations, and the acceptance rates of all of them."""
+    recommendations, and the acceptance rates of all of them, for one workflow with whether
+    the source is ``held_back``."""
     with ctx.status() as logger:
         found = log.decisions(logger.store, workflow_id)
         listed = [
@@ -253,5 +272,35 @@ def list_decisions(
             )
             for d in found[:limit]
         ]
-    rates = [AcceptanceRate.model_validate(rate) for rate in log.acceptance_rates(found)]
+        held: Dict[str, Set[log.Proposer]] = {}
+        if workflow_id is not None:
+            held = log.held_back(logger.store, workflow_id, **ctx.hold_back_options())
+    keys = held.get(workflow_id or "", set())
+    rates = [
+        AcceptanceRate.model_validate(
+            {**rate, "held_back": (rate["about"], rate["kind"], rate["source"]) in keys}
+        )
+        for rate in log.acceptance_rates(found)
+    ]
     return DecisionList(decisions=listed, total=len(found), rates=rates)
+
+
+def show_again(
+    ctx: AppContext, workflow_id: str, about: str, kind: str, source: str, responder: Any
+) -> DecisionList:
+    """Show a source's suggestions of one kind in the Inbox again, and count the decisions on
+    them afresh; the workflow's decisions as :func:`list_decisions` gives them.
+
+    Raises:
+        Invalid: No responder name
+        Conflict: They are not held back in that workflow
+    """
+    responder = responder_name(responder)
+    with ctx.escalations() as escalations:
+        store = escalations.store
+        with store.transaction():
+            held = log.held_back(store, workflow_id, **ctx.hold_back_options())
+            if (about, kind, source) not in held.get(workflow_id, ()):
+                raise Conflict(f"Suggestions of '{source}' are not held back in '{workflow_id}'")
+            log.show_again(store, workflow_id, (about, kind, source), responder)
+    return list_decisions(ctx, workflow_id)
