@@ -830,6 +830,28 @@ class TestSQLiteStore:
                 == 3
             )  # not m, k
 
+    def test_queries_use_the_index_that_finds_least(self, tmp_path):
+        def plan(engine, query):
+            sent = []
+            engine._conn.set_trace_callback(sent.append)
+            engine.find("events", query)
+            engine._conn.set_trace_callback(None)
+            return engine._conn.execute(f"EXPLAIN QUERY PLAN {sent[0]}").fetchall()[0][-1]
+
+        path = tmp_path / "s.sqlite"
+        one_run = {"run_id": "r1", "seq": {"$gt": 0}}  # every seq matches, few run IDs
+        latest = {"seq": {"$gt": 1998}}
+        with open_store(path) as engine:
+            engine.find("events", one_run)
+            engine.insert_many("events", [{"run_id": f"r{i // 5}", "seq": i} for i in range(2000)])
+            assert "<expr>>?" in plan(engine, latest)
+            engine.optimize()
+        with open_store(path) as again:  # the file keeps the statistics
+            assert "<expr>=?" in plan(again, one_run)
+            assert "<expr>>?" in plan(again, latest)  # not every event in order
+            assert [e["seq"] for e in again.find("events", one_run)] == [5, 6, 7, 8, 9]
+            assert [e["seq"] for e in again.find("events", latest)] == [1999]
+
     def test_a_long_list_is_looked_up_in_the_index(self):
         with open_store("sqlite:///:memory:") as engine:
             engine.insert_many("runs", [{"run_id": f"r{i}"} for i in range(1500)])

@@ -295,6 +295,10 @@ class NoSQLEngine(ABC):
         :meth:`transaction` of the instance that writes instead."""
         return None
 
+    def optimize(self) -> None:
+        """Let the engine prepare for faster queries, now and then (maintenance)."""
+        return None  # nothing to do by default
+
     def refresh(self) -> None:
         """Drop anything cached, so the next read sees what other processes wrote."""
         return None  # nothing cached by default
@@ -709,6 +713,13 @@ class SQLiteEngine(NoSQLEngine):
             finally:
                 self._conn.execute("ROLLBACK")  # nothing was written
 
+    def optimize(self) -> None:
+        """Sample the indexes (``ANALYZE``): without statistics, SQLite guesses which index
+        of several finds the fewest documents. They are kept in the file."""
+        with self.transaction():
+            self._conn.execute("PRAGMA analysis_limit = 400")  # rows per index: takes ms
+            self._conn.execute("ANALYZE")
+
     def _create_wanted_indexes(self) -> None:
         # Only inside a write transaction: creating an index needs the write
         # lock, and a read must never wait for it
@@ -773,12 +784,15 @@ class SQLiteEngine(NoSQLEngine):
         """Find documents in a collection matching a query, in insertion order."""
         with self._lock:
             where, params = self._where(collection, query)
-            # ORDER BY id makes SQLite read the whole collection in that order rather
-            # than look up a list in the field's index; +id sorts what the index finds
-            listed = any(isinstance(v, dict) and "$in" in v for v in (query or {}).values())
+            # ORDER BY id makes SQLite read the whole collection in that order rather than
+            # look up a list or range in the field's index; +id sorts what the index finds
+            sort = any(
+                isinstance(v, dict) and ("$in" in v or _COMPARISONS.keys() & v.keys())
+                for v in (query or {}).values()
+            )
             rows = self._conn.execute(
                 f"SELECT doc FROM documents WHERE {where}"
-                f" ORDER BY {'+id' if listed else 'id'} LIMIT ? OFFSET ?",
+                f" ORDER BY {'+id' if sort else 'id'} LIMIT ? OFFSET ?",
                 [*params, limit or -1, skip or 0],
             )
             return [json.loads(row[0]) for row in rows]
