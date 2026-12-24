@@ -381,7 +381,7 @@ class TestSchemaResolverPromptComponent:
 
         prompt_source = {
             "source_type": "component",
-            "component_name": "task_decomposer",
+            "component": "task_decomposer",
         }
 
         resolved = resolver.resolve_prompt(prompt_source)
@@ -402,7 +402,7 @@ class TestSchemaResolverPromptComponent:
 
         prompt_source = {
             "source_type": "component",
-            "component_name": "task_decomposer",
+            "component": "task_decomposer",
             "prompt_type": "correction",
         }
 
@@ -411,7 +411,7 @@ class TestSchemaResolverPromptComponent:
         assert "correct" in resolved
 
     def test_resolve_component_missing_name(self, resolver):
-        """Test error when component_name is missing."""
+        """Test error when component is missing."""
 
         prompt_source = {"source_type": "component"}
 
@@ -488,10 +488,10 @@ class TestSchemaResolverAgentComponent:
                 "source_type": "file",
                 "file_path": "analyzer_output.json",
             },
-            "system_prompt": {"source_type": "component", "component_name": "analyzer"},
+            "system_prompt": {"source_type": "component", "component": "analyzer"},
             "correction_prompt": {
                 "source_type": "component",
-                "component_name": "analyzer",
+                "component": "analyzer",
                 "prompt_type": "correction",
             },
             "max_retries": 3,

@@ -165,7 +165,6 @@ class DependencyGraph:
         """
         self._workflow_definition = workflow_definition
         self._workflow_id = workflow_definition.get("workflow_id", "unknown")
-        self._execution_strategy = workflow_definition.get("execution_strategy", "sequential")
 
         # Build graph structures
         self.nodes: Dict[str, Dict[str, Any]] = {}
@@ -310,36 +309,6 @@ class DependencyGraph:
 
         return self.nodes[node_id]
 
-    def get_node_dependencies(self, node_id: str) -> List[str]:
-        """Get the dependencies of a specific node.
-
-        Args:
-            node_id: The node ID to look up
-        Returns:
-            List of node IDs that this node depends on
-        Raises:
-            NodeNotFoundError: If node doesn't exist
-        """
-        if node_id not in self.nodes:
-            raise NodeNotFoundError(node_id=node_id, workflow_id=self._workflow_id)
-
-        return self.dependencies.get(node_id, [])
-
-    def get_node_dependents(self, node_id: str) -> List[str]:
-        """Get the nodes that depend on a specific node.
-
-        Args:
-            node_id: The node ID to look up
-        Returns:
-            List of node IDs that depend on this node
-        Raises:
-            NodeNotFoundError: If node doesn't exist
-        """
-        if node_id not in self.nodes:
-            raise NodeNotFoundError(node_id=node_id, workflow_id=self._workflow_id)
-
-        return self.dependents.get(node_id, [])
-
     def get_root_nodes(self) -> List[str]:
         """Get nodes with no dependencies (entry points).
         Returns:
@@ -412,54 +381,6 @@ class DependencyGraph:
             Set of all node IDs
         """
         return set(self.nodes.keys())
-
-    def get_subgraph(self, node_ids: Set[str]) -> "DependencyGraph":
-        """Create a subgraph containing only specified nodes.
-
-        Args:
-            node_ids: Set of node IDs to include in subgraph
-        Returns:
-            New DependencyGraph containing only the specified nodes
-        """
-        filtered_nodes = [self.nodes[node_id] for node_id in node_ids if node_id in self.nodes]
-
-        # Create a new workflow definition with filtered nodes
-        subworkflow = {
-            "workflow_id": f"{self._workflow_id}_subgraph",
-            "workflow_name": "Subgraph",
-            "version": "1.0.0",
-            "execution_strategy": self._execution_strategy,
-            "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
-            "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-            "nodes": filtered_nodes,
-        }
-        return DependencyGraph(subworkflow)
-
-    def get_execution_strategy(self) -> str:
-        """Get the workflow execution strategy.
-
-        Returns:
-            Execution strategy (sequential, parallel, dag, single_task)
-        """
-        return cast("str", self._execution_strategy)
-
-    def is_parallelizable(self, node_ids: List[str]) -> bool:
-        """Check if a set of nodes can execute in parallel.
-        Nodes can execute in parallel if none of them depends on another.
-
-        Args:
-            node_ids: List of node IDs to check
-        Returns:
-            True if nodes can execute in parallel
-        """
-        node_set = set(node_ids)
-
-        for node_id in node_ids:
-            deps = set(self.dependencies.get(node_id, []))
-            if deps & node_set:
-                return False
-
-        return True
 
     def get_critical_path(self) -> List[str]:
         """Get the critical path (longest path) through the workflow.

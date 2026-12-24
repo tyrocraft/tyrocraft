@@ -477,7 +477,7 @@ class TestLoopNodeExecution:
             "loop_config": {
                 "condition_type": "until_condition",  # condition_type not iteration_type
                 "loop_body": ["loop_body_node"],  # loop_body (list) not body
-                "condition": "loop_body.output.count",  # Path includes 'output'
+                "success_condition": "loop_body.output.count",  # Path includes 'output'
                 "max_iterations": 5,
             },
         }
@@ -522,7 +522,7 @@ class TestGroupNodeExecution:
             "node_id": "group1",
             "node_type": "group",
             "group_nodes": ["sub_node1", "sub_node2"],  # Note: group_nodes, not group_config.nodes
-            "group_execution_strategy": "sequential",  # Note: group_execution_strategy at top level
+            "group_execution": "sequential",
         }
 
         result = node_executor.execute_node(node)
@@ -540,7 +540,7 @@ class TestGroupNodeExecution:
             "node_id": "group2",
             "node_type": "group",
             "group_nodes": ["sub_node1", "sub_node2", "sub_node3"],  # Note: group_nodes
-            "group_execution_strategy": "parallel",  # Note: group_execution_strategy at top level
+            "group_execution": "parallel",
         }
 
         result = node_executor.execute_node(node)

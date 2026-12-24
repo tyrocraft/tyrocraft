@@ -337,27 +337,3 @@ class ResultAggregator:
             else:
                 return None
         return current
-
-    def aggregate_with_metadata(
-        self,
-        results: List[Dict[str, Any]],
-        strategy: str,
-        aggregation_config: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """Aggregate results and include aggregation metadata.
-
-        Args:
-            results: List of result dictionaries
-            strategy: Aggregation strategy name
-            aggregation_config: Optional configuration
-        Returns:
-            Aggregated result with _aggregation_metadata field
-        """
-        aggregated = self.aggregate(results, strategy, aggregation_config)
-        # Add metadata
-        aggregated["_aggregation_metadata"] = {
-            "strategy": strategy,
-            "source_count": len(results),
-            "source_nodes": (aggregation_config or {}).get("source_nodes", []),
-        }
-        return aggregated

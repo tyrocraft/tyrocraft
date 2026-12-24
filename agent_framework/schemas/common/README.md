@@ -122,9 +122,6 @@ The common schemas follow a **composition-based architecture** where complex sch
 
 ### Supporting Schemas
 
-#### `confidence.json`
-**Purpose**: Confidence scoring definitions
-
 #### `method_recommendation.json`
 **Purpose**: Prompt method recommendation structures
 
@@ -140,10 +137,6 @@ Every definition of the common schemas, with its `description`:
 <!-- BEGIN GENERATED: common-schemas -->
 | File | Definition | Description | Used by |
 |---|---|---|---|
-| `confidence.json` | `confidence_with_reasoning` | Confidence level with detailed reasoning |  |
-| `confidence.json` | `confidence_score_with_reasoning` | Numerical confidence score with reasoning |  |
-| `confidence.json` | `simple_confidence` | See `enums.json#/$defs/confidence_level` |  |
-| `confidence.json` | `simple_confidence_score` | See `enums.json#/$defs/confidence_score` |  |
 | `data_contract.json` | `data_source` | Source of data in the workflow | `common/data_contract.json` |
 | `data_contract.json` | `input_contract` | Contract defining the inputs for a subtask | `common/data_contract.json`, `common/subtask.json` |
 | `data_contract.json` | `output_contract` | Contract defining the outputs from a subtask | `common/data_contract.json`, `common/subtask.json` |
@@ -164,8 +157,8 @@ Every definition of the common schemas, with its `description`:
 | `enums.json` | `model_capability` | AI model capabilities for requirements and filtering | `common/orchestration.json`, `model_recommender_input_schema.json` |
 | `enums.json` | `domain_tag` | Domain expertise tags for model filtering and matching | `common/orchestration.json`, `model_metadata_curator_output_schema.json` |
 | `enums.json` | `reasoning_depth` | Required reasoning capability level | `common/orchestration.json` |
-| `enums.json` | `confidence_level` | Confidence level in a recommendation or result | `common/confidence.json`, `method_recommender_output_schema.json`, `task_clarifier_output_schema.json` |
-| `enums.json` | `confidence_score` | Numerical confidence score (0.0 to 1.0) | `common/confidence.json`, `common/method_recommendation.json`, `model_metadata_curator_output_schema.json`, `model_recommender_output_schema.json`, `workflow_assembler_input_schema.json`, `workflow_assembler_output_schema.json` |
+| `enums.json` | `confidence_level` | Confidence level in a recommendation or result | `method_recommender_output_schema.json`, `task_clarifier_output_schema.json` |
+| `enums.json` | `confidence_score` | Numerical confidence score (0.0 to 1.0) | `common/method_recommendation.json`, `model_metadata_curator_output_schema.json`, `model_recommender_output_schema.json`, `workflow_assembler_input_schema.json`, `workflow_assembler_output_schema.json` |
 | `enums.json` | `error_handling_strategy` | What to do when a node still fails after its retries: retry (fail the node), skip (continue with an empty output), fallback (run fallback_node instead), escalate (call escalation_handler, then fail the node); fail fails the node on the first error, without retries | `common/orchestration.json`, `workflow_assembler_input_schema.json` |
 | `enums.json` | `environment` | Deployment environment | `common/metadata.json` |
 | `enums.json` | `data_sensitivity` | Data classification level | `universal_prompt_builder_input_schema.json` |

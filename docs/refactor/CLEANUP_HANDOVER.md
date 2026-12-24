@@ -33,7 +33,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 | 4 | Packaging: declare `pydantic` and `anyio`, no tests in the wheel | #439, #440 | done | #448 |
 | 5 | Workflow builder generator: `--check`, tests, CI | | done | #449 |
 | 6 | Drop `strict` and `retry_failed_workflow`; implement `coerce_types` | #435, #437, #434 | done | #450 |
-| 7 | Remove unused code | #441 step 4 | open | |
+| 7 | Remove unused code | #441 step 4 | done | #451 |
 | 8 | Share duplicated code, `RunLimits`, simpler type checks | #441 step 5 | open | |
 | 9 | Component constructors and test helpers | #441 step 5 | open | |
 | 10 | Split `node_executor.py` by node type | #441 step 6 | open | |
@@ -52,14 +52,14 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 4. Done: `pyproject.toml`, held by `test_packaging.py`.
 5. Done: *Changing the workflow builder* in `docs/DEVELOPMENT.md`.
 6. Done: `SchemaValidator.coerce_types`, `_REMOVED_SETTINGS` in `core/workflow_validator.py`.
-7. As listed in #441 step 4, with decision 2. Tests of the removed methods go too; where a test only used one as a helper, keep the test.
+7. Done: nothing to look up, only removals.
 8. As listed in #441 step 5, except constructors and test helpers. Also the `WorkflowEngine` constructor: about 100 lines of repeated type checks become one small helper; the error messages stay the same.
 9. The 15 bundled components differ only in `component_name`: a class attribute, signatures unchanged. Shared test builders for `_workflow` (11 files) and `_task` (8) only where they are really the same.
 10. Move only, no behaviour change, `NodeExecutor` stays importable from `core.node_executor`. A PR that can be reviewed as a move. Tests patch names in `core.node_executor` (`AgentComponent`, `RETRY_BACKOFF_SECONDS`, `importlib`): patch them where they are used after the move.
 11. See the issue. Also refuse a loop whose `loop_config` has no `loop_body` (left over from #438): it validates, runs empty iterations and reports success. Check the Studio's template for a new loop first; an empty list may have to stay valid, as `group_nodes: []` does.
 12. See the issue and decision 5. The builder's limit is set in the generator script. The checkpoint path and iteration are in the context variable `current_path`. For cancel and resume see `_lose_worker` and `KeptCheckpoints` in `test_checkpoints.py`: a checkpoint is written after the answer, so wait for it before cancelling.
 13. See decision 1. Suggested: a package that doesn't pull the Studio extra into the use cases; check what `runtime` and `application` may import (ADR 0001). `core` must not import the moved modules. Settle where #444 goes.
-14. See decision 6. Documented imports from submodules (e.g. `EscalationStore`) are exported. A test holds the list, and the docs and examples use only it.
+14. See decision 6. Documented imports from submodules (e.g. `EscalationStore`) are exported. A test holds the list, and the docs and examples use only it. The deprecated `WORKFLOW_BUILDER_DEFINITION` stays out of `__all__`.
 15. See the issue. Recommendations live where task 13 put them.
 16. Check the docs against the code, fold the release notes into the umbrella PR, delete this file.
 
@@ -70,6 +70,10 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **Packaging** (#439, #440): `pydantic>=2.1,<3` and `anyio>=3.5,<5` are declared dependencies, so an environment with `pydantic` 1 is refused at installation. The wheel no longer contains `agent_framework/tests/`.
 - **Removed settings** (#435, #437): `workflow_input.validation.strict` and `global_config.retry_failed_workflow`, which never had an effect, are gone. A workflow that sets one is refused, and the error says to delete it. Unknown settings in `workflow_input.validation` are refused too.
 - **Input given as strings** (#434): `workflow_input.validation.coerce_types: true` works now: strings become the integer, number or boolean the input schema asks for (`"5"` becomes `5`) before validation.
+- **Removed methods** (#441), which nothing in the framework used: `DependencyGraph.is_parallelizable` (it missed indirect dependencies), `get_node_dependencies` and `get_node_dependents` (use the attributes `dependencies` and `dependents`), `get_execution_strategy`, `get_subgraph`; `DataRouter.has_output` (use `node_outputs`), `clear_all_outputs`, `get_context_snapshot`, `restore_context`, `get_node_input_preview`; `ResultAggregator.aggregate_with_metadata`; `EscalationStore.cancel_escalations` (`cancel_run` cancels the run and its escalations).
+- **Removed schemas** (#441): `common/confidence.json` and `transformer_input_schema.json`. A schema of your own that refers to the first can use `confidence_level` and `confidence_score` of `common/enums.json`.
+- **Old field names** (#441): `group_execution_strategy`, `condition` in `loop_config` and `component_name` in a prompt source, which the workflow schema already refused, no longer work in `NodeExecutor` and `SchemaResolver` either. Use `group_execution`, `success_condition` and `component`.
+- **Deprecated** (#441): `WORKFLOW_BUILDER_DEFINITION`; use `get_workflow_builder_definition()`. It is no longer in `__all__`, so `from agent_framework.core import *` doesn't bring it along.
 
 ## Lessons learned
 
@@ -80,3 +84,4 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **#4.** The wheel has everything in `agent_framework/` except `tests/`: code that the package needs at run time must not live there (task 9). `test_packaging.py` fails if a module imports a package that `pyproject.toml` doesn't declare. `test_save_needs_json_a_size_limit_and_a_folder` (`test_studio.py`) sometimes fails in an environment without `mcp` (two Studio apps on one TinyDB file); not seen in `.venv`.
 - **#5.** Change `workflow_builder.json` only in `scripts/rebuild_workflow_builder.py`, then run it; `test_rebuild_workflow_builder.py` fails otherwise. The script validates the definition with the bundled schemas, so change a schema first (task 12: the new limit in `loop_config`).
 - **#6.** To remove a setting that users may have saved, add it to `_REMOVED_SETTINGS`: the schema's own error doesn't say what to do. In `_execute`, `workflow_input` is the input as given (status, checkpoints) and `typed_input` the one the nodes get; a resumed parent finds its child run by the input as given. `test_workflow_input.py` has a small workflow of one function node that needs no model.
+- **#7.** `core/__init__.py` has a module `__getattr__` for the deprecated constant, hidden from mypy by `TYPE_CHECKING`: otherwise mypy accepts any name imported from `agent_framework.core`. Add another deprecated name there (task 14).

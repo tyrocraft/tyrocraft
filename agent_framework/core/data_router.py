@@ -97,16 +97,6 @@ class DataRouter:
         """
         return self._node_outputs.get(node_id)
 
-    def has_output(self, node_id: str) -> bool:
-        """Check if a node has produced output.
-
-        Args:
-            node_id: The node ID
-        Returns:
-            True if node has output
-        """
-        return node_id in self._node_outputs
-
     def route_input(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
         """Route input data to a node based on its input mapping.
         Resolves each field in the input mapping from either workflow_input
@@ -386,36 +376,6 @@ class DataRouter:
 
         return result
 
-    def get_node_input_preview(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
-        """Get a preview of what input data a node would receive.
-        Similar to route_input but returns debug info instead of raising errors.
-
-        Args:
-            input_mapping: The input_mapping from node definition
-            node_id: The node ID
-        Returns:
-            Dictionary with field status (resolved, pending, error)
-        """
-        preview: Dict[str, Any] = {}
-        for field_name, mapping in input_mapping.items():
-            source = mapping.get("from", "")
-            is_optional = mapping.get("optional", False)
-            default = mapping.get("default")
-            try:
-                value = self._get_value_from_source(source)
-                if value is not None:
-                    preview[field_name] = {"status": "resolved", "value": value}
-                elif default is not None:
-                    preview[field_name] = {"status": "default", "value": default}
-                elif is_optional:
-                    preview[field_name] = {"status": "optional_missing"}
-                else:
-                    preview[field_name] = {"status": "pending", "source": source}
-            except Exception as e:
-                preview[field_name] = {"status": "error", "error": str(e)}
-
-        return preview
-
     def clear_node_output(self, node_id: str) -> None:
         """Clear the output of a specific node.
         Useful for re-executing nodes or cleaning up.
@@ -425,30 +385,6 @@ class DataRouter:
         """
         if node_id in self._node_outputs:
             del self._node_outputs[node_id]
-
-    def clear_all_outputs(self) -> None:
-        """Clear all node outputs."""
-        self._node_outputs.clear()
-
-    def get_context_snapshot(self) -> Dict[str, Any]:
-        """Get a snapshot of the current routing context.
-
-        Returns:
-            Dictionary with workflow_input and all node_outputs
-        """
-        return {
-            "workflow_input": copy.deepcopy(self._workflow_input),
-            "node_outputs": copy.deepcopy(self._node_outputs),
-        }
-
-    def restore_context(self, snapshot: Dict[str, Any]) -> None:
-        """Restore routing context from a snapshot.
-
-        Args:
-            snapshot: Context snapshot from get_context_snapshot
-        """
-        self._workflow_input = copy.deepcopy(snapshot.get("workflow_input", {}))
-        self._node_outputs = copy.deepcopy(snapshot.get("node_outputs", {}))
 
     def _is_model_recommender_output(self, output: Any) -> bool:
         """Check if output matches model recommender schema.

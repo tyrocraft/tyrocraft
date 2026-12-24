@@ -18,12 +18,13 @@ This package provides the foundational components for building LLM-based agents:
   (e.g. ``WorkflowEngine(llm_client=client, default_model="my-served-model")``)
 - NodeMemory: Agent memory, lessons from earlier node runs injected into the next run
 - workflow_analytics: KPIs per workflow and node over the last runs, trends, marks of a run
-- WORKFLOW_BUILDER_DEFINITION: Meta-workflow for building agent workflows from task_clarifier output
+- get_workflow_builder_definition: Meta-workflow for building agent workflows from task_clarifier output
 
 """
 
 import json
-from typing import Optional, cast
+import warnings
+from typing import TYPE_CHECKING, Optional, cast
 
 from .agent_component import AgentComponent, ChatCompletionsClient
 from .agent_memory import NodeMemory
@@ -122,9 +123,21 @@ def get_workflow_builder_definition() -> dict:
     return _workflow_builder_definition_cache
 
 
-# Eagerly load the definition for direct import
-# This allows: from agent_framework.core import WORKFLOW_BUILDER_DEFINITION
-WORKFLOW_BUILDER_DEFINITION = _load_workflow_builder_definition()
+if TYPE_CHECKING:
+    WORKFLOW_BUILDER_DEFINITION: dict
+else:  # hidden from type checkers, which would accept any name of a module with __getattr__
+
+    def __getattr__(name: str) -> dict:
+        """The deprecated ``WORKFLOW_BUILDER_DEFINITION``."""
+        if name == "WORKFLOW_BUILDER_DEFINITION":
+            warnings.warn(
+                "WORKFLOW_BUILDER_DEFINITION is deprecated; use get_workflow_builder_definition()",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            return get_workflow_builder_definition()
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     # Schema management
@@ -194,7 +207,6 @@ __all__ = [
     "ConditionEvaluationError",
     "LoopExecutionError",
     # Workflow builder definition
-    "WORKFLOW_BUILDER_DEFINITION",
     "get_workflow_builder_definition",
     "PREBUILT_WORKFLOWS_DIR",
 ]
