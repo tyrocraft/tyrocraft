@@ -1,42 +1,118 @@
 """Tests for agent memory: lesson extraction, storage, ranking and isolation."""
 
 import json
+import multiprocessing
 import threading
 from pathlib import Path
 
+import pytest
+
 from agent_framework.core import WorkflowValidator
-from agent_framework.core.agent_component import ExecutionMetadata
-from agent_framework.core.agent_memory import MAX_LESSON_LENGTH, NodeMemory, extract_lessons
-from agent_framework.core.nosql_engine import TinyDBEngine
+from agent_framework.core.agent_component import CUT_OFF_ERROR, ExecutionMetadata
+from agent_framework.core.agent_memory import (
+    MAX_LESSON_LENGTH,
+    NodeMemory,
+    extract_lessons,
+    lesson_from_error,
+)
+from agent_framework.core.nosql_engine import TinyDBEngine, open_store
+from agent_framework.core.schema_validator import SchemaValidator
+
+SCHEMA = {
+    "type": "object",
+    "required": ["answer"],
+    "additionalProperties": False,
+    "properties": {
+        "answer": {"enum": ["yes", "no"]},
+        "note": {"type": ["string", "null"], "maxLength": 5},
+        "a.b": {"type": "integer"},
+        "items": {"type": "array", "items": {"$ref": "#/definitions/item"}},
+        "people": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "either": {"anyOf": [{"type": "integer"}, {"type": "boolean"}]},
+    },
+    "definitions": {"item": {"type": "object", "required": ["id"]}},
+}
 
 
-def _meta(**kwargs):
-    return ExecutionMetadata(input_valid=True, **kwargs)
+def _lessons(*outputs):
+    """The lessons of a node whose LLM gave these (invalid) outputs."""
+    errors = [e for output in outputs for e in SchemaValidator.validate(output, SCHEMA)[1]]
+    assert errors
+    return extract_lessons(ExecutionMetadata(input_valid=True, validation_errors=errors), SCHEMA)
 
 
 class TestExtractLessons:
-    def test_validation_errors_become_lessons(self):
-        lessons = extract_lessons(_meta(validation_errors=["'score' is required"], attempts=2))
-        assert lessons == ["Output was rejected by validation: 'score' is required"]
+    @pytest.mark.parametrize(
+        "output, lesson",
+        [
+            ({}, "`answer` is required but was missing."),
+            ({"answer": "SECRET"}, '`answer` must be one of: "yes", "no".'),
+            ({"answer": "no", "note": 7}, "`note` must be of type string or null."),
+            ({"answer": "no", "note": "SECRET"}, "`note` must meet the rule maxLength: 5."),
+            ({"answer": "no", "a.b": "SECRET"}, "`a.b` must be of type integer."),
+            (
+                {"answer": "no", "items": [{"id": 1}, {}]},
+                "`items.*.id` is required but was missing.",
+            ),
+            ({"answer": "no", "people": {"SECRET": "x"}}, "`people.*` must be of type integer."),
+            (
+                {"answer": "no", "either": "SECRET"},
+                "`either` must meet the rule anyOf of its schema.",
+            ),
+            (
+                {"answer": "no", "SECRET": 1},
+                "The output must only have the properties its schema lists.",
+            ),
+        ],
+    )
+    def test_lessons_name_field_and_rule_but_no_output_value(self, output, lesson):
+        assert _lessons(output) == [lesson]
+
+    def test_one_lesson_per_mistake_whatever_the_value(self):
+        assert len(_lessons({"answer": "maybe"}, {"answer": "perhaps"}, {"answer": 3})) == 1
+
+    @pytest.mark.parametrize(
+        "error, lesson",
+        [
+            (
+                "Failed to parse LLM response as JSON: Expecting value: line 1 column 12",
+                "The response must be one valid JSON object and nothing else.",
+            ),
+            (
+                f"{CUT_OFF_ERROR} (finish_reason: length, max_tokens: 5)",
+                "The response was cut off by the token limit: keep it shorter.",
+            ),
+            ("Derived field 'a.b' has empty value", "`a.b` must not be empty."),
+            ("At 'x': SECRET (schema path: gone.type)", "The output must match the output schema."),
+        ],
+    )
+    def test_other_errors(self, error, lesson):
+        assert lesson_from_error(error, SCHEMA) == lesson
 
     def test_clean_run_has_no_lessons(self):
-        assert extract_lessons(_meta(attempts=1)) == []
+        assert extract_lessons(ExecutionMetadata(input_valid=True, attempts=1), SCHEMA) == []
 
-    def test_repeated_errors_give_one_lesson(self):
-        assert len(extract_lessons(_meta(validation_errors=["x", "x"]))) == 1
-
-    def test_human_review(self):
-        assert extract_lessons(_meta(requires_human_review=True)) == [
-            "Output was flagged for human review."
-        ]
+    def test_many_attempts_are_no_lesson(self):
+        meta = ExecutionMetadata(input_valid=True, requires_human_review=True)
+        assert extract_lessons(meta, SCHEMA) == []
 
     def test_invalid_input_is_not_a_lesson(self):
         meta = ExecutionMetadata(input_valid=False, validation_errors=["input bad"])
-        assert extract_lessons(meta) == []
+        assert extract_lessons(meta, SCHEMA) == []
 
-    def test_long_errors_are_truncated(self):
-        (lesson,) = extract_lessons(_meta(validation_errors=["e" * 1000]))
-        assert len(lesson) == MAX_LESSON_LENGTH
+    def test_long_lessons_are_truncated(self):
+        schema = {"properties": {"x": {"enum": ["e" * 1000, "f"]}}}
+        _, errors = SchemaValidator.validate({"x": 1}, schema)
+        assert len(lesson_from_error(errors[0], schema)) > MAX_LESSON_LENGTH
+        meta = ExecutionMetadata(input_valid=True, validation_errors=errors)
+        assert len(extract_lessons(meta, schema)[0]) == MAX_LESSON_LENGTH
+
+
+def _record_runs(path, worker, start):
+    memory = NodeMemory(store=open_store(path))
+    start.wait()
+    for run in range(10):
+        memory.record("wf", "1", "a", ["L"], run_id=f"{worker}-{run}")
 
 
 class TestNodeMemory:
@@ -134,6 +210,32 @@ class TestNodeMemory:
             thread.join()
         (lesson,) = memory.recall("wf", "1", "a")
         assert lesson["count"] == 20
+
+    def test_concurrent_processes_count_each_run(self, tmp_path):
+        path = str(tmp_path / "memory.sqlite")
+        with open_store(path) as store:
+            store.insert("other", {})
+        context = multiprocessing.get_context("spawn")
+        start = context.Barrier(3)
+        workers = [
+            context.Process(target=_record_runs, args=(path, worker, start)) for worker in range(3)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        with open_store(path) as store:
+            (lesson,) = store.find("agent_memories")
+        assert lesson["count"] == 30
+
+    def test_lessons_of_the_first_format_are_never_used_but_kept_until_cleared(self):
+        memory = NodeMemory()
+        old = {"workflow_id": "wf", "version": "1", "node_id": "a", "lesson": "SECRET", "count": 9}
+        memory.store.insert(memory.collection, old)
+        assert memory.recall("wf", "1", "a", workflow_scope=True) == []
+        assert memory.recall("wf", "1", "b", workflow_scope=True) == []
+        assert memory.store.count(memory.collection) == 1
+        assert memory.clear("wf") == 1
 
 
 class TestMemorySchema:

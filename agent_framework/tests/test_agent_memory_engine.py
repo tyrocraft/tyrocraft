@@ -12,10 +12,7 @@ from agent_framework.core.agent_memory import NodeMemory
 from agent_framework.tests.records import plain
 from agent_framework.tests.test_status_logger import _two_step_workflow
 
-LESSON = (
-    "Output was rejected by validation: At 'root': 'answer' is a required property "
-    "(schema path: required)"
-)
+LESSON = "`answer` is required but was missing."
 HEADER = "## Lessons from previous runs"
 
 

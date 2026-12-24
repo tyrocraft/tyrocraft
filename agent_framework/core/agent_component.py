@@ -22,6 +22,8 @@ from .workflow_exceptions import WorkflowCancelledError
 #: Added to the instruction when the component may call tools
 # Starts the error of an unusable response that the token limit cut off
 CUT_OFF_ERROR = "LLM response cut off by the token limit"
+# How the error of an empty derived field starts (the field follows)
+DERIVED_FIELD_ERROR = "Derived field '"
 
 TOOL_INSTRUCTION = (
     "\n\n## Tools\n\nYou can call the provided tools to look things up or act before you "
@@ -635,7 +637,7 @@ class AgentComponent:
                 if field_value is None and self._schema_allows_null(field_schema):
                     continue
                 if field_value is None or field_value == "":
-                    all_errors.append(f"Derived field '{field_path}' has empty value")
+                    all_errors.append(f"{DERIVED_FIELD_ERROR}{field_path}' has empty value")
 
         is_valid = len(all_errors) == 0
         return is_valid, all_errors

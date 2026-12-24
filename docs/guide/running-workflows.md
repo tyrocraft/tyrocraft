@@ -83,7 +83,7 @@ With `global_config.preserve_intermediate_outputs` (default `true`), `result.met
 
 ## Agent Memory
 
-Pass a `NodeMemory` so task nodes learn from their earlier runs. After each run of a task node, lessons about the execution process are recorded, for example an output rejected by validation (even when a retry fixed it) or an output flagged for human review. On the node's next run, its most relevant lessons are appended to its system prompt under "Lessons from previous runs".
+Pass a `NodeMemory` so task nodes learn from their earlier runs. After each run of a task node, lessons about the execution process are recorded, one for each rule of the output schema that an output broke (even when a retry fixed it), for example ``` `answer` must be one of: "yes", "no". ``` On the node's next run, its most relevant lessons are appended to its system prompt under "Lessons from previous runs".
 
 ```python
 from agent_framework.core import NodeMemory, TinyDBEngine, WorkflowEngine
@@ -99,10 +99,10 @@ memory.clear("feedback_pipeline", node_id="summarize")     # forget them
 "global_config": {"memory": {"enabled": true, "max_injected": 5, "workflow_scope": false}}
 ```
 
-- **Process only.** Lessons come from execution metadata, never from workflow input, node inputs or node outputs.
+- **Process only.** Lessons come from execution metadata, never from workflow input, node inputs or node outputs: a lesson names the field and the rule of the output schema, not the value that was rejected (list indices and keys of dynamic objects become `*`). Lessons stored by earlier versions did quote values: they are never used, and stay in the store until `memory.clear(workflow_id)`.
 - **Isolated.** Lessons are kept per `workflow_id`, `version` and `node_id`: a node never sees another node's or workflow's lessons, and a new `version` starts with none. With `workflow_scope: true` a node also gets the lessons of the other nodes of the same workflow version, marked `[node_id]`.
 - **Relevance.** A lesson counts at most once per workflow run (`run_id`), so a loop repeating an error does not inflate it. A node gets up to `max_injected` lessons, most frequent first, then most recent.
 - **Traceable.** Each lesson keeps `count`, `first_seen`, `last_seen`, `last_run_id` and, with a status logger, `node_run_id`. With a status logger, each node execution also keeps the lessons its prompt got (`used`, as they were then, with the `attempt` that first got each) and those it learned, in the `workflow_node_memory` collection (`status.get_node_memory(run_id, node_run_id)`), and its record has the counts (`"memory": {"used": 1, "learned": 0}`; no `memory` when memory was off for the node).
 - **Opt out** per node with `"agent_component": {"memory": false}`, or for the workflow with `"enabled": false`.
-- **Storage.** In-memory TinyDB by default; pass any `NoSQLEngine` (`open_store(path)` or your own backend). Recording is thread-safe within a process. A file-backed TinyDB is rewritten on every write, so for large histories or several processes use a SQLite store (see [Choosing a store](stores.md)).
+- **Storage.** In-memory TinyDB by default; pass any `NoSQLEngine` (`open_store(path)` or your own backend). Recording is safe between threads and, with SQLite, between processes. A file-backed TinyDB is rewritten on every write, so for large histories or several processes use a SQLite store (see [Choosing a store](stores.md)).
 - **Never breaks a workflow.** A failing memory store is logged as a warning; the node still runs.

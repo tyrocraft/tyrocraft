@@ -1398,7 +1398,7 @@ class NodeExecutor:
         """Record the lessons of the node's run; a memory failure never fails the node."""
         if self._memory is None:
             return
-        lessons = extract_lessons(component.get_execution_metadata())
+        lessons = extract_lessons(component.get_execution_metadata(), component.output_schema)
         if not lessons:
             return
         try:
