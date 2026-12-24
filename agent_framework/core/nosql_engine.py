@@ -36,6 +36,7 @@ import json
 import math
 import sqlite3
 import threading
+import time
 import weakref
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
@@ -56,6 +57,9 @@ from typing import (
     Union,
     cast,
 )
+
+#: How long a SQLite statement waits for the locks of other connections
+_BUSY_TIMEOUT_SECONDS = 30.0
 
 
 def _utc_now_iso() -> str:
@@ -662,8 +666,8 @@ class SQLiteEngine(NoSQLEngine):
     def _prepare(self) -> None:
         """Configure the connection; create the table if it is missing."""
         self._conn.create_function("json_equal", 2, _json_equal, deterministic=True)
-        self._conn.execute("PRAGMA busy_timeout = 30000")
-        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute(f"PRAGMA busy_timeout = {int(_BUSY_TIMEOUT_SECONDS * 1000)}")
+        self._use_wal()
         self._conn.execute("PRAGMA synchronous = NORMAL")
         if not self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'documents'"
@@ -676,6 +680,23 @@ class SQLiteEngine(NoSQLEngine):
                 self._conn.execute(
                     "CREATE INDEX IF NOT EXISTS documents_collection ON documents (collection)"
                 )
+
+    def _use_wal(self) -> None:
+        """Switch to WAL mode, waiting for other connections.
+
+        SQLite ignores the busy timeout for this statement while another connection holds
+        the write lock, as when several processes open a new file at once.
+        """
+        deadline = time.monotonic() + _BUSY_TIMEOUT_SECONDS
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as error:
+                busy = error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY  # any kind of it
+                if not busy or time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.005)
 
     # ------------------------------------------------------------ transactions
 

@@ -985,3 +985,47 @@ class TestCopyStore:
         assert any_engine.find_one("d", {})["_created_at"] != "2020-01-01T00:00:00"
         any_engine.insert_many("e", [{"x": 2}], keep_metadata=True)
         assert any_engine.find_one("e", {})["_created_at"]  # now, where there is none
+
+
+def _write_locked(path: Path) -> sqlite3.Connection:
+    """A connection that holds the write lock of a database that is not in WAL mode yet."""
+    holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    holder.execute("CREATE TABLE other (x)")
+    holder.execute("BEGIN IMMEDIATE")
+    return holder
+
+
+def test_sqlite_opening_a_new_store_waits_for_another_writer(tmp_path):
+    """SQLite itself doesn't wait when it switches to WAL (#420)."""
+    path = tmp_path / "new.sqlite"
+    holder = _write_locked(path)
+    release = threading.Timer(0.2, lambda: holder.execute("COMMIT"))
+    release.start()
+    try:
+        with SQLiteEngine(str(path)) as engine:
+            engine.insert("c", {"a": 1})
+            assert engine.count("c") == 1
+            assert engine._conn.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+    finally:
+        release.join()
+        holder.close()
+
+
+def test_sqlite_opening_a_locked_store_gives_up_after_the_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr("agent_framework.core.nosql_engine._BUSY_TIMEOUT_SECONDS", 0.1)
+    path = tmp_path / "new.sqlite"
+    holder = _write_locked(path)
+    started = time.monotonic()
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        SQLiteEngine(str(path))
+    assert time.monotonic() - started >= 0.1
+    holder.close()
+
+
+def test_sqlite_opening_a_file_that_is_no_database_fails_at_once(tmp_path):
+    path = tmp_path / "new.sqlite"
+    path.write_bytes(b"not a database" * 100)
+    started = time.monotonic()
+    with pytest.raises(sqlite3.DatabaseError, match="not a database"):
+        SQLiteEngine(str(path))
+    assert time.monotonic() - started < 5
