@@ -24,7 +24,7 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 |---|---|---|---|
 | 1 | Lessons without output values, one per mistake; atomic counts | done | #411 |
 | 2 | Attempts 2 and 3 quote the previous errors | done | #412 |
-| 3 | Lessons follow the node's prompt and schema; ranking, effect, retirement | open | |
+| 3 | Lessons follow the node's prompt and schema; ranking, effect, retirement | done | #413 |
 | 4 | Control group; analytics and recommendations based on it | open | |
 | 5 | Lessons for the upstream node that caused invalid input | open | |
 | 6 | Lessons from people, with approval | open | |
@@ -45,3 +45,5 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 - `pytest` in three parts side by side takes a third of the time: files up to `test_status_logger`, `test_studio*`, the rest.
 - **#1.** `lesson_from_error(error, schema)` reads field and rule from the schema at the error's schema path; it never copies text of the error. Use it for every new source of lessons that starts from a validation error. The text is also the lesson's identity.
 - **#2.** `correction_errors` are now recorded from attempt 2 on, so analytics (`errors`) and the `error` recommendation also see mistakes a retry fixed.
+- **#3.** `NodeMemory.recall(workflow_id, node_id, fingerprint=None, ...)` and `record(workflow_id, node_id, fingerprint, lessons, run_id, node_run_id, used)`: the version is gone. `record` is called for clean executions too. `_stored` finds a node's lesson (a pinned one under any fingerprint). Node prompts are static (only `execution_config` and the model take `${...}`), so the fingerprint is stable between runs. `NodeMemory.prompt` was unused and is gone.
+- The Studio's memory card has no `retire_after` yet: task 7 adds all new settings (`memoryForm` in `app.js`, `MEMORY_DEFAULTS` in `edit.js`).

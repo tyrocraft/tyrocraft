@@ -10,7 +10,7 @@ from openai import OpenAI
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.agent_memory import NodeMemory
 from agent_framework.tests.records import plain
-from agent_framework.tests.test_status_logger import _two_step_workflow
+from agent_framework.tests.test_status_logger import _client, _two_step_workflow
 
 LESSON = "`answer` is required but was missing."
 HEADER = "## Lessons from previous runs"
@@ -65,7 +65,7 @@ class TestAgentMemoryInRuns:
         first = _run(llm, memory, _two_step_workflow())
         assert not any(HEADER in p for p in llm.prompts)
 
-        (lesson,) = memory.recall("two_steps", "1.0.0", "first")
+        (lesson,) = memory.recall("two_steps", "first")
         assert lesson["lesson"] == LESSON
         assert lesson["last_run_id"] == first.metadata["run_id"]
 
@@ -74,17 +74,48 @@ class TestAgentMemoryInRuns:
         assert all(HEADER in p and LESSON in p for p in llm.prompts_of("first"))
         # Not leaked into the other node
         assert not any(HEADER in p for p in llm.prompts_of("second"))
-        assert memory.recall("two_steps", "1.0.0", "first")[0]["count"] == 2
-        assert memory.recall("two_steps", "1.0.0", "second") == []
+        assert memory.recall("two_steps", "first")[0]["count"] == 2
+        assert memory.recall("two_steps", "second") == []
 
-    def test_new_version_starts_without_lessons(self) -> None:
+    def test_a_new_version_keeps_the_lessons_a_new_prompt_does_not(self) -> None:
         llm, memory = FlakyClient(), NodeMemory()
         _run(llm, memory, _two_step_workflow())
         llm.prompts.clear()
         workflow = _two_step_workflow()
         workflow["version"] = "2.0.0"
         _run(llm, memory, workflow)
+        assert all(LESSON in p for p in llm.prompts_of("first"))
+        llm.prompts.clear()
+        workflow["nodes"][0]["agent_component"]["system_prompt"]["inline"] += " Be brief."
+        _run(llm, memory, workflow)
         assert not any(HEADER in p for p in llm.prompts)
+
+    def test_effect_and_retirement(self) -> None:
+        llm, memory = FlakyClient(), NodeMemory()
+        workflow = _two_step_workflow()
+        workflow["global_config"] = {"memory": {"retire_after": 1}}
+        _run(llm, memory, workflow)
+        _run(llm, memory, workflow)  # got the lesson, made the mistake again
+        (lesson,) = memory.recall("two_steps", "first")
+        assert (lesson["count"], lesson["injected"], lesson["recurred"]) == (2, 1, 1)
+        llm._first_calls = 1  # answers right away
+        WorkflowEngine(default_model="gpt-4", llm_client=llm.client, memory=memory).execute(
+            workflow, {}
+        )
+        llm.prompts.clear()
+        _run(llm, memory, workflow)
+        assert HEADER not in llm.prompts_of("first")[0]
+
+    def test_a_failed_request_is_no_clean_run(self) -> None:
+        memory = NodeMemory()
+        _run(FlakyClient(), memory, _two_step_workflow())
+        result = WorkflowEngine(
+            default_model="gpt-4", llm_client=_client(fail_on="first"), memory=memory
+        ).execute(_two_step_workflow(), {})
+        assert not result.success
+        (state,) = memory.store.find("agent_memories_nodes", {"node_id": "first"})
+        assert state["runs"] == 1
+        assert memory.recall("two_steps", "first")[0]["injected"] == 0
 
     def test_workflow_scope_shares_lessons_within_the_workflow(self) -> None:
         llm, memory = FlakyClient(), NodeMemory()
@@ -108,14 +139,14 @@ class TestAgentMemoryInRuns:
         workflow = _two_step_workflow()
         workflow["global_config"] = {"memory": {"enabled": False}}
         _run(llm, memory, workflow)
-        assert memory.recall("two_steps", "1.0.0", "first") == []
+        assert memory.recall("two_steps", "first") == []
 
     def test_node_opt_out(self) -> None:
         llm, memory = FlakyClient(), NodeMemory()
         workflow = _two_step_workflow()
         workflow["nodes"][0]["agent_component"]["memory"] = False
         _run(llm, memory, workflow)
-        assert memory.recall("two_steps", "1.0.0", "first") == []
+        assert memory.recall("two_steps", "first") == []
 
     def test_lessons_of_a_failed_node_are_recorded(self) -> None:
         llm, memory = FlakyClient(always_invalid=True), NodeMemory()
@@ -124,7 +155,7 @@ class TestAgentMemoryInRuns:
             default_model="gpt-4", llm_client=llm.client, memory=memory
         ).execute(_two_step_workflow(), {})
         assert not result.success
-        assert LESSON in [m["lesson"] for m in memory.recall("two_steps", "1.0.0", "first")]
+        assert LESSON in [m["lesson"] for m in memory.recall("two_steps", "first")]
 
     def test_node_run_id_with_status_logger(self) -> None:
         llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()
@@ -132,7 +163,7 @@ class TestAgentMemoryInRuns:
         run = plain(status.get_run(result.metadata["run_id"]))
         assert run is not None
         first_node_run = next(n for n in run["nodes"] if n["node_id"] == "first")
-        lesson = memory.recall("two_steps", "1.0.0", "first")[0]
+        lesson = memory.recall("two_steps", "first")[0]
         assert lesson["node_run_id"] == first_node_run["node_run_id"]
 
     def test_memory_failure_does_not_fail_the_run(self) -> None:
@@ -180,7 +211,7 @@ class TestNodeExecutionMemory:
         # What is recorded is what the prompt got
         assert all(f"- {LESSON}" in p for p in llm.prompts_of("first"))
         # Kept as it was: the lesson's count went on to 2 in the memory store
-        assert memory.recall("two_steps", "1.0.0", "first")[0]["count"] == 2
+        assert memory.recall("two_steps", "first")[0]["count"] == 2
 
         node, recorded = _node_memory(status, second.metadata["run_id"], "second")
         assert node["memory"] == {"used": 0, "learned": 0}  # on, but nothing to use or learn

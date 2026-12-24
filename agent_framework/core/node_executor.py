@@ -40,7 +40,14 @@ from openai import OpenAI
 
 from ..dry_run import DryRunClient, full_instance
 from .agent_component import AgentComponent, ChatCompletionsClient, instruction_prompt
-from .agent_memory import DEFAULT_MAX_INJECTED, NodeMemory, extract_lessons, format_prompt
+from .agent_memory import (
+    DEFAULT_MAX_INJECTED,
+    DEFAULT_RETIRE_AFTER,
+    NodeMemory,
+    extract_lessons,
+    fingerprint,
+    format_prompt,
+)
 from .assets import content_hash
 from .data_router import DataRouter
 from .effects import call as call_maybe_async
@@ -416,7 +423,7 @@ class NodeExecutor:
                 is sent to that client instead of llm_client (see _client_for_model)
             memory: Optional agent memory: task nodes record lessons from their
                 runs and get the most relevant ones in their system prompt
-            workflow_version: Version of the workflow; memory is kept per version
+            workflow_version: Version of the workflow
             escalations: Where human nodes ask people and wait for their answer;
                 also checked for cancel requests before each node starts
             functions: Registered functions for function nodes, by name (they
@@ -1320,23 +1327,26 @@ class NodeExecutor:
         settings: Dict[str, Any] = self._global_config.get("memory") or {}
         return settings if settings.get("enabled", True) else None
 
-    def _memory_prompt(self, node_id: str, settings: Optional[Dict[str, Any]]) -> str:
-        """The node's "Lessons from previous runs" section ("" without memory or lessons)."""
+    def _recall(
+        self, node_id: str, settings: Optional[Dict[str, Any]], node_fingerprint: str
+    ) -> List[Dict[str, Any]]:
+        """The lessons for the node's prompt (none without memory)."""
         if self._memory is None or settings is None:
-            return ""
+            return []
         try:
             lessons = self._memory.recall(
                 self._workflow_id or "unknown",
-                self._workflow_version,
                 node_id,
+                node_fingerprint,
                 limit=settings.get("max_injected", DEFAULT_MAX_INJECTED),
                 workflow_scope=settings.get("workflow_scope", False),
+                retire_after=settings.get("retire_after", DEFAULT_RETIRE_AFTER),
             )
         except Exception:
             logger.warning(f"Node {node_id}: recalling agent memory failed", exc_info=True)
-            return ""
+            return []
         self._log_memory(node_id, used=lessons)  # exactly what the prompt gets
-        return format_prompt(lessons, node_id)
+        return lessons
 
     def _log_memory(self, node_id: str, **memory: Any) -> None:
         """Record on the node execution the lessons it used or learned (with a status logger)."""
@@ -1394,26 +1404,35 @@ class NodeExecutor:
             request["max_tokens_configured"] = max_tokens_configured
         report_status(status.node_request, node_run_id, request, snapshots)
 
-    def _remember(self, node_id: str, component: AgentComponent) -> None:
-        """Record the lessons of the node's run; a memory failure never fails the node."""
-        if self._memory is None:
+    def _remember(
+        self,
+        node_id: str,
+        component: AgentComponent,
+        node_fingerprint: str,
+        used: List[Dict[str, Any]],
+    ) -> None:
+        """Record what the node's run taught; a memory failure never fails the node."""
+        metadata = component.get_execution_metadata()
+        if self._memory is None or not metadata.input_valid:
             return
-        lessons = extract_lessons(component.get_execution_metadata(), component.output_schema)
-        if not lessons:
-            return
+        if not metadata.output_valid and not metadata.validation_errors:
+            return  # no answer (the request failed): neither a mistake nor a clean run
+        lessons = extract_lessons(metadata, component.output_schema)
         try:
             self._memory.record(
                 self._workflow_id or "unknown",
-                self._workflow_version,
                 node_id,
+                node_fingerprint,
                 lessons,
                 run_id=self._run_id,
                 node_run_id=current_node_run_id.get(),
+                used=used,
             )
         except Exception:
             logger.warning(f"Node {node_id}: recording agent memory failed", exc_info=True)
             return
-        self._log_memory(node_id, learned=lessons)
+        if lessons:
+            self._log_memory(node_id, learned=lessons)
 
     def _get_node_timeout_from_constraints(self) -> Optional[float]:
         """The inherited ``max_node_execution_time_seconds`` (None if not set).
@@ -1748,10 +1767,13 @@ class NodeExecutor:
         tools = agent_config.get("tools") or []
         memory = self._memory_settings(agent_config)
         toolbox = await self._node_toolbox(node_id, tools, agent_config) if tools else None
-        llm_client, memory_prompt = await asyncio.to_thread(
+        node_fingerprint = fingerprint(
+            resolved_config["system_prompt"], resolved_config["output_schema"]
+        )
+        llm_client, lessons = await asyncio.to_thread(
             lambda: (
                 self._client_for_model(model_reqs.get("selected_model"), node_id),
-                self._memory_prompt(node_id, memory),
+                self._recall(node_id, memory, node_fingerprint),
             )
         )
 
@@ -1762,7 +1784,7 @@ class NodeExecutor:
             output_schema=resolved_config["output_schema"],
             system_prompt=resolved_config["system_prompt"]
             + self._constraints_prompt()
-            + memory_prompt
+            + format_prompt(lessons, node_id)
             + _reviewer_note_prompt(),
             llm_client=llm_client,
             llm_parameters=llm_parameters,
@@ -1779,7 +1801,9 @@ class NodeExecutor:
             if remaining is not None:
                 self._record_tokens(component.get_execution_metadata().total_tokens)
             if memory is not None:
-                await asyncio.to_thread(self._remember, node_id, component)
+                await asyncio.to_thread(
+                    self._remember, node_id, component, node_fingerprint, lessons
+                )
             await asyncio.to_thread(
                 self._log_request,
                 component,

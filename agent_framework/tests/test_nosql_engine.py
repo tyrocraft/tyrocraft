@@ -912,7 +912,7 @@ class TestSQLiteStore:
             escalations = EscalationStore(store)
             created = plain(escalations.create("approval", "Ship it?", actions, run_id="r1"))
             plain(escalations.claim(created["escalation_id"], "ana"))
-            NodeMemory(store=store).record("wf", "1", "a", ["lesson"], run_id="r1")
+            NodeMemory(store=store).record("wf", "a", "1", ["lesson"], run_id="r1")
         with ModelRegistry(db_path=f"sqlite:///{tmp_path / 'models.db'}") as registry:
             registry.engine.insert("models", {"model_id": "m"})
         with open_store(path) as store:

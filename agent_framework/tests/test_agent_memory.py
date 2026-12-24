@@ -3,6 +3,7 @@
 import json
 import multiprocessing
 import threading
+import uuid
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from agent_framework.core.agent_memory import (
     MAX_LESSON_LENGTH,
     NodeMemory,
     extract_lessons,
+    format_prompt,
     lesson_from_error,
 )
 from agent_framework.core.nosql_engine import TinyDBEngine, open_store
@@ -112,14 +114,20 @@ def _record_runs(path, worker, start):
     memory = NodeMemory(store=open_store(path))
     start.wait()
     for run in range(10):
-        memory.record("wf", "1", "a", ["L"], run_id=f"{worker}-{run}")
+        memory.record("wf", "a", "1", ["L"], run_id=f"{worker}-{run}")
+
+
+def _runs(memory, times, lessons):
+    """As many further runs of node a that made these mistakes."""
+    for _ in range(times):
+        memory.record("wf", "a", "1", lessons, run_id=uuid.uuid4().hex)
 
 
 class TestNodeMemory:
     def test_record_and_recall(self):
         memory = NodeMemory()
-        memory.record("wf", "1", "a", ["L1"], run_id="r1", node_run_id="n1")
-        (lesson,) = memory.recall("wf", "1", "a")
+        memory.record("wf", "a", "1", ["L1"], run_id="r1", node_run_id="n1")
+        (lesson,) = memory.recall("wf", "a", "1")
         assert lesson["lesson"] == "L1"
         assert lesson["count"] == 1
         assert lesson["last_run_id"] == "r1"
@@ -128,87 +136,141 @@ class TestNodeMemory:
     def test_count_rises_once_per_run(self):
         memory = NodeMemory()
         for _ in range(3):  # e.g. a loop repeating the error within one run
-            memory.record("wf", "1", "a", ["L1"], run_id="r1")
-        memory.record("wf", "1", "a", ["L1"], run_id="r2")
-        assert memory.recall("wf", "1", "a")[0]["count"] == 2
+            memory.record("wf", "a", "1", ["L1"], run_id="r1")
+        memory.record("wf", "a", "1", ["L1"], run_id="r2")
+        assert memory.recall("wf", "a", "1")[0]["count"] == 2
 
     def test_ranked_by_count_then_recency(self):
         memory = NodeMemory()
-        memory.record("wf", "1", "a", ["old"], run_id="r1")
-        memory.record("wf", "1", "a", ["frequent"], run_id="r1")
-        memory.record("wf", "1", "a", ["frequent"], run_id="r2")
-        memory.record("wf", "1", "a", ["new"], run_id="r3")
-        assert [m["lesson"] for m in memory.recall("wf", "1", "a")] == ["frequent", "new", "old"]
+        memory.record("wf", "a", "1", ["old", "frequent"], run_id="r1")
+        memory.record("wf", "a", "1", ["frequent"], run_id="r2")
+        memory.record("wf", "a", "1", ["new"], run_id="r3")
+        assert [m["lesson"] for m in memory.recall("wf", "a", "1")] == ["frequent", "new", "old"]
+
+    def test_recent_mistakes_outrank_older_more_frequent_ones(self):
+        memory = NodeMemory()
+        _runs(memory, 20, ["old"])
+        _runs(memory, 20, [])
+        _runs(memory, 5, ["new"])
+        assert [m["lesson"] for m in memory.recall("wf", "a", "1")] == ["new", "old"]
+        assert [m["count"] for m in memory.recall("wf", "a", "1")] == [5, 20]
+
+    def test_a_lesson_retires_after_clean_runs_and_returns_with_the_mistake(self):
+        memory = NodeMemory()
+        _runs(memory, 1, ["L"])
+        _runs(memory, 2, [])
+        assert len(memory.recall("wf", "a", "1", retire_after=3)) == 1
+        _runs(memory, 1, [])
+        assert memory.recall("wf", "a", "1", retire_after=3) == []
+        assert len(memory.recall("wf", "a", "1", retire_after=0)) == 1
+        assert len(memory.recall("wf", "a", "1")) == 1  # 30 by default
+        _runs(memory, 1, ["L"])
+        (lesson,) = memory.recall("wf", "a", "1", retire_after=3)
+        assert lesson["count"] == 2
+
+    def test_a_loop_ages_lessons_by_one_run(self):
+        memory = NodeMemory()
+        _runs(memory, 1, ["L"])
+        for _ in range(5):
+            memory.record("wf", "a", "1", [], run_id="loop")
+        assert len(memory.recall("wf", "a", "1", retire_after=2)) == 1
+
+    def test_effect_of_used_lessons(self):
+        memory = NodeMemory()
+        _runs(memory, 1, ["helps", "does not"])
+        memory.record("wf", "b", "1", ["other"], run_id="r1")
+        for run in ("r2", "r3"):
+            used = memory.recall("wf", "a", "1", workflow_scope=True)
+            memory.record("wf", "a", "1", ["does not"], run_id=run, used=used)
+        effect = {
+            m["lesson"]: (m["injected"], m["recurred"])
+            for m in memory.recall("wf", "a", "1", workflow_scope=True)
+        }
+        assert effect == {"helps": (2, 0), "does not": (2, 2), "other": (0, 0)}
+
+    def test_a_pinned_lesson_comes_first_never_retires_and_stays_with_the_node(self):
+        memory = NodeMemory()
+        _runs(memory, 1, ["pinned"])
+        _runs(memory, 3, ["frequent"])
+        memory.store.update(memory.collection, {"lesson": "pinned"}, {"pinned": True})
+        assert [m["lesson"] for m in memory.recall("wf", "a", "1")] == ["pinned", "frequent"]
+        _runs(memory, 5, [])
+        assert [m["lesson"] for m in memory.recall("wf", "a", "1", retire_after=2)] == ["pinned"]
+        memory.record("wf", "a", "2", ["pinned"], run_id="new prompt")
+        (lesson,) = memory.recall("wf", "a", "2")
+        assert (lesson["lesson"], lesson["count"]) == ("pinned", 2)
 
     def test_limit(self):
         memory = NodeMemory()
-        memory.record("wf", "1", "a", [f"L{i}" for i in range(10)], run_id="r1")
-        assert len(memory.recall("wf", "1", "a", limit=3)) == 3
-        assert memory.recall("wf", "1", "a", limit=0) == []
+        memory.record("wf", "a", "1", [f"L{i}" for i in range(10)], run_id="r1")
+        assert len(memory.recall("wf", "a", "1", limit=3)) == 3
+        assert memory.recall("wf", "a", "1", limit=0) == []
 
-    def test_isolated_between_nodes_workflows_and_versions(self):
+    def test_isolated_between_nodes_workflows_and_fingerprints(self):
         memory = NodeMemory()
-        memory.record("wf", "1", "a", ["La"], run_id="r1")
-        memory.record("wf", "1", "b", ["Lb"], run_id="r1")
-        memory.record("other", "1", "a", ["Lother"], run_id="r2")
-        memory.record("wf", "2", "a", ["Lv2"], run_id="r3")
-        assert [m["lesson"] for m in memory.recall("wf", "1", "a")] == ["La"]
-        assert [m["lesson"] for m in memory.recall("wf", "2", "a")] == ["Lv2"]
-        assert [m["lesson"] for m in memory.recall("other", "1", "a")] == ["Lother"]
+        memory.record("wf", "a", "1", ["La"], run_id="r1")
+        memory.record("wf", "b", "1", ["Lb"], run_id="r1")
+        memory.record("other", "a", "1", ["Lother"], run_id="r2")
+        memory.record("wf", "a", "2", ["Lv2"], run_id="r3")
+        assert [m["lesson"] for m in memory.recall("wf", "a", "1")] == ["La"]
+        assert [m["lesson"] for m in memory.recall("wf", "a", "2")] == ["Lv2"]
+        assert [m["lesson"] for m in memory.recall("other", "a", "1")] == ["Lother"]
 
     def test_workflow_scope_adds_other_nodes_of_same_workflow(self):
         memory = NodeMemory()
-        memory.record("wf", "1", "a", ["La"], run_id="r1")
-        memory.record("wf", "1", "b", ["Lb"], run_id="r1")
-        memory.record("other", "1", "c", ["Lc"], run_id="r2")
-        recalled = memory.recall("wf", "1", "a", workflow_scope=True)
+        memory.record("wf", "a", "1", ["La"], run_id="r1")
+        memory.record("wf", "b", "1", ["Lb"], run_id="r1")
+        memory.record("other", "c", "1", ["Lc"], run_id="r2")
+        recalled = memory.recall("wf", "a", "1", workflow_scope=True)
         assert [(m["node_id"], m["lesson"]) for m in recalled] == [("a", "La"), ("b", "Lb")]
 
     def test_prompt(self):
+        assert format_prompt([], "a") == ""
         memory = NodeMemory()
-        assert memory.prompt("wf", "1", "a") == ""
-        memory.record("wf", "1", "a", ["La"], run_id="r1")
-        memory.record("wf", "1", "b", ["Lb"], run_id="r1")
-        prompt = memory.prompt("wf", "1", "a", workflow_scope=True)
+        memory.record("wf", "a", "1", ["La"], run_id="r1")
+        memory.record("wf", "b", "1", ["Lb"], run_id="r1")
+        prompt = format_prompt(memory.recall("wf", "a", workflow_scope=True), "a")
         assert prompt.startswith("\n\n## Lessons from previous runs\n")
         assert "- La" in prompt
         assert "- [b] Lb" in prompt
-        assert "Lb" not in memory.prompt("wf", "1", "a")
 
-    def test_unversioned_workflow(self):
+    def test_default_fingerprint_is_that_of_the_latest_run(self):
         memory = NodeMemory()
-        memory.record("wf", None, "a", ["L"], run_id="r1")
-        assert len(memory.recall("wf", None, "a")) == 1
-        assert memory.recall("wf", "1", "a") == []
+        memory.record("wf", "a", "1", ["old prompt"], run_id="r1")
+        memory.record("wf", "a", "2", [], run_id="r2")
+        assert memory.recall("wf", "a") == []
+        assert memory.recall("wf", "b", workflow_scope=True) == []
+        memory.record("wf", "a", "1", [], run_id="r3")
+        assert [m["lesson"] for m in memory.recall("wf", "a")] == ["old prompt"]
+        assert len(memory.recall("wf", "b", workflow_scope=True)) == 1
 
     def test_clear(self):
         memory = NodeMemory()
-        memory.record("wf", "1", "a", ["La"], run_id="r1")
-        memory.record("wf", "1", "b", ["Lb"], run_id="r1")
-        memory.record("wf", "2", "a", ["La2"], run_id="r2")
+        memory.record("wf", "a", "1", ["La"], run_id="r1")
+        memory.record("wf", "b", "1", ["Lb"], run_id="r1")
+        memory.record("wf", "a", "2", ["La2"], run_id="r2")
         assert memory.clear("wf", node_id="b") == 1
-        assert memory.clear("wf", version="2") == 1
-        assert memory.clear("wf") == 1
+        assert memory.clear("wf") == 2
 
     def test_custom_store_and_collection(self, tmp_path):
         store = TinyDBEngine(str(tmp_path / "memory.json"))
-        NodeMemory(store=store, collection="lessons").record("wf", "1", "a", ["L"], run_id="r1")
+        NodeMemory(store=store, collection="lessons").record("wf", "a", "1", ["L"], run_id="r1")
         reopened = NodeMemory(
             store=TinyDBEngine(str(tmp_path / "memory.json")), collection="lessons"
         )
-        assert len(reopened.recall("wf", "1", "a")) == 1
+        assert len(reopened.recall("wf", "a", "1")) == 1
 
     def test_concurrent_records_count_each_run(self):
         memory = NodeMemory()
         threads = [
-            threading.Thread(target=memory.record, args=("wf", "1", "a", ["L"], f"r{i}"))
+            threading.Thread(target=memory.record, args=("wf", "a", "1", ["L"], f"r{i}"))
             for i in range(20)
         ]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
-        (lesson,) = memory.recall("wf", "1", "a")
+        (lesson,) = memory.recall("wf", "a", "1")
         assert lesson["count"] == 20
 
     def test_concurrent_processes_count_each_run(self, tmp_path):
@@ -232,8 +294,8 @@ class TestNodeMemory:
         memory = NodeMemory()
         old = {"workflow_id": "wf", "version": "1", "node_id": "a", "lesson": "SECRET", "count": 9}
         memory.store.insert(memory.collection, old)
-        assert memory.recall("wf", "1", "a", workflow_scope=True) == []
-        assert memory.recall("wf", "1", "b", workflow_scope=True) == []
+        assert memory.recall("wf", "a", "1", workflow_scope=True) == []
+        assert memory.recall("wf", "b", "1", workflow_scope=True) == []
         assert memory.store.count(memory.collection) == 1
         assert memory.clear("wf") == 1
 
@@ -249,7 +311,12 @@ class TestMemorySchema:
     def test_memory_settings_validate(self):
         workflow = self._workflow()
         workflow["global_config"] = {
-            "memory": {"enabled": True, "max_injected": 3, "workflow_scope": True}
+            "memory": {
+                "enabled": True,
+                "max_injected": 3,
+                "workflow_scope": True,
+                "retire_after": 9,
+            }
         }
         workflow["nodes"][0]["agent_component"]["memory"] = False
         valid, errors = WorkflowValidator().validate(workflow)

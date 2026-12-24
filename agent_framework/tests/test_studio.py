@@ -1085,7 +1085,7 @@ def _memory_runs(
             run = _finished(client, response.json()["run_id"])
             assert run["status"] == "succeeded", run["error"]
     with TinyDBEngine(str(store_path)) as store:
-        return llm, NodeMemory(store=store).recall("two_steps", "1.0.0", "first")
+        return llm, NodeMemory(store=store).recall("two_steps", "first")
 
 
 def test_real_runs_learn_and_get_lessons_from_the_run_store(

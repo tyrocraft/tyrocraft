@@ -2143,8 +2143,8 @@ function memoryForm(definition, commit, state) {
   const details = el("details", { class: "node-card memory-card", ...(state.open ? { open: "" } : {}) },
     el("summary", {}, "Memory ", status),
     el("p", { class: "muted" },
-      "Task nodes learn from real runs (not dry runs): lessons are kept in the run store per workflow " +
-      "version, and the most relevant are added to the node's system prompt."),
+      "Task nodes learn from real runs (not dry runs): lessons are kept in the run store per " +
+      "workflow and node, and the most relevant are added to the node's system prompt."),
     el("label", { class: "check field" }, enabled, " Memory on (global_config.memory.enabled)"),
     el("label", { class: "field" }, el("span", {}, "Lessons per node (max_injected, 0–50)"), max),
     el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"));
