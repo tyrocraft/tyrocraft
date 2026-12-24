@@ -33,6 +33,7 @@ Example:
 
 import hashlib
 import json
+import math
 import sqlite3
 import threading
 import weakref
@@ -735,8 +736,12 @@ class SQLiteEngine(NoSQLEngine):
         """Find documents in a collection matching a query, in insertion order."""
         with self._lock:
             where, params = self._where(collection, query)
+            # ORDER BY id makes SQLite read the whole collection in that order rather
+            # than look up a list in the field's index; +id sorts what the index finds
+            listed = any(isinstance(v, dict) and "$in" in v for v in (query or {}).values())
             rows = self._conn.execute(
-                f"SELECT doc FROM documents WHERE {where} ORDER BY id LIMIT ? OFFSET ?",
+                f"SELECT doc FROM documents WHERE {where}"
+                f" ORDER BY {'+id' if listed else 'id'} LIMIT ? OFFSET ?",
                 [*params, limit or -1, skip or 0],
             )
             return [json.loads(row[0]) for row in rows]
@@ -831,6 +836,10 @@ def _type(field: str) -> str:
     return f"json_type(doc, {_path(field)})"
 
 
+#: The JSON types that compare as numbers, as SQL literals
+_NUMBER_TYPES = "'integer', 'real', 'true', 'false'"
+
+
 def _json_equal(stored: str, wanted: str) -> bool:
     """Python equality of two JSON texts (SQL function json_equal)."""
     return bool(json.loads(stored) == json.loads(wanted))
@@ -841,7 +850,7 @@ def _equals(value_sql: str, type_sql: str, value: Any) -> Tuple[str, List[Any]]:
     if value is None:
         return f"{type_sql} = 'null'", []
     if isinstance(value, (bool, int, float)):  # True == 1 == 1.0, as in Python
-        return f"{type_sql} IN ('integer', 'real', 'true', 'false') AND {value_sql} = ?", [value]
+        return f"{type_sql} IN ({_NUMBER_TYPES}) AND {value_sql} = ?", [value]
     if isinstance(value, str):
         return f"{type_sql} = 'text' AND {value_sql} = ?", [value]
     # Objects and arrays: compared in Python, so key order doesn't matter
@@ -858,14 +867,30 @@ def _condition(field: str, op: str, value: Any) -> Tuple[str, List[Any]]:
         return f"{type_sql} IS NOT NULL AND NOT coalesce({clause}, 0)", params
     if op in _COMPARISONS:
         if isinstance(value, (bool, int, float)):
-            types = "'integer', 'real', 'true', 'false'"
+            types = _NUMBER_TYPES
         elif isinstance(value, str):
             types = "'text'"
         else:
             return "0", []
         return f"{type_sql} IN ({types}) AND {value_sql} {_COMPARISONS[op]} ?", [value]
     if op == "$in":
-        parts = [_equals(value_sql, type_sql, item) for item in value]
+        # Strings and numbers as one list each: SQLite looks it up in the field's index
+        texts = [v for v in value if isinstance(v, str)]
+        numbers = [v for v in value if isinstance(v, (bool, int, float)) and math.isfinite(v)]
+        parts = [
+            (
+                f"{type_sql} IN ({types}) AND {value_sql} IN (SELECT value FROM json_each(?))",
+                [json.dumps(items)],
+            )
+            for types, items in (("'text'", texts), (_NUMBER_TYPES, numbers))
+            if items
+        ]
+        parts += [
+            _equals(value_sql, type_sql, v)
+            for v in value
+            if not isinstance(v, (str, bool, int, float))
+            or (isinstance(v, float) and not math.isfinite(v))
+        ]
         if not parts:
             return "0", []
         clause = " OR ".join(f"({c})" for c, _ in parts)

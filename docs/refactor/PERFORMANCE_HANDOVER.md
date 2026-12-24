@@ -17,7 +17,7 @@ The living handover between the tasks of the performance umbrella: scope, status
 
 | # | Task | Status | PR |
 |---|---|---|---|
-| 1 | SQLite: `$in` uses the field's index | open | |
+| 1 | SQLite: `$in` uses the field's index | done | #398 |
 | 2 | Share resolved schemas between engines | open | |
 | 3 | Check each JSON Schema once | open | |
 | 4 | DAG scheduler: start a node once its dependencies are done | open | |
@@ -42,3 +42,4 @@ Numbers: 4 cores, Python 3.11, simulated LLM.
 ## Lessons learned
 
 - `ci_local.sh` takes about 6 minutes serially, nearly all of it pytest.
+- **#1.** `$in` lists are passed as one JSON parameter (`json_each`), so long lists work too (over 1,000 values used to raise "Expression tree is too large"). 1,100 → 33 ms with 5,000 runs. To test an index: trace the SQL with `engine._conn.set_trace_callback`, then `EXPLAIN QUERY PLAN` it; an index exists only after the write that follows the first query.

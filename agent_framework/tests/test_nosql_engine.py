@@ -713,6 +713,9 @@ class TestEngineParity:
     def test_in_and_contains(self, engine):
         assert self.ids(engine, {"v": {"$in": [None, "1"]}}) == [1, 3]
         assert self.ids(engine, {"v": {"$in": []}}) == []
+        assert self.ids(engine, {"v": {"$in": [True, "x"]}}) == [2]
+        assert self.ids(engine, {"v": {"$in": [1.0, None]}}) == [1, 2]
+        assert self.ids(engine, {"v": {"$in": [float("inf"), "1"]}}) == [3]
         assert self.ids(engine, {"tags": {"$contains": "b"}}) == [1]
 
     def test_objects_compare_by_content(self, engine):
@@ -802,6 +805,20 @@ class TestSQLiteStore:
                 ).fetchone()[0]
                 == 3
             )  # not m, k
+
+    def test_a_long_list_is_looked_up_in_the_index(self):
+        with open_store("sqlite:///:memory:") as engine:
+            engine.insert_many("runs", [{"run_id": f"r{i}"} for i in range(1500)])
+            wanted = [f"r{i}" for i in reversed(range(1200))]  # an OR per item is too deep
+            engine.find("runs", {"run_id": {"$in": wanted}})
+            engine.insert("runs", {"run_id": "last"})  # creates the index
+            sent = []
+            engine._conn.set_trace_callback(sent.append)
+            found = engine.find("runs", {"run_id": {"$in": wanted}})
+            engine._conn.set_trace_callback(None)
+            assert [d["run_id"] for d in found] == [f"r{i}" for i in range(1200)]  # as inserted
+            plan = engine._conn.execute(f"EXPLAIN QUERY PLAN {sent[0]}").fetchall()
+            assert any("<expr>=?" in step[-1] for step in plan), plan
 
     def test_transaction_rolls_back_and_nests(self):
         with open_store("sqlite:///:memory:") as engine:
