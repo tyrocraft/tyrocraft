@@ -195,7 +195,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | Document | About |
 |---|---|
 | [Development](docs/DEVELOPMENT.md) | How to set up a development environment, run the checks, add a component and keep the documentation current. |
-| [Roadmap](docs/ROADMAP.md) | Planned work, each item with its GitHub issue, and smaller ideas without one; what is implemented is documented in the guides, not here. |
+| [Roadmap](docs/ROADMAP.md) | Planned work and smaller ideas, each with its GitHub issue; what is implemented is documented in the guides, not here. |
 
 **Design**
 
