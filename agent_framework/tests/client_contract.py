@@ -459,11 +459,8 @@ class ClientContract:
         assert (learned.lesson, learned.current, learned.clean_runs) == ("L", True, 0)
 
         approved = client.review_lesson(ids["Be brief"], "approve", "ben", "Answer briefly.")
-        assert (approved.status, approved.pinned, approved.text) == (
-            "active",
-            True,
-            "Answer briefly.",
-        )
+        assert (approved.status, approved.text) == ("active", "Answer briefly.")
+        assert (approved.approved, approved.pinned) == (True, False)
         assert client.review_lesson(ids["Shout"], "reject", "ben").status == "rejected"
         assert client.change_lesson(ids["L"], pinned=True).pinned
         assert client.change_lesson(ids["L"], text="Better").text == "Better"

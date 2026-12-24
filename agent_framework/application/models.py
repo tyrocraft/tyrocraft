@@ -556,7 +556,15 @@ class MemoryLesson(Record):
     status: str = Field(description="active, proposed (waits for approval) or rejected")
     lesson: str = Field(description="As learned; identifies the mistake")
     text: Optional[str] = Field(None, description="What prompts get instead, as a person wrote it")
-    pinned: bool = Field(description="Always used, whatever the node's prompt and schema")
+    pinned: bool = Field(
+        description="Always used first, whatever the node's prompt and schema, and never retired; "
+        "given to the control group too"
+    )
+    approved: Optional[bool] = Field(
+        None,
+        description="Proposed and approved: used whatever the node's prompt and schema, never "
+        "retired, and measured with the control group",
+    )
     current: Optional[bool] = Field(
         None, description="Whether it holds for the node's latest prompt and schema (in a list)"
     )

@@ -2082,10 +2082,10 @@ const [url, shots] = process.argv.slice(1);
   await reworded.getByRole("button", { name: "Unpin" }).waitFor();
   out.states = (await page.locator(".lesson .status").allTextContents()).sort();
   const brief = cards.filter({ hasText: "Answer briefly." });
-  await brief.getByRole("button", { name: "Unpin" }).click();
-  await brief.getByText("switched off").waitFor();
   await brief.getByRole("button", { name: "Pin" }).click();
   await brief.getByText("pinned").waitFor();
+  await brief.getByRole("button", { name: "Unpin" }).click();
+  await brief.locator(".status", { hasText: "approved" }).waitFor();
   await cards.filter({ hasText: "Shout" }).getByRole("button", { name: "Delete" }).click();
   await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 2);
   await page.getByRole("button", { name: "Delete them" }).click();
@@ -2139,13 +2139,13 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
         "Shout",
         '`answer` must be one of: "yes", "no".',
     ]
-    assert out["states"] == ["pinned", "pinned", "rejected"]
+    assert out["states"] == ["approved", "pinned", "rejected"]
     assert out["rates"] == ["New lessonpeople1 of 2 (50%)"]
     assert ["accepted “Be brief”" in d for d in out["decisions"]] == [True, False]
     assert out["overflow"] <= 0
     with open_store(store_path) as store:
         memory = NodeMemory(store=store)
         lessons = {m["text"]: (m["pinned"], m.get("reviewed_by")) for m in memory.lessons("flow")}
-        assert lessons == {"Answer briefly.": (True, "kim"), "Say yes or no.": (True, None)}
+        assert lessons == {"Answer briefly.": (False, "kim"), "Say yes or no.": (True, None)}
         assert len(memory.lessons("other")) == 1  # merged
         assert memory.count_old() == 0

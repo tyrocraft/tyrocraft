@@ -10,7 +10,8 @@ function lessonState(lesson) {
   if (lesson.status === "proposed") return ["open", "waits for approval", "Not used until a person approves it"];
   if (lesson.status === "rejected") return ["unset", "rejected", "Never used, and not proposed again"];
   if (lesson.pinned) return ["succeeded", "pinned", "Always used, also after the node's prompt or schema changes"];
-  // A person's lesson belongs to no prompt or schema: it is used while it is pinned
+  if (lesson.approved) return ["running", "approved", "Used until you delete it. A few executions run without it, to tell whether lessons help"];
+  // A person's lesson belongs to no prompt or schema: one that was unpinned by an earlier version is off
   if (lesson.fingerprint === "") return ["skipped", "switched off", "Pin it to use it again"];
   if (!lesson.current) return ["skipped", "outdated", "Learned with another system prompt or output schema: used again once they are back"];
   return ["running", "learned", "Used while the mistake is recent"];
@@ -105,7 +106,7 @@ function lessonCard(lesson, refresh, { workflow = false } = {}) {
   } else if (lesson.status === "active") {
     fill(actions,
       el("button", { onclick: edit }, icon("edit"), "Reword"),
-      el("button", { title: lesson.pinned ? "Use it only while the mistake is recent" : "Always use it",
+      el("button", { title: lesson.pinned ? "Leave it out for a few executions, to tell whether lessons help" : "Always use it, before other lessons",
         onclick: () => send("PUT", url, { pinned: !lesson.pinned }) }, lesson.pinned ? "Unpin" : "Pin"),
       remove, message);
   } else fill(actions, remove, message);

@@ -22,7 +22,9 @@ run, its most relevant lessons are appended to the system prompt.
   counting half as much :data:`SCORE_HALF_LIFE` runs later.
 - **People**: with ``learn_from_people``, the note of a person that made a failed
   node succeed, and an output a person provided for it, are proposed as lessons.
-  They may hold business data, so a person must approve them first.
+  They may hold business data, so a person must approve them first. An ``approved``
+  lesson names no mistake to count: it holds for any prompt and schema, stays until it
+  is deleted, and is left out for the control group like learned ones, unlike pinned ones.
 - **Effect**: a lesson knows how many executions had it in their prompt
   (``injected``) and how many of those made the mistake again (``recurred``).
   A random share of the executions runs without its lessons, so analytics can
@@ -380,7 +382,7 @@ class NodeMemory:
         key = {
             "workflow_id": workflow_id,
             "node_id": node_id,
-            "fingerprint": "",  # holds for any prompt: it is pinned once approved
+            "fingerprint": "",  # holds for any prompt once approved
             "lesson": lesson,
             "format": LESSON_FORMAT,
         }
@@ -422,7 +424,9 @@ class NodeMemory:
             found.append(
                 {
                     **{k: v for k, v in m.items() if not k.startswith("_")},
-                    "current": m["pinned"] or m["fingerprint"] == latest.get(node),
+                    "current": m["pinned"]
+                    or bool(m.get("approved"))
+                    or m["fingerprint"] == latest.get(node),
                     "clean_runs": total - m["seen_at"],
                 }
             )
@@ -446,7 +450,7 @@ class NodeMemory:
         responder: Optional[str] = None,
         text: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Approve a proposed lesson, which pins it, or reject it; the lesson.
+        """Approve a proposed lesson, so that it is used from now on, or reject it; the lesson.
 
         ``text``: what the prompt gets instead of the proposal as it is.
 
@@ -457,7 +461,7 @@ class NodeMemory:
         """
         changes: Dict[str, Any] = {
             "status": ACTIVE if approve else REJECTED,
-            "pinned": approve,
+            "approved": approve,
             "reviewed_by": responder,
             "reviewed_at": _now(),
             "suggestion": None,
@@ -488,9 +492,11 @@ class NodeMemory:
         if pinned is not None:
             changes["pinned"] = pinned
         with self.store.transaction():
-            status = self.get(lesson_id)["status"]
-            if status != ACTIVE:
+            lesson = self.get(lesson_id)
+            if (status := lesson["status"]) != ACTIVE:
                 raise LessonConflict(f"The lesson is {status}, not in use")
+            if pinned is False and not lesson["fingerprint"]:
+                changes["approved"] = True  # from a person: used on, but measured
             if changes:
                 self.store.update_one(self.collection, {"lesson_id": lesson_id}, changes)
             return self.get(lesson_id)
@@ -575,8 +581,8 @@ class NodeMemory:
         """Do what was suggested for a lesson, or decline it; the lesson (as it was, if
         deleted). ``text``: other words than the suggested ones.
 
-        Merging deletes the duplicates whose text is still the one suggested, and pins the
-        lesson if one of them was pinned.
+        Merging deletes the duplicates whose text is still the one suggested; the lesson is
+        pinned or approved if one of them was.
 
         Raises:
             KeyError: No such lesson
@@ -588,7 +594,7 @@ class NodeMemory:
             suggestion = lesson.get("suggestion") or {}
             if (suggestion.get("suggestion_id"), suggestion.get("status")) != (suggestion_id, OPEN):
                 raise LessonConflict("This suggestion does not wait any more")
-            reviewed = {
+            reviewed: Dict[str, Any] = {
                 "suggestion": {
                     **suggestion,
                     "status": "accepted" if accept else "declined",
@@ -605,14 +611,17 @@ class NodeMemory:
             if accept and SUGGESTIONS[action] == PROPOSED:
                 self.review(lesson_id, action == "approve", responder, text)
             elif accept:
-                pinned = False
+                pinned = approved = False
                 for merged in suggestion["duplicates"]:
                     query = {"lesson_id": merged["lesson_id"]}
                     duplicate = self.store.find_one(self.collection, query)
                     if duplicate and lesson_text(duplicate) == merged["text"]:
                         pinned = pinned or duplicate["pinned"]
+                        approved = approved or bool(duplicate.get("approved"))
                         self.delete(merged["lesson_id"])
                 self.change(lesson_id, text, pinned or None)
+                if approved:
+                    reviewed["approved"] = True
             self.store.update_one(self.collection, {"lesson_id": lesson_id}, reviewed)
             return self.get(lesson_id)
 
@@ -688,12 +697,14 @@ class NodeMemory:
     def _stored(
         self, node: Dict[str, Any], lesson: str
     ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-        """The key and document of a node's lesson; a pinned one holds for any fingerprint."""
+        """The key and document of a node's lesson; a pinned or approved one holds for any
+        fingerprint."""
         key = {**node, "lesson": lesson, "format": LESSON_FORMAT}
         anywhere = {k: v for k, v in key.items() if k != "fingerprint"}
-        pinned = self.store.find_one(self.collection, {**anywhere, "pinned": True})
-        if pinned is not None:
-            return {**key, "fingerprint": pinned["fingerprint"]}, pinned
+        for always in ("pinned", "approved"):
+            found = self.store.find_one(self.collection, {**anywhere, always: True})
+            if found is not None:
+                return {**key, "fingerprint": found["fingerprint"]}, found
         return key, self.store.find_one(self.collection, key)
 
     def _count_run(self, node: Dict[str, Any], run_id: str, now: str) -> int:
@@ -722,7 +733,8 @@ class NodeMemory:
         """The node's top lessons, then (with workflow_scope) the top lessons of its
         workflow's other nodes; each list holds at most ``limit`` lessons.
 
-        Pinned lessons come first. The others must have been learned with the
+        Pinned lessons come first. Approved ones rank like a mistake just made once. The
+        others must have been learned with the
         node's ``fingerprint`` (default, and for other nodes: that of its latest
         run) and are left out once ``retire_after`` runs in a row did not make the
         mistake (0: never).
@@ -746,7 +758,8 @@ class NodeMemory:
         ):
             now = runs.get((m["node_id"], m["fingerprint"]), m["seen_at"])
             fresh = not retire_after or now - m["seen_at"] < retire_after
-            if m["pinned"] or (fresh and m["fingerprint"] == current.get(m["node_id"])):
+            always = m["pinned"] or m.get("approved")
+            if always or (fresh and m["fingerprint"] == current.get(m["node_id"])):
                 found.append(((m["pinned"], _score(m, now), m["last_seen"]), m))
         found.sort(key=lambda item: item[0], reverse=True)
         own: Dict[str, Dict[str, Any]] = {}  # by lesson

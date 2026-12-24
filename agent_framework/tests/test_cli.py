@@ -179,9 +179,9 @@ def test_lessons(run: Cli, project: Project) -> None:
     (proposed,) = run.json("lessons", "list", "--status", "proposed")["lessons"]
     lesson_id = proposed["lesson_id"]
     approved = run.json("lessons", "approve", lesson_id, "--responder", "ann", "--text", "Short")
-    assert (approved["pinned"], approved["text"]) == (True, "Short")
-    assert run.json("lessons", "unpin", lesson_id)["pinned"] is False
+    assert (approved["approved"], approved["text"]) == (True, "Short")
     assert run.json("lessons", "pin", lesson_id)["pinned"] is True
+    assert run.json("lessons", "unpin", lesson_id)["pinned"] is False
     assert run.json("lessons", "change", lesson_id, "--text", "Shorter")["text"] == "Shorter"
     assert run("lessons", "reject", lesson_id, "--responder", "ann")[0] == 4  # not waiting
     suggested = run.json("lessons", "suggest", lesson_id, "delete", "Useless", "bot")

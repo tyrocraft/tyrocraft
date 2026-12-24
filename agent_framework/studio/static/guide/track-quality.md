@@ -45,7 +45,8 @@ After a change, look here again once the new version has run at least 10 times. 
 Steps learn from their mistakes: when a model's answer had to be rejected, the step is told so in later runs. The workflow's page lists these **Lessons** at the end, with how often the mistake was made and whether the lesson helped. A lesson is dropped by itself once the mistake stays away.
 
 - **Reword** changes what the step is told.
-- **Pin** keeps a lesson for good, even after someone changes the step's instructions.
+- **Pin** keeps a lesson for good, even after someone changes the step's instructions. The step is always told it, so the Studio can't tell whether it helps.
+- A lesson you approved in the Inbox stays until you delete it. If the step does no better with its lessons than without them, delete it.
 - **Delete** removes it. If the mistake is made again, it is learned again.
 - If the page offers to delete lessons from an earlier version, do so: they may quote data of your runs. They are not used any more.
 
