@@ -1332,6 +1332,7 @@ def test_serves_the_skeleton_and_node_templates(client: TestClient) -> None:
         "aggregator",
         "human",
         "function",
+        "tool",
         "workflow",
     }
 

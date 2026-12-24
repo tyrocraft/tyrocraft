@@ -51,7 +51,7 @@ def inline_references(
     Inlined: the ``workflow_input`` and ``workflow_output`` schemas, each node's
     ``agent_component`` ``input_schema``, ``output_schema``, ``system_prompt``
     and ``correction_prompt``, its human actions' ``response_schema`` and its
-    ``function_config.output_schema``. Each
+    ``output_schema`` of a ``function_config`` or ``tool_config``. Each
     is resolved with :class:`SchemaResolver`, as the engine does: the first of
     your directories (or the store) that has it wins over the bundled files, and
     ``$ref`` inside a schema, into other files too, are replaced. What was
@@ -117,10 +117,8 @@ def inline_references(
         for i, action in enumerate(actions if isinstance(actions, list) else []):
             where = f"{node_id}.human_config.actions[{i}].response_schema"
             inline(action, "response_schema", where, "schema")
-        function_config = node.get("function_config")
-        inline(
-            function_config, "output_schema", f"{node_id}.function_config.output_schema", "schema"
-        )
+        for key in ("function_config", "tool_config"):
+            inline(node.get(key), "output_schema", f"{node_id}.{key}.output_schema", "schema")
     if missing:
         raise UnresolvedReferences(missing)
     metadata = result.setdefault("metadata", {})

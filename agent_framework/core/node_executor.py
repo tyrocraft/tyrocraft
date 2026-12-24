@@ -38,7 +38,7 @@ from jsonpath_ng.exceptions import JsonPathParserError
 from jsonschema import Draft7Validator
 from openai import OpenAI
 
-from ..dry_run import DryRunClient, full_instance
+from ..dry_run import DryRunClient, full_instance, minimal_instance
 from .agent_component import AgentComponent, ChatCompletionsClient, instruction_prompt
 from .agent_memory import (
     CONTROL_GROUP,
@@ -66,6 +66,7 @@ from .mcp_tools import (
     MCPConfigError,
     MCPToolManager,
     NodeToolbox,
+    ToolNotApprovedError,
 )
 from .model_discovery import client_endpoint, reported_max_tokens
 from .model_registry import ModelRegistry
@@ -1073,6 +1074,8 @@ class NodeExecutor:
                 last_error = (
                     self._timeout_error(node_id, node_type, cast(float, limit)) if timed_out else e
                 )
+                if isinstance(getattr(e, "original_error", e), ToolNotApprovedError):
+                    break  # a person's decision: don't ask again
                 continue
             finally:
                 if token is not None:
@@ -1268,6 +1271,8 @@ class NodeExecutor:
                 result = await self._execute_human_node(node)
             elif node_type == "function":
                 result = await self._execute_function_node(node)
+            elif node_type == "tool":
+                result = await self._execute_tool_node(node)
             elif node_type == "workflow":
                 result = await self._execute_workflow_node(node)
             else:
@@ -2089,7 +2094,7 @@ class NodeExecutor:
     async def _node_toolbox(
         self, node_id: str, tools: List[Dict[str, Any]], agent_config: Dict[str, Any]
     ) -> NodeToolbox:
-        """The MCP tools of a task node, connecting to their servers as needed."""
+        """The MCP tools of a task or tool node, connecting to their servers as needed."""
         if self._mcp_tools is None:
             raise MCPConfigError(
                 f"Node '{node_id}' has tools, but the engine has no MCP servers (mcp_servers)"
@@ -2577,6 +2582,43 @@ class NodeExecutor:
             output=output,
             success=True,
             metadata={"workflow": config.get("workflow"), "child_run_id": run_id},
+        )
+
+    async def _execute_tool_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
+        """Call the node's MCP tool (``tool_config``) with its mapped input as arguments; the
+        result, checked against ``tool_config.output_schema`` if given, is the node's output.
+
+        Side-effecting tools need approval as in a task node, and a failed or not approved
+        call fails the node (the latter without retries). A dry run calls no tool: it answers with a value of the output
+        schema.
+        """
+        node_id = node.get("node_id", "unknown")
+        config = node.get("tool_config") or {}
+        name = f"{config.get('server')}/{config.get('tool')}"
+        input_data = self._data_router.route_input(node.get("input_mapping", {}), node_id)
+        await asyncio.to_thread(self._record_input, node_id, input_data)
+        schema = None
+        if config.get("output_schema"):
+            schema = self._schema_resolver.resolve_schema(config["output_schema"], node_id)
+        if isinstance(self._llm_client, DryRunClient):
+            output = minimal_instance(schema, schema) if schema else {}
+        else:
+            toolbox = await self._node_toolbox(node_id, [config], {})
+            result = await toolbox.result_async(toolbox.specs[0], input_data)
+            if result.is_error:
+                error = ToolNotApprovedError if result.denied else ValueError
+                raise error(f"Tool '{name}' failed: {result.text}")
+            output = result.output()
+        if schema is not None:
+            valid, errors = SchemaValidator.validate(output, schema)
+            if not valid:
+                raise ValueError(f"Tool '{name}' output is invalid: " + "; ".join(errors))
+        return NodeExecutionResult(
+            node_id=node_id,
+            node_type="tool",
+            output=output,
+            success=True,
+            metadata={"tool": name},
         )
 
     async def _execute_function_node(self, node: Dict[str, Any]) -> NodeExecutionResult:

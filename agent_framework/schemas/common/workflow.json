@@ -486,6 +486,10 @@
           "$ref": "#/$defs/function_config",
           "description": "The function to call when node_type is 'function'"
         },
+        "tool_config": {
+          "$ref": "#/$defs/tool_config",
+          "description": "The MCP tool to call when node_type is 'tool'"
+        },
         "workflow_config": {
           "$ref": "#/$defs/workflow_config",
           "description": "The workflow to run when node_type is 'workflow'"
@@ -506,6 +510,28 @@
               "$ref": "enums.json#/$defs/time_unit"
             }
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "tool_config": {
+      "type": "object",
+      "description": "A tool call without a model: the node calls one tool of an MCP server with its mapped input (input_mapping) as arguments and the tool's result is the node's output",
+      "required": ["server", "tool"],
+      "properties": {
+        "server": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of an MCP server configured on the engine"
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the server's tool"
+        },
+        "output_schema": {
+          "$ref": "#/$defs/schema_source",
+          "description": "Optional schema the tool's result must satisfy; a dry run, which calls no tool, answers with a value of it"
         }
       },
       "additionalProperties": false

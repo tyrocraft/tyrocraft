@@ -27,9 +27,9 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 |---|---|---|---|
 | 1 | Decision log and acceptance rates | done | #424 |
 | 2 | Approved lessons are measured | done | #425 |
-| 3 | Prompt and schema fixes as recommendations, with an MCP tool | done | #PR3 |
-| 4 | MCP server on by default, default `mcp.json`, setting | done | #PR4 |
-| 5 | Tool node | open | |
+| 3 | Prompt and schema fixes as recommendations, with an MCP tool | done | #426 |
+| 4 | MCP server on by default, default `mcp.json`, setting | done | #427 |
+| 5 | Tool node | done | #428 |
 | 6 | Shared core and workflow-level improvement, with its schedule | open | |
 | 7 | Node-level improvement, with its schedule | open | |
 
@@ -50,3 +50,6 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 - **#2.** `approved: true` on a lesson: used with any fingerprint, never retires, in the control group. Lessons approved before have `pinned` and no `approved`; one with neither and an empty fingerprint is switched off. `recurred` says nothing about an approved lesson: only the node's comparison of `lessons` and `control` does.
 - **#3.** Proposed recommendations are in the item's `proposed` as well as in `recommendations`; `refresh_recommendations` adds them to what the rules found. Their ID is `<kind>:<node>:<hash of the words>`, so the same one is not made twice. The MCP tools and their number are checked in `test_mcp_server` and `test_generate_docs`.
 - **#4.** `studio/mcp.py` serves `/mcp` (stateless; the setting is read per request), `AppContext.mcp_config()` is the bundled `agent_framework/mcp.json` plus the project's servers. Tests that call it need the app's lifespan on uvicorn's loop: `serving` in `test_studio_mcp`. `builder: false` also keeps `available_tools` from connecting to a server that isn't there.
+- An approved lesson lands in the control group in 10% of the executions: a test that expects it in a prompt sets `control_share: 0`.
+- `test_a_node_starts_once_its_dependencies_are_done` depends on timing and fails now and then on a busy machine, also on `main` before this umbrella.
+- **#5.** `NodeToolbox.result_async` calls a tool without a model; `ToolResult.structured` is never cut. A call that is not approved is not retried. A dry run calls no tool.

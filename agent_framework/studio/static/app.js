@@ -705,7 +705,7 @@ function typeIcon(type) {
 function graphMarks() {
   return el("p", { class: "muted graph-marks" },
     ["○ start, and end after each output node", "× decision", "+ parallel split and join"].map((text) => el("span", {}, text)),
-    [["task", "LLM task"], ["human", "human"], ["loop", "loop"], ["aggregator", "aggregator"], ["function", "function"], ["workflow", "child workflow"]]
+    [["task", "LLM task"], ["human", "human"], ["loop", "loop"], ["aggregator", "aggregator"], ["function", "function"], ["tool", "tool call"], ["workflow", "child workflow"]]
       .map(([type, label]) => el("span", {}, icon(type), label)));
 }
 // A node as a small shape, as the graph draws its type; attrs: e.g. its status as a class
@@ -2109,7 +2109,7 @@ function duplicate(detail) {
 }
 
 let nodeTemplates = null; // node_templates.json, fetched on first use
-const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function", "workflow"];
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function", "tool", "workflow"];
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
 // The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.
@@ -2853,7 +2853,7 @@ function renderCreate(data) {
   }
 
   const nodeLabels = { task: "Task (LLM)", group: "Group", loop: "Loop", conditional: "Conditional", switch: "Switch",
-    aggregator: "Aggregator", human: "Human", function: "Function", workflow: "Workflow" };
+    aggregator: "Aggregator", human: "Human", function: "Function", tool: "Tool call", workflow: "Workflow" };
   for (const button of palette.querySelectorAll("button")) {
     const type = button.textContent;
     fill(button, icon(type), nodeLabels[type] || type);

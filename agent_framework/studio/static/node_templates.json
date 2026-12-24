@@ -73,6 +73,12 @@
     "input_mapping": {},
     "function_config": { "function": "my_function" }
   },
+  "tool": {
+    "node_type": "tool",
+    "dependencies": [],
+    "input_mapping": {},
+    "tool_config": { "server": "my_server", "tool": "my_tool" }
+  },
   "workflow": {
     "node_type": "workflow",
     "dependencies": [],

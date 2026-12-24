@@ -89,6 +89,10 @@ class MCPConfigError(ValueError):
     """The MCP server configuration or a node's tool list is invalid."""
 
 
+class ToolNotApprovedError(RuntimeError):
+    """The call of a tool node was not approved."""
+
+
 class ToolConnectionError(RuntimeError):
     """An MCP server could not be reached, or its connection was lost.
 
@@ -309,6 +313,21 @@ class ToolResult:
 
     text: str
     is_error: bool
+    #: The result as data, if the tool gave any (never truncated)
+    structured: Any = None
+    #: Whether the call was not approved, so not made
+    denied: bool = False
+
+    def output(self) -> Dict[str, Any]:
+        """The result as a node's output: the tool's JSON object, else ``{"result": ...}``
+        with its JSON value or text."""
+        value = self.structured
+        if value is None:
+            try:
+                value = json.loads(self.text)
+            except ValueError:
+                value = self.text
+        return value if isinstance(value, dict) else {"result": value}
 
 
 def _describe_error(error: BaseException) -> str:
@@ -615,7 +634,11 @@ class MCPToolManager:
                     ) from e
                 # Any other protocol error (e.g. a timeout): the model can react to it
                 return ToolResult(text=str(e), is_error=True)
-            return ToolResult(text=_result_text(result), is_error=bool(result.is_error))
+            return ToolResult(
+                text=_result_text(result),
+                is_error=bool(result.is_error),
+                structured=getattr(result, "structured_content", None),
+            )
 
         return call(), timeout
 
@@ -768,11 +791,23 @@ class NodeToolbox:
 
     def _calling(self, function_name: str, raw_arguments: Optional[str]) -> "Steps[str]":
         """The steps of :meth:`call`."""
+        result = yield from self._result(function_name, raw_arguments)
+        return f"Error: {result.text}" if result.is_error else result.text
+
+    async def result_async(self, spec: ToolSpec, arguments: Dict[str, Any]) -> ToolResult:
+        """Call a tool of the node without a model: the result, a failed or not approved
+        call's too. Approval, status record and errors are those of :meth:`call`."""
+        raw = json.dumps(arguments, ensure_ascii=False, default=str)
+        return await drive_async(self._result(spec.function_name, raw))
+
+    def _result(self, function_name: str, raw_arguments: Optional[str]) -> "Steps[ToolResult]":
         self.calls_used += 1
         spec = self._tools.get(function_name)
         if spec is None:
             available = ", ".join(sorted(self._tools))
-            return f"Error: unknown tool '{function_name}'. Available tools: {available}"
+            return ToolResult(
+                f"unknown tool '{function_name}'. Available tools: {available}", is_error=True
+            )
 
         record: Dict[str, Any] = {
             "workflow_id": self._workflow_id,
@@ -790,14 +825,18 @@ class NodeToolbox:
                 raise ValueError("arguments must be a JSON object")
         except ValueError as e:
             yield self._report(record, started, TOOL_FAILED, "invalid_arguments")
-            return f"Error: invalid arguments for '{function_name}': {e}"
+            return ToolResult(f"invalid arguments for '{function_name}': {e}", is_error=True)
 
         if spec.side_effects:
             approved, reason = yield from self._approved(spec, arguments)
             if not approved:
                 yield self._report(record, started, TOOL_DENIED, "not_approved")
                 because = f" Reason: {reason}" if reason else ""
-                return f"Error: the call to '{function_name}' was not approved.{because}"
+                return ToolResult(
+                    f"the call to '{function_name}' was not approved.{because}",
+                    is_error=True,
+                    denied=True,
+                )
 
         try:
             result = yield Effect(
@@ -810,9 +849,9 @@ class NodeToolbox:
         record["result_chars"] = len(result.text)
         if result.is_error:
             yield self._report(record, started, TOOL_FAILED, "tool_error")
-            return f"Error: {result.text}"
-        yield self._report(record, started, TOOL_SUCCEEDED, None)
-        return cast(str, result.text)
+        else:
+            yield self._report(record, started, TOOL_SUCCEEDED, None)
+        return cast(ToolResult, result)
 
     def _approved(
         self, spec: ToolSpec, arguments: Dict[str, Any]

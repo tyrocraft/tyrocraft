@@ -120,6 +120,7 @@ class WorkflowValidator:
             self.validate_loop_nodes,
             self.validate_human_nodes,
             self.validate_function_nodes,
+            self.validate_tool_nodes,
             self.validate_workflow_nodes,
             self.validate_wait_for_human,
             self.validate_single_task,
@@ -595,6 +596,11 @@ class WorkflowValidator:
                     errors.append(f"Task node '{node_id}' agent_component is missing '{field}'")
         is_valid = len(errors) == 0
         return is_valid, errors
+
+    def validate_tool_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
+        """Check that every tool node has a tool_config and only tool nodes do (which
+        servers exist is the engine's to check)."""
+        return _config_errors(workflow_definition, "tool")
 
     def validate_function_nodes(
         self, workflow_definition: Dict[str, Any]

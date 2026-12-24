@@ -24,6 +24,7 @@ This page is the field reference, and says how the engine treats each field. How
   - [Switch Node](#switch-node)
   - [Human Node](#human-node)
   - [Function Node](#function-node)
+  - [Tool Node](#tool-node)
   - [Workflow Node](#workflow-node)
 - [Data Flow](#data-flow)
   - [Input Mapping](#input-mapping)
@@ -424,6 +425,31 @@ Built-in functions (`agent_framework/core/functions.py`):
 
 - `assemble_workflow`: assembles a workflow definition from the [workflow builder's](../../docs/guide/building-workflows.md) outputs (`task_clarifier_output`, `decomposition`, `contracts`, `subtask_results`), validates it and checks its tools; returns `workflow_definition` and `validation` (`is_valid`, `errors`). An invalid definition fails the node with both kept.
 
+### Tool Node
+
+Calls one tool of an [MCP server](../../docs/guide/mcp.md) without a model, for data a later node needs or for an action whose arguments are already known. The mapped input is the tool's arguments:
+
+```json
+{
+  "node_id": "load_customer",
+  "node_type": "tool",
+  "name": "Load Customer",
+  "dependencies": [],
+  "input_mapping": { "customer_id": { "from": "workflow_input.customer_id" } },
+  "tool_config": {
+    "server": "crm",
+    "tool": "lookup_customer",
+    "output_schema": { "source_type": "inline", "inline": { "type": "object", "required": ["plan"] } }
+  }
+}
+```
+
+- **Output.** The JSON object the tool returns, or `{"result": ...}` with any other value or text. It is validated against `output_schema` when one is set.
+- **Errors.** A failed tool call fails the node, and its `error_handling` applies.
+- **Approval.** Tools with [side effects](../../docs/guide/mcp.md#mcp-tools) wait for approval as in a task node. A call that is not approved fails the node, without retries.
+- **Dry run.** No tool is called: the output is the smallest valid value of `output_schema`, or `{}` without one.
+- **Validation.** The engine must have the server; tool nodes and only they have a `tool_config`.
+
 ### Workflow Node
 
 Runs another workflow, e.g. one prebuilt workflow after another:
@@ -739,6 +765,7 @@ The example workflows, one per feature, are listed in the [Quick Start](../../RE
 - **Config templates**: every `${...}` template in `execution_config` or `model_requirements.selected_model` references `workflow_input...` or `<node_id>.output...` of an existing upstream node (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node) or is a loop context reference, e.g. `Node 'summarize' execution_config.temperature template '${ghost.output.t}' references non-existent node 'ghost'`
 - **Component schemas**: agent component `input_schema`/`output_schema` sources are complete and inline schemas are valid JSON Schemas
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
+- **Tool nodes**: tool nodes and only they have a `tool_config`
 - **Function nodes**: function nodes and only they have a `function_config`; that it names a function the engine knows is checked by the engine
 - **Workflow nodes**: workflow nodes and only they have a `workflow_config`; the engine checks the workflows they name (see [Workflow Node](#workflow-node))
 - **`single_task`**: the workflow has at most one top-level node
@@ -765,7 +792,7 @@ The `validation` block switches groups of these checks off; a missing flag (or b
 | `validate_data_flow` | **Data flow** and **Config templates** |
 | `validate_schemas` | **Component schemas**: each agent component `input_schema`/`output_schema` has the field its `source_type` needs (`inline`, `file_path` or `reference`) and an inline schema is a valid draft-07 JSON Schema |
 
-The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **Function nodes**, **Workflow nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
+The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **Function nodes**, **Tool nodes**, **Workflow nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
 
 Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 

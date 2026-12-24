@@ -53,6 +53,10 @@ engine = WorkflowEngine(
 - **Connections per run.** A server is started or connected when a node of the run first uses it, and closed when the run ends. A workflow that names a server the engine doesn't have fails validation before any LLM call.
 - **Logging.** With a status logger, every call is recorded as metadata only (see [Workflow Status Logging](status-logging.md)).
 
+### Tool Calls without a Model
+
+A [tool node](../../agent_framework/docs/workflow_definition_schema.md#tool-node) calls one tool with arguments the workflow already has. Its result is the node's output, without an LLM request.
+
 ### REST APIs as MCP Tools
 
 A REST API with an OpenAPI spec becomes an MCP server without writing one: [`examples/rest_api_to_mcp/openapi_to_mcp.py`](../../examples/rest_api_to_mcp/openapi_to_mcp.py) serves every operation of a spec (URL or file) as a tool, over stdio or, with `--http PORT`, streamable HTTP at `/mcp`. It runs [mcp-openapi-proxy](https://pypi.org/project/mcp-openapi-proxy/) (`pip install -e ".[openapi]"`); `--help` lists its options. Configure it like any stdio server, with the API key passed through `env`:

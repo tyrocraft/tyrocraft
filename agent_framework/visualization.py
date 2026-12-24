@@ -96,6 +96,7 @@ _MARKERS = {
     "loop": "↻",
     "human": "👤",
     "function": "ƒ",
+    "tool": "⚒",
     "workflow": "⧉",
 }
 
@@ -177,7 +178,7 @@ def to_graph(
         node ID); a ``kind`` (``start``, ``end``, ``task``,
         ``exclusive_gateway``, ``parallel_split``, ``parallel_join``, ``box``
         for a sequential group or loop with members); a ``label`` and a
-        ``marker`` (``💬``, ``Σ``, ``↻``, ``👤``, ``ƒ``, ``⧉``, ``×``, ``+`` or None); the workflow
+        ``marker`` (``💬``, ``Σ``, ``↻``, ``👤``, ``ƒ``, ``⚒``, ``⧉``, ``×``, ``+`` or None); the workflow
         ``node_id`` it belongs to (None for the start event); the ``parent``
         box it is drawn in (or None); and a ``status``: None without
         ``node_status``, otherwise the node's status or ``not_run``. Nodes are
