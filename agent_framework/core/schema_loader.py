@@ -4,9 +4,10 @@ This module provides schema loading and reference resolution functionality.
 """
 
 import json
+import pickle
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 from urllib.parse import unquote, urlparse
 
 from jsonschema import Draft7Validator
@@ -25,6 +26,13 @@ DEFAULT_SCHEMA_DIRECTORY = Path(__file__).resolve().parent.parent / "schemas"
 #: The base URI of schemas for $ref resolution: the asset path follows it. A
 #: relative $ref that leaves the assets ends up outside it and is refused.
 _ASSET_BASE = "file:///assets/"
+
+#: Resolved schemas of the whole process, as every run may have a loader of its own: by
+#: name and content hash, the hashes of the files the schema was made of (by path) and the
+#: schema, pickled (each loader gets a copy). A loader reuses one whose files are unchanged.
+_shared: Dict[Tuple[str, str], Tuple[Dict[str, str], bytes]] = {}
+_shared_lock = Lock()
+_MAX_SHARED = 256
 
 
 class SchemaReferenceError(Exception):
@@ -176,8 +184,8 @@ class SchemaLoader:
             )
         return schema
 
-    def _retrieve(self, uri: str) -> Resource[Any]:
-        """Load the schema a ``$ref`` URI names, for the reference registry.
+    def _retrieve(self, uri: str) -> Asset:
+        """The schema a ``$ref`` URI names, for the reference registry.
 
         Only schemas of the catalog: ``_ASSET_BASE`` + path. A relative ``$ref``
         that leaves the schemas, or any other URI, raises ValueError.
@@ -188,15 +196,15 @@ class SchemaLoader:
                 f"$ref {uri!r} is outside the schema directory: "
                 "only schemas next to it can be referenced"
             )
-        asset = self._find(unquote(uri[len(_ASSET_BASE) :]))
-        return Resource.from_contents(self._parse(asset), default_specification=DRAFT7)
+        return self._find(unquote(uri[len(_ASSET_BASE) :]))
 
     def get_resolved_schema(self, schema_name: str) -> Dict[str, Any]:
         """Get a fully resolved schema with all $ref pointers expanded.
 
         This method resolves all $ref pointers in the schema, including
         nested references and references to external files. The resolved
-        schema is cached for performance.
+        schema is cached for performance, also for the process's other loaders:
+        a new loader resolves it again only if one of its files changed.
 
         Args:
             schema_name: Name of the schema file (with or without .json extension)
@@ -219,17 +227,37 @@ class SchemaLoader:
         if normalized_name in self._resolved_cache:
             return self._resolved_cache[normalized_name]
 
+        root_asset = self._find(f"{normalized_name}.json")
+        key = (normalized_name, root_asset.hash)
+        resolved_schema = self._unchanged(key)
+        if resolved_schema is not None:
+            with self._lock:
+                return self._resolved_cache.setdefault(normalized_name, resolved_schema)
+
         # Load raw schema
-        schema = self.load_schema(normalized_name)
+        schema = self._parse(root_asset)
+        with self._lock:
+            self._schema_cache[normalized_name] = schema
 
         # Create resolver for this schema (relative $refs resolve next to it)
-        schema_uri = _ASSET_BASE + self._find(f"{normalized_name}.json").path
+        schema_uri = _ASSET_BASE + root_asset.path
+        files: Dict[str, str] = {}  # the hash of each file a $ref names, by path
+        loaded: Dict[str, Resource[Any]] = {}  # each loaded once: the registry keeps none
+
+        def retrieve(uri: str) -> Resource[Any]:
+            if uri not in loaded:
+                asset = self._retrieve(uri)
+                files[asset.path] = asset.hash
+                loaded[uri] = Resource.from_contents(
+                    self._parse(asset), default_specification=DRAFT7
+                )
+            return loaded[uri]
 
         # Relative $refs resolve against the file that contains them; other
         # files are loaded on demand. (`retrieve` is the documented attrs alias
         # of Registry._retrieve, which mypy does not see.)
         registry: Registry[Any] = Registry(
-            retrieve=self._retrieve,  # type: ignore[call-arg]
+            retrieve=retrieve,  # type: ignore[call-arg]
         ).with_resource(schema_uri, Resource.from_contents(schema, default_specification=DRAFT7))
 
         # Resolve all references
@@ -254,10 +282,31 @@ class SchemaLoader:
             raise SchemaError(f"Invalid schema '{normalized_name}' after resolution: {e}") from e
 
         # Cache and return
+        with _shared_lock:
+            _shared.pop(key, None)
+            while len(_shared) >= _MAX_SHARED:
+                del _shared[next(iter(_shared))]  # the oldest
+            _shared[key] = (files, pickle.dumps(resolved_schema, pickle.HIGHEST_PROTOCOL))
         with self._lock:
             self._resolved_cache[normalized_name] = resolved_schema
 
         return cast("Dict[str, Any]", resolved_schema)
+
+    def _unchanged(self, key: Tuple[str, str]) -> Optional[Dict[str, Any]]:
+        """A copy of the schema some loader resolved under ``key``, None if there is none
+        or a file it references is another one here."""
+        with _shared_lock:
+            files, pickled = _shared.get(key, ({}, None))
+        if pickled is None:
+            return None
+        for path, content_hash in files.items():
+            try:
+                asset = self.assets.find("schema", path)
+            except AssetError:  # resolving it raises the error to show
+                return None
+            if asset is None or asset.hash != content_hash:
+                return None
+        return cast("Dict[str, Any]", pickle.loads(pickled))
 
     def preload_schemas(self, schema_names: list[str]) -> None:
         """Preload and resolve multiple schemas for better performance.

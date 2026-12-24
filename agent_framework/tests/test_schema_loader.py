@@ -508,3 +508,55 @@ class TestSchemaSearchPath:
 
         with pytest.raises(ValueError, match="outside the schema directory"):
             SchemaLoader(user_dir).load_schema("../secret/leak")
+
+
+class TestSharedBetweenLoaders:
+    """A new loader (every run has one) reuses what another one resolved."""
+
+    @pytest.fixture
+    def schemas(self, tmp_path: Path) -> Path:
+        (tmp_path / "part.json").write_text('{"type": "integer"}')
+        (tmp_path / "outer.json").write_text(
+            '{"type": "object", "properties": {"a": {"$ref": "part.json"}, "b": {"$ref": "part.json"}}}'
+        )
+        return tmp_path
+
+    @pytest.fixture
+    def parsed(self, monkeypatch: pytest.MonkeyPatch) -> list:
+        parsed: list = []
+        parse = SchemaLoader._parse
+
+        def spy(asset):
+            parsed.append(asset.path)
+            return parse(asset)
+
+        monkeypatch.setattr(SchemaLoader, "_parse", staticmethod(spy))
+        return parsed
+
+    def test_resolved_once_and_each_file_loaded_once(self, schemas: Path, parsed: list) -> None:
+        first = SchemaLoader(schemas).get_resolved_schema("outer")
+        assert sorted(parsed) == ["outer.json", "part.json"]
+        assert SchemaLoader(schemas).get_resolved_schema("outer") == first
+        assert len(parsed) == 2
+
+    def test_a_changed_referenced_file_is_noticed(self, schemas: Path) -> None:
+        SchemaLoader(schemas).get_resolved_schema("outer")
+        (schemas / "part.json").write_text('{"type": "string"}')
+        changed = SchemaLoader(schemas).get_resolved_schema("outer")
+        assert changed["properties"] == {"a": {"type": "string"}, "b": {"type": "string"}}
+        (schemas / "part.json").unlink()
+        with pytest.raises(SchemaReferenceError):
+            SchemaLoader(schemas).get_resolved_schema("outer")
+
+    def test_a_file_in_an_earlier_directory_is_noticed(self, schemas: Path) -> None:
+        SchemaLoader(schemas).get_resolved_schema("outer")
+        mine = schemas / "mine"
+        mine.mkdir()
+        (mine / "part.json").write_text('{"type": "boolean"}')
+        resolved = SchemaLoader([mine, schemas]).get_resolved_schema("outer")
+        assert resolved["properties"]["a"] == {"type": "boolean"}
+
+    def test_each_loader_has_its_own_copy(self, schemas: Path) -> None:
+        first = SchemaLoader(schemas).get_resolved_schema("outer")
+        first["properties"].clear()
+        assert SchemaLoader(schemas).get_resolved_schema("outer")["properties"]

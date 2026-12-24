@@ -264,7 +264,7 @@ SchemaValidator and SchemaComparator are stateless and can be used as static uti
 SchemaLoader provides thread-safe caching operations using locks.
 
 ### Performance
-- Schema caching for fast repeated access
+- Schema caching for fast repeated access; resolved schemas are shared by the loaders of a process and resolved again when one of their files changed
 - Lazy loading with preload support
 - Efficient recursive algorithms
 

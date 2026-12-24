@@ -8,7 +8,7 @@ The living handover between the tasks of the performance umbrella: scope, status
 - **Strictly sequential**, in the order of the status table.
 - **Gate.** `scripts/ci_local.sh` must exit 0; post `.ci_local.md` as a PR comment (see `CLAUDE.md`), then squash-merge:
   `gh api -X PUT repos/mn567250/agent-framework/pulls/<PR>/merge -f merge_method=squash`.
-  Faster, same checks and tests: `uv pip install -p .venv pytest-xdist` once, then `PYTEST_ADDOPTS="-n 4 --dist loadfile" scripts/ci_local.sh`.
+  Faster, same checks and tests: `uv pip install -p .venv pytest-xdist` once, then `PYTEST_ADDOPTS="-n 3 --dist loadfile" scripts/ci_local.sh`.
 - **Never lose work.** Commit and push after every step.
 - **Token efficiency.** Targeted `grep` and partial reads; while iterating, only the relevant tests.
 - **Stay in scope.** Results and API responses stay the same unless the task says otherwise. Every task has a test that fails without it, by counting work or checking order, not by asserting wall-clock limits.
@@ -18,7 +18,7 @@ The living handover between the tasks of the performance umbrella: scope, status
 | # | Task | Status | PR |
 |---|---|---|---|
 | 1 | SQLite: `$in` uses the field's index | done | #398 |
-| 2 | Share resolved schemas between engines | open | |
+| 2 | Share resolved schemas between engines | done | #399 |
 | 3 | Check each JSON Schema once | open | |
 | 4 | DAG scheduler: start a node once its dependencies are done | open | |
 | 5 | Synchronous LLM clients: threads follow `max_parallel` | open | |
@@ -43,3 +43,5 @@ Numbers: 4 cores, Python 3.11, simulated LLM.
 
 - `ci_local.sh` takes about 6 minutes serially, nearly all of it pytest.
 - **#1.** `$in` lists are passed as one JSON parameter (`json_each`), so long lists work too (over 1,000 values used to raise "Expression tree is too large"). 1,100 → 33 ms with 5,000 runs. To test an index: trace the SQL with `engine._conn.set_trace_callback`, then `EXPLAIN QUERY PLAN` it; an index exists only after the write that follows the first query.
+- **#2.** Loaders share resolved schemas in `schema_loader._shared` (pickled: each loader gets its own copy), checked against the content hash of every referenced file. A run with a new engine: 71 → 17 ms.
+- CI with 4 test processes fails timing-sensitive Studio tests (`test_page_layouts` runs a browser); 3 pass. Merge only if `.ci_local.md` shows five ✅ for the current commit: PR #398 was merged too early by a script that did not stop on ❌ (checked and green afterwards).
