@@ -1,0 +1,45 @@
+# Memory handover
+
+The living handover between the tasks of the agent memory umbrella: scope, decisions, status and lessons learned. **Read this whole file first. Update it in your PR before you finish.**
+
+## Rules
+
+- **Branches.** The integration branch is `claude/memory-integration`. Each task has its own branch `claude/memory-<n>-<topic>`, created from the latest integration branch, and a PR **into the integration branch**, never into `main`. The user merges the umbrella PR into `main`.
+- **Strictly sequential**, in the order of the status table. Before a task, check its instructions below against the code as it is now; after it, correct those of the next tasks.
+- **Gate.** The checks of `scripts/ci_local.sh` must pass for the current commit (five ✅); post the summary as a PR comment, then squash-merge:
+  `gh api -X PUT repos/mn567250/agent-framework/pulls/<PR>/merge -f merge_method=squash`.
+- **Never lose work.** Commit and push after every step.
+- **Token efficiency.** Targeted `grep` and partial reads; while iterating, only the relevant tests.
+- See also the lessons learned of the [performance handover](PERFORMANCE_HANDOVER.md) (tests, stores).
+
+## Decisions of the user
+
+1. **Human feedback** becomes a lesson only if the workflow opts in (`global_config.memory`), and only after a person approved it.
+2. **Control group.** By default 10% of the node executions that have lessons run without them; configurable per workflow, 0 switches it off.
+3. **Lessons stored before this umbrella** may quote output values: never put them in a prompt again, but delete them only on request.
+
+## Status
+
+| # | Task | Status | PR |
+|---|---|---|---|
+| 1 | Lessons without output values, one per mistake; atomic counts | open | |
+| 2 | Attempts 2 and 3 quote the previous errors | open | |
+| 3 | Lessons follow the node's prompt and schema; ranking, effect, retirement | open | |
+| 4 | Control group; analytics and recommendations based on it | open | |
+| 5 | Lessons for the upstream node that caused invalid input | open | |
+| 6 | Lessons from people, with approval | open | |
+| 7 | Studio: view, edit, pin, approve and delete lessons | open | |
+
+## Tasks
+
+1. `extract_lessons` stores the validator's messages, which quote the rejected value: a data leak, and one mistake gives a new lesson per value. Build the text from the output schema (field and rule) only; dynamic object keys are values too. Drop "flagged for human review" (it only means 3 or more attempts). `NodeMemory.record` reads and writes in `store.transaction()` (4 processes gave 4 documents instead of 1). Mark new documents with `format: 2`; `recall` skips others, `clear` deletes them too.
+2. `AgentComponent._execution` quotes the errors only from attempt 4, and nodes make 3 attempts by default. Record them as `correction_errors` too.
+3. Key lessons by `fingerprint` (hash of the node's resolved system prompt and output schema) instead of `version`: Studio's Edit bumps the version. Keep a state document per workflow, node and fingerprint that counts runs. Rank by a score that halves every 10 runs without the mistake; retire a lesson after `retire_after` (30) clean runs, it returns when the mistake does. Count per lesson the executions it was `injected` in and those in which the mistake `recurred`. Executions without an answer (LLM error) are not clean runs. `pinned` lessons come first, never retire and follow the node, not the fingerprint.
+4. `global_config.memory.control_share` (0.1). Draw per node execution, the same for its retries. The group is that of the **first** attempt (`lessons` or `control`): a retry gets the lesson of its own failure. Executions without lessons to give belong to no group. Pinned lessons are always given. Replace the buckets by number of lessons in `analytics` and the `lessons` rule by this comparison, with a significance test: with lessons without any effect the old rule fired in 4–33% of simulated nodes. The `error` rule says when lessons did not prevent the error (a permanent fix is due).
+5. When a node's input is invalid, give the lesson to the node whose output the field was mapped from.
+6. `global_config.memory.learn_from_people` (false): the note of a retry that then succeeded and an output provided by a person are stored as `proposed`; approved lessons are pinned.
+7. Use cases in `application/`, API, Studio page, user guide.
+
+## Lessons learned
+
+- `pytest` in three parts side by side takes a third of the time: files up to `test_status_logger`, `test_studio*`, the rest.
