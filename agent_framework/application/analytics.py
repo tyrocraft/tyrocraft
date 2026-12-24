@@ -6,7 +6,7 @@ first, applies its analytics settings (``analytics_options()``,
 :mod:`~agent_framework.application.errors`.
 """
 
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from ..core import analytics as core
 from ..core import decisions as log
@@ -29,6 +29,7 @@ from .models import (
     WorkflowRecommendations,
     dump,
 )
+from .workflows import by_id_and_version
 
 
 def kpis(
@@ -80,12 +81,23 @@ def node_analysis(
         return NodeAnalysis.model_validate(core.node_analysis(logger, workflow_id, node_id, last))
 
 
+def _definition(
+    ctx: AppContext, logger: WorkflowStatusLogger, workflow_id: str
+) -> Optional[Dict[str, Any]]:
+    """The version of the workflow that ran last, if a listed file has it."""
+    for run in logger.query(workflow_id=workflow_id, limit=1):
+        entry = by_id_and_version(ctx.workflow_files()).get((workflow_id, str(run.version)))
+        return entry["definition"] if entry else None
+    return None
+
+
 def workflow_recommendations(
     ctx: AppContext, workflow_id: str, last: Optional[int]
 ) -> WorkflowRecommendations:
     """The workflow's recommendations over ``last`` runs, without the dismissed ones."""
     options = ctx.recommendation_options()
     with ctx.status() as logger:
+        options["definition"] = _definition(ctx, logger, workflow_id)
         found = recs.recommendations(logger, workflow_id, last=last, **options)
         item = recs.recommendation_item(logger, workflow_id)
         shown = recs.without_dismissed(

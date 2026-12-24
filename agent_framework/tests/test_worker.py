@@ -224,7 +224,9 @@ def test_runs_of_a_worker_refresh_the_recommendations(
     """A run of a worker without a Studio, as CLI, MCP server, schedules and builds queue it."""
     refreshed: List[str] = []
     monkeypatch.setattr(
-        recommendations, "refresh_recommendations", lambda status, flow: refreshed.append(flow)
+        recommendations,
+        "refresh_recommendations",
+        lambda status, flow, definition: refreshed.append(flow),
     )
     workflow = json.loads((EXAMPLES / SUMMARY).read_text())
     ctx.llm_client = schema_driven_llm(workflow)

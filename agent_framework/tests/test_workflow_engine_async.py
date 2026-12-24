@@ -5,7 +5,7 @@ import json
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -156,6 +156,53 @@ def test_max_parallel_bounds_the_running_nodes(make_engine):
 
     assert result.success, result.error
     assert client.max_active == 2
+
+
+@pytest.mark.parametrize("strategy", ["parallel", "dag"])
+def test_the_longest_remaining_chain_starts_first(make_engine, strategy):
+    def nodes(*hinted: str) -> List[Dict[str, Any]]:
+        found = [
+            _task("x"),
+            _task("y"),
+            _task("root"),
+            _task("middle", ["root"]),
+            _task("z"),
+            _task("end", ["middle"]),
+        ]
+        for node in found:
+            node["orchestration_hints"] = {"parallel_candidate": node["node_id"] in hinted}
+        return found
+
+    def order(max_parallel: int, *hinted: str) -> List[str]:
+        started: List[str] = []
+        engine = make_engine(SlowAsyncClient(delay=0.01), max_parallel=max_parallel)
+        run = engine._run_top_level_node
+
+        async def record(node_id: str) -> Any:
+            started.append(node_id)
+            return await run(node_id)
+
+        engine._run_top_level_node = record
+        result = engine.execute(_workflow(strategy, nodes(*hinted)), {})
+        assert result.success, result.error
+        return started
+
+    # A node that becomes ready later still goes before shorter chains that wait. Equal
+    # ones start in the order of the definition, those with the hint first
+    assert order(1) == ["root", "middle", "x", "y", "z", "end"]
+    assert order(1, "z") == ["root", "middle", "z", "x", "y", "end"]
+    assert order(10)[:4] == ["root", "x", "y", "z"]
+
+
+def test_a_node_that_waits_for_a_slot_does_not_start_after_a_failure(make_engine):
+    class Failing(SlowAsyncClient):
+        async def create(self, **params: Any) -> Any:
+            raise RuntimeError("down")
+
+    engine = make_engine(Failing(), max_parallel=1)
+    result = engine.execute(_workflow("dag", [_task("a"), _task("b")]), {})
+    assert not result.success
+    assert list(result.node_results) == ["a"]
 
 
 def test_requests_of_a_synchronous_client_run_at_the_same_time(make_engine):

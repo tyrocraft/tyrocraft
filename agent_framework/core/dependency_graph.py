@@ -3,10 +3,26 @@
 This module provides dependency graph construction and traversal for workflow nodes.
 """
 
+import json
+import re
 from collections import deque
-from typing import Any, Dict, Iterator, List, Optional, Set, cast
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, cast
 
 from .workflow_exceptions import DependencyCycleError, NodeNotFoundError
+
+#: A node's output in a condition, mapping or template: ``name.output`` or ``$['name']``
+_OUTPUT_REFERENCE = re.compile(r"""(\w+)(?:\.output\b|\\?['"]\])""")
+#: The keys of a node that only name or place it
+_NOT_READ = ("node_id", "node_name", "description", "dependencies")
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """The strings in a JSON value, without the keys of its objects."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _strings(item)
 
 
 def get_child_node_ids(node: Dict[str, Any]) -> List[str]:
@@ -382,47 +398,114 @@ class DependencyGraph:
         """
         return set(self.nodes.keys())
 
-    def get_critical_path(self) -> List[str]:
-        """Get the critical path (longest path) through the workflow.
-        This is useful for understanding the minimum execution time
-        in a parallel execution scenario.
+    def get_critical_path(self, durations: Optional[Mapping[str, float]] = None) -> List[str]:
+        """Get the critical path (longest path) through the workflow: the chain of
+        nodes that determines how long a parallel execution takes at least.
 
+        Args:
+            durations: How long each node takes, e.g. the medians of recorded runs
+                (:func:`~agent_framework.core.analytics.node_durations`); a node
+                without one counts as 0. None or empty: the path with the most nodes
         Returns:
             List of node IDs on the critical path
         """
-        # Calculate longest path to each node
-        longest_to: Dict[str, int] = {}
+        # Longest path to each node, itself included, and the node before it there
+        longest_to: Dict[str, float] = {}
         predecessors: Dict[str, Optional[str]] = {}
-
         for node_id in self.get_execution_order():
-            deps = self.dependencies.get(node_id, [])
-            if not deps:
-                longest_to[node_id] = 1
-                predecessors[node_id] = None
-            else:
-                max_path = 0
-                max_pred = None
-                for dep in deps:
-                    if dep in longest_to and longest_to[dep] > max_path:
-                        max_path = longest_to[dep]
-                        max_pred = dep
-                longest_to[node_id] = max_path + 1
-                predecessors[node_id] = max_pred
+            deps = [dep for dep in self.dependencies.get(node_id, []) if dep in longest_to]
+            before = max(deps, key=lambda dep: longest_to[dep], default=None)
+            predecessors[node_id] = before
+            longest_to[node_id] = (durations.get(node_id, 0) if durations else 1) + (
+                longest_to[before] if before is not None else 0
+            )
 
-        # Find node with longest path
-        if not longest_to:
-            return []
-
-        end_node = max(longest_to, key=lambda n: longest_to[n])
-
-        # Reconstruct path
+        # Walk back from the end of the longest one
         path: List[str] = []
-        current: Optional[str] = end_node
+        current = max(longest_to, key=lambda n: longest_to[n], default=None)
         while current is not None:
             path.append(current)
-            current = predecessors.get(current)
-
+            current = predecessors[current]
         return list(reversed(path))
+
+    def get_remaining_chains(self) -> Dict[str, int]:
+        """How many nodes the longest chain that starts with each node has, itself included."""
+        chains: Dict[str, int] = {}
+        for node_id in reversed(self.get_execution_order()):
+            chains[node_id] = 1 + max((chains[n] for n in self.dependents[node_id]), default=0)
+        return chains
+
+    def get_contained_node_ids(self, node_id: str) -> Set[str]:
+        """Get all nodes (transitively) executed by a container node.
+
+        Args:
+            node_id: The container node ID
+        Returns:
+            Set of contained node IDs
+        """
+        contained: Set[str] = set()
+        pending = [node_id]
+        while pending:
+            current = pending.pop()
+            if current not in self:
+                continue
+            for child in get_child_node_ids(self.get_node(current)):
+                if child not in contained:
+                    contained.add(child)
+                    pending.append(child)
+        return contained
+
+    def undeclared_reads(self) -> Dict[str, Set[str]]:
+        """For each top-level node, the top-level nodes it waits for besides its
+        dependencies: those whose output it (or a node it runs) names, e.g. in a
+        condition, without depending on them.
+
+        Only nodes that are fewer dependencies away from the start count, so nodes
+        never wait for each other; an output of any other node may not be there yet.
+        """
+        family = {
+            node_id: {node_id} | self.get_contained_node_ids(node_id)
+            for node_id in self.get_all_node_ids()
+            - collect_child_node_ids(self._workflow_definition)
+        }
+        depth: Dict[str, int] = {}
+        done: Set[str] = set()
+        while ready := [n for n in self.get_ready_nodes(done) if n in family and n not in depth]:
+            level = len(set(depth.values()))
+            for node_id in ready:
+                depth[node_id] = level
+                done |= family[node_id]
+        owner = {member: node_id for node_id in depth for member in family[node_id]}
+        reads: Dict[str, Set[str]] = {}
+        for node_id in depth:
+            nodes = [self.get_node(member) for member in family[node_id]]
+            named = _OUTPUT_REFERENCE.findall(json.dumps(nodes, default=str))
+            reads[node_id] = {
+                owner[name]
+                for name in named
+                if name in owner and depth[owner[name]] < depth[node_id]
+            }
+        return reads
+
+    def scheduling_graph(self) -> "DependencyGraph":
+        """The top-level nodes with all that they wait for: their dependencies (on a
+        contained node: on the node that runs it) and their :meth:`undeclared_reads`."""
+        owner = top_level_containers(self._workflow_definition)
+        reads = self.undeclared_reads()
+        nodes = []
+        for node_id in (n for n in self.nodes if n in reads):
+            waits = {owner.get(dep, dep) for dep in self.dependencies[node_id]} | reads[node_id]
+            dependencies = [n for n in self.nodes if n in waits and n != node_id]
+            nodes.append({**self.nodes[node_id], "dependencies": dependencies})
+        return DependencyGraph({**self._workflow_definition, "nodes": nodes})
+
+    def named_nodes(self, node_id: str) -> Set[str]:
+        """The nodes that a node's definition names other than to wait for or run them:
+        all whose output it may read, and maybe more (any word that is a node ID counts)."""
+        node = self.get_node(node_id)
+        text = "\n".join(_strings({k: v for k, v in node.items() if k not in _NOT_READ}))
+        words = set(re.findall(r"\w+", text)) - set(get_child_node_ids(node))
+        return (words | set(_OUTPUT_REFERENCE.findall(text))) & self.get_all_node_ids()
 
     def __len__(self) -> int:
         """Get the number of nodes in the graph.

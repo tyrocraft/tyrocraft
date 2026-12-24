@@ -41,7 +41,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 | 12 | Parallel `for_each` iterations | #443 | done | #456 |
 | 13 | Studio extras out of `core`, recommendations opt-in | #441 steps 2, 3 | done | #457 |
 | 14 | Public API of `agent_framework.core` | #441 step 1 | done | #458 |
-| 15 | Recommend how to make a workflow faster | #444 | open | |
+| 15 | Recommend how to make a workflow faster | #444 | done | #459 |
 | 16 | Final check, remove this handover | | open | |
 
 ## Tasks
@@ -60,12 +60,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 12. Done: `_execute_for_each` and `_run_side_by_side` in `core/nodes/loop.py`, `DataRouter.own_layer`, `_loop` in `core/resume.py`; tests in `test_parallel_loops.py`.
 13. Done: `runtime/scheduler.py`, `runtime/leases.py`, `application/workflow_export.py`, `application/improvement_targets.py`; `test_layers.py` holds what `core` and `runtime` may import.
 14. Done: `__all__` in `core/__init__.py`, listed in `docs/guide/public-api.md`, held by `test_public_api.py`.
-15. See the issue. All of it belongs in `core`, in three places:
-    - **Critical path by time**: `DependencyGraph.get_critical_path` (`core/dependency_graph.py`) gets optional durations per node and stays pure; without them it counts nodes as today. The medians come from the recorded executions (`_node_executions` in `core/analytics.py`).
-    - **The `speed` rule**: a function beside the other rules in `core/recommendations.py`, called by `recommendations()`. The rules see only recorded runs, not the workflow definition, which this one needs: pass it as an optional argument, without it there is no `speed` rule. The callers have it: the engine at its `refresh_recommendations` call (`workflow_definition`), the use cases in `application/analytics.py` through `ctx.workflow_files()`. `without_dismissed` calls `recommendations()` again and needs it too.
-    - **What a node reads**: `WorkflowEngine._undeclared_reads` is a method of the engine. Move the shared part to `core/dependency_graph.py`; `recommendations` must not import the engine.
-
-    The refresh after a run is off for library users, so test the rule through `recommendations()`.
+15. Done: `_speed_rules` in `core/recommendations.py`, `node_durations` in `core/analytics.py`, `scheduling_graph` and `named_nodes` in `core/dependency_graph.py`, `_by_remaining_chain` in `core/workflow_engine.py`; *Speed* in `docs/guide/analytics.md`.
 16. Check the docs against the code, fold the release notes into the umbrella PR, delete this file.
 
 ## Release notes
@@ -86,6 +81,8 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **Studio extras** (#441): `core.schedules` is `agent_framework.runtime.scheduler` now, `core.leases` is `runtime.leases`, `core.workflow_export` is `application.workflow_export` and `core.improvement` is `application.improvement_targets`. The old import paths are gone. The scheduler's log records have the new module name too.
 - **Recommendations after a run are opt-in** (#441): `WorkflowEngine` refreshes the workflow's recommendations Inbox item only with `recommendations=True` or a mapping of options; it used to by default, given a status logger and an escalation store. Nothing changes for runs of the Studio, worker, CLI and MCP server. `agent_framework.core.recommendations` can still be called directly.
 - **Public API** (#441): `agent_framework.core` exports only supported names, listed in `docs/guide/public-api.md`. Five internal ones are no longer exported and have to be imported from their modules: `DataRouter` (`agent_framework.core.data_router`), `DependencyGraph` (`core.dependency_graph`), `NodeExecutor` (`core.node_executor`), `ResultAggregator` (`core.result_aggregator`) and `SchemaResolver` (`core.schema_resolver`). New exports, so far only in their modules: `EscalationStore` and its errors (`EscalationError`, `EscalationNotFound`, `EscalationConflict`, `EscalationValidationError`), `CheckpointStore`, `LessonConflict`, `ExecutionMetadata`, `FunctionContext`, `FunctionError`, `execution_plan`, `discover_models`, `ModelDiscoveryError`, `analytics_overview`, `workflow_history`, `node_analysis` and the schema helpers `build_field_path`, `extract_field_paths`, `get_field_schema_by_path`, `normalize_type`, `traverse_schema_properties`.
+- **Speed recommendations** (#444): `recommendations(..., definition=workflow)` also says what would make a run faster (kind `speed`): the strategy `dag` for independent nodes, a dependency to check, parallel loop iterations. One about the whole workflow has `node_id: null`. As every recommendation, they make `agent-framework analytics` exit with 1. `DependencyGraph.get_critical_path` takes durations.
+- **Order of ready nodes** (#444): when more nodes are ready than `max_parallel` allows, the one with the longest chain of nodes after it starts first; `parallel_candidate` now only decides between equal ones. After a failure that stops the run, nodes that still waited for a free slot no longer start, as documented; they used to run.
 
 ## Lessons learned
 
@@ -104,3 +101,4 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **#12.** What a run keeps by node ID belongs in `DataLayer` (`core/data_router.py`), not in a dictionary of the executor: iterations of a parallel loop run the same nodes at the same time. A finished loop iteration may come after an unfinished one, in checkpoints too. `ItemClient` in `test_parallel_loops.py` orders answers by node and item. For task 15: a loop is a candidate for `max_parallel_iterations` only if no body node reads an output of the iteration before and none has side effects.
 - **#13.** The package constructs a `WorkflowEngine` only in `application/runs.engine`; its `recommendations` may be an empty mapping, which means on: compare with `is not False`, never by truth value. The engine imports `refresh_recommendations` when it needs it, so tests patch it in `core.recommendations`. A module's logger name is stored in log records: after a move, `logOrigin` (`studio/static/lib.js`) has to know both names.
 - **#14.** `records`, `recommendations` and `decisions` stay public under their own path: the package attribute of a submodule shadows a function of the same name. So task 15 needs no new export: the critical path by time is reached through `recommendations()`. A name that users need goes into `__all__` and the page; a function of `analytics` also into `__getattr__`, so that it loads on first use.
+- **#15.** The engine schedules by `DependencyGraph.scheduling_graph()`: top-level nodes only, with the undeclared reads as dependencies. `named_nodes` counts every word in a node's definition that is a node ID, so it may see a read too many, never one too few: right for advice, not for scheduling. A test that replaces `refresh_recommendations` has to accept `definition`.

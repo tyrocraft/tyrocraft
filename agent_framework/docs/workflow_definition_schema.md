@@ -720,6 +720,8 @@ Unknown keys, unknown strategies and fallback references to missing nodes are re
 
 Nodes listed as children of a container (`group_nodes`, `loop_config.loop_body`, conditional branches, switch cases) are executed by that container only, never on their own, so only the selected branch of a conditional or switch runs.
 
+When more nodes are ready than `max_parallel` allows (`parallel` and `dag`), the node with the most nodes left in its chain, itself included, starts first, whatever they take; equal ones start in the order of the definition.
+
 ### Sequential
 
 Nodes execute in dependency order, one at a time:
@@ -907,7 +909,7 @@ Provide hints for runtime optimization:
 
 - `can_fail_gracefully: true`: the node may fail without failing the workflow (see [Failure Semantics](../../docs/guide/running-workflows.md#failure-semantics)).
 - `critical_for_success: true`: a failure of the node always fails the workflow. It overrides `can_fail_gracefully`, so validation rejects a node that sets both to `true`. With neither set, a failure fails the workflow as well.
-- `parallel_candidate: true`: with the `parallel` strategy, such nodes are started first.
+- `parallel_candidate: true`: of nodes that would start [in the order of the definition](#execution-strategies), such nodes start first.
 
 ## Generating Workflows from a Task
 

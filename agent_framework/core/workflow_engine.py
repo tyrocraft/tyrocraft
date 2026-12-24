@@ -8,9 +8,7 @@ import contextvars
 import copy
 import functools
 import itertools
-import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import Mapping
@@ -101,8 +99,6 @@ T = TypeVar("T")
 
 #: How often a run checks for cancel requests (``EscalationStore.cancel_run``)
 CANCEL_POLL_SECONDS = 1.0
-#: A node's output in a condition, mapping or template: ``name.output`` or ``$['name']``
-_OUTPUT_REFERENCE = re.compile(r"""(\w+)(?:\.output\b|\\?['"]\])""")
 
 
 @dataclass
@@ -826,6 +822,7 @@ class WorkflowEngine:
                     refresh_recommendations,
                     status,
                     workflow_definition.get("workflow_id", "unknown"),
+                    definition=workflow_definition,
                     **options,
                 )
         return result
@@ -1296,26 +1293,6 @@ class WorkflowEngine:
         self._choices = {}
         self._schema_resolver.available = None
 
-    def _get_descendant_node_ids(self, node_id: str) -> Set[str]:
-        """Get all nodes (transitively) executed by a container node.
-
-        Args:
-            node_id: The container node ID
-        Returns:
-            Set of descendant node IDs
-        """
-        descendants: Set[str] = set()
-        pending = [node_id]
-        while pending:
-            current = pending.pop()
-            if current not in self._graph:
-                continue
-            for child in get_child_node_ids(self._graph.get_node(current)):
-                if child not in descendants:
-                    descendants.add(child)
-                    pending.append(child)
-        return descendants
-
     def _is_graceful_failure(self, node_id: str) -> bool:
         """Whether a failure of this node may be tolerated (orchestration hint).
 
@@ -1420,8 +1397,8 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute nodes in parallel, each as soon as the nodes it waits for are done.
 
-        Prioritizes nodes marked as parallel_candidate in orchestration hints
-        among those that become ready together.
+        When more nodes are ready than ``max_parallel`` allows, those with the longest
+        chain of nodes after them start first (:meth:`_by_remaining_chain`).
 
         Args:
             time_limit: Timeout in seconds
@@ -1430,35 +1407,26 @@ class WorkflowEngine:
             Dictionary of node results
         """
         results: Dict[str, NodeExecutionResult] = {}
-        completed: Set[str] = set()
-        reads = self._undeclared_reads()
-        limit = asyncio.Semaphore(self._max_parallel)
+        graph = self._graph.scheduling_graph()  # children run via their container
+        chains = graph.get_remaining_chains()
         tasks: Dict[asyncio.Task[NodeExecutionResult], str] = {}  # in flight, as started
         started: Set[str] = set()
         starting = True  # False: in-flight nodes finish, nothing new starts
 
-        async def run(node_id: str) -> NodeExecutionResult:
-            async with limit:
-                return await self._run_top_level_node(node_id)
-
         try:
             while True:
                 self._check_timeout(time_limit, start_time)
-                # Get nodes ready for execution (children run via their container)
                 ready_nodes = [
                     node_id
-                    for node_id in self._graph.get_ready_nodes(completed)
-                    if starting
-                    and node_id in reads
-                    and node_id not in started
-                    and reads[node_id] <= completed
+                    for node_id in graph.get_ready_nodes(set(results))
+                    if starting and node_id not in started
                 ]
                 if ready_nodes and self._token_budget_exhausted(ready_nodes[0]):
                     starting, ready_nodes = False, []
-                # Optimize execution order based on parallel_candidate hint
-                for node_id in self._optimize_parallel_execution(ready_nodes):
+                free = self._max_parallel - len(tasks)
+                for node_id in self._by_remaining_chain(ready_nodes, chains)[:free]:
                     started.add(node_id)
-                    tasks[asyncio.create_task(run(node_id))] = node_id
+                    tasks[asyncio.create_task(self._run_top_level_node(node_id))] = node_id
                 if not tasks:
                     return results  # No more nodes to execute
 
@@ -1466,9 +1434,6 @@ class WorkflowEngine:
                 for task in [task for task in tasks if task in finished]:
                     node_id = tasks.pop(task)
                     done = results[node_id] = task.result()
-                    # A container node is done together with everything it ran
-                    completed.add(node_id)
-                    completed.update(self._get_descendant_node_ids(node_id))
                     if done.success:
                         self._router.store_output(node_id, done.output)
                     elif not done.metadata["can_fail_gracefully"]:
@@ -1482,39 +1447,6 @@ class WorkflowEngine:
             # In-flight nodes finish before the error propagates
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-
-    def _undeclared_reads(self) -> Dict[str, Set[str]]:
-        """For each top-level node, the top-level nodes it waits for besides its
-        dependencies: those whose output it (or a node it runs) names, e.g. in a
-        condition, without depending on them.
-
-        Only nodes that are fewer dependencies away from the start count, so nodes
-        never wait for each other; an output of any other node may not be there yet.
-        """
-        family = {
-            node_id: {node_id} | self._get_descendant_node_ids(node_id)
-            for node_id in self._graph.get_all_node_ids() - self._child_node_ids
-        }
-        depth: Dict[str, int] = {}
-        done: Set[str] = set()
-        while ready := [
-            n for n in self._graph.get_ready_nodes(done) if n in family and n not in depth
-        ]:
-            level = len(set(depth.values()))
-            for node_id in ready:
-                depth[node_id] = level
-                done |= family[node_id]
-        owner = {member: node_id for node_id in depth for member in family[node_id]}
-        reads: Dict[str, Set[str]] = {}
-        for node_id in depth:
-            nodes = [self._graph.get_node(member) for member in family[node_id]]
-            named = _OUTPUT_REFERENCE.findall(json.dumps(nodes, default=str))
-            reads[node_id] = {
-                owner[name]
-                for name in named
-                if name in owner and depth[owner[name]] < depth[node_id]
-            }
-        return reads
 
     async def _execute_dag(
         self, time_limit: float, start_time: float
@@ -1747,7 +1679,7 @@ class WorkflowEngine:
         stored in the data router (its own and its child nodes')."""
         if self._checkpoints is None:
             return
-        node_ids = {result.node_id} | self._get_descendant_node_ids(result.node_id)
+        node_ids = {result.node_id} | self._graph.get_contained_node_ids(result.node_id)
         outputs = {
             node_id: output
             for node_id, output in self._router.node_outputs.items()
@@ -1891,7 +1823,7 @@ class WorkflowEngine:
         # (e.g. the cases of a switch inside a loop body) are left to it.
         nested: Set[str] = set()
         for node_id in node_ids:
-            nested.update(self._get_descendant_node_ids(node_id))
+            nested.update(self._graph.get_contained_node_ids(node_id))
         node_ids = [node_id for node_id in node_ids if node_id not in nested]
         if strategy == "parallel":
             # The members run as tasks of their own (with this task's context:
@@ -1972,29 +1904,23 @@ class WorkflowEngine:
             if node_id not in output_node_ids:
                 result.output = {}
 
-    def _optimize_parallel_execution(self, ready_nodes: List[str]) -> List[str]:
-        """Optimize the order of ready nodes based on orchestration hints.
-
-        Prioritizes nodes marked as parallel_candidate.
+    def _by_remaining_chain(self, ready_nodes: List[str], chains: Dict[str, int]) -> List[str]:
+        """Ready nodes in the order to start them: the longest chain of nodes that starts
+        with the node first (its recorded duration would take a store query per run); of
+        equal ones, those with the ``parallel_candidate`` hint, then as in the definition.
 
         Args:
-            ready_nodes: List of node IDs ready for execution
+            ready_nodes: Node IDs ready for execution, in definition order
+            chains: How many nodes each one's chain has (get_remaining_chains)
         Returns:
-            Reordered list with parallel candidates prioritized
+            Reordered list
         """
-        parallel_candidates = []
-        non_candidates = []
 
-        for node_id in ready_nodes:
-            node = self._graph.get_node(node_id)
-            hints = node.get("orchestration_hints", {})
-            if hints.get("parallel_candidate", False):
-                parallel_candidates.append(node_id)
-            else:
-                non_candidates.append(node_id)
+        def rank(node_id: str) -> Tuple[int, bool]:
+            hints = self._graph.get_node(node_id).get("orchestration_hints", {})
+            return -chains[node_id], not hints.get("parallel_candidate", False)
 
-        # Return parallel candidates first, then others
-        return parallel_candidates + non_candidates
+        return sorted(ready_nodes, key=rank)
 
     def _build_workflow_output(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Build the final workflow output.

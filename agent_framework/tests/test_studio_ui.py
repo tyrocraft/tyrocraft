@@ -749,6 +749,14 @@ def test_workflow_analytics_tab_has_the_workflow_page_head() -> None:
     assert "workflowHead(detail, downloadMessage, crumb)" in tab
 
 
+def test_a_recommendation_for_the_whole_workflow_links_to_no_node() -> None:
+    analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
+    kinds = re.search(r"const RECOMMENDATION_KINDS = {(.*?)};", analytics)
+    assert kinds is not None and 'speed: "Speed"' in kinds[1]
+    card = _function(analytics, "recommendationCard")
+    assert '!recommendation.node_id ? el("span", { class: "muted" }, "whole workflow")' in card
+
+
 def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
     analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
     css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")

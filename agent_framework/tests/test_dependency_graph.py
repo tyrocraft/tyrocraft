@@ -470,6 +470,17 @@ class TestDependencyGraphAdvanced:
 
         assert path[-1] == "f"
 
+    def test_critical_path_by_duration(self, complex_workflow):
+        """One slow node wins over a longer chain of fast ones."""
+        complex_workflow["nodes"].append({"node_id": "slow", "node_type": "task"})
+        graph = DependencyGraph(complex_workflow)
+        fast = dict.fromkeys("abcdef", 100)
+
+        assert graph.get_critical_path({**fast, "slow": 5000}) == ["slow"]
+        assert graph.get_critical_path({**fast, "c": 150, "slow": 300}) == ["a", "c", "e", "f"]
+        assert graph.get_critical_path({"d": 100}) == ["a", "b", "d"]  # the others count as 0
+        assert graph.get_critical_path({}) == graph.get_critical_path() == ["a", "b", "d", "f"]
+
     def test_iteration(self, complex_workflow):
         """Test iterating over graph."""
 

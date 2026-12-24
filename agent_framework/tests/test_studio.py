@@ -1097,7 +1097,9 @@ def test_real_runs_refresh_the_recommendations(
 
     refreshed: List[str] = []
     monkeypatch.setattr(
-        recommendations, "refresh_recommendations", lambda status, flow: refreshed.append(flow)
+        recommendations,
+        "refresh_recommendations",
+        lambda status, flow, definition: refreshed.append(flow),
     )
     workflow = _load("simple_sequential_workflow")
     app = create_app(

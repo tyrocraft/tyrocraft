@@ -10,6 +10,7 @@ from agent_framework.core.analytics import (
     analytics_overview,
     error_group,
     node_analysis,
+    node_durations,
     workflow_analytics,
     workflow_history,
 )
@@ -569,3 +570,65 @@ class TestCli:
             with pytest.raises(SystemExit) as exit_:
                 cli.main(args)
             assert exit_.value.code == 2
+
+
+class TestNodeDurations:
+    """How long the top-level nodes take: the framework's time, of whole executions."""
+
+    WORKFLOW = {
+        "nodes": [
+            {"node_id": "a", "node_type": "task"},
+            {"node_id": "g", "node_type": "group", "group_nodes": ["inside"]},
+            {"node_id": "inside", "node_type": "task"},
+        ]
+    }
+
+    def _durations(self, rec: Recorder, min_executions: int = 3) -> Dict[str, float]:
+        store, status = rec.status.store, rec.status
+        runs = store.find(status.runs_collection, {"workflow_id": "flow"})
+        records = store.find(status.nodes_collection, {"workflow_id": "flow"})
+        return node_durations(status, self.WORKFLOW, runs, records, min_executions)
+
+    def test_medians_of_top_level_nodes(self, rec: Recorder) -> None:
+        for ms in (100, 9000, 200):
+            rec.run([_task(duration_ms=ms), _task(node_id="inside")])
+        assert self._durations(rec) == {"a": 200}
+        assert self._durations(rec, min_executions=4) == {}
+
+    def test_without_the_time_of_people(self, rec: Recorder) -> None:
+        for _ in range(3):
+            rec.run([_task(duration_ms=100), _task(node_id="g", duration_ms=300)])
+        for _ in range(9):  # inside the group a person was asked
+            rec.run(
+                [
+                    _task(duration_ms=90_000, escalation_id="e"),
+                    _task(node_id="g", duration_ms=90_000),
+                    _task(node_id="inside", duration_ms=90_000, escalation_id="e"),
+                ]
+            )
+        assert self._durations(rec) == {"a": 100, "g": 300}
+        assert self._durations(rec, min_executions=4) == {"a": 0, "g": 0}
+
+    def test_without_the_time_of_people_in_a_child_run(self, rec: Recorder) -> None:
+        for _ in range(3):
+            child = rec.run([_task(escalation_id="e")], workflow_id="child")
+            parent = rec.run([_task(child_run_id=child)], workflow_id="parent")
+            rec.run([_task(duration_ms=90_000, child_run_id=parent)])
+        assert self._durations(rec) == {"a": 0}
+
+    def test_without_what_a_resumed_run_restored(self, rec: Recorder) -> None:
+        for _ in range(3):
+            rec.run([_task(node_id="g", duration_ms=300)])
+        for _ in range(5):  # the same run went on after its worker stopped
+            rec.run(
+                [
+                    _task(node_id="g", status="running", duration_ms=None),
+                    _task(node_id="g", duration_ms=1),
+                ]
+            )
+        for _ in range(5):  # a new run resumed a failed one
+            run_id = rec.run([_task(node_id="g", duration_ms=1)])
+            rec.status.store.update(
+                rec.status.runs_collection, {"run_id": run_id}, {"resumed_from": "failed"}
+            )
+        assert self._durations(rec) == {"g": 300}

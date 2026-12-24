@@ -34,6 +34,7 @@ When the runs show clearly enough what would help, the workflow's page lists it 
 
 - **A button with the change**, such as *Try …* with the name of a model, opens a copy of the workflow with that change made. Nothing changes until you [save it](create-workflows.md#try-it-and-save-it).
 - Suggestions without such a button, for example to improve a step's instructions, need someone to edit the workflow.
+- **Speed** suggestions say how much time a run could save at best, and which steps take the most. Before you apply one, check that steps which write or send something may run in another order.
 - A suggestion can also come from an AI assistant: its reason is shown below it, and it may include the whole new instructions for the step. Read them before you save the copy, and take out confidential data.
 - **Mark as applied** tells the Studio that you made such a change yourself. The suggestion only returns if the runs after it show the same problem. When you save a copy opened with the button, this happens by itself.
 - **Dismiss** hides one suggestion until the numbers behind it change clearly.

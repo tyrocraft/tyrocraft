@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, List
 
 import pytest
 
@@ -71,6 +71,28 @@ class TestReads:
         listed = uc.list_recommendations(ctx)
         assert (len(listed.items), listed.open_count) == (1, 1)
         assert uc.list_recommendations(ctx, "closed").items == []
+
+    def test_speed_needs_the_version_that_ran_last(self, tmp_path: Path) -> None:
+        path = tmp_path / "status.json"
+        with TinyDBEngine(str(path)) as store:
+            rec = Recorder(store)
+            for _ in range(10):
+                rec.run([_task(node_id=n, duration_ms=3000) for n in "ab"])
+        files = tmp_path / "workflows"
+        files.mkdir()
+        nodes = [{"node_id": n, "node_type": "task", "dependencies": []} for n in "ab"]
+        flow = {"workflow_id": "flow", "execution_strategy": "sequential", "nodes": nodes}
+
+        def found(version: str) -> List[str]:
+            (files / "flow.json").write_text(json.dumps({**flow, "version": version}))
+            context = AppContext.from_store(path)
+            context.workflows_dir = files
+            shown = uc.workflow_recommendations(context, "flow", None).recommendations
+            context.close()
+            return [r.id for r in shown]
+
+        assert found("1.0.0") == ["speed::dag"]
+        assert found("2.0.0") == []  # not run yet
 
     def test_settings_apply(self, store: Path) -> None:
         context = AppContext.from_settings(
