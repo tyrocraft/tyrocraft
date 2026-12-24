@@ -13,7 +13,7 @@ from ..core import decisions as log
 from ..core import recommendations as recs
 from ..core.status_logger import WorkflowStatusLogger
 from .context import AppContext
-from .errors import Invalid, NotFound
+from .errors import Conflict, Invalid, NotFound
 from .models import (
     AcceptanceRate,
     AnalyticsOverview,
@@ -94,7 +94,8 @@ def workflow_recommendations(
     return WorkflowRecommendations(
         workflow_id=workflow_id,
         last=last,
-        recommendations=[Recommendation.model_validate(r) for r in shown],
+        recommendations=[Recommendation.model_validate(r) for r in shown]
+        + ((item.proposed if item else None) or []),
         dismissed=len(found) - len(shown),
         item=item,
     )
@@ -184,6 +185,39 @@ def _decide(
             return decide(status, workflow_id, recommendation_id, responder, value)
         except KeyError:
             raise NotFound(f"No such recommendation of '{workflow_id}'") from None
+
+
+def propose_recommendation(
+    ctx: AppContext,
+    workflow_id: str,
+    node_id: str,
+    kind: str,
+    change: str,
+    reason: str,
+    proposed_by: Any,
+    system_prompt: Optional[str] = None,
+) -> RecommendationItem:
+    """Recommend a change of a task node's system prompt or output schema, for a person to
+    apply or dismiss (see :func:`~agent_framework.core.recommendations.propose_recommendation`).
+
+    Raises:
+        NotFound: No such task node ran in the workflow
+        Conflict: Another proposal of that kind for the node waits
+        Invalid: A request that doesn't fit the kind, or no name of who proposes it
+    """
+    proposed_by = responder_name(proposed_by)
+    with ctx.escalations() as store:
+        status = WorkflowStatusLogger(store=store.store)
+        try:
+            return recs.propose_recommendation(
+                status, workflow_id, node_id, kind, change, reason, proposed_by, system_prompt
+            )
+        except KeyError:
+            raise NotFound(f"No task node '{node_id}' ran in workflow '{workflow_id}'") from None
+        except recs.RecommendationConflict as error:
+            raise Conflict(str(error)) from None
+        except ValueError as error:
+            raise Invalid(str(error)) from None
 
 
 def list_decisions(

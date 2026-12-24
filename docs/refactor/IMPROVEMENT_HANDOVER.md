@@ -27,7 +27,7 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 |---|---|---|---|
 | 1 | Decision log and acceptance rates | done | #PR1 |
 | 2 | Approved lessons are measured | done | #PR2 |
-| 3 | Prompt and schema fixes as recommendations, with an MCP tool | open | |
+| 3 | Prompt and schema fixes as recommendations, with an MCP tool | done | #PR3 |
 | 4 | MCP server on by default, default `mcp.json`, setting | open | |
 | 5 | Tool node | open | |
 | 6 | Shared core and workflow-level improvement, with its schedule | open | |
@@ -48,3 +48,4 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 - **#1.** `core/decisions.py` (`record_decision`, `decisions`, `acceptance_rates`). `NodeMemory.review` and `review_suggestion` and `recommendations._decide` log. `proposed_by` `mcp` or `mcp:<name>` is an own source, every other name counts as `person`. An applied recommendation (`accept`) stays in the item's `dismissed` with `accepted: true` and is judged by the runs since then (`recommendations(since=)`). A new kind of proposal needs a name in `PROPOSALS` or `RECOMMENDATION_KINDS` of `analytics.js`.
 - `uv pip install -p .venv pytest-xdist`, then `PYTEST_ADDOPTS="-n 4"` runs the whole suite in a fraction of the time, also in `scripts/ci_local.sh`.
 - **#2.** `approved: true` on a lesson: used with any fingerprint, never retires, in the control group. Lessons approved before have `pinned` and no `approved`; one with neither and an empty fingerprint is switched off. `recurred` says nothing about an approved lesson: only the node's comparison of `lessons` and `control` does.
+- **#3.** Proposed recommendations are in the item's `proposed` as well as in `recommendations`; `refresh_recommendations` adds them to what the rules found. Their ID is `<kind>:<node>:<hash of the words>`, so the same one is not made twice. The MCP tools and their number are checked in `test_mcp_server` and `test_generate_docs`.

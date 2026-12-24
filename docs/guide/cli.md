@@ -65,6 +65,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework settings get` |  | all | GET /api/settings: the settings, where they come from, their problems. |
 | `agent-framework settings set` | `JSON` | all | PUT /api/settings: check, write and apply the whole settings object. Raises Conflict (no settings file), Invalid (per-field errors). |
 | `agent-framework recommendations list` | `--status STATUS` | all | GET /api/recommendations: Inbox items (status: comma-separated). |
+| `agent-framework recommendations propose` | `workflow_id` `node_id` `kind` `change` `reason` `proposed_by` `--system-prompt SYSTEM_PROMPT` | all | POST /api/recommendations/{id}: recommend a change of a node's system prompt or output schema. Raises Invalid, NotFound, Conflict. |
 | `agent-framework recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | POST /api/recommendations/{id}/acknowledge. Raises Invalid, NotFound. |
 | `agent-framework recommendations accept` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/accept: the change was made. Raises Invalid, NotFound. |
 | `agent-framework recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/dismiss. Raises Invalid, NotFound. |

@@ -126,7 +126,7 @@ class TestFromCode:
         pytest.importorskip("mcp")
         table = gen.mcp_tools(gen.ROOT / "README.md", gen.ROOT)
         assert "| `execute_workflow(file, workflow_input, dry_run)` | Start a run" in table
-        assert table.count("\n| `") == 17
+        assert table.count("\n| `") == 18
 
     def test_schema_enums_follow_enums_json(self) -> None:
         defs = json.loads((gen.PACKAGE / "schemas/common/enums.json").read_text())["$defs"]

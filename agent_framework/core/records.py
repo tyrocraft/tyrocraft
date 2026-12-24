@@ -80,6 +80,10 @@ class Recommendation(Record):
     value: Optional[Number] = None
     evidence: Optional[Object] = None
     action: Optional[Object] = Field(None, description="The change to make, if any")
+    source: Optional[str] = Field(None, description="Who proposed it, if not a rule: see Decision")
+    reason: Optional[str] = Field(None, description="Why it was proposed")
+    system_prompt: Optional[str] = Field(None, description="The system prompt proposed, if any")
+    proposed_at: Optional[str] = None
 
 
 class RecommendationItem(Record):
@@ -89,6 +93,9 @@ class RecommendationItem(Record):
     workflow_id: str
     status: str
     recommendations: List[Recommendation]
+    proposed: Optional[List[Recommendation]] = Field(
+        None, description="Those of them that were proposed, not found by the rules"
+    )
     dismissed: Dict[str, Any] = Field(
         description="Those hidden: the evidence value each was dismissed or (accepted) applied at"
     )

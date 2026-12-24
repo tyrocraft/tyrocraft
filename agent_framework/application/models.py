@@ -104,6 +104,7 @@ __all__ = [
     "Plan",
     "Recommendation",
     "RecommendationItem",
+    "RecommendationProposalRequest",
     "RecommendationList",
     "Record",
     "Reference",
@@ -262,6 +263,17 @@ class DismissRequest(Model):
     responder: Optional[str] = None
     id: str = Field(description="The recommendation ID")
     value: Optional[Number] = Field(None, description="The evidence value it was dismissed at")
+
+
+class RecommendationProposalRequest(Model):
+    """``POST /api/recommendations/{workflow_id}``."""
+
+    node_id: str = Field(description="A task node that ran in the workflow")
+    kind: str = Field(description="prompt (the system prompt) or schema (the output schema)")
+    change: str = Field(description="What to change, in words, at most 1000 characters")
+    reason: str = Field(description="The evidence, for the person who decides")
+    proposed_by: Optional[str] = None
+    system_prompt: Optional[str] = Field(None, description="The whole new prompt (prompt)")
 
 
 class EscalationActionRequest(Model):

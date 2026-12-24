@@ -41,8 +41,10 @@ or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
   suggested, and how often
 - ``propose_lesson(run_id, node_id, lesson)``: suggest a lesson
 - ``suggest_lesson_change(lesson_id, action, reason, text, duplicates)``: suggest to reword,
-  merge or delete a lesson, or to approve or reject a proposed one. Only people decide:
-  no tool changes the lessons in use
+  merge or delete a lesson, or to approve or reject a proposed one
+- ``propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt)``:
+  recommend to change a node's system prompt or output schema. Only people decide: no
+  tool changes the lessons or prompts in use
 
 A tool whose request the client refuses (an ``ApplicationError``) fails with its
 error.
@@ -331,7 +333,8 @@ def build_server(client: AsyncClient) -> MCPServer:
         for each workflow that has any or for one.
 
         For example a mistake that goes on in spite of its lesson, so that the prompt or
-        schema should change (save_workflow stores a changed definition as a new file).
+        schema should change (propose_recommendation suggests how). Those with a ``source``
+        were proposed and wait for a person.
         """
         if workflow_id is None:
             items = (await call(client.list_recommendations))["items"]
@@ -403,6 +406,35 @@ def build_server(client: AsyncClient) -> MCPServer:
         """
         return await call(
             client.suggest_lesson_change, lesson_id, action, reason, RESPONDER, text, duplicates
+        )
+
+    @server.tool()
+    async def propose_recommendation(
+        workflow_id: str,
+        node_id: str,
+        kind: Literal["prompt", "schema"],
+        change: str,
+        reason: str,
+        system_prompt: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Recommend to change a task node's system prompt or output schema, for a person to
+        apply or dismiss in the Studio.
+
+        For a mistake that a lesson doesn't prevent, or one that every use of a prompt
+        shares. ``change``: what to change, in words; ``reason``: the evidence, for the
+        person who decides; ``system_prompt``: with ``prompt``, the whole new prompt. No
+        data of the runs in any of them. At most one of each kind waits per node; one that
+        was dismissed is not recommended again.
+        """
+        return await call(
+            client.propose_recommendation,
+            workflow_id,
+            node_id,
+            kind,
+            change,
+            reason,
+            RESPONDER,
+            system_prompt,
         )
 
     return server

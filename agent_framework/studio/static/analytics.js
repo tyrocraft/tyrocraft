@@ -369,7 +369,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
 
 // ------------------------------------------------------------ recommendations
 
-const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change" };
+const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", prompt: "Prompt", schema: "Output schema" };
 
 // A copy of the definition with a recommendation's changes made (path from the definition,
 // or from the node named); "scale" multiplies a number, rounded up to the next hundred
@@ -435,6 +435,10 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
         document.getElementById(`node-${recommendation.node_id}`)?.scrollIntoView({ behavior: "smooth" });
       } }, recommendation.node_id)),
     el("p", {}, recommendation.detail),
+    recommendation.system_prompt
+      ? el("details", {}, el("summary", {}, "The whole new prompt"), el("pre", {}, recommendation.system_prompt)) : null,
+    recommendation.reason ? el("p", {}, `Why: ${recommendation.reason}`) : null,
+    recommendation.source ? el("p", { class: "muted" }, `From ${decisionSource(recommendation.source)}, ${time(recommendation.proposed_at)}`) : null,
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
     el("div", { class: "recommendation-actions" },
       action && file

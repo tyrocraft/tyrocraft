@@ -15,11 +15,12 @@ from ...application.models import (
     NodeAnalysis,
     RecommendationItem,
     RecommendationList,
+    RecommendationProposalRequest,
     WorkflowAnalytics,
     WorkflowHistory,
     WorkflowRecommendations,
 )
-from .base import Ctx, request_model, returns
+from .base import Ctx, body, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -89,6 +90,34 @@ async def list_recommendations(
 ) -> RecommendationList:
     """The workflows' recommendations Inbox items and ``open_count``."""
     return await run_in_threadpool(analytics_uc.list_recommendations, ctx, status)
+
+
+@router.post(
+    "/recommendations/{workflow_id}",
+    **returns(RecommendationItem),
+    openapi_extra=body(RecommendationProposalRequest),
+)
+async def propose_recommendation(
+    workflow_id: str, request: Request, ctx: Ctx
+) -> RecommendationItem:
+    """Recommend a change of a node's system prompt or output schema, for a person to apply
+    or dismiss."""
+    refused = BadRequest(
+        "Send a JSON object with node_id, kind, change, reason, proposed_by and, for some, "
+        "system_prompt"
+    )
+    new = await request_model(request, RecommendationProposalRequest, refused)
+    return await run_in_threadpool(
+        analytics_uc.propose_recommendation,
+        ctx,
+        workflow_id,
+        new.node_id,
+        new.kind,
+        new.change,
+        new.reason,
+        new.proposed_by,
+        new.system_prompt,
+    )
 
 
 @router.get("/decisions", **returns(DecisionList))

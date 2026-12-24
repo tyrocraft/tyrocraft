@@ -180,6 +180,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("settings", "get", "get_settings"),
     Command("settings", "set", "save_settings"),
     Command("recommendations", "list", "list_recommendations"),
+    Command("recommendations", "propose", "propose_recommendation"),
     Command("recommendations", "acknowledge", "acknowledge"),
     Command("recommendations", "accept", "accept"),
     Command("recommendations", "dismiss", "dismiss"),

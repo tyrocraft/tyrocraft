@@ -440,6 +440,27 @@ class ClientContract:
         with self.raises(NotFound):
             client.accept("other", RECOMMENDATION, "ann")
 
+    def test_proposed_recommendations(self, client: Client) -> None:
+        what = ("Say that `answer` is required", "Missing in 8 of 20 runs", "mcp")
+        item = client.propose_recommendation("flow", "a", "prompt", *what, "Answer yes or no.")
+        assert item.status == "open" and len(item.recommendations) == 2
+        proposed = item.recommendations[-1]
+        assert (proposed.source, proposed.system_prompt) == ("mcp", "Answer yes or no.")
+        shown = client.workflow_recommendations("flow").recommendations
+        assert [r.id for r in shown] == [RECOMMENDATION, proposed.id]
+        with self.raises(Conflict):
+            client.propose_recommendation("flow", "a", "prompt", "Other", "Why", "mcp")
+        client.dismiss("flow", proposed.id, "ann")
+        assert len(client.workflow_recommendations("flow").recommendations) == 1
+        [decision] = client.list_decisions("flow").decisions
+        assert (decision.kind, decision.source, decision.accepted) == ("prompt", "mcp", False)
+        assert (decision.text, decision.reason) == what[:2]
+        for wrong in (("model", "Other", "Why"), ("prompt", " ", "Why")):
+            with self.raises(Invalid):
+                client.propose_recommendation("flow", "a", *wrong, "mcp")
+        with self.raises(NotFound):
+            client.propose_recommendation("flow", "nope", "prompt", "Other", "Why", "mcp")
+
     # Lessons of the agent memory
 
     def test_lessons(self, client: Client, project: Project) -> None:

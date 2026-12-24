@@ -596,6 +596,36 @@ class Operations:
 
     @operation
     @staticmethod
+    def propose_recommendation(
+        workflow_id: str,
+        node_id: str,
+        kind: str,
+        change: str,
+        reason: str,
+        proposed_by: Any,
+        system_prompt: Optional[str] = None,
+    ) -> Call[models.RecommendationItem]:
+        """``POST /api/recommendations/{id}``: recommend a change of a node's system prompt
+        or output schema. Raises ``Invalid``, ``NotFound``, ``Conflict``."""
+        return Call(
+            lambda ctx: analytics_uc.propose_recommendation(
+                ctx, workflow_id, node_id, kind, change, reason, proposed_by, system_prompt
+            ),
+            models.RecommendationItem,
+            "POST",
+            f"/api/recommendations/{_segment(workflow_id)}",
+            body={
+                "node_id": node_id,
+                "kind": kind,
+                "change": change,
+                "reason": reason,
+                "proposed_by": proposed_by,
+                "system_prompt": system_prompt,
+            },
+        )
+
+    @operation
+    @staticmethod
     def list_decisions(
         workflow_id: Optional[str] = None, limit: int = 50
     ) -> Call[models.DecisionList]:
