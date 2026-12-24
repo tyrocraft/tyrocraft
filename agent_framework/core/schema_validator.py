@@ -3,7 +3,10 @@
 This module provides schema validation and constraint extraction functionality.
 """
 
+import copy
 import hashlib
+import json
+import math
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from jsonschema import Draft7Validator
@@ -34,6 +37,47 @@ def check_schema(schema: Any) -> None:
     if len(_valid_schemas) >= _MAX_VALID_SCHEMAS:
         _valid_schemas.clear()
     _valid_schemas[key] = None
+
+
+def _coerce(data: Any, validator: Any) -> Any:
+    """See SchemaValidator.coerce_types; changes ``data`` in place where it can."""
+    for error in list(validator.iter_errors(data)):
+        path = list(error.absolute_path)
+        parent, value = None, data
+        for key in path:
+            parent, value = value, value[key]
+        if error.validator == "type":
+            new = _parse(value, error.validator_value)
+        elif error.validator in ("anyOf", "oneOf"):
+            whole = validator.evolve(schema={error.validator: error.validator_value})
+            branches = (validator.evolve(schema=branch) for branch in error.validator_value)
+            candidates = (_coerce(copy.deepcopy(value), branch) for branch in branches)
+            new = next((c for c in candidates if whole.is_valid(c)), value)
+        else:
+            continue
+        if parent is None:
+            data = new
+        else:
+            parent[path[-1]] = new
+    return data
+
+
+def _parse(value: Any, types: Any) -> Any:
+    """A string as the integer, number or boolean of ``types`` it stands for, else the value."""
+    if not isinstance(value, str):
+        return value
+    try:
+        parsed = json.loads(value)
+    except (ValueError, RecursionError):
+        return value
+    types = [types] if isinstance(types, str) else types
+    if isinstance(parsed, bool):
+        fits = "boolean" in types
+    elif isinstance(parsed, int):
+        fits = "integer" in types or "number" in types
+    else:
+        fits = isinstance(parsed, float) and math.isfinite(parsed) and "number" in types
+    return parsed if fits else value
 
 
 class SchemaValidator:
@@ -92,6 +136,24 @@ class SchemaValidator:
 
         is_valid = len(errors) == 0
         return is_valid, errors
+
+    @staticmethod
+    def coerce_types(data: Any, schema: Dict[str, Any]) -> Any:
+        """A copy of the data in which strings have the type the schema asks for.
+
+        Only a string that the schema refuses for its type changes, to the
+        integer, number or boolean it is in JSON notation (``"5"``, ``"0.5"``,
+        ``"true"``). Every other value stays as it is, for :meth:`validate` to report.
+
+        Args:
+            data: Data to convert (not modified)
+            schema: Schema dictionary to convert it for
+
+        Example:
+            >>> SchemaValidator.coerce_types({"n": "5"}, {"properties": {"n": {"type": "integer"}}})
+            {'n': 5}
+        """
+        return _coerce(copy.deepcopy(data), Draft7Validator(schema))
 
     @staticmethod
     def extract_constraints(schema: Dict[str, Any]) -> Dict[str, Any]:

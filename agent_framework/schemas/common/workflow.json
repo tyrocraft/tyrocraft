@@ -651,11 +651,6 @@
             }
           }
         },
-        "retry_failed_workflow": {
-          "type": "boolean",
-          "default": false,
-          "description": "Whether to allow retrying the entire workflow on failure"
-        },
         "preserve_intermediate_outputs": {
           "type": "boolean",
           "default": true,

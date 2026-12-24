@@ -24,6 +24,12 @@ _NODE_CONFIG_KEYS = {
     "loop": "loop_config",
 }
 
+# Settings that older versions accepted but ignored: (their parent's path, name)
+_REMOVED_SETTINGS = (
+    (("workflow_input", "validation"), "strict"),
+    (("global_config",), "retry_failed_workflow"),
+)
+
 
 class WorkflowValidator:
     """Validates workflow definitions against schema and structural rules.
@@ -205,7 +211,25 @@ class WorkflowValidator:
             Tuple of (is_valid, error_messages)
         """
         schema = self._get_workflow_schema()
-        return SchemaValidator.validate(workflow_definition, schema)
+        valid, errors = SchemaValidator.validate(workflow_definition, schema)
+        if not valid:
+            errors += self._removed_settings(workflow_definition)
+        return valid, errors
+
+    @staticmethod
+    def _removed_settings(workflow_definition: Dict[str, Any]) -> List[str]:
+        """What to do about settings in the definition that no longer exist."""
+        hints = []
+        for path, name in _REMOVED_SETTINGS:
+            parent: Any = workflow_definition
+            for key in path:
+                parent = parent.get(key) if isinstance(parent, dict) else None
+            if isinstance(parent, dict) and name in parent:
+                hints.append(
+                    f"'{'.'.join((*path, name))}' no longer exists. It never had an effect: "
+                    "delete it from the workflow, which then runs as before"
+                )
+        return hints
 
     @staticmethod
     def _fallback_node(error_handling: Any) -> Optional[str]:

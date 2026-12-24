@@ -901,9 +901,9 @@ class WorkflowEngine:
                 workflow_definition, available
             )
             # Step 2: Validate workflow input
-            self._validate_workflow_input(workflow_definition, workflow_input)
+            typed_input = self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
-            self._initialize_execution(workflow_definition, workflow_input)
+            self._initialize_execution(workflow_definition, typed_input)
             resumes = await self._restore_checkpoints()
             self._executor.set_workflow_deadline(timeout, start_time)
 
@@ -913,10 +913,11 @@ class WorkflowEngine:
                     "on_start",
                     {
                         "workflow_id": workflow_id,
-                        "workflow_input": workflow_input,
+                        "workflow_input": typed_input,
                         "timestamp": time.time(),
                     },
                 )
+                # As given: a resumed run converts it again and compares it with this one
                 await self._mark_started(workflow_definition, workflow_input)
 
             # Step 4: Execute nodes based on strategy
@@ -1184,24 +1185,30 @@ class WorkflowEngine:
 
     def _validate_workflow_input(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
-    ) -> None:
+    ) -> Dict[str, Any]:
         """Validate the workflow input against the input schema.
 
         Args:
             workflow_definition: The workflow definition
-            workflow_input: The workflow input data
+            workflow_input: The workflow input data (not modified)
+        Returns:
+            The input for the nodes: with ``validation.coerce_types`` a converted copy
         Raises:
             WorkflowValidationError: If input validation fails
         """
         workflow_schemas = self._schema_resolver.resolve_workflow_schemas(workflow_definition)
         input_schema = workflow_schemas.get("input_schema")
         if input_schema:
+            input_settings = workflow_definition["workflow_input"].get("validation") or {}
+            if input_settings.get("coerce_types"):
+                workflow_input = SchemaValidator.coerce_types(workflow_input, input_schema)
             is_valid, errors = SchemaValidator.validate(workflow_input, input_schema)
             if not is_valid:
                 raise WorkflowValidationError(
                     errors=[f"Input validation: {e}" for e in errors],
                     workflow_id=workflow_definition.get("workflow_id"),
                 )
+        return workflow_input
 
     async def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
         """Call a lifecycle hook if it exists (awaited if it is a coroutine function,

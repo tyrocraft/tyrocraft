@@ -32,7 +32,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 | 3 | Curated models: tools and temperature | #442 | done | #447 |
 | 4 | Packaging: declare `pydantic` and `anyio`, no tests in the wheel | #439, #440 | done | #448 |
 | 5 | Workflow builder generator: `--check`, tests, CI | | done | #449 |
-| 6 | Drop `strict` and `retry_failed_workflow`; implement `coerce_types` | #435, #437, #434 | open | |
+| 6 | Drop `strict` and `retry_failed_workflow`; implement `coerce_types` | #435, #437, #434 | done | #450 |
 | 7 | Remove unused code | #441 step 4 | open | |
 | 8 | Share duplicated code, `RunLimits`, simpler type checks | #441 step 5 | open | |
 | 9 | Component constructors and test helpers | #441 step 5 | open | |
@@ -51,7 +51,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 3. Done: `ModelRegistry.capability_score` and `meets_capability`.
 4. Done: `pyproject.toml`, held by `test_packaging.py`.
 5. Done: *Changing the workflow builder* in `docs/DEVELOPMENT.md`.
-6. Removing the settings makes the schema refuse workflows that set them, saved ones and templates too: check what the bundled files, the assembler, the Studio's editor and saved workflows of users contain, and give a helpful error or drop the two keys on load if they are common there (the assembler's output schema offered `strict`). Then `coerce_types` as in #434.
+6. Done: `SchemaValidator.coerce_types`, `_REMOVED_SETTINGS` in `core/workflow_validator.py`.
 7. As listed in #441 step 4, with decision 2. Tests of the removed methods go too; where a test only used one as a helper, keep the test.
 8. As listed in #441 step 5, except constructors and test helpers. Also the `WorkflowEngine` constructor: about 100 lines of repeated type checks become one small helper; the error messages stay the same.
 9. The 15 bundled components differ only in `component_name`: a class attribute, signatures unchanged. Shared test builders for `_workflow` (11 files) and `_task` (8) only where they are really the same.
@@ -68,6 +68,8 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **Validation** (#438): `validate()`, `preflight()` and `execute()` refuse a task, group, conditional, aggregator or loop node without its `agent_component`, `group_nodes`, `conditional_config`, `aggregation_config` or `loop_config`. Such a task node used to fail mid-run; the others did nothing and reported success. `WorkflowValidator.validate_task_nodes` is removed.
 - **Curated models** (#442): models added by the curator can run nodes with tools (`supports_function_calling`, `supports_streaming` count where there is no score), and their temperature may be a number. Unknown support (`null` or missing) of a required capability counts as not supported, and a warning names the model. A model with a high score in a dimension that is not a `model_capability`, such as `ocr_quality`, no longer makes the model recommender refuse its input.
 - **Packaging** (#439, #440): `pydantic>=2.1,<3` and `anyio>=3.5,<5` are declared dependencies, so an environment with `pydantic` 1 is refused at installation. The wheel no longer contains `agent_framework/tests/`.
+- **Removed settings** (#435, #437): `workflow_input.validation.strict` and `global_config.retry_failed_workflow`, which never had an effect, are gone. A workflow that sets one is refused, and the error says to delete it. Unknown settings in `workflow_input.validation` are refused too.
+- **Input given as strings** (#434): `workflow_input.validation.coerce_types: true` works now: strings become the integer, number or boolean the input schema asks for (`"5"` becomes `5`) before validation.
 
 ## Lessons learned
 
@@ -77,3 +79,4 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **#3.** `test_curated_models.curated()` builds a registry entry that is valid by the curator's schema; use it instead of a handwritten one.
 - **#4.** The wheel has everything in `agent_framework/` except `tests/`: code that the package needs at run time must not live there (task 9). `test_packaging.py` fails if a module imports a package that `pyproject.toml` doesn't declare. `test_save_needs_json_a_size_limit_and_a_folder` (`test_studio.py`) sometimes fails in an environment without `mcp` (two Studio apps on one TinyDB file); not seen in `.venv`.
 - **#5.** Change `workflow_builder.json` only in `scripts/rebuild_workflow_builder.py`, then run it; `test_rebuild_workflow_builder.py` fails otherwise. The script validates the definition with the bundled schemas, so change a schema first (task 12: the new limit in `loop_config`).
+- **#6.** To remove a setting that users may have saved, add it to `_REMOVED_SETTINGS`: the schema's own error doesn't say what to do. In `_execute`, `workflow_input` is the input as given (status, checkpoints) and `typed_input` the one the nodes get; a resumed parent finds its child run by the input as given. `test_workflow_input.py` has a small workflow of one function node that needs no model.

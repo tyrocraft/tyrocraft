@@ -102,6 +102,14 @@ Both `workflow_input` and `workflow_output` follow the same pattern with a `sche
 - `file`: Reference external schema file, e.g. `"file_path": "my_schema.json"` (looked up as described in [Your own schemas and prompts](../../README.md#quick-start))
 - `reference`: Use JSON Schema `$ref` (e.g., `"reference": "common/subtask.json#/$defs/subtask_package"`)
 
+**Input given as strings.** `"validation": { "coerce_types": true }` in `workflow_input` (default `false`) is for inputs from forms, CSV rows or environment variables. Before the input is validated, a string becomes the integer, number or boolean its schema asks for:
+
+- Only strings in JSON notation are converted: `"5"`, `"0.5"`, `"true"`, but not `"5.0"` for an integer, `"007"` or `"True"`.
+- It applies in nested objects and arrays too, and to the first alternative of `anyOf` and `oneOf` that then fits. A value the schema already allows never changes: `"5"` stays a string for `["integer", "string"]`.
+- What can't be converted stays as it is and fails validation as usual.
+- The nodes and the `on_start` hook get the converted input. The dict you pass is not modified, and the recorded run shows the input as given.
+- A workflow run by a [workflow node](#workflow-node) follows its own setting.
+
 ## Node Types
 
 ### Task Node
