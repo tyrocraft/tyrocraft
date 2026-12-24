@@ -36,7 +36,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 | 7 | Remove unused code | #441 step 4 | done | #451 |
 | 8 | Share duplicated code, `RunLimits`, simpler type checks | #441 step 5 | done | #452 |
 | 9 | Component constructors and test helpers | #441 step 5 | done | #453 |
-| 10 | Split `node_executor.py` by node type | #441 step 6 | open | |
+| 10 | Split `node_executor.py` by node type | #441 step 6 | done | #454 |
 | 11 | `accumulate_results` | #436 | open | |
 | 12 | Parallel `for_each` iterations | #443 | open | |
 | 13 | Studio extras out of `core`, recommendations opt-in | #441 steps 2, 3 | open | |
@@ -53,11 +53,11 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 5. Done: *Changing the workflow builder* in `docs/DEVELOPMENT.md`.
 6. Done: `SchemaValidator.coerce_types`, `_REMOVED_SETTINGS` in `core/workflow_validator.py`.
 7. Done: nothing to look up, only removals.
-8. Done: `get_value_by_path` (`core/schema_utils.py`), `call_hook` and `_jsonpath_values` (`core/node_executor.py`), `RunLimits` (`core/limits.py`), `_check_argument` (`core/workflow_engine.py`).
+8. Done: `get_value_by_path` (`core/schema_utils.py`), `call_hook` (`core/node_executor.py`), `_jsonpath_values` (`core/nodes/conditions.py`), `RunLimits` (`core/limits.py`), `_check_argument` (`core/workflow_engine.py`).
 9. Done: `BundledComponent` (`core/prebuilt_agent_component.py`), a component sets only `component_name`.
-10. Move only, no behaviour change, `NodeExecutor` stays importable from `core.node_executor`. A PR that can be reviewed as a move. Tests patch names in `core.node_executor` (`AgentComponent`, `RETRY_BACKOFF_SECONDS`, `importlib`): patch them where they are used after the move.
-11. See the issue. Also refuse a loop whose `loop_config` has no `loop_body` (left over from #438): it validates, runs empty iterations and reports success. Check the Studio's template for a new loop first; an empty list may have to stay valid, as `group_nodes: []` does.
-12. See the issue and decision 5. The builder's limit is set in the generator script. The checkpoint path and iteration are in the context variable `current_path`. For cancel and resume see `_lose_worker` and `KeptCheckpoints` in `test_checkpoints.py`: a checkpoint is written after the answer, so wait for it before cancelling.
+10. Done: `core/nodes/`, one module for each node type; its `__init__.py` says how to add one.
+11. See the issue. Loops are in `core/nodes/loop.py`: `LoopNodes._execute_loop_node` (all loop types; `for_each` first, with its own result) and `_run_loop_body` (one iteration). Also refuse a loop whose `loop_config` has no `loop_body` (left over from #438): it validates, runs empty iterations and reports success. Check the Studio's template for a new loop first; an empty list may have to stay valid, as `group_nodes: []` does.
+12. See the issue and decision 5. The code is in `core/nodes/loop.py` (see task 11). `_run_loop_body` checks the deadline, sets the context variables `current_path` and `current_loop_iteration`, and calls `_group_executor`, which `WorkflowEngine` sets. The current item and the outputs of the body's nodes are in the run's one `DataRouter` (`<loop>_current_item`), so parallel iterations would overwrite each other's. The builder's limit is set in the generator script. For cancel and resume see `_lose_worker` and `KeptCheckpoints` in `test_checkpoints.py`: a checkpoint is written after the answer, so wait for it before cancelling.
 13. See decision 1. Suggested: a package that doesn't pull the Studio extra into the use cases; check what `runtime` and `application` may import (ADR 0001). `core` must not import the moved modules. Settle where #444 goes.
 14. See decision 6. Documented imports from submodules (e.g. `EscalationStore`) are exported. A test holds the list, and the docs and examples use only it. The deprecated `WORKFLOW_BUILDER_DEFINITION` stays out of `__all__`.
 15. See the issue. Recommendations live where task 13 put them.
@@ -74,7 +74,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **Removed schemas** (#441): `common/confidence.json` and `transformer_input_schema.json`. A schema of your own that refers to the first can use `confidence_level` and `confidence_score` of `common/enums.json`.
 - **Old field names** (#441): `group_execution_strategy`, `condition` in `loop_config` and `component_name` in a prompt source, which the workflow schema already refused, no longer work in `NodeExecutor` and `SchemaResolver` either. Use `group_execution`, `success_condition` and `component`.
 - **Deprecated** (#441): `WORKFLOW_BUILDER_DEFINITION`; use `get_workflow_builder_definition()`. It is no longer in `__all__`, so `from agent_framework.core import *` doesn't bring it along.
-- **`NodeExecutor`** (#441), internal to the engine: its six arguments for time and token limits are one, `limits=RunLimits(...)`. The arguments of `WorkflowEngine` are unchanged.
+- **`NodeExecutor`** (#441), internal to the engine: its six arguments for time and token limits are one, `limits=RunLimits(...)`. The arguments of `WorkflowEngine` are unchanged. The node types are in `core/nodes/`, one module each: `task_prompt_template` and `INPUT_PLACEHOLDER` are in `core.nodes.task` now, without an alias in `core.node_executor`.
 
 ## Lessons learned
 
@@ -88,3 +88,4 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **#7.** `core/__init__.py` has a module `__getattr__` for the deprecated constant, hidden from mypy by `TYPE_CHECKING`: otherwise mypy accepts any name imported from `agent_framework.core`. Add another deprecated name there (task 14).
 - **#8.** `call_hook` gets the caller's logger, because a test holds that workflow hooks are logged by `core.workflow_engine` and node hooks by `core.node_executor` (task 10: keep the logger names, or say why they change). `DataRouter._navigate_path` stays apart from `get_value_by_path`: it also follows list indices. `ruff` and `pytest` don't see a missing annotation: run `mypy` before each commit.
 - **#9.** No two `_workflow` or `_task` test builders are the same, so they stay in their files. Tests import a shared helper from the test file that has it (`ScriptedLLM` of `test_mcp_tools`, `SchemaClient` of `test_human_in_the_loop`). `BundledComponent` is internal: `core/__init__.py` doesn't export it (task 14).
+- **#10.** `NodeExecutor` inherits one class per node type; what more than one type needs is in `NodeBase` (`core/nodes/base.py`: the run's state, limits, tools, questions to people) and `ConditionBase` (`core/nodes/conditions.py`). Retries, `error_handling`, hooks and cancelling stay in `core/node_executor.py`. Modules in `core/nodes/` must not import `core.node_executor` (a cycle). They log as `agent_framework.core.node_executor`, through `logger` of `nodes/base.py`. Tests patch `AgentComponent` and `in_control_group` in `core.nodes.task`, but `RETRY_BACKOFF_SECONDS` and `importlib` still in `core.node_executor`. `generate_docs` lists a subpackage of `core` with one line (task 13).

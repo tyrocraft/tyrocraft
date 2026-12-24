@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.assets import AssetCatalog, AssetError
 from ..core.dependency_graph import execution_plan
-from ..core.node_executor import task_prompt_template
+from ..core.nodes.task import task_prompt_template
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
 from ..core.workflow_export import UnresolvedReferences, inline_references

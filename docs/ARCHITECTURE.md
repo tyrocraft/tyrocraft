@@ -85,6 +85,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `model_discovery.py`: The models an OpenAI-compatible server serves, with what it says about them.
   - `model_registry.py`: ModelRegistry: model metadata and capability-based model selection.
   - `node_executor.py`: NodeExecutor: runs one node by its type and applies its error handling.
+  - `nodes/`: The node types: one module each, with a class that `NodeExecutor` inherits.
   - `nosql_engine.py`: Document stores: the NoSQLEngine interface, TinyDBEngine, SQLiteEngine and open_store.
   - `prebuilt_agent_component.py`: PrebuiltAgentComponent: an AgentComponent that loads its schemas and prompts by name.
   - `prompt_loader.py`: PromptLoader: cached prompt files and template rendering.

@@ -921,7 +921,7 @@ def test_cli_passes_schema_directories(
 
 
 def test_task_nodes_have_their_prompt_templates(client: TestClient) -> None:
-    from agent_framework.core.node_executor import INPUT_PLACEHOLDER
+    from agent_framework.core.nodes.task import INPUT_PLACEHOLDER
 
     workflow = _load("support_ticket_triage")
     prompts = client.get("/api/workflows/support_ticket_triage.json").json()["prompts"]

@@ -7,8 +7,9 @@ from unittest.mock import Mock
 import pytest
 from openai import OpenAI
 
-from agent_framework.core import WorkflowEngine, WorkflowStatusLogger, node_executor
+from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.agent_memory import NodeMemory
+from agent_framework.core.nodes import task as task_nodes
 from agent_framework.tests.records import plain
 from agent_framework.tests.test_status_logger import _client, _two_step_workflow
 
@@ -290,7 +291,7 @@ class TestNodeExecutionMemory:
         workflow = _two_step_workflow()
         workflow["global_config"] = {"memory": {"control_share": 0.5}}
         _run(llm, memory, workflow, status_logger=status)
-        monkeypatch.setattr(node_executor, "in_control_group", lambda _, share: share == 0.5)
+        monkeypatch.setattr(task_nodes, "in_control_group", lambda _, share: share == 0.5)
         llm.prompts.clear()
         result = _run(llm, memory, workflow, status_logger=status)
         node, recorded = _node_memory(status, result.metadata["run_id"], "first")
