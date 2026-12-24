@@ -111,6 +111,10 @@ JSON API (``GET`` unless noted):
   their effect, how many wait for approval (``proposed_count``) and how many of
   an earlier format are left (``old_count``; ``DELETE /api/lessons/old``);
   ``POST /api/lessons`` ``{"run_id", "node_id", "lesson", "proposed_by"}`` proposes one;
+  ``POST /api/lessons/{id}/suggestions`` ``{"action", "reason", "proposed_by",
+  "text", "duplicates"}`` suggests a change, which ``POST
+  .../suggestions/{id}/accept|decline`` ``{"responder", "text"}`` decides on;
+  ``status=waiting`` lists what waits for a person (``waiting_count``);
   ``POST /api/lessons/{id}/approve|reject`` ``{"responder", "text"}``, ``PUT
   /api/lessons/{id}`` ``{"text", "pinned"}`` and ``DELETE /api/lessons/{id}``
 - ``/api/analytics/workflows/{workflow_id}``: the workflow's KPIs over its last

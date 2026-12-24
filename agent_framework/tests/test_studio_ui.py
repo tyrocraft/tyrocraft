@@ -2058,9 +2058,15 @@ const [url, shots] = process.argv.slice(1);
   const about = (value) => cards.filter({ has: page.locator("textarea") }).nth(out.order.indexOf(value));
   out.order = await page.locator(".lesson textarea").evaluateAll((all) => all.map((e) => e.value));
   await about("Shout").getByRole("button", { name: "Reject" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 2);
+  const briefly = cards.filter({ has: page.getByRole("button", { name: "Approve" }) });
+  await briefly.locator("textarea").fill("Answer briefly.");
+  await briefly.getByRole("button", { name: "Approve" }).click();
   await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 1);
-  await cards.locator("textarea").fill("Answer briefly.");
-  await cards.getByRole("button", { name: "Approve" }).click();
+  await shot("suggestion");
+  out.suggested = await cards.filter({ hasText: "Same mistake" }).locator("li").allTextContents();
+  const suggested = cards.filter({ hasText: "Same mistake" });
+  await suggested.getByRole("button", { name: "Accept" }).click();
   await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 0);
   // The workflow's analytics page: reword, pin, delete, and the old format
   await page.goto(`${url}/#/analytics/flow`);
@@ -2105,6 +2111,9 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
         memory.propose("flow", "a", "Be brief", run_id="r1", proposed_by="ann")
         memory.propose("flow", "a", "Shout", run_id="r1", proposed_by="ann")
         store.insert(memory.collection, {"workflow_id": "flow", "lesson": "SECRET", "count": 1})
+        memory.record("other", "b", "f", ["Use one sentence.", "One sentence only."], run_id="r2")
+        kept, other = [m["lesson_id"] for m in memory.lessons("other")]
+        memory.suggest(kept, "merge", "Same mistake", proposed_by="mcp", duplicates=[other])
     app = create_app(store_path, tmp_path)
     with TestClient(app), _serving(app) as url:
         shots = os.environ.get("STUDIO_TEST_SHOTS", "")  # a directory, to look at the pages
@@ -2118,7 +2127,8 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
     assert out["errors"] == []
-    assert out["count"] == "2"
+    assert out["count"] == "3"
+    assert len(out["suggested"]) == 1
     assert out["proposed"] == ["Be brief", "Shout"]
     assert sorted(out["listed"]) == [
         "Answer briefly.",
@@ -2131,4 +2141,5 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
         memory = NodeMemory(store=store)
         lessons = {m["text"]: (m["pinned"], m.get("reviewed_by")) for m in memory.lessons("flow")}
         assert lessons == {"Answer briefly.": (True, "kim"), "Say yes or no.": (True, None)}
+        assert len(memory.lessons("other")) == 1  # merged
         assert memory.count_old() == 0

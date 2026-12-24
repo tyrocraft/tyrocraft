@@ -21,10 +21,13 @@ from agent_framework import cli  # noqa: E402
 from agent_framework.application.context import AppContext  # noqa: E402
 from agent_framework.application.errors import Invalid  # noqa: E402
 from agent_framework.core import WorkflowValidator  # noqa: E402
+from agent_framework.core.nosql_engine import open_store  # noqa: E402
+from agent_framework.core.recommendations import refresh_recommendations  # noqa: E402
 from agent_framework.dry_run import DryRunClient  # noqa: E402
 from agent_framework.interfaces.client import AsyncHttpClient, AsyncLocalClient  # noqa: E402
 from agent_framework.mcp_server import build_server, tool_error  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
 
 SUMMARY = "single_task_summary.json"
@@ -125,9 +128,51 @@ def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
             "get_execution_events",
             "resume_execution",
             "cancel_execution",
+            "get_runs",
+            "get_workflow_analytics",
+            "get_recommendations",
             "get_lessons",
-            "propose_lesson",  # no tool approves, changes or deletes one: people do
+            "propose_lesson",
+            "suggest_lesson_change",  # no tool approves, changes or deletes one: people do
         }
+
+    session(scenario)
+
+
+def test_runs_analytics_and_recommendations_are_evidence(session: Session, tmp_path: Path) -> None:
+    with open_store(str(tmp_path / "runs.json")) as store:
+        recorder = Recorder(store)
+        for _ in range(10):
+            recorder.run([_task(llm_parameters={"model": "m2", "temperature": 0.2})])
+        for _ in range(10):
+            recorder.run([_task(llm_attempts=2)])
+        recorder.run([_task(status="failed", error="Boom")], status="failed", workflow_id="other")
+        refresh_recommendations(recorder.status, "flow")
+
+    async def scenario(client: Client) -> None:
+        runs = (await _call(client, "get_runs"))["runs"]
+        assert len(runs) == 20  # the default limit, of 21
+        assert (runs[0]["workflow_id"], runs[0]["status"]) == ("other", "failed")
+        assert len((await _call(client, "get_runs", workflow_id="flow", limit=3))["runs"]) == 3
+        failed = await _call(client, "get_runs", status="failed")
+        assert [run["run_id"] for run in failed["runs"]] == [runs[0]["run_id"]]
+
+        kpis = await _call(client, "get_workflow_analytics", workflow_id="flow")
+        assert (kpis["runs"], kpis["nodes"]["a"]["first_pass_rate"]) == (20, 0.5)
+        node = await _call(client, "get_workflow_analytics", workflow_id="flow", node_id="a")
+        assert (node["executions"], "model" in node["segments"]) == (20, True)
+        assert (await _call(client, "get_workflow_analytics", workflow_id="flow", last=5))[
+            "runs"
+        ] == 5
+
+        every = (await _call(client, "get_recommendations"))["workflows"]
+        assert [w["workflow_id"] for w in every] == ["flow"]
+        assert every[0]["recommendations"][0]["evidence"]
+        one = (await _call(client, "get_recommendations", workflow_id="flow"))["workflows"]
+        assert [r["id"] for r in one[0]["recommendations"]] == [
+            r["id"] for r in every[0]["recommendations"]
+        ]
+        assert await _call(client, "get_recommendations", workflow_id="none") == {"workflows": []}
 
     session(scenario)
 
@@ -157,6 +202,25 @@ def test_lessons_are_listed_and_proposed_but_not_used(session: Session) -> None:
         assert [m["lesson_id"] for m in listed["lessons"]] == [proposed["lesson_id"]]
         assert await _call(client, "get_lessons", status="active") == {"lessons": []}
         assert await _call(client, "get_lessons", workflow_id="other") == {"lessons": []}
+
+        suggested = await _call(
+            client,
+            "suggest_lesson_change",
+            lesson_id=proposed["lesson_id"],
+            action="approve",
+            reason="It holds for any input",
+            text="Answer briefly.",
+        )
+        assert (suggested["status"], suggested["suggestion"]["status"]) == ("proposed", "open")
+        assert suggested["suggestion"]["proposed_by"] == "mcp"
+        error = await _error(
+            client,
+            "suggest_lesson_change",
+            lesson_id=proposed["lesson_id"],
+            action="reject",
+            reason="No",
+        )
+        assert "Another suggestion" in error
 
         for wrong, message in (
             ({"run_id": "nope"}, "No run 'nope'"),

@@ -461,6 +461,24 @@ class ClientContract:
         with self.raises(NotFound):
             client.propose_lesson("nope", "a", "New", "ann")
 
+        suggested = client.suggest_lesson_change(ids["L"], "reword", "Unclear", "bot", "Best")
+        suggestion = suggested.suggestion
+        assert suggestion is not None and (suggestion.status, suggestion.text) == ("open", "Best")
+        waiting = client.list_lessons("flow", "waiting")
+        assert [m.lesson_id for m in waiting.lessons] == [ids["L"]] and waiting.waiting_count == 1
+        with self.raises(Conflict):
+            client.suggest_lesson_change(ids["L"], "delete", "Useless", "bot")
+        with self.raises(Invalid):
+            client.suggest_lesson_change(ids["L"], "praise", "Good", "bot")
+        with self.raises(NotFound):
+            client.suggest_lesson_change("nope", "delete", "Useless", "bot")
+        with self.raises(NotFound):
+            client.review_suggestion(ids["L"], suggestion.suggestion_id, "ignore", "ben")
+        with self.raises(Conflict):
+            client.review_suggestion(ids["L"], "another", "accept", "ben")
+        accepted = client.review_suggestion(ids["L"], suggestion.suggestion_id, "accept", "ben")
+        assert accepted.text == "Best" and accepted.suggestion.reviewed_by == "ben"
+
         assert client.delete_lesson(ids["L"]).deleted == 1
         with self.raises(NotFound):
             client.delete_lesson(ids["L"])

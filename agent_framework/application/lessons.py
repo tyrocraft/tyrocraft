@@ -5,10 +5,11 @@ Each function takes an :class:`~.context.AppContext` and returns a model of
 """
 
 from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, List, Optional
 
 from ..core.agent_memory import (
     ACTIVE,
+    OPEN,
     PROPOSED,
     REJECTED,
     LessonConflict,
@@ -20,24 +21,34 @@ from .context import AppContext
 from .errors import BadRequest, Conflict, Invalid, NotFound
 from .models import DeletedLessons, MemoryLesson, MemoryLessonList
 
+#: Filter of :func:`list_lessons`: what a person has to decide on
+WAITING = "waiting"
+
 
 def list_lessons(
     ctx: AppContext, workflow_id: Optional[str] = None, status: Optional[str] = None
 ) -> MemoryLessonList:
-    """The lessons of every workflow or one, newest first; ``status``: active, proposed
-    or rejected.
+    """The lessons of every workflow or one, newest first; ``status``: active, proposed,
+    rejected, or waiting (for a person: proposed, or with an open suggestion).
 
     Raises:
         BadRequest: Another status
     """
-    if status not in (None, ACTIVE, PROPOSED, REJECTED):
-        raise BadRequest(f"status must be {ACTIVE}, {PROPOSED} or {REJECTED}")
+    if status not in (None, ACTIVE, PROPOSED, REJECTED, WAITING):
+        raise BadRequest(f"status must be {ACTIVE}, {PROPOSED}, {REJECTED} or {WAITING}")
     with ctx.status() as logger:
         memory = NodeMemory(store=logger.store)
         found = memory.lessons(workflow_id)
         old = memory.count_old(workflow_id)
+    waiting = [
+        m
+        for m in found
+        if m["status"] == PROPOSED or (m.get("suggestion") or {}).get("status") == OPEN
+    ]
+    shown = waiting if status == WAITING else [m for m in found if status in (None, m["status"])]
     return MemoryLessonList(
-        lessons=[MemoryLesson.model_validate(m) for m in found if status in (None, m["status"])],
+        lessons=[MemoryLesson.model_validate(m) for m in shown],
+        waiting_count=len(waiting),
         proposed_count=sum(m["status"] == PROPOSED for m in found),
         old_count=old,
     )
@@ -88,6 +99,54 @@ def review_lesson(
     responder = responder_name(responder)
     with _changing(ctx) as memory:
         lesson = memory.review(lesson_id, verb == "approve", responder, text)
+    return MemoryLesson.model_validate(lesson)
+
+
+def suggest_lesson_change(
+    ctx: AppContext,
+    lesson_id: str,
+    action: str,
+    reason: str,
+    proposed_by: Any,
+    text: Optional[str] = None,
+    duplicates: Optional[List[str]] = None,
+) -> MemoryLesson:
+    """Suggest to reword, merge or delete a lesson in use, or to approve or reject a
+    proposed one (see :meth:`NodeMemory.suggest`). A person decides.
+
+    Raises:
+        NotFound: No such lesson, or duplicate
+        Conflict: Its status doesn't allow this, or another suggestion waits
+        Invalid: A request that doesn't fit the action, or no name of who suggests it
+    """
+    proposed_by = responder_name(proposed_by)
+    with _changing(ctx) as memory:
+        lesson = memory.suggest(lesson_id, action, reason, proposed_by, text, duplicates or ())
+    return MemoryLesson.model_validate(lesson)
+
+
+def review_suggestion(
+    ctx: AppContext,
+    lesson_id: str,
+    suggestion_id: str,
+    verb: str,
+    responder: Any,
+    text: Optional[str] = None,
+) -> MemoryLesson:
+    """Accept a suggested change (``text``: with other words) or decline it.
+
+    Raises:
+        NotFound: No such lesson or verb
+        Conflict: That suggestion doesn't wait any more
+        Invalid: No responder name, or an empty or too long text
+    """
+    if verb not in ("accept", "decline"):
+        raise NotFound(f"Unknown action '{verb}'")
+    responder = responder_name(responder)
+    with _changing(ctx) as memory:
+        lesson = memory.review_suggestion(
+            lesson_id, suggestion_id, verb == "accept", responder, text
+        )
     return MemoryLesson.model_validate(lesson)
 
 

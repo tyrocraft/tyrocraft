@@ -518,6 +518,28 @@ class NodeAnalysis(Model):
     errors: List[ErrorGroup]
 
 
+class MergedLesson(Record):
+    """A lesson that a suggestion would delete in favour of another one."""
+
+    lesson_id: str
+    text: str
+
+
+class LessonSuggestion(Record):
+    """A suggested change of a lesson; nothing follows from it before a person accepts it."""
+
+    suggestion_id: str
+    status: str = Field(description="open (waits for a person), accepted or declined")
+    action: str = Field(description="reword, merge, delete, approve or reject")
+    text: Optional[str] = Field(None, description="The lesson's new words, if any")
+    duplicates: List[MergedLesson] = Field(description="Merged into the lesson, then deleted")
+    reason: str
+    proposed_by: Optional[str] = None
+    suggested_at: str
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[str] = None
+
+
 class MemoryLesson(Record):
     """A lesson of the agent memory (``GET /api/lessons``)."""
 
@@ -544,6 +566,7 @@ class MemoryLesson(Record):
     proposed_by: Optional[str] = None
     reviewed_by: Optional[str] = None
     reviewed_at: Optional[str] = None
+    suggestion: Optional[LessonSuggestion] = Field(None, description="The latest, if any")
 
 
 class MemoryLessonList(Model):
@@ -551,6 +574,7 @@ class MemoryLessonList(Model):
 
     lessons: List[MemoryLesson]
     proposed_count: int = Field(description="How many wait for approval")
+    waiting_count: int = Field(description="Those, and lessons with an open suggestion")
     old_count: int = Field(
         description="Lessons of the first format: they may quote output values and are never used"
     )
@@ -566,10 +590,22 @@ class LessonProposalRequest(Model):
 
 
 class LessonReviewRequest(Model):
-    """``POST /api/lessons/{id}/approve|reject``."""
+    """``POST /api/lessons/{id}/approve|reject`` and ``.../suggestions/{id}/accept|decline``."""
 
     responder: Optional[str] = None
-    text: Optional[str] = Field(None, description="The lesson in other words (approve)")
+    text: Optional[str] = Field(None, description="The lesson in other words (approve, accept)")
+
+
+class LessonSuggestionRequest(Model):
+    """``POST /api/lessons/{id}/suggestions``."""
+
+    action: str = Field(description="reword, merge, delete, approve or reject")
+    reason: str = Field(description="Why, for the person who decides")
+    proposed_by: Optional[str] = None
+    text: Optional[str] = Field(None, description="New words (reword; merge and approve: optional)")
+    duplicates: Optional[List[str]] = Field(
+        None, description="IDs of the node's lessons to merge into this one (merge)"
+    )
 
 
 class LessonChangeRequest(Model):

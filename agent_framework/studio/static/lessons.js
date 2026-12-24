@@ -16,7 +16,7 @@ function lessonState(lesson) {
   return ["running", "learned", "Used while the mistake is recent"];
 }
 
-// Who a lesson is from; "mcp" is what the MCP server's tools give as their name
+// Who a lesson or suggestion is from; "mcp" is what the MCP server's tools give as their name
 const proposer = (lesson) => (lesson.proposed_by === "mcp" ? "an AI assistant (MCP)" : lesson.proposed_by || "a person");
 
 const times = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -37,6 +37,34 @@ function lessonFacts(lesson) {
   }
   return [`Mistake made in ${times(lesson.count, "run")}, last `, run,
     lesson.clean_runs ? `, not in the ${times(lesson.clean_runs, "run")} since.` : ".", effect];
+}
+
+const SUGGESTED = {
+  reword: "tell the node this instead", merge: "merge these lessons into this one", delete: "delete this lesson",
+  approve: "approve this lesson", reject: "reject this lesson",
+};
+
+// An open suggestion for a lesson, to accept (in other words, if it has any) or decline
+function suggestionBox(lesson, url, send, message) {
+  const suggestion = lesson.suggestion;
+  const input = suggestion.text === null || suggestion.text === undefined ? null
+    : el("textarea", { rows: "3", maxlength: "1000", "aria-label": "The suggested words" });
+  if (input) input.value = suggestion.text;
+  const decide = (verb) => {
+    if (needName(message)) return;
+    const reworded = verb === "accept" && input && input.value.trim() !== suggestion.text ? { text: input.value } : {};
+    send("POST", `${url}/suggestions/${encodeURIComponent(suggestion.suggestion_id)}/${verb}`, { responder: responder(), ...reworded });
+  };
+  return el("div", { class: "lesson-suggestion" },
+    el("p", {}, el("strong", {}, `Suggestion: ${SUGGESTED[suggestion.action] ?? suggestion.action}`)),
+    input,
+    suggestion.duplicates.length
+      ? [el("p", {}, "Accepting deletes:"), el("ul", {}, suggestion.duplicates.map((d) => el("li", {}, d.text)))] : null,
+    el("p", {}, `Why: ${suggestion.reason}`),
+    el("p", { class: "muted" }, `From ${proposer(suggestion)}, ${time(suggestion.suggested_at)}`),
+    el("div", { class: "recommendation-actions" },
+      el("button", { class: "primary", onclick: () => decide("accept") }, icon("check"), "Accept"),
+      el("button", { onclick: () => decide("decline") }, icon("close"), "Decline")));
 }
 
 // One lesson with what can be done about it; refresh() after a change
@@ -89,6 +117,7 @@ function lessonCard(lesson, refresh, { workflow = false } = {}) {
       el("strong", {}, workflow ? `${lesson.workflow_id} / ${lesson.node_id}` : lesson.node_id)),
     proposed ? input : text,
     el("p", { class: "muted" }, lessonFacts(lesson)),
+    lesson.suggestion?.status === "open" ? suggestionBox(lesson, url, send, message) : null,
     actions);
 }
 
@@ -122,20 +151,20 @@ function lessonsSection(workflowId) {
   return section;
 }
 
-// The Inbox's lessons that wait for approval; null without any
-async function proposedLessons(filter) {
+// The Inbox's lessons that wait for a person; null without any
+async function waitingLessons(filter) {
   if (filter !== "open") return null;
   let data;
   try {
-    data = await fetchJson("api/lessons?status=proposed");
+    data = await fetchJson("api/lessons?status=waiting");
   } catch (error) {
     return el("p", { class: "error" }, `Can't load the lessons: ${error.message}`);
   }
   if (!data.lessons.length) return null;
   return [
-    el("h3", {}, "Lessons to approve"),
-    el("p", { class: "muted" }, "From people who helped a failed node, or from an AI assistant. Approve what the nodes should always be told, " +
-      "in other words if you like. Check for personal or confidential data: it would be sent with every run."),
+    el("h3", {}, "Lessons to review"),
+    el("p", { class: "muted" }, "New lessons from people who helped a failed node or from an AI assistant, and suggested changes. Approve what the nodes " +
+      "should always be told, in other words if you like. Check for personal or confidential data: it would be sent with every run."),
     data.lessons.map((lesson) => lessonCard(lesson, route, { workflow: true })),
   ];
 }

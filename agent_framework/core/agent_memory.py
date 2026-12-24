@@ -58,8 +58,18 @@ MAX_LESSON_LENGTH = 300
 MAX_NOTE_LENGTH = 1000
 #: A lesson in use; one from a person that waits for approval; one that did not get it
 ACTIVE, PROPOSED, REJECTED = "active", "proposed", "rejected"
+#: A suggested change of a lesson that waits for a person
+OPEN = "open"
 #: Lessons of another format are not used: the first ones quoted output values
 LESSON_FORMAT = 2
+#: What :meth:`NodeMemory.suggest` can suggest for a lesson, by the status it must have
+SUGGESTIONS = {
+    "reword": ACTIVE,
+    "merge": ACTIVE,
+    "delete": ACTIVE,
+    "approve": PROPOSED,
+    "reject": PROPOSED,
+}
 
 
 def extract_lessons(metadata: Any, output_schema: Dict[str, Any]) -> List[str]:
@@ -225,7 +235,7 @@ def fingerprint(system_prompt: str, output_schema: Dict[str, Any]) -> str:
     return content_hash(json.dumps([system_prompt, output_schema], sort_keys=True))
 
 
-def checked_lesson(text: str) -> str:
+def checked_lesson(text: str, name: str = "lesson") -> str:
     """A lesson's text on one line.
 
     Raises:
@@ -233,7 +243,7 @@ def checked_lesson(text: str) -> str:
     """
     text = " ".join(text.split())
     if not text or len(text) > MAX_NOTE_LENGTH:
-        raise ValueError(f"A lesson has 1 to {MAX_NOTE_LENGTH} characters, not {len(text)}")
+        raise ValueError(f"A {name} has 1 to {MAX_NOTE_LENGTH} characters, not {len(text)}")
     return text
 
 
@@ -447,6 +457,7 @@ class NodeMemory:
             "pinned": approve,
             "reviewed_by": responder,
             "reviewed_at": _now(),
+            "suggestion": None,
         }
         if approve and text is not None:
             changes["text"] = checked_lesson(text)
@@ -467,7 +478,9 @@ class NodeMemory:
             LessonConflict: It is not in use (proposed or rejected)
             ValueError: The text is empty or too long
         """
-        changes: Dict[str, Any] = {} if text is None else {"text": checked_lesson(text)}
+        changes: Dict[str, Any] = (
+            {} if text is None else {"text": checked_lesson(text), "suggestion": None}
+        )
         if pinned is not None:
             changes["pinned"] = pinned
         with self.store.transaction():
@@ -476,6 +489,126 @@ class NodeMemory:
                 raise LessonConflict(f"The lesson is {status}, not in use")
             if changes:
                 self.store.update_one(self.collection, {"lesson_id": lesson_id}, changes)
+            return self.get(lesson_id)
+
+    def suggest(
+        self,
+        lesson_id: str,
+        action: str,
+        reason: str,
+        proposed_by: Optional[str] = None,
+        text: Optional[str] = None,
+        duplicates: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """Suggest a change of a lesson, which nothing follows from before a person accepts
+        it (:meth:`review_suggestion`); the lesson, with its ``suggestion``.
+
+        ``action``: ``reword`` (to ``text``), ``merge`` (delete the ``duplicates``, other
+        lessons of the node; ``text``: words for all), ``delete``, or for a proposed lesson
+        ``approve`` (``text``: in other words) or ``reject``. One that was declined is not
+        suggested again: the lesson is returned as it is.
+
+        Raises:
+            KeyError: No such lesson, or duplicate
+            LessonConflict: Its status doesn't allow this, or another suggestion waits
+            ValueError: Another action, or a text, reason or duplicates that don't fit it
+        """
+        if action not in SUGGESTIONS:
+            raise ValueError(f"action must be one of {', '.join(SUGGESTIONS)}")
+        if text is not None and action in ("delete", "reject"):
+            raise ValueError(f"To {action} a lesson takes no text")
+        if text is None and action == "reword":
+            raise ValueError("To reword a lesson takes a text")
+        if bool(duplicates) != (action == "merge"):
+            raise ValueError("duplicates are the lessons to merge into this one")
+        content: Dict[str, Any] = {
+            "action": action,
+            "text": None if text is None else checked_lesson(text),
+            "duplicates": [],
+        }
+        reason = checked_lesson(reason, "reason")
+        with self.store.transaction():
+            lesson = self.get(lesson_id)
+            if lesson["status"] != SUGGESTIONS[action]:
+                raise LessonConflict(f"To {action} a lesson, it must be {SUGGESTIONS[action]}")
+            for duplicate_id in dict.fromkeys(duplicates):
+                duplicate = self.get(duplicate_id)
+                if duplicate_id == lesson_id or any(
+                    duplicate[key] != lesson[key] for key in ("workflow_id", "node_id")
+                ):
+                    raise ValueError("duplicates are other lessons of the same node")
+                if duplicate["status"] == REJECTED:
+                    raise LessonConflict("A rejected lesson can't be merged")
+                content["duplicates"].append(
+                    {"lesson_id": duplicate_id, "text": lesson_text(duplicate)}
+                )
+            before = lesson.get("suggestion") or {}
+            if before and all(before[key] == value for key, value in content.items()):
+                return lesson
+            if before.get("status") == OPEN:
+                raise LessonConflict("Another suggestion for this lesson waits for a person")
+            suggestion = {
+                "suggestion_id": uuid.uuid4().hex,
+                "status": OPEN,
+                **content,
+                "reason": reason,
+                "proposed_by": proposed_by,
+                "suggested_at": _now(),
+            }
+            self.store.update_one(
+                self.collection, {"lesson_id": lesson_id}, {"suggestion": suggestion}
+            )
+            return self.get(lesson_id)
+
+    def review_suggestion(
+        self,
+        lesson_id: str,
+        suggestion_id: str,
+        accept: bool,
+        responder: Optional[str] = None,
+        text: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Do what was suggested for a lesson, or decline it; the lesson (as it was, if
+        deleted). ``text``: other words than the suggested ones.
+
+        Merging deletes the duplicates whose text is still the one suggested, and pins the
+        lesson if one of them was pinned.
+
+        Raises:
+            KeyError: No such lesson
+            LessonConflict: That suggestion doesn't wait any more
+            ValueError: The text is empty or too long
+        """
+        with self.store.transaction():
+            lesson = self.get(lesson_id)
+            suggestion = lesson.get("suggestion") or {}
+            if (suggestion.get("suggestion_id"), suggestion.get("status")) != (suggestion_id, OPEN):
+                raise LessonConflict("This suggestion does not wait any more")
+            reviewed = {
+                "suggestion": {
+                    **suggestion,
+                    "status": "accepted" if accept else "declined",
+                    "reviewed_by": responder,
+                    "reviewed_at": _now(),
+                }
+            }
+            action = suggestion["action"]
+            text = suggestion["text"] if text is None else text
+            if accept and action == "delete":
+                self.delete(lesson_id)
+                return {**lesson, **reviewed}
+            if accept and SUGGESTIONS[action] == PROPOSED:
+                self.review(lesson_id, action == "approve", responder, text)
+            elif accept:
+                pinned = False
+                for merged in suggestion["duplicates"]:
+                    query = {"lesson_id": merged["lesson_id"]}
+                    duplicate = self.store.find_one(self.collection, query)
+                    if duplicate and lesson_text(duplicate) == merged["text"]:
+                        pinned = pinned or duplicate["pinned"]
+                        self.delete(merged["lesson_id"])
+                self.change(lesson_id, text, pinned or None)
+            self.store.update_one(self.collection, {"lesson_id": lesson_id}, reviewed)
             return self.get(lesson_id)
 
     def delete(self, lesson_id: str) -> bool:

@@ -3024,9 +3024,9 @@ async function updateInboxCount() {
   if (!count) return;
   try {
     const data = await fetchJson("api/escalations?status=open,claimed&limit=1");
-    // Open recommendations items, lessons to approve and unread finished runs count as Inbox items too
+    // Open recommendations items, lessons to review and unread finished runs count as Inbox items too
     data.open_count += (await fetchJson("api/recommendations?status=open")).open_count;
-    data.open_count += (await fetchJson("api/lessons?status=proposed")).proposed_count;
+    data.open_count += (await fetchJson("api/lessons?status=waiting")).waiting_count;
     data.open_count += (await finishedRuns()).length;
     count.textContent = data.open_count ? String(data.open_count) : "";
     if (prefs().notify && shownOpenCount !== null && data.open_count > shownOpenCount
@@ -3111,7 +3111,7 @@ function finishedItems(runs) {
 
 async function renderInbox(data, filter, severity) {
   const address = (name, level) => `#/inbox?filter=${name}${level ? `&severity=${level}` : ""}`;
-  const [recommended, proposed] = await Promise.all([recommendationItems(filter), proposedLessons(filter)]);
+  const [recommended, proposed] = await Promise.all([recommendationItems(filter), waitingLessons(filter)]);
   const finished = finishedItems(data.finished);
   const tabs = el("nav", { class: "chips", "aria-label": "Which escalations" },
     Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
@@ -3146,7 +3146,7 @@ async function renderInbox(data, filter, severity) {
     resolved: "Nothing resolved yet.",
   }[filter] ?? "Nothing here.";
   show(
-    pageHead("Inbox", ["Runs waiting for a person, finished runs, workflows with new recommendations from their analytics, and lessons to approve.",
+    pageHead("Inbox", ["Runs waiting for a person, finished runs, workflows with new recommendations from their analytics, and lessons to review.",
       name ? [" You answer as ", el("a", { href: "#/settings", title: "Change your name in Settings" }, name), "."] : null]),
     name ? null : el("p", { class: "notice warning" }, "To claim and answer escalations, ",
       el("a", { href: "#/settings" }, "set your name in Settings"), "."),

@@ -31,10 +31,16 @@ or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
   abandoned run as a new run, also with a changed version of its workflow or from an
   earlier node
 - ``cancel_execution(run_id)``: cancel a running or suspended run
+- ``get_runs(workflow_id, status, limit)``: the newest runs, also those started elsewhere
+- ``get_workflow_analytics(workflow_id, node_id, last)``: how well a workflow and its nodes
+  do; for one node, by model, prompt and lessons, with its most frequent errors
+- ``get_recommendations(workflow_id)``: changes the runs' statistics speak for
 - ``get_lessons(workflow_id, status)``: what nodes learned from earlier runs, and whether
   it helps
-- ``propose_lesson(run_id, node_id, lesson)``: suggest a lesson. Only people approve,
-  change or delete lessons: no tool does
+- ``propose_lesson(run_id, node_id, lesson)``: suggest a lesson
+- ``suggest_lesson_change(lesson_id, action, reason, text, duplicates)``: suggest to reword,
+  merge or delete a lesson, or to approve or reject a proposed one. Only people decide:
+  no tool changes the lessons in use
 
 A tool whose request the client refuses (an ``ApplicationError``) fails with its
 error.
@@ -81,6 +87,23 @@ def _task(
             "total_clarification_time": {"value": 0, "unit": "seconds"},
         },
     }
+
+
+#: What get_runs returns of a run
+_RUN_KEYS = (
+    "run_id",
+    "workflow_id",
+    "version",
+    "status",
+    "error",
+    "tags",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+    "nodes_failed",
+    "parent_run_id",
+    "resumed_from",
+)
 
 
 def _status(run: Run) -> Run:
@@ -272,6 +295,55 @@ def build_server(client: AsyncClient) -> MCPServer:
         return await call(client.cancel_run, run_id, RESPONDER)
 
     @server.tool()
+    async def get_runs(
+        workflow_id: Optional[str] = None, status: Optional[str] = None, limit: int = 20
+    ) -> Dict[str, Any]:
+        """The newest runs, of all workflows or one, also those started elsewhere.
+
+        ``status``: running, suspended, succeeded, failed, cancelled, ... Pass a
+        ``run_id`` to get_execution_status for its nodes and errors.
+        """
+        listing = await call(client.list_runs, workflow_id, status, limit)
+        return {
+            "runs": [{key: run[key] for key in _RUN_KEYS if key in run} for run in listing["runs"]]
+        }
+
+    @server.tool()
+    async def get_workflow_analytics(
+        workflow_id: str, node_id: Optional[str] = None, last: int = 200
+    ) -> Dict[str, Any]:
+        """How well a workflow and each of its nodes did in its ``last`` runs.
+
+        With rates of success, failure and first passes (valid at the first attempt) and
+        ``trend``, what got better or worse. With ``node_id``, that node by model, system
+        prompt and lessons (``segments``: with its lessons, or without them at random as
+        the control group) and its most frequent ``errors``.
+        """
+        if node_id is not None:
+            return await call(client.node_analysis, workflow_id, node_id, last)
+        return await call(client.workflow_analytics, workflow_id, None, last)
+
+    @server.tool()
+    async def get_recommendations(workflow_id: Optional[str] = None) -> Dict[str, Any]:
+        """Changes to nodes that the statistics of the runs speak for, with their evidence,
+        for each workflow that has any or for one.
+
+        For example a mistake that goes on in spite of its lesson, so that the prompt or
+        schema should change (save_workflow stores a changed definition as a new file).
+        """
+        if workflow_id is None:
+            items = (await call(client.list_recommendations))["items"]
+        else:
+            items = [await call(client.workflow_recommendations, workflow_id)]
+        return {
+            "workflows": [
+                {key: item[key] for key in ("workflow_id", "recommendations")}
+                for item in items
+                if item["recommendations"]
+            ]
+        }
+
+    @server.tool()
     async def get_lessons(
         workflow_id: Optional[str] = None,
         status: Optional[Literal["active", "proposed", "rejected"]] = None,
@@ -297,5 +369,26 @@ def build_server(client: AsyncClient) -> MCPServer:
         is returned with its ``status``.
         """
         return await call(client.propose_lesson, run_id, node_id, lesson, RESPONDER)
+
+    @server.tool()
+    async def suggest_lesson_change(
+        lesson_id: str,
+        action: Literal["reword", "merge", "delete", "approve", "reject"],
+        reason: str,
+        text: Optional[str] = None,
+        duplicates: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Suggest a change of a lesson (see get_lessons), for a person to accept or decline.
+
+        ``reword``: tell the node ``text`` instead. ``merge``: delete the ``duplicates``
+        (lesson IDs of the same node) in favour of this lesson, with ``text`` as words for
+        all. ``delete``: it doesn't help or is wrong. ``approve`` (also as ``text``) or
+        ``reject``: for a ``proposed`` lesson. ``reason``: the evidence, for the person who
+        decides. The lesson's ``suggestion`` shows what became of it; at most one is open
+        per lesson, and one that was declined is not suggested again.
+        """
+        return await call(
+            client.suggest_lesson_change, lesson_id, action, reason, RESPONDER, text, duplicates
+        )
 
     return server

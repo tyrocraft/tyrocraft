@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import threading
 import uuid
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from agent_framework.core.agent_memory import (
     in_control_group,
     lesson_for_upstream,
     lesson_from_error,
+    lesson_text,
 )
 from agent_framework.core.nosql_engine import TinyDBEngine, open_store
 from agent_framework.core.schema_validator import SchemaValidator
@@ -459,3 +461,95 @@ class TestMemorySchema:
         workflow["global_config"] = {"memory": {"scope": "global"}}
         valid, _ = WorkflowValidator().validate(workflow)
         assert not valid
+
+
+class TestSuggestions:
+    """What an assistant suggests for a lesson changes nothing before a person accepts it."""
+
+    @staticmethod
+    def _learned(*lessons):
+        memory = NodeMemory()
+        memory.record("wf", "a", "1", list(lessons), run_id="r1")
+        return memory, {m["lesson"]: m["lesson_id"] for m in memory.lessons("wf")}
+
+    @staticmethod
+    def _decide(memory, lesson, accept=True, text=None):
+        suggestion_id = lesson["suggestion"]["suggestion_id"]
+        return memory.review_suggestion(lesson["lesson_id"], suggestion_id, accept, "ben", text)
+
+    def test_rewording_waits_for_a_person(self):
+        memory, ids = self._learned("L")
+        suggested = memory.suggest(ids["L"], "reword", "Too vague", "mcp", "Say  more")
+        assert suggested["suggestion"]["text"] == "Say more"
+        assert [lesson_text(m) for m in memory.recall("wf", "a", "1")] == ["L"]
+        changed = self._decide(memory, suggested, text="Say much more")
+        assert (changed["text"], changed["suggestion"]["status"]) == ("Say much more", "accepted")
+        with pytest.raises(LessonConflict):  # decided on once
+            self._decide(memory, suggested)
+
+    def test_declined_is_not_suggested_again(self):
+        memory, ids = self._learned("L")
+        declined = self._decide(memory, memory.suggest(ids["L"], "delete", "Useless"), False)
+        assert memory.suggest(ids["L"], "delete", "Really") == declined
+        assert declined["suggestion"]["reviewed_by"] == "ben"
+        other = memory.suggest(ids["L"], "reword", "Unclear", text="M")
+        assert other["suggestion"]["status"] == "open"
+
+    def test_merging_deletes_the_duplicates_as_shown(self):
+        memory, ids = self._learned("L", "M", "N", "O")
+        memory.change(ids["M"], pinned=True)
+        others = [ids["M"], ids["N"], ids["O"], ids["M"]]
+        suggested = memory.suggest(ids["L"], "merge", "Same", text="All", duplicates=others)
+        assert [d["text"] for d in suggested["suggestion"]["duplicates"]] == ["M", "N", "O"]
+        memory.change(ids["N"], text="Changed since")  # not what the person sees: stays
+        memory.delete(ids["O"])
+        merged = self._decide(memory, suggested)
+        assert (merged["text"], merged["pinned"]) == ("All", True)  # as M was
+        assert {lesson_text(m) for m in memory.lessons("wf")} == {"All", "Changed since"}
+
+    def test_deleting_and_reviewing(self):
+        memory, ids = self._learned("L")
+        gone = self._decide(memory, memory.suggest(ids["L"], "delete", "Useless"))
+        assert gone["suggestion"]["status"] == "accepted" and memory.lessons("wf") == []
+        for text in ("P", "Q"):
+            memory.propose("wf", "a", text, run_id="r1")
+        ids = {m["lesson"]: m["lesson_id"] for m in memory.lessons("wf")}
+        approved = self._decide(memory, memory.suggest(ids["P"], "approve", "Good", text="Pp"))
+        assert (approved["status"], approved["pinned"], approved["text"]) == ("active", True, "Pp")
+        assert approved["reviewed_by"] == "ben"
+        rejected = self._decide(memory, memory.suggest(ids["Q"], "reject", "One run only"))
+        assert rejected["status"] == "rejected"
+
+    def test_a_persons_own_decision_ends_a_suggestion(self):
+        memory, ids = self._learned("L")
+        suggested = memory.suggest(ids["L"], "reword", "Unclear", text="M")
+        memory.change(ids["L"], pinned=True)
+        assert memory.get(ids["L"])["suggestion"]["status"] == "open"
+        memory.change(ids["L"], text="Mine")
+        with pytest.raises(LessonConflict):
+            self._decide(memory, suggested)
+        assert memory.get(ids["L"])["text"] == "Mine"
+
+    def test_only_what_fits_the_lesson(self):
+        memory, ids = self._learned("L", "M")
+        memory.record("wf", "b", "1", ["B"], run_id="r1")
+        elsewhere = memory.lessons("wf")[0]["lesson_id"]
+        assert elsewhere not in ids.values()
+        suggest = partial(memory.suggest, ids["L"], reason="Why")
+        for wrong in (
+            {"action": "praise"},
+            {"action": "reword"},
+            {"action": "delete", "text": "x"},
+            {"action": "merge"},
+            {"action": "merge", "duplicates": [ids["L"]]},
+            {"action": "merge", "duplicates": [elsewhere]},
+            {"action": "delete", "duplicates": [ids["M"]]},
+            {"action": "delete", "reason": " "},
+        ):
+            with pytest.raises(ValueError):
+                suggest(**wrong)
+        with pytest.raises(LessonConflict):
+            suggest(action="approve")
+        with pytest.raises(KeyError):
+            suggest(action="merge", duplicates=["nope"])
+        assert memory.get(ids["L"]).get("suggestion") is None

@@ -21,13 +21,15 @@ There are three kinds of request:
 
 The Inbox may also list **Workflow recommendations**: suggestions for improving a workflow, for the people who maintain it. No run waits for them. **Acknowledge** takes one off the open list.
 
-## Approve lessons
+## Review lessons
 
-A workflow can learn from what people do for its failed steps: a note that made a step succeed, or an output someone entered. An AI assistant connected to the framework can suggest lessons too. The Inbox lists them under **Lessons to approve**. No run waits for them, and none is used before someone approves it.
+A workflow can learn from what people do for its failed steps: a note that made a step succeed, or an output someone entered. An AI assistant connected to the framework can suggest lessons too. The Inbox lists them under **Lessons to review**. No run waits for them, and none is used before someone approves it.
 
 1. Read the lesson. Take out names and other confidential data, because it would be sent to the model with every run.
 2. Change its words if you like, then click **Approve**. The step is told it from the next run on.
 3. **Reject** what was only right for that one run.
+
+An AI assistant can also suggest a change, with its reason: other words for a lesson, merging several that say the same, deleting one that doesn't help, or whether to approve a new one. **Accept** makes the change, with your words if you edit them. **Decline** leaves everything as it is. Lessons that a merge would delete are listed first.
 
 ## See which runs finished
 

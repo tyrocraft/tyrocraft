@@ -731,7 +731,8 @@ tr.degrading > td:first-child { box-shadow: inset var(--line-mark) 0 0 var(--bad
 .recommendation p.example { font-size: var(--text-xs); overflow-wrap: anywhere; }
 .recommendation-actions { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-top: var(--space-3); }
 .lesson { border-left-color: var(--border); }
-.lesson p { overflow-wrap: anywhere; }
+.lesson :is(p, li) { overflow-wrap: anywhere; }
+.lesson-suggestion { border-left: var(--line-mark) solid var(--warn-line); padding-left: var(--space-4); margin: var(--space-4) 0; }
 .lesson textarea { width: 100%; margin: var(--space-3) 0; }
 
 .nowrap { white-space: nowrap; }

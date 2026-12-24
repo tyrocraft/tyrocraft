@@ -734,8 +734,8 @@ class Operations:
     def list_lessons(
         workflow_id: Optional[str] = None, status: Optional[str] = None
     ) -> Call[models.MemoryLessonList]:
-        """``GET /api/lessons``: what nodes learned (``status``: active, proposed or
-        rejected). Raises ``BadRequest``."""
+        """``GET /api/lessons``: what nodes learned (``status``: active, proposed,
+        rejected or waiting for a person). Raises ``BadRequest``."""
         return Call(
             lambda ctx: lessons_uc.list_lessons(ctx, workflow_id, status),
             models.MemoryLessonList,
@@ -776,6 +776,56 @@ class Operations:
             models.MemoryLesson,
             "POST",
             f"/api/lessons/{_segment(lesson_id)}/{_segment(verb)}",
+            body={"responder": responder, "text": text},
+        )
+
+    @operation
+    @staticmethod
+    def suggest_lesson_change(
+        lesson_id: str,
+        action: str,
+        reason: str,
+        proposed_by: Any,
+        text: Optional[str] = None,
+        duplicates: Optional[List[str]] = None,
+    ) -> Call[models.MemoryLesson]:
+        """``POST /api/lessons/{id}/suggestions``: suggest to reword, merge, delete, approve or
+        reject a lesson, for a person to decide. Raises ``NotFound``, ``Conflict``, ``Invalid``."""
+        return Call(
+            lambda ctx: lessons_uc.suggest_lesson_change(
+                ctx, lesson_id, action, reason, proposed_by, text, duplicates
+            ),
+            models.MemoryLesson,
+            "POST",
+            f"/api/lessons/{_segment(lesson_id)}/suggestions",
+            body={
+                "action": action,
+                "reason": reason,
+                "proposed_by": proposed_by,
+                "text": text,
+                "duplicates": duplicates,
+            },
+        )
+
+    @operation
+    @staticmethod
+    def review_suggestion(
+        lesson_id: str,
+        suggestion_id: str,
+        verb: str,
+        responder: Any,
+        text: Optional[str] = None,
+    ) -> Call[models.MemoryLesson]:
+        """``POST /api/lessons/{id}/suggestions/{id}/accept|decline``: decide on a suggested
+        change (``text``: other words). Raises ``NotFound``, ``Conflict``, ``Invalid``."""
+        return Call(
+            lambda ctx: lessons_uc.review_suggestion(
+                ctx, lesson_id, suggestion_id, verb, responder, text
+            ),
+            models.MemoryLesson,
+            "POST",
+            f"/api/lessons/{_segment(lesson_id)}/suggestions/{_segment(suggestion_id)}"
+            f"/{_segment(verb)}",
             body={"responder": responder, "text": text},
         )
 
