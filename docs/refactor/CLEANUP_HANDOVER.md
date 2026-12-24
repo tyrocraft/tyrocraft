@@ -30,7 +30,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 | 1 | Remove the four old handovers | #441 step 7 | done | #445 |
 | 2 | `validate()` refuses nodes without their config | #438 | done | #446 |
 | 3 | Curated models: tools and temperature | #442 | done | #447 |
-| 4 | Packaging: declare `pydantic` and `anyio`, no tests in the wheel | #439, #440 | open | |
+| 4 | Packaging: declare `pydantic` and `anyio`, no tests in the wheel | #439, #440 | done | #448 |
 | 5 | Workflow builder generator: `--check`, tests, CI | | open | |
 | 6 | Drop `strict` and `retry_failed_workflow`; implement `coerce_types` | #435, #437, #434 | open | |
 | 7 | Remove unused code | #441 step 4 | open | |
@@ -49,7 +49,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 1. Done. Rules for code and tests are in `docs/DEVELOPMENT.md`, open ends in `docs/ROADMAP.md` (*Smaller ideas*).
 2. Done: `WorkflowValidator.validate_node_configs`.
 3. Done: `ModelRegistry.capability_score` and `meets_capability`.
-4. See the issues. Run the tests with the lowest declared `pydantic` in an environment outside the repo.
+4. Done: `pyproject.toml`, held by `test_packaging.py`.
 5. `scripts/rebuild_workflow_builder.py` has no test. Its output differs from the shipped `workflow_builder.json` only in the timestamp, so add `--check` (as `generate_docs` has): exit 1 if the shipped file is out of date, ignoring the timestamp, and don't rewrite the file when only the timestamp would change. A test runs the check, so CI and `ci_local.sh` protect it. Bring the script up to date where its docstring or options no longer fit. Document it where `generate_docs` is (`docs/DEVELOPMENT.md`). From then on, change the workflow builder in the script only.
 6. Removing the settings makes the schema refuse workflows that set them, saved ones and templates too: check what the bundled files, the assembler, the Studio's editor and saved workflows of users contain, and give a helpful error or drop the two keys on load if they are common there (the assembler's output schema offered `strict`). Then `coerce_types` as in #434.
 7. As listed in #441 step 4, with decision 2. Tests of the removed methods go too; where a test only used one as a helper, keep the test.
@@ -67,6 +67,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 
 - **Validation** (#438): `validate()`, `preflight()` and `execute()` refuse a task, group, conditional, aggregator or loop node without its `agent_component`, `group_nodes`, `conditional_config`, `aggregation_config` or `loop_config`. Such a task node used to fail mid-run; the others did nothing and reported success. `WorkflowValidator.validate_task_nodes` is removed.
 - **Curated models** (#442): models added by the curator can run nodes with tools (`supports_function_calling`, `supports_streaming` count where there is no score), and their temperature may be a number. Unknown support (`null` or missing) of a required capability counts as not supported, and a warning names the model. A model with a high score in a dimension that is not a `model_capability`, such as `ocr_quality`, no longer makes the model recommender refuse its input.
+- **Packaging** (#439, #440): `pydantic>=2.1,<3` and `anyio>=3.5,<5` are declared dependencies, so an environment with `pydantic` 1 is refused at installation. The wheel no longer contains `agent_framework/tests/`.
 
 ## Lessons learned
 
@@ -74,3 +75,4 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - A test that patches a name in a module breaks when the logic moves: patch the module that uses it now (tasks 8, 10, 13).
 - **#2.** `method_recommender_parallel` in `examples/workflows/workflow_builder_template.json` is a loop node with an `agent_component` that never runs, so a config of another node type is not refused for the five types of #438. Many tests use a minimal workflow schema of their own; a node there still needs its config key (`"agent_component": {}` is enough for a validation test).
 - **#3.** `test_curated_models.curated()` builds a registry entry that is valid by the curator's schema; use it instead of a handwritten one.
+- **#4.** The wheel has everything in `agent_framework/` except `tests/`: code that the package needs at run time must not live there (task 9). `test_packaging.py` fails if a module imports a package that `pyproject.toml` doesn't declare. `test_save_needs_json_a_size_limit_and_a_folder` (`test_studio.py`) sometimes fails in an environment without `mcp` (two Studio apps on one TinyDB file); not seen in `.venv`.
