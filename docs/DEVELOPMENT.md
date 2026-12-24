@@ -26,6 +26,11 @@ Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config 
 - **Models.** Responses are validated, so a field typed too narrowly turns a correct answer into a 500: use `Optional[...] = None` for what may be missing and `Number` for what may be whole.
 - **Dependencies.** Declare every package the code imports in `pyproject.toml`, also one that another dependency brings along (`test_packaging.py`).
 - **Public API.** `agent_framework.core` exports only what users need, listed on [its page](guide/public-api.md). Import anything else from its module, and change the export and the page together (`test_public_api.py`).
+- **Node settings.** A new one also needs a look at `core/resume.py`: unless `_IGNORED` or `_LOOP_END` lists it, a change of it makes a resumed run execute the node again, and an unfinished loop start over.
+- **Dropped settings.** Add one that saved workflows may contain to `_REMOVED_SETTINGS` in `core/workflow_validator.py`, so that the error says what to do.
+- **Data by node ID.** What a run keeps for each node belongs in `DataLayer` (`core/data_router.py`), not in a dictionary of the executor: parallel iterations of a loop run the same nodes at the same time.
+- **Logger names** are stored with the log records. If a module moves, keep its logger's name, or teach `logOrigin` (`studio/static/lib.js`) the new one besides the old.
+- **Not dead code.** Nothing in the package uses `WorkflowAssembler`, the engine's `set_llm_client` and `get_workflow_schema`, or some helpers of `PromptLoader`, `SchemaLoader`, `SchemaValidator` and `SchemaComparator`: they are for library users.
 - **JSON Schemas.** Check them with `schema_validator.check_schema`, which remembers valid ones, not with `Draft7Validator.check_schema`.
 - **Lessons from errors** ([agent memory](guide/running-workflows.md#agent-memory)) must not quote output values, which may be personal data: build their text with `agent_memory.lesson_from_error`.
 

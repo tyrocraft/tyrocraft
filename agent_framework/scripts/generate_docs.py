@@ -97,7 +97,7 @@ INDEX_GROUPS = (
     ("Studio user guide", ("agent_framework/studio/static/guide",)),
     ("Guides", ("docs/guide",)),
     ("Reference", ("agent_framework/docs", "agent_framework/schemas/common", "examples")),
-    ("Project", ("docs/DEVELOPMENT.md", "docs/ROADMAP.md", "docs/refactor")),
+    ("Project", ("docs/DEVELOPMENT.md", "docs/ROADMAP.md")),
     ("Design", ("docs", "docs/adr")),
 )
 

@@ -166,8 +166,8 @@ def _run(
 
 
 def test_iterations_overlap_up_to_the_limit(tmp_path: Path, store: TinyDBEngine) -> None:
-    # The first two are answered only once the third was asked
-    client = ItemClient(gates={"a0": "+a2", "a1": "+a2"})
+    # The first three are answered only once all of them were asked, in whatever order
+    client = ItemClient(gates=dict.fromkeys(("a0", "a1", "a2"), "+a0 +a1 +a2"))
 
     result = _run(tmp_path, store, client, _two_step(limit=3), items=6)
 
