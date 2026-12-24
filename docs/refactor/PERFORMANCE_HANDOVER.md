@@ -44,7 +44,7 @@ Measured or seen, not part of this umbrella:
 
 - Tool calls of one model message and `for_each` iterations run one after another (`agent_component._tool_steps`, `node_executor._execute_loop_node`). In parallel only for tools without side effects, and for loops only as an option: iterations share the current item.
 - `Worker(max_jobs=...)` has no option on the command line; a worker takes any number of runs at a time.
-- One 6-node run commits about 28 times. Batching would weaken crash recovery.
+- **The next limit is SQLite's single writer.** Through a worker, a 6-node run makes about 57 commits and 50 updates; about 70% of a run's time without model latency is spent in SQLite. So one worker does about 20 dry runs a second and four do no more (before task 2 and 3: 7.5 and 15.7). Fewer, larger transactions would raise it, but weaken crash recovery (events, checkpoints). Runs that wait for a model are far from this limit.
 - Input is sent to the model as indented JSON, 6–25% more characters than compact JSON in the bundled examples; the effect on answers is not measured.
 
 ## Lessons learned
