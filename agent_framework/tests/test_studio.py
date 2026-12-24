@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -20,6 +21,7 @@ pytest.importorskip("httpx")
 from starlette.testclient import TestClient  # noqa: E402
 
 from agent_framework import cli  # noqa: E402
+from agent_framework.application.context import MCP_URL_VARIABLE  # noqa: E402
 from agent_framework.core import (  # noqa: E402
     PREBUILT_WORKFLOWS_DIR,
     WorkflowEngine,
@@ -328,6 +330,28 @@ def test_cli_serves_on_localhost(
     cli.main(["studio", "--store", str(store_path), "--workflows", str(EXAMPLES_DIR)])
 
     assert run.call_args.kwargs == {"host": "127.0.0.1", "port": 8765}
+
+
+@pytest.mark.parametrize(
+    ("args", "url"),
+    [
+        ([], "http://127.0.0.1:8765/mcp"),
+        (["--host", "0.0.0.0", "--port", "9000"], "http://127.0.0.1:9000/mcp"),
+        (["--host", "::"], "http://[::1]:8765/mcp"),
+    ],
+)
+def test_cli_tells_runs_where_its_mcp_server_is(
+    store_path: Path,
+    runs: Dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    url: str,
+) -> None:
+    monkeypatch.setattr("uvicorn.run", Mock())
+    monkeypatch.setattr(os, "environ", {**os.environ})
+    os.environ.pop(MCP_URL_VARIABLE, None)
+    cli.main(["studio", "--store", str(store_path), *args])
+    assert os.environ[MCP_URL_VARIABLE] == url
 
 
 @pytest.mark.parametrize(
@@ -1308,6 +1332,7 @@ def test_serves_the_skeleton_and_node_templates(client: TestClient) -> None:
         "aggregator",
         "human",
         "function",
+        "tool",
         "workflow",
     }
 
@@ -2430,6 +2455,7 @@ def test_memory_settings_are_written_into_global_config(edit_client: TestClient)
         "retire_after": 30,
         "control_share": 0.1,
         "learn_from_people": False,
+        "improve": True,
     }
     expected = {"enabled": False, "max_injected": 3, "workflow_scope": True}
     assert definition["global_config"]["memory"] == expected  # no defaults written

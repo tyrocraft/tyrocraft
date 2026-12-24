@@ -54,6 +54,7 @@ from agent_framework.application import analytics as analytics_uc
 from agent_framework.application import assets as assets_uc
 from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import events as events_uc
+from agent_framework.application import improvement as improvement_uc
 from agent_framework.application import lessons as lessons_uc
 from agent_framework.application import logs as logs_uc
 from agent_framework.application import models
@@ -574,6 +575,112 @@ class Operations:
             "POST",
             f"/api/recommendations/{_segment(workflow_id)}/dismiss",
             body={"responder": responder, "id": recommendation_id, "value": value},
+        )
+
+    @operation
+    @staticmethod
+    def accept(
+        workflow_id: str,
+        recommendation_id: str,
+        responder: Any,
+        value: Optional[float] = None,
+    ) -> Call[models.RecommendationItem]:
+        """``POST /api/recommendations/{id}/accept``: the change was made. Raises
+        ``Invalid``, ``NotFound``."""
+        return Call(
+            lambda ctx: analytics_uc.accept(ctx, workflow_id, recommendation_id, responder, value),
+            models.RecommendationItem,
+            "POST",
+            f"/api/recommendations/{_segment(workflow_id)}/accept",
+            body={"responder": responder, "id": recommendation_id, "value": value},
+        )
+
+    @operation
+    @staticmethod
+    def propose_recommendation(
+        workflow_id: str,
+        node_id: str,
+        kind: str,
+        change: str,
+        reason: str,
+        proposed_by: Any,
+        system_prompt: Optional[str] = None,
+    ) -> Call[models.RecommendationItem]:
+        """``POST /api/recommendations/{id}``: recommend a change of a node's system prompt
+        or output schema. Raises ``Invalid``, ``NotFound``, ``Conflict``."""
+        return Call(
+            lambda ctx: analytics_uc.propose_recommendation(
+                ctx, workflow_id, node_id, kind, change, reason, proposed_by, system_prompt
+            ),
+            models.RecommendationItem,
+            "POST",
+            f"/api/recommendations/{_segment(workflow_id)}",
+            body={
+                "node_id": node_id,
+                "kind": kind,
+                "change": change,
+                "reason": reason,
+                "proposed_by": proposed_by,
+                "system_prompt": system_prompt,
+            },
+        )
+
+    @operation
+    @staticmethod
+    def list_decisions(
+        workflow_id: Optional[str] = None, limit: int = 50
+    ) -> Call[models.DecisionList]:
+        """``GET /api/decisions``: what people decided on lessons and recommendations, and
+        the acceptance rates."""
+        return Call(
+            lambda ctx: analytics_uc.list_decisions(ctx, workflow_id, limit),
+            models.DecisionList,
+            "GET",
+            "/api/decisions",
+            {"workflow_id": workflow_id, "limit": limit},
+        )
+
+    # Improvement (application/improvement.py)
+
+    @operation
+    @staticmethod
+    def list_improvement_targets(
+        scope: str = "workflows", limit: int = 20
+    ) -> Call[models.ImprovementTargetList]:
+        """``GET /api/improvement/targets``: the workflows (``scope`` ``nodes``: the nodes
+        several workflows use) with something to improve since their last review, the
+        weakest first. Raises ``BadRequest``."""
+        return Call(
+            lambda ctx: improvement_uc.list_improvement_targets(ctx, scope, limit),
+            models.ImprovementTargetList,
+            "GET",
+            "/api/improvement/targets",
+            {"scope": scope, "limit": limit},
+        )
+
+    @operation
+    @staticmethod
+    def improvement_evidence(target_id: str) -> Call[models.ImprovementEvidence]:
+        """``GET /api/improvement/targets/{id}``: what is known about its nodes, without
+        data of the runs. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: improvement_uc.improvement_evidence(ctx, target_id),
+            models.ImprovementEvidence,
+            "GET",
+            f"/api/improvement/targets/{_segment(target_id)}",
+        )
+
+    @operation
+    @staticmethod
+    def record_improvement_review(target_id: str, summary: str) -> Call[models.ImprovementReview]:
+        """``POST /api/improvement/targets/{id}/review``: it was reviewed, and is listed
+        again once there is something new. Raises ``NotFound``, ``Invalid``."""
+        return Call(
+            lambda ctx: improvement_uc.record_improvement_review(ctx, target_id, summary),
+            models.ImprovementReview,
+            "POST",
+            f"/api/improvement/targets/{_segment(target_id)}/review",
+            body={"summary": summary},
         )
 
     # Escalations (application/escalations.py)

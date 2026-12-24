@@ -1166,6 +1166,7 @@ a.chip:hover { color: var(--fg); text-decoration: none; }
 a.chip.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); }
 .workflow-text.muted { color: var(--muted); opacity: 1; font-size: var(--text-xs); }
 td[data-label="Last run"] { white-space: nowrap; }
+td[data-label="Last run"] .muted { white-space: normal; } /* why it failed or waits */
 .cron-words { display: block; color: var(--fg); }
 .cron-words:empty { display: none; }
 

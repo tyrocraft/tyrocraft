@@ -64,11 +64,14 @@ class StudioSettings:
     workflows: Optional[str] = None  # --workflows
     schemas: List[str] = field(default_factory=list)  # --schemas (searched in order)
     prompts: List[str] = field(default_factory=list)  # --prompts (searched in order)
-    mcp: Optional[str] = None  # --mcp
+    mcp: Optional[str] = None  # --mcp (added to the bundled mcp.json)
     model_registry: Optional[str] = None  # --model-registry
     base_url: Optional[str] = None  # --base-url
     model: Optional[str] = None  # --model
     api_key_env: str = "OPENAI_API_KEY"  # the variable the API key is read from, never the key
+    # Whether the Studio serves the framework's MCP server at /mcp, for MCP clients and for
+    # workflows that name the server "agent-framework": "on" (default) or "off" (no flag)
+    mcp_server: Optional[str] = None
     # The Studio and workers store their log from this level up, or "OFF" (no flag); default INFO
     log_level: Optional[str] = None
     log_retention_days: Optional[int] = None  # days log records are kept (no flag); default 30
@@ -92,6 +95,11 @@ class StudioSettings:
     max_tokens_override: Optional[int] = None
     default_token_budget: Optional[int] = None  # default no limit
     token_budget_override: Optional[int] = None
+
+    @property
+    def serves_mcp(self) -> bool:
+        """Whether the Studio serves the framework's MCP server."""
+        return self.mcp_server != "off"
 
     def stored_log_level(self) -> Optional[str]:
         """The level the log is stored from, None if it isn't stored."""
@@ -213,6 +221,8 @@ class StudioSettings:
                 errors[name] = f"no directory at {', '.join(missing)}"
         if self.assets not in (None, *ASSET_MODES):
             errors["assets"] = f"must be one of {', '.join(ASSET_MODES)}"
+        if self.mcp_server not in (None, "on", "off"):
+            errors["mcp_server"] = "must be on or off"
         if self.log_level not in (None, LOG_OFF, *LOG_LEVELS):
             errors["log_level"] = f"must be one of {', '.join((LOG_OFF, *LOG_LEVELS))}"
         if self.model and not self.base_url:

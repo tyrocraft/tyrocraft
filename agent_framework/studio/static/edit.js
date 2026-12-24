@@ -207,7 +207,7 @@
 
   // global_config.memory with the schema's defaults filled in
   const MEMORY_DEFAULTS = {
-    enabled: true, max_injected: 5, workflow_scope: false, retire_after: 30, control_share: 0.1, learn_from_people: false,
+    enabled: true, max_injected: 5, workflow_scope: false, retire_after: 30, control_share: 0.1, learn_from_people: false, improve: true,
   };
   const memoryOf = (definition) => ({ ...MEMORY_DEFAULTS, ...definition.global_config?.memory });
 

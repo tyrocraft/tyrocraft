@@ -342,6 +342,7 @@ def test_copying_assets_between_the_store_and_folders(tmp_path: Path) -> None:
 
 
 def test_copying_everything_to_a_new_store(tmp_path: Path) -> None:
+    from agent_framework.application.schedules import BUNDLED
     from agent_framework.core import WorkflowStatusLogger, open_store
     from agent_framework.core.nosql_engine import NOT_COPIED
 
@@ -357,17 +358,20 @@ def test_copying_everything_to_a_new_store(tmp_path: Path) -> None:
         def copy(target: Any, **body: Any) -> Any:
             return client.post("/api/store/copy", json={"target": target, **body})
 
+        shipped = {"schedules": len(BUNDLED), "bundled_schedules": len(BUNDLED)}
+        everything = {"workflow_runs": 1, **shipped}
         dry = copy("new.json", dry_run=True)
-        assert dry.status_code == 200 and dry.json()["copied"] == {"workflow_runs": 1}
+        assert dry.status_code == 200 and dry.json()["copied"] == everything
         assert dry.json()["target"] == str(tmp_path / "new.json")
         assert not (tmp_path / "new.json").exists()  # a dry run creates nothing
 
-        assert copy("new.json").json()["copied"] == {"workflow_runs": 1}
+        assert copy("new.json").json()["copied"] == everything
         with open_store(str(tmp_path / "new.json")) as new:
-            assert {c: new.find(c) for c in new.list_collections()} == expected
+            copied = {c: new.find(c) for c in new.list_collections() if c not in shipped}
+            assert copied == expected
 
         refused = copy("new.json", dry_run=True)
-        assert refused.status_code == 422 and "not empty: workflow_runs" in refused.json()["error"]
+        assert refused.status_code == 422 and "not empty: " in refused.json()["error"]
         assert copy("new.json").status_code == 422
         assert "in use" in copy("sqlite:///s.sqlite").json()["error"]
         assert copy("nowhere/x.json").status_code == 422

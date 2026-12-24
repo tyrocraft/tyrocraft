@@ -410,6 +410,83 @@ class ClientContract:
         with self.raises(NotFound):
             client.dismiss("other", RECOMMENDATION, "ann")
 
+    def test_decisions(self, client: Client) -> None:
+        assert client.list_decisions().decisions == []
+        applied = client.accept("flow", RECOMMENDATION, "ann")
+        assert applied.recommendations == [] and applied.dismissed[RECOMMENDATION]["accepted"]
+        found = client.workflow_recommendations("flow")
+        assert (found.recommendations, found.dismissed) == ([], 1)
+        run_id = client.list_runs().runs[-1].run_id
+        for lesson, verb in (("Be brief", "approve"), ("Shout", "reject")):
+            proposed = client.propose_lesson(run_id, "a", lesson, "mcp")
+            client.review_lesson(proposed.lesson_id, verb, "ben")
+        listed = client.list_decisions("flow", limit=2)
+        assert [(d.about, d.lesson, d.accepted, d.by) for d in listed.decisions] == [
+            ("lesson", "Shout", False, "ben"),
+            ("lesson", "Be brief", True, "ben"),
+        ]
+        assert listed.total == 3
+        assert [(r.kind, r.source, r.accepted, r.decisions) for r in listed.rates] == [
+            ("lesson", "mcp", 1, 2),
+            ("model", "rules", 1, 1),
+        ]
+        effect = client.list_decisions("flow").decisions[-1].effect
+        assert effect is not None
+        assert (effect.before.executions, effect.before.first_pass_rate) == (20, 0.5)
+        assert (effect.after.executions, effect.after.first_pass_rate) == (0, None)
+        assert client.list_decisions("other").total == 0
+        with self.raises(Invalid):
+            client.accept("flow", RECOMMENDATION, "")
+        with self.raises(NotFound):
+            client.accept("other", RECOMMENDATION, "ann")
+
+    def test_proposed_recommendations(self, client: Client) -> None:
+        what = ("Say that `answer` is required", "Missing in 8 of 20 runs", "mcp")
+        item = client.propose_recommendation("flow", "a", "prompt", *what, "Answer yes or no.")
+        assert item.status == "open" and len(item.recommendations) == 2
+        proposed = item.recommendations[-1]
+        assert (proposed.source, proposed.system_prompt) == ("mcp", "Answer yes or no.")
+        shown = client.workflow_recommendations("flow").recommendations
+        assert [r.id for r in shown] == [RECOMMENDATION, proposed.id]
+        with self.raises(Conflict):
+            client.propose_recommendation("flow", "a", "prompt", "Other", "Why", "mcp")
+        client.dismiss("flow", proposed.id, "ann")
+        assert len(client.workflow_recommendations("flow").recommendations) == 1
+        [decision] = client.list_decisions("flow").decisions
+        assert (decision.kind, decision.source, decision.accepted) == ("prompt", "mcp", False)
+        assert (decision.text, decision.reason) == what[:2]
+        for wrong in (("model", "Other", "Why"), ("prompt", " ", "Why")):
+            with self.raises(Invalid):
+                client.propose_recommendation("flow", "a", *wrong, "mcp")
+        with self.raises(NotFound):
+            client.propose_recommendation("flow", "nope", "prompt", "Other", "Why", "mcp")
+
+    def test_improvement(self, client: Client, project: Project) -> None:
+        assert client.list_improvement_targets().total == 0  # no listed file of the workflow
+        definition = json.loads((project.root / "workflows" / FILE).read_text())
+        definition["workflow_id"] = "flow"
+        definition["nodes"][0]["node_id"] = "a"
+        definition["version"] = "1.0.0"
+        (project.root / "workflows" / "flow.json").write_text(json.dumps(definition))
+        run_id = client.list_runs("flow").runs[0].run_id
+        with open_store(str(project.root / "status.sqlite")) as store:
+            NodeMemory(store=store).record("flow", "a", "f", ["L", "M"], run_id=run_id)
+        listed = client.list_improvement_targets()
+        assert [t.target_id for t in listed.targets] == ["workflow:flow"]
+        found = client.improvement_evidence("workflow:flow")
+        assert [use["node_id"] for use in found.nodes[0]["uses"]] == ["a"]
+        assert client.record_improvement_review("workflow:flow", "Fine").summary == "Fine"
+        assert client.list_improvement_targets().total == 0
+        assert client.list_improvement_targets("nodes").total == 0
+        with self.raises(BadRequest):
+            client.list_improvement_targets("prompts")
+        with self.raises(NotFound):
+            client.improvement_evidence("workflow:other")
+        with self.raises(NotFound):
+            client.record_improvement_review("workflow:other", "Fine")
+        with self.raises(Invalid):
+            client.record_improvement_review("workflow:flow", " ")
+
     # Lessons of the agent memory
 
     def test_lessons(self, client: Client, project: Project) -> None:
@@ -429,11 +506,8 @@ class ClientContract:
         assert (learned.lesson, learned.current, learned.clean_runs) == ("L", True, 0)
 
         approved = client.review_lesson(ids["Be brief"], "approve", "ben", "Answer briefly.")
-        assert (approved.status, approved.pinned, approved.text) == (
-            "active",
-            True,
-            "Answer briefly.",
-        )
+        assert (approved.status, approved.text) == ("active", "Answer briefly.")
+        assert (approved.approved, approved.pinned) == (True, False)
         assert client.review_lesson(ids["Shout"], "reject", "ben").status == "rejected"
         assert client.change_lesson(ids["L"], pinned=True).pinned
         assert client.change_lesson(ids["L"], text="Better").text == "Better"

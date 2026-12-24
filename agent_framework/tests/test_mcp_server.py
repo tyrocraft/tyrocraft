@@ -132,7 +132,12 @@ def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
             "get_workflow_analytics",
             "get_recommendations",
             "get_lessons",
+            "get_decisions",
             "propose_lesson",
+            "propose_recommendation",
+            "get_improvement_targets",
+            "get_improvement_evidence",
+            "record_improvement_review",
             "suggest_lesson_change",  # no tool approves, changes or deletes one: people do
         }
 

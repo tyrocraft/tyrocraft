@@ -16,6 +16,11 @@ to its next due time. ``overlap`` says what happens when a schedule comes due
 while its previous run is still active: ``skip`` (the default) records a
 skipped run, ``allow`` starts another.
 
+A schedule with ``catch_up`` (those the framework ships have it) is not skipped: a run
+missed while no scheduler ran starts once with the next one. A launch may also raise
+:class:`ScheduleWaits`, when something the run needs is missing: the schedule then
+stays due, says what it waits for and starts its run as soon as it can.
+
 Several schedulers (Studio processes, API workers) may share one store: before
 it starts runs, a scheduler takes the store's ``scheduler``
 :class:`~agent_framework.core.leases.Lease`, and only its holder (the leader)
@@ -56,11 +61,14 @@ __all__ = [
     "ScheduleError",
     "ScheduleNotFound",
     "ScheduleStore",
+    "ScheduleWaits",
     "Scheduler",
     "local_timezone",
     "min_interval_seconds",
 ]
 
+#: ``last_outcome`` of a due schedule whose run can't start yet
+WAITING = "waiting"
 #: What a schedule does when it comes due while its previous run is still active
 OVERLAP_POLICIES = ("skip", "allow")
 SCHEDULES_COLLECTION = "schedules"
@@ -222,6 +230,10 @@ def _iso(moment: Optional[datetime]) -> Optional[str]:
     return moment.isoformat() if moment is not None else None
 
 
+class ScheduleWaits(Exception):
+    """A due run can't start yet; the message says what it waits for."""
+
+
 class ScheduleStore:
     """The schedules in a store (see the module docs)."""
 
@@ -239,9 +251,11 @@ class ScheduleStore:
         input: Optional[Dict[str, Any]] = None,
         overlap: str = "skip",
         enabled: bool = True,
+        catch_up: bool = False,
         now: Optional[datetime] = None,
     ) -> Schedule:
-        """Add a schedule; ``timezone`` defaults to :func:`local_timezone`.
+        """Add a schedule; ``timezone`` defaults to :func:`local_timezone`. ``catch_up``:
+        start a run that was missed while no scheduler ran.
 
         Raises:
             ScheduleError: A field is not valid (cron, time zone, overlap, ...)
@@ -262,6 +276,7 @@ class ScheduleStore:
             "last_run_id": None,
             "last_outcome": None,
             "last_error": None,
+            **({"catch_up": True} if catch_up else {}),
         }
         schedule.update(self._checked(schedule, moment))
         with self.store.transaction():
@@ -300,6 +315,8 @@ class ScheduleStore:
             schedule = self._get(schedule_id)
             if schedule is None:
                 raise ScheduleNotFound(schedule_id)
+            if schedule.get("last_outcome") == WAITING:  # due anew
+                schedule.update(last_outcome=None, last_error=None)
             schedule.update(changes, updated_at=moment.isoformat())
             schedule.update(self._checked(schedule, moment))
             self.store.update(self.collection, {"schedule_id": schedule_id}, schedule)
@@ -390,11 +407,12 @@ class Scheduler:
         self._thread: Optional[threading.Thread] = None
 
     def skip_missed(self, now: Optional[datetime] = None) -> None:
-        """Move every enabled schedule on to its next due time after ``now``."""
+        """Move every enabled schedule without ``catch_up`` on to its next due time after
+        ``now``."""
         moment = now or _now()
         with self.schedules.store.transaction():
             for schedule in self.schedules.list():
-                if schedule.enabled:
+                if schedule.enabled and not schedule.catch_up:
                     self.schedules.record(schedule.schedule_id, self._next(schedule, moment))
 
     def tick(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
@@ -424,6 +442,12 @@ class Scheduler:
                         try:
                             run_id = self.launch(schedule)
                             outcome.update(last_outcome="started", last_run_id=run_id)
+                        except ScheduleWaits as e:  # stays due; stored once
+                            waits = {"last_outcome": WAITING, "last_error": str(e)}
+                            if (schedule.last_outcome, schedule.last_error) != (WAITING, str(e)):
+                                self.schedules.record(schedule.schedule_id, waits)
+                                fired.append({"schedule_id": schedule.schedule_id, **waits})
+                            continue
                         except Exception as e:  # recorded on the schedule, shown in the studio
                             outcome.update(last_outcome="failed", last_error=str(e))
                     outcome.update(self._next(schedule, moment))

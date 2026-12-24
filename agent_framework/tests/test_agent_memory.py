@@ -363,7 +363,7 @@ class TestLessonsFromPeople:
         memory.propose("wf", "a", lesson, run_id=run_id, proposed_by="ana")
         return memory.lessons("wf")[0]
 
-    def test_waits_for_approval_then_is_pinned(self):
+    def test_waits_for_approval_then_is_used_with_any_prompt(self):
         memory = NodeMemory()
         proposed = self._proposed(memory)
         assert (proposed["lesson"], proposed["status"]) == ("Prefer short answers", "proposed")
@@ -371,14 +371,46 @@ class TestLessonsFromPeople:
         assert memory.recall("wf", "a", "1") == []
 
         lesson = memory.review(proposed["lesson_id"], True, "ben", text="Answer briefly.")
-        assert (lesson["status"], lesson["pinned"], lesson["reviewed_by"]) == (
-            "active",
-            True,
-            "ben",
-        )
+        assert (lesson["status"], lesson["reviewed_by"]) == ("active", "ben")
+        assert (lesson["approved"], lesson["pinned"]) == (True, False)
         assert "- Answer briefly." in format_prompt(memory.recall("wf", "a", "any"), "a")
         with pytest.raises(LessonConflict, match="is active"):
             memory.review(proposed["lesson_id"], False)
+
+    def test_approved_stays_but_ranks_among_the_learned_ones(self):
+        memory = NodeMemory()
+        memory.review(self._proposed(memory, lesson="P")["lesson_id"], True)
+        _runs(memory, 3, ["frequent"])
+        assert [m["lesson"] for m in memory.recall("wf", "a", "1")] == ["frequent", "P"]
+        _runs(memory, 40, [])
+        assert [m["lesson"] for m in memory.recall("wf", "a", "1")] == ["P"]
+        (found,) = [m for m in memory.lessons() if m["lesson"] == "P"]
+        assert found["current"]
+
+    def test_unpinned_is_used_on_but_one_switched_off_before_stays_off(self):
+        memory = NodeMemory()
+        lesson_id = self._proposed(memory)["lesson_id"]
+        memory.review(lesson_id, True)
+        before = {"approved": None, "pinned": True}  # as approving left it before
+        memory.store.update(memory.collection, {"lesson_id": lesson_id}, before)
+        assert memory.change(lesson_id, pinned=False)["approved"]
+        assert len(memory.recall("wf", "a", "any")) == 1
+        off = {"approved": None, "pinned": False}
+        memory.store.update(memory.collection, {"lesson_id": lesson_id}, off)
+        assert memory.recall("wf", "a", "any") == []
+
+    def test_a_learned_lesson_that_replaces_an_approved_one_holds_for_any_prompt(self):
+        memory = NodeMemory()
+        _runs(memory, 1, ["L"])
+        kept = memory.lessons()[0]["lesson_id"]
+        approved = self._proposed(memory, lesson="P")["lesson_id"]
+        memory.review(approved, True)
+        merge = memory.suggest(kept, "merge", "Same", duplicates=[approved])["suggestion"]
+        memory.review_suggestion(kept, merge["suggestion_id"], True)
+        assert [m["lesson_id"] for m in memory.recall("wf", "a", "new prompt")] == [kept]
+        memory.record("wf", "a", "2", ["L"], run_id="new prompt")
+        (lesson,) = memory.lessons("wf")
+        assert lesson["count"] == 2
 
     def test_rejected_is_never_used_nor_proposed_again(self):
         memory = NodeMemory()
@@ -515,7 +547,8 @@ class TestSuggestions:
             memory.propose("wf", "a", text, run_id="r1")
         ids = {m["lesson"]: m["lesson_id"] for m in memory.lessons("wf")}
         approved = self._decide(memory, memory.suggest(ids["P"], "approve", "Good", text="Pp"))
-        assert (approved["status"], approved["pinned"], approved["text"]) == ("active", True, "Pp")
+        assert (approved["status"], approved["approved"]) == ("active", True)
+        assert approved["text"] == "Pp"
         assert approved["reviewed_by"] == "ben"
         rejected = self._decide(memory, memory.suggest(ids["Q"], "reject", "One run only"))
         assert rejected["status"] == "rejected"

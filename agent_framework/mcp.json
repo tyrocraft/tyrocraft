@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "agent-framework": {
+      "url": "${AGENT_FRAMEWORK_MCP_URL:-http://127.0.0.1:8765/mcp}",
+      "builder": false,
+      "side_effects": [
+        "build_workflow",
+        "cancel_execution",
+        "execute_workflow",
+        "resume_execution",
+        "save_workflow"
+      ]
+    }
+  }
+}

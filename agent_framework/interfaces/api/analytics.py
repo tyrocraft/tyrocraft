@@ -10,15 +10,17 @@ from ...application.errors import BadRequest, Invalid, NotFound
 from ...application.models import (
     AcknowledgeRequest,
     AnalyticsOverview,
+    DecisionList,
     DismissRequest,
     NodeAnalysis,
     RecommendationItem,
     RecommendationList,
+    RecommendationProposalRequest,
     WorkflowAnalytics,
     WorkflowHistory,
     WorkflowRecommendations,
 )
-from .base import Ctx, request_model, returns
+from .base import Ctx, body, request_model, returns
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -91,6 +93,45 @@ async def list_recommendations(
 
 
 @router.post(
+    "/recommendations/{workflow_id}",
+    **returns(RecommendationItem),
+    openapi_extra=body(RecommendationProposalRequest),
+)
+async def propose_recommendation(
+    workflow_id: str, request: Request, ctx: Ctx
+) -> RecommendationItem:
+    """Recommend a change of a node's system prompt or output schema, for a person to apply
+    or dismiss."""
+    refused = BadRequest(
+        "Send a JSON object with node_id, kind, change, reason, proposed_by and, for some, "
+        "system_prompt"
+    )
+    new = await request_model(request, RecommendationProposalRequest, refused)
+    return await run_in_threadpool(
+        analytics_uc.propose_recommendation,
+        ctx,
+        workflow_id,
+        new.node_id,
+        new.kind,
+        new.change,
+        new.reason,
+        new.proposed_by,
+        new.system_prompt,
+    )
+
+
+@router.get("/decisions", **returns(DecisionList))
+async def list_decisions(
+    ctx: Ctx,
+    workflow_id: Optional[str] = None,
+    limit: int = Query(50, ge=1, description="How many decisions"),
+) -> DecisionList:
+    """What people decided on lessons and recommendations, newest first, with the effect of
+    applied recommendations and the acceptance rates."""
+    return await run_in_threadpool(analytics_uc.list_decisions, ctx, workflow_id, limit)
+
+
+@router.post(
     "/recommendations/{workflow_id}/{verb}",
     **returns(RecommendationItem),
     openapi_extra={
@@ -113,17 +154,17 @@ async def recommendation_action(
     workflow_id: str, verb: str, request: Request, ctx: Ctx
 ) -> RecommendationItem:
     """``acknowledge`` ``{"responder"}`` closes the Inbox item until a new recommendation
-    comes; ``dismiss`` ``{"responder", "id"}`` hides one until its evidence moves."""
+    comes; ``accept`` ``{"responder", "id"}`` records that the change was made, ``dismiss``
+    that it won't be, and hides the recommendation until its evidence moves."""
     if verb == "acknowledge":
         ack = await request_model(
             request, AcknowledgeRequest, Invalid("A responder name is required")
         )
         return await run_in_threadpool(analytics_uc.acknowledge, ctx, workflow_id, ack.responder)
-    if verb == "dismiss":
-        dismiss = await request_model(request, DismissRequest)
-        return await run_in_threadpool(
-            analytics_uc.dismiss, ctx, workflow_id, dismiss.id, dismiss.responder, dismiss.value
-        )
+    decide = {"accept": analytics_uc.accept, "dismiss": analytics_uc.dismiss}.get(verb)
+    if decide is not None:
+        new = await request_model(request, DismissRequest)
+        return await run_in_threadpool(decide, ctx, workflow_id, new.id, new.responder, new.value)
     raise NotFound(f"Unknown action '{verb}'")
 
 

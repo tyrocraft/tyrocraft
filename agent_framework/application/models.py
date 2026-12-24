@@ -24,6 +24,7 @@ from pydantic import ConfigDict, Field, RootModel
 
 from ..core.records import (
     AssetRef,
+    Decision,
     Escalation,
     EscalationAction,
     EscalationEvent,
@@ -49,6 +50,13 @@ from ..core.records import (
 from .project_settings import StudioSettings
 
 __all__ = [
+    "ImprovementEvidence",
+    "ImprovementNode",
+    "ImprovementReview",
+    "ImprovementReviewRequest",
+    "ImprovementTarget",
+    "ImprovementTargetList",
+    "AcceptanceRate",
     "AcknowledgeRequest",
     "AnalyticsOverview",
     "AssetHistory",
@@ -56,8 +64,10 @@ __all__ = [
     "AssetVersion",
     "AssetsCopied",
     "Browse",
+    "ListedDecision",
     "ListedModel",
     "ListedTool",
+    "NodeRates",
     "ModelList",
     "ToolList",
     "BuildRecord",
@@ -65,6 +75,9 @@ __all__ = [
     "Comparison",
     "CopyAssetsRequest",
     "CopyStoreRequest",
+    "Decision",
+    "DecisionEffect",
+    "DecisionList",
     "Deleted",
     "DismissRequest",
     "ErrorGroup",
@@ -97,6 +110,7 @@ __all__ = [
     "Plan",
     "Recommendation",
     "RecommendationItem",
+    "RecommendationProposalRequest",
     "RecommendationList",
     "Record",
     "Reference",
@@ -250,11 +264,22 @@ class AcknowledgeRequest(Model):
 
 
 class DismissRequest(Model):
-    """``POST /api/recommendations/{workflow_id}/dismiss``."""
+    """``POST /api/recommendations/{workflow_id}/accept|dismiss``."""
 
     responder: Optional[str] = None
     id: str = Field(description="The recommendation ID")
     value: Optional[Number] = Field(None, description="The evidence value it was dismissed at")
+
+
+class RecommendationProposalRequest(Model):
+    """``POST /api/recommendations/{workflow_id}``."""
+
+    node_id: str = Field(description="A task node that ran in the workflow")
+    kind: str = Field(description="prompt (the system prompt) or schema (the output schema)")
+    change: str = Field(description="What to change, in words, at most 1000 characters")
+    reason: str = Field(description="The evidence, for the person who decides")
+    proposed_by: Optional[str] = None
+    system_prompt: Optional[str] = Field(None, description="The whole new prompt (prompt)")
 
 
 class EscalationActionRequest(Model):
@@ -549,7 +574,15 @@ class MemoryLesson(Record):
     status: str = Field(description="active, proposed (waits for approval) or rejected")
     lesson: str = Field(description="As learned; identifies the mistake")
     text: Optional[str] = Field(None, description="What prompts get instead, as a person wrote it")
-    pinned: bool = Field(description="Always used, whatever the node's prompt and schema")
+    pinned: bool = Field(
+        description="Always used first, whatever the node's prompt and schema, and never retired; "
+        "given to the control group too"
+    )
+    approved: Optional[bool] = Field(
+        None,
+        description="Proposed and approved: used whatever the node's prompt and schema, never "
+        "retired, and measured with the control group",
+    )
     current: Optional[bool] = Field(
         None, description="Whether it holds for the node's latest prompt and schema (in a list)"
     )
@@ -634,8 +667,100 @@ class WorkflowRecommendations(Model):
     workflow_id: str
     last: Optional[int]
     recommendations: List[Recommendation]
-    dismissed: int = Field(description="How many are hidden as dismissed")
+    dismissed: int = Field(description="How many are hidden as dismissed or applied")
     item: Optional[RecommendationItem]
+
+
+class NodeRates(Model):
+    """How well a node did in some runs."""
+
+    executions: int
+    first_pass_rate: Optional[Number]
+    failure_rate: Optional[Number]
+
+
+class DecisionEffect(Model):
+    """A node before and after a person applied a recommendation for it."""
+
+    before: NodeRates
+    after: NodeRates
+
+
+class ListedDecision(Decision):
+    """A decision of the log."""
+
+    effect: Optional[DecisionEffect] = Field(None, description="Of an applied recommendation")
+
+
+class AcceptanceRate(Model):
+    """How many proposals of one kind from one source people accepted."""
+
+    about: str
+    kind: str
+    source: str
+    decisions: int
+    accepted: int
+    rate: Number
+
+
+class DecisionList(Model):
+    """``GET /api/decisions``."""
+
+    decisions: List[ListedDecision]
+    total: int = Field(description="How many there are, listed or not")
+    rates: List[AcceptanceRate]
+
+
+# Improvement
+
+
+class ImprovementNode(Model):
+    """A node of an improvement target."""
+
+    workflow_id: str
+    node_id: str
+
+
+class ImprovementTarget(Model):
+    """What an improvement workflow reviews: the task nodes of a workflow, or the uses of a
+    node that several workflows share."""
+
+    target_id: str
+    nodes: List[ImprovementNode]
+    first_pass_rate: Number = Field(description="The lowest of its nodes")
+    last_run_at: str
+    reviewed_at: Optional[str] = Field(None, description="The last review, if any")
+
+
+class ImprovementTargetList(Model):
+    """``GET /api/improvement/targets``."""
+
+    targets: List[ImprovementTarget]
+    total: int = Field(description="How many are due, listed or not")
+
+
+class ImprovementEvidence(Model):
+    """``GET /api/improvement/targets/{target_id}``."""
+
+    target_id: str
+    nodes: List[Object] = Field(
+        description="Each system prompt and output schema with its uses: the node's rates, "
+        "errors, lessons, open recommendations and earlier decisions"
+    )
+
+
+class ImprovementReviewRequest(Model):
+    """``POST /api/improvement/targets/{target_id}/review``."""
+
+    summary: str = Field(description="What was found, at most 1000 characters")
+
+
+class ImprovementReview(Record):
+    """That a target was reviewed."""
+
+    target_id: str
+    reviewed_at: str
+    summary: str
 
 
 # Escalations

@@ -1136,7 +1136,8 @@ class WorkflowEngine:
         """
         errors = []
         for node in workflow_definition.get("nodes", []):
-            for tool in node.get("agent_component", {}).get("tools", []):
+            calls = [node["tool_config"]] if node.get("tool_config") else []
+            for tool in calls + node.get("agent_component", {}).get("tools", []):
                 if tool.get("server") not in self._mcp_servers:
                     errors.append(
                         f"Node '{node.get('node_id')}' uses tool '{tool.get('tool')}' of MCP "

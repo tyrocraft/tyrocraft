@@ -705,7 +705,7 @@ function typeIcon(type) {
 function graphMarks() {
   return el("p", { class: "muted graph-marks" },
     ["○ start, and end after each output node", "× decision", "+ parallel split and join"].map((text) => el("span", {}, text)),
-    [["task", "LLM task"], ["human", "human"], ["loop", "loop"], ["aggregator", "aggregator"], ["function", "function"], ["workflow", "child workflow"]]
+    [["task", "LLM task"], ["human", "human"], ["loop", "loop"], ["aggregator", "aggregator"], ["function", "function"], ["tool", "tool call"], ["workflow", "child workflow"]]
       .map(([type, label]) => el("span", {}, icon(type), label)));
 }
 // A node as a small shape, as the graph draws its type; attrs: e.g. its status as a class
@@ -2056,7 +2056,7 @@ const DRAFT_KEY = "workflow-studio.draft";
 const draft = (() => {
   try {
     const stored = JSON.parse(localStorage.getItem(DRAFT_KEY));
-    if (stored && typeof stored.text === "string") return { text: stored.text, name: stored.name || "" };
+    if (stored && typeof stored.text === "string") return { text: stored.text, name: stored.name || "", applies: stored.applies };
   } catch { /* no or unreadable draft */ }
   return { text: "", name: "" };
 })();
@@ -2064,13 +2064,15 @@ function storeDraft() {
   try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch { /* storage full or off */ }
 }
 
-// Puts a definition into the draft (asking before it replaces another one) and opens the Create page
-function openDraft(definition, name) {
+// Puts a definition into the draft (asking before it replaces another one) and opens the Create page.
+// applies: the recommendation the draft makes the change of ({ workflow_id, id, value }), recorded once it is saved
+function openDraft(definition, name, applies) {
   const text = JSON.stringify(definition, null, 2);
   if (draft.text.trim() && draft.text !== text &&
       !confirm("Replace the draft on the Create page? It is not saved.")) return false;
   draft.text = text;
   draft.name = name;
+  draft.applies = applies;
   storeDraft();
   if (location.hash === "#/create") route(); else location.hash = "#/create";
   return true;
@@ -2089,11 +2091,11 @@ function ownFile(file) {
 }
 
 // Edit: a copy with the next version, to save as a new file (files are never overwritten)
-function editCopy(detail) {
+function editCopy(detail, applies) {
   const definition = structuredClone(detail.definition);
   definition.version = bumpVersion(definition.version);
   const stem = ownFile(detail.file).replace(/\.json$/, "").replace(/_v\d+\.\d+\.\d+$/, "");
-  return openDraft(definition, `${stem}_v${definition.version}.json`);
+  return openDraft(definition, `${stem}_v${definition.version}.json`, applies);
 }
 
 // Duplicate: a copy with a new workflow_id
@@ -2107,7 +2109,7 @@ function duplicate(detail) {
 }
 
 let nodeTemplates = null; // node_templates.json, fetched on first use
-const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function", "workflow"];
+const NODE_TYPES = ["task", "group", "loop", "conditional", "switch", "aggregator", "human", "function", "tool", "workflow"];
 // The forms under the JSON box: one card per node, editing the definition in place;
 // commit() writes it back into the JSON box
 // The workflow's agent memory (global_config.memory): on/off, lessons per node, workflow scope.
@@ -2147,8 +2149,9 @@ function memoryForm(definition, commit, state) {
   const control = number("control_share", 50, 100);
   const scope = check("workflow_scope");
   const people = check("learn_from_people");
+  const improve = check("improve");
   const enabled = check("enabled");
-  const enable = () => { for (const input of [max, retire, control, scope, people]) input.disabled = !enabled.checked; };
+  const enable = () => { for (const input of [max, retire, control, scope, people, improve]) input.disabled = !enabled.checked; };
   enabled.addEventListener("change", enable);
   enable();
   describe(memory);
@@ -2162,7 +2165,8 @@ function memoryForm(definition, commit, state) {
     el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"),
     el("label", { class: "field" }, el("span", {}, "Stop using a lesson after so many runs without the mistake (retire_after, 0: never)"), retire),
     el("label", { class: "field" }, el("span", {}, "Executions without lessons, to measure whether they help, in % (control_share, 0–50)"), control),
-    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed nodes; a person approves each (learn_from_people)"));
+    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed nodes; a person approves each (learn_from_people)"),
+    el("label", { class: "check field" }, improve, " Review this workflow on a schedule and suggest improvements; a person decides on each (improve)"));
   details.addEventListener("toggle", () => { state.open = details.open; });
   return el("div", { class: "node-forms" }, details);
 }
@@ -2741,8 +2745,12 @@ function renderCreate(data) {
       if (response.status === 201) {
         fill(message, el("p", {}, "Saved as ",
           el("a", { href: `#/workflows/${workflowPath(body.file)}` }, body.file), "."));
+        const { applies } = draft;
+        const saved = JSON.parse(draft.text).workflow_id;
         draft.name = "";
+        draft.applies = undefined;
         storeDraft();
+        if (applies && saved === applies.workflow_id) await decideOn(applies.workflow_id, applies, "accept");
       } else {
         fill(message, el("p", { class: "error" }, body.error),
           body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);
@@ -2847,7 +2855,7 @@ function renderCreate(data) {
   }
 
   const nodeLabels = { task: "Task (LLM)", group: "Group", loop: "Loop", conditional: "Conditional", switch: "Switch",
-    aggregator: "Aggregator", human: "Human", function: "Function", workflow: "Workflow" };
+    aggregator: "Aggregator", human: "Human", function: "Function", tool: "Tool call", workflow: "Workflow" };
   for (const button of palette.querySelectorAll("button")) {
     const type = button.textContent;
     fill(button, icon(type), nodeLabels[type] || type);
@@ -2939,6 +2947,7 @@ function renderCreateStart(data) {
         el("button", { type: "button", onclick: () => {
           if (!confirm("Discard the draft? It is not saved.")) return;
           draft.text = draft.name = "";
+          draft.applies = undefined;
           storeDraft();
           route();
         } }, "Discard"),

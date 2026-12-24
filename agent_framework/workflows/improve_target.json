@@ -1,0 +1,395 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "workflow_id": "improve_target",
+  "workflow_name": "Review one improvement target",
+  "description": "Looks at how the LLM steps of one target have been doing and suggests better lessons, prompts and output schemas. People decide on each suggestion in the Inbox. The improvement workflows run it for every target; it works through the framework's own MCP server.",
+  "version": "1.0.0",
+  "execution_strategy": "dag",
+  "tags": [
+    "prebuilt"
+  ],
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": [
+          "target_id",
+          "max_suggestions"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What to review (the MCP tool get_improvement_targets)"
+          },
+          "max_suggestions": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "The most suggestions to make"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "examples": [
+      {
+        "target_id": "workflow:my_workflow",
+        "max_suggestions": 3
+      }
+    ]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": [
+          "target_id",
+          "reviewed_at",
+          "summary"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string"
+          },
+          "reviewed_at": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "source_nodes": [
+      "record_review"
+    ],
+    "description": "What was found; the suggestions are in the Inbox"
+  },
+  "global_config": {
+    "memory": {
+      "improve": false
+    },
+    "workflow_timeout": {
+      "value": 30,
+      "unit": "minutes"
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "load_evidence",
+      "node_type": "tool",
+      "name": "Load the evidence",
+      "description": "How the target's nodes did, their lessons and earlier decisions; no data of the runs",
+      "dependencies": [],
+      "tool_config": {
+        "server": "agent-framework",
+        "tool": "get_improvement_evidence",
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "target_id",
+              "nodes"
+            ],
+            "properties": {
+              "target_id": {
+                "type": "string"
+              },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      },
+      "input_mapping": {
+        "target_id": {
+          "from": "workflow_input.target_id"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "analyse"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "analyse",
+      "node_type": "task",
+      "name": "Find what would help",
+      "description": "Suggests changes of lessons, new lessons, and changes of prompts and output schemas",
+      "dependencies": [
+        "load_evidence"
+      ],
+      "agent_component": {
+        "input_schema": {
+          "source_type": "file",
+          "file_path": "improvement_analyst_input_schema.json"
+        },
+        "output_schema": {
+          "source_type": "file",
+          "file_path": "improvement_analyst_output_schema.json"
+        },
+        "system_prompt": {
+          "source_type": "file",
+          "file_path": "improvement_analyst/system.md"
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
+          "reasoning_depth": "intermediate"
+        },
+        "execution_config": {
+          "temperature": 0.2
+        }
+      },
+      "input_mapping": {
+        "evidence": {
+          "from": "load_evidence.output"
+        },
+        "max_suggestions": {
+          "from": "workflow_input.max_suggestions"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "change_lessons",
+          "add_lessons",
+          "recommend",
+          "record_review"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "change_lessons",
+      "node_type": "loop",
+      "name": "Suggest changes of lessons",
+      "description": "Each change goes to the Inbox",
+      "dependencies": [
+        "analyse"
+      ],
+      "loop_config": {
+        "condition_type": "for_each",
+        "iterate_over": "analyse.output.lesson_changes",
+        "filter_condition": "item.priority <= workflow_input.max_suggestions",
+        "loop_body": [
+          "change_lesson"
+        ],
+        "max_iterations": 10
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "record_review"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "change_lesson",
+      "node_type": "tool",
+      "name": "Suggest a change of a lesson",
+      "description": "A person accepts or declines it",
+      "dependencies": [],
+      "tool_config": {
+        "server": "agent-framework",
+        "tool": "suggest_lesson_change"
+      },
+      "input_mapping": {
+        "lesson_id": {
+          "from": "change_lessons_current_item.output.lesson_id"
+        },
+        "action": {
+          "from": "change_lessons_current_item.output.action"
+        },
+        "reason": {
+          "from": "change_lessons_current_item.output.reason"
+        },
+        "text": {
+          "from": "change_lessons_current_item.output.text",
+          "optional": true
+        },
+        "duplicates": {
+          "from": "change_lessons_current_item.output.duplicates",
+          "optional": true
+        },
+        "proposed_by": {
+          "from": "workflow_input.proposed_by",
+          "default": "improvement"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": false
+      },
+      "error_handling": {
+        "strategy": "skip",
+        "max_retries": 0
+      }
+    },
+    {
+      "node_id": "add_lessons",
+      "node_type": "loop",
+      "name": "Propose new lessons",
+      "description": "Each lesson goes to the Inbox",
+      "dependencies": [
+        "analyse"
+      ],
+      "loop_config": {
+        "condition_type": "for_each",
+        "iterate_over": "analyse.output.new_lessons",
+        "filter_condition": "item.priority <= workflow_input.max_suggestions",
+        "loop_body": [
+          "add_lesson"
+        ],
+        "max_iterations": 10
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "record_review"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "add_lesson",
+      "node_type": "tool",
+      "name": "Propose a lesson",
+      "description": "A person approves or rejects it",
+      "dependencies": [],
+      "tool_config": {
+        "server": "agent-framework",
+        "tool": "propose_lesson"
+      },
+      "input_mapping": {
+        "run_id": {
+          "from": "add_lessons_current_item.output.run_id"
+        },
+        "node_id": {
+          "from": "add_lessons_current_item.output.node_id"
+        },
+        "lesson": {
+          "from": "add_lessons_current_item.output.lesson"
+        },
+        "proposed_by": {
+          "from": "workflow_input.proposed_by",
+          "default": "improvement"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": false
+      },
+      "error_handling": {
+        "strategy": "skip",
+        "max_retries": 0
+      }
+    },
+    {
+      "node_id": "recommend",
+      "node_type": "loop",
+      "name": "Recommend changes of prompts and schemas",
+      "description": "Each recommendation goes to the Inbox",
+      "dependencies": [
+        "analyse"
+      ],
+      "loop_config": {
+        "condition_type": "for_each",
+        "iterate_over": "analyse.output.recommendations",
+        "filter_condition": "item.priority <= workflow_input.max_suggestions",
+        "loop_body": [
+          "recommend_change"
+        ],
+        "max_iterations": 10
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "record_review"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "recommend_change",
+      "node_type": "tool",
+      "name": "Recommend a change",
+      "description": "A person applies or dismisses it",
+      "dependencies": [],
+      "tool_config": {
+        "server": "agent-framework",
+        "tool": "propose_recommendation"
+      },
+      "input_mapping": {
+        "workflow_id": {
+          "from": "recommend_current_item.output.workflow_id"
+        },
+        "node_id": {
+          "from": "recommend_current_item.output.node_id"
+        },
+        "kind": {
+          "from": "recommend_current_item.output.kind"
+        },
+        "change": {
+          "from": "recommend_current_item.output.change"
+        },
+        "reason": {
+          "from": "recommend_current_item.output.reason"
+        },
+        "system_prompt": {
+          "from": "recommend_current_item.output.system_prompt",
+          "optional": true
+        },
+        "proposed_by": {
+          "from": "workflow_input.proposed_by",
+          "default": "improvement"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": false
+      },
+      "error_handling": {
+        "strategy": "skip",
+        "max_retries": 0
+      }
+    },
+    {
+      "node_id": "record_review",
+      "node_type": "tool",
+      "name": "Record the review",
+      "description": "The target is listed again once there is something new",
+      "dependencies": [
+        "change_lessons",
+        "add_lessons",
+        "recommend",
+        "analyse"
+      ],
+      "tool_config": {
+        "server": "agent-framework",
+        "tool": "record_improvement_review"
+      },
+      "input_mapping": {
+        "target_id": {
+          "from": "workflow_input.target_id"
+        },
+        "summary": {
+          "from": "analyse.output.summary"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": true
+      }
+    }
+  ]
+}

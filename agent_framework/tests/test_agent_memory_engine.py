@@ -300,6 +300,14 @@ class TestNodeExecutionMemory:
         (lesson,) = memory.recall("two_steps", "first")
         assert (lesson["count"], lesson["injected"]) == (2, 0)
 
+        proposed = memory.propose("two_steps", "first", "Be brief", run_id="r")
+        memory.review(proposed["lesson_id"], True)
+        result = _run(llm, memory, workflow, status_logger=status)
+        node, _ = _node_memory(status, result.metadata["run_id"], "first")
+        assert node["memory"]["group"] == "control"  # approved ones are measured too
+        assert not any("Be brief" in p for p in llm.prompts)
+        memory.delete(proposed["lesson_id"])
+
         memory.store.update(memory.collection, {}, {"pinned": True})
         result = _run(llm, memory, workflow, status_logger=status)
         node, _ = _node_memory(status, result.metadata["run_id"], "first")

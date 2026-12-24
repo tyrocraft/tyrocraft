@@ -24,12 +24,18 @@ difference, or an error's share) and, where the change is clear, an
 definition or, with ``node_id``, from that node; ``value`` to set, or ``scale``
 to multiply a number by).
 
+People and MCP clients can add their own (:func:`propose_recommendation`): a change of
+a node's system prompt (kind ``prompt``) or output schema (``schema``), which stays
+until a person applies or dismisses it.
+
 The recommendations of a workflow are kept as one Inbox item in the status
 store (:func:`refresh_recommendations`, which the engine calls after each run
 with an escalation store): ``open`` while it holds recommendations not yet
 acknowledged, ``acknowledged`` once a person has seen them, ``closed`` when
 none are left. A dismissed recommendation stays hidden until its ``value``
-moves by ``delta`` from the dismissed one.
+moves by ``delta`` from the dismissed one, an applied one (:func:`accept_recommendation`)
+until the runs since then speak for it again. Both go to the decision log
+(:mod:`.decisions`); :func:`applied_effect` compares the node before and after.
 """
 
 import json
@@ -38,7 +44,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Sequence
 
-from .agent_memory import CONTROL_GROUP, LESSONS_GROUP
+from .agent_memory import CONTROL_GROUP, LESSONS_GROUP, checked_lesson
 from .analytics import (
     DEFAULT_DELTA,
     DEFAULT_MIN_EXECUTIONS,
@@ -49,13 +55,25 @@ from .analytics import (
     _segments,
     _settings,
 )
-from .records import RecommendationItem
+from .assets import content_hash
+from .decisions import RECOMMENDATION, RULES, record_decision, source_of
+from .records import Decision, RecommendationItem
 from .status_logger import WorkflowStatusLogger
 
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
 DEFAULT_RANGE = 200
 DEFAULT_ERROR_SHARE = 0.20
+#: Runs before and after an applied recommendation that :func:`applied_effect` compares
+EFFECT_RUNS = 50
 OPEN, ACKNOWLEDGED, CLOSED = "open", "acknowledged", "closed"
+#: What :func:`propose_recommendation` can change of a node, and in words
+PROPOSALS = {"prompt": "system prompt", "schema": "output schema"}
+MAX_PROMPT_LENGTH = 50_000
+
+
+class RecommendationConflict(ValueError):
+    """Another proposal for the same part of the node waits for a person."""
+
 
 Record = Dict[str, Any]
 _EPSILON = 1e-9
@@ -346,9 +364,12 @@ def recommendations(
     delta: float = DEFAULT_DELTA,
     min_executions: int = DEFAULT_MIN_EXECUTIONS,
     error_share: float = DEFAULT_ERROR_SHARE,
+    since: str = "",
 ) -> List[Dict[str, Any]]:
-    """The workflow's recommendations from its last ``last`` counted runs (None: all)."""
+    """The workflow's recommendations from its last ``last`` counted runs (None: all),
+    or those of them started ``since`` a time."""
     _, _, counted = _runs(status, workflow_id, last)
+    counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
     by_node: Dict[str, List[Record]] = defaultdict(list)
     for node in sorted(_node_executions(status, counted), key=lambda n: n.get("started_at") or ""):
@@ -417,16 +438,27 @@ def _public(item: Record) -> Record:
 
 
 def without_dismissed(
-    found: List[Record], dismissed: Dict[str, Record], delta: float = DEFAULT_DELTA
+    status: WorkflowStatusLogger,
+    workflow_id: str,
+    found: List[Record],
+    dismissed: Dict[str, Record],
+    **options: Any,
 ) -> List[Record]:
-    """``found`` but those dismissed whose value is still within ``delta`` of the dismissed one."""
-    shown = []
-    for recommendation in found:
+    """``found`` (with ``options``, see :func:`recommendations`) but those dismissed whose
+    value is still within ``delta`` of the dismissed one, and those applied that the runs
+    since then don't speak for."""
+    delta = options.get("delta", DEFAULT_DELTA)
+
+    def hidden(recommendation: Record) -> bool:
         dismissal = dismissed.get(recommendation["id"])
-        if dismissal and abs(recommendation["value"] - dismissal["value"]) < delta - _EPSILON:
-            continue
-        shown.append(recommendation)
-    return shown
+        if not dismissal:
+            return False
+        if dismissal.get("accepted"):
+            since = recommendations(status, workflow_id, **{**options, "since": dismissal["at"]})
+            return all(r["id"] != recommendation["id"] for r in since)
+        return bool(abs(recommendation["value"] - dismissal["value"]) < delta - _EPSILON)
+
+    return [r for r in found if not hidden(r)]
 
 
 def recommendation_item(
@@ -442,24 +474,23 @@ def refresh_recommendations(
 ) -> Optional[RecommendationItem]:
     """Recompute the workflow's recommendations into its Inbox item.
 
-    Dismissed ones are left out while their value is within ``delta`` of the
-    dismissed value. The item opens when it holds a recommendation that was
+    Dismissed and applied ones are left out (:func:`without_dismissed`). The item opens when it holds a recommendation that was
     not there when it was last acknowledged, and closes when none are left; no
     item is created while there is nothing to recommend.
 
     Returns:
         The item, or None if there is none
     """
-    delta = options.get("delta", DEFAULT_DELTA)
     found = recommendations(status, workflow_id, **options)
     with status.store.transaction():
         item = _item(status, workflow_id)
         if item is None and not found:
             return None
         dismissed = dict((item or {}).get("dismissed") or {})
-        shown = without_dismissed(found, dismissed, delta)
+        shown = without_dismissed(status, workflow_id, found, dismissed, **options)
         for recommendation in shown:
             dismissed.pop(recommendation["id"], None)  # the evidence moved: shown again
+        shown += (item or {}).get("proposed") or []
         seen = set((item or {}).get("acknowledged_ids") or [])
         previous = (item or {}).get("status")
         if not shown:
@@ -483,6 +514,101 @@ def refresh_recommendations(
             status.store.update(RECOMMENDATIONS_COLLECTION, {"workflow_id": workflow_id}, update)
         result = _item(status, workflow_id)
     return RecommendationItem.model_validate(_public(result)) if result else None
+
+
+def propose_recommendation(
+    status: WorkflowStatusLogger,
+    workflow_id: str,
+    node_id: str,
+    kind: str,
+    change: str,
+    reason: str,
+    proposed_by: Optional[str] = None,
+    system_prompt: Optional[str] = None,
+) -> RecommendationItem:
+    """Recommend to change a task node's system prompt or output schema; the workflow's
+    Inbox item. It stays until a person applies or dismisses it; the same proposal is not
+    made again then (the item is returned as it is).
+
+    Args:
+        kind: ``prompt`` or ``schema``
+        change: What to change, in words
+        reason: The evidence, for the person who decides
+        proposed_by: Who proposes it (``mcp`` or ``mcp:<name>``: an MCP client)
+        system_prompt: With ``prompt``, the whole new prompt, to open a copy of the
+            workflow with
+
+    Raises:
+        KeyError: No task node of that ID ran in the workflow
+        RecommendationConflict: Another proposal of that kind for the node waits
+        ValueError: Another kind, or an empty or too long text
+    """
+    if kind not in PROPOSALS:
+        raise ValueError(f"kind must be one of {', '.join(PROPOSALS)}")
+    change, reason = checked_lesson(change, "change"), checked_lesson(reason, "reason")
+    if system_prompt is not None:
+        if kind != "prompt":
+            raise ValueError("A system_prompt goes with the kind prompt")
+        if not system_prompt.strip() or len(system_prompt) > MAX_PROMPT_LENGTH:
+            raise ValueError(f"A system_prompt has 1 to {MAX_PROMPT_LENGTH} characters")
+    node = {"workflow_id": workflow_id, "node_id": node_id, "node_type": "task"}
+    if status.store.find_one(status.nodes_collection, node) is None:
+        raise KeyError(node_id)
+    now = _now()
+    action = None
+    if system_prompt is not None:
+        prompt = {"source_type": "inline", "inline": system_prompt}
+        path = "agent_component.system_prompt"
+        action = {
+            "label": "Try this prompt",
+            "changes": [{"node_id": node_id, "path": path, "value": prompt}],
+        }
+    key = content_hash(json.dumps([change, system_prompt]))[:12]
+    proposal = {
+        "id": f"{kind}:{node_id}:{key}",
+        "kind": kind,
+        "node_id": node_id,
+        "title": f"Change the {PROPOSALS[kind]} of {node_id}",
+        "detail": change,
+        "reason": reason,
+        "action": action,
+        "source": source_of(proposed_by),
+        "proposed_at": now,
+        **({} if system_prompt is None else {"system_prompt": system_prompt}),
+    }
+    with status.store.transaction():
+        item = _item(status, workflow_id) or _new_item(status, workflow_id)
+        waiting = item.get("proposed") or []
+        if proposal["id"] not in (item.get("dismissed") or {}) and all(
+            p["id"] != proposal["id"] for p in waiting
+        ):
+            if any((p["kind"], p["node_id"]) == (kind, node_id) for p in waiting):
+                raise RecommendationConflict(
+                    f"Another proposal for the {PROPOSALS[kind]} of '{node_id}' waits for a person"
+                )
+            update = {
+                "proposed": [*waiting, proposal],
+                "recommendations": [*item["recommendations"], proposal],
+                "status": OPEN,
+                "updated_at": now,
+                "opened_at": item["opened_at"] if item["status"] == OPEN else now,
+            }
+            status.store.update(RECOMMENDATIONS_COLLECTION, {"workflow_id": workflow_id}, update)
+        return RecommendationItem.model_validate(_public(_item(status, workflow_id) or {}))
+
+
+def _new_item(status: WorkflowStatusLogger, workflow_id: str) -> Record:
+    """Store an item without recommendations."""
+    item = {
+        "workflow_id": workflow_id,
+        "status": CLOSED,
+        "recommendations": [],
+        "dismissed": {},
+        "acknowledged_ids": [],
+        "updated_at": _now(),
+    }
+    status.store.insert(RECOMMENDATIONS_COLLECTION, dict(item))
+    return item
 
 
 def acknowledge_recommendations(
@@ -525,6 +651,29 @@ def dismiss_recommendation(
     Raises:
         KeyError: No such recommendation in the workflow's item, and no ``value``
     """
+    return _decide(status, workflow_id, recommendation_id, responder, value, accepted=False)
+
+
+def accept_recommendation(
+    status: WorkflowStatusLogger,
+    workflow_id: str,
+    recommendation_id: str,
+    responder: str,
+    value: Optional[float] = None,
+) -> RecommendationItem:
+    """Record that a person made the recommended change: it is hidden until the runs from
+    now on speak for it again. ``value`` and errors as for :func:`dismiss_recommendation`."""
+    return _decide(status, workflow_id, recommendation_id, responder, value, accepted=True)
+
+
+def _decide(
+    status: WorkflowStatusLogger,
+    workflow_id: str,
+    recommendation_id: str,
+    responder: str,
+    value: Optional[float],
+    accepted: bool,
+) -> RecommendationItem:
     with status.store.transaction():
         item = _item(status, workflow_id)
         shown = (item or {}).get("recommendations") or []
@@ -532,22 +681,30 @@ def dismiss_recommendation(
         if target is None and value is None:
             raise KeyError(recommendation_id)
         if item is None:
-            item = {
-                "workflow_id": workflow_id,
-                "status": CLOSED,
-                "recommendations": [],
-                "dismissed": {},
-                "acknowledged_ids": [],
-                "updated_at": _now(),
-            }
-            status.store.insert(RECOMMENDATIONS_COLLECTION, dict(item))
+            item = _new_item(status, workflow_id)
         remaining = [r for r in shown if r["id"] != recommendation_id]
         dismissed = dict(item.get("dismissed") or {})
-        dismissed[recommendation_id] = {
-            "by": responder,
-            "at": _now(),
-            "value": target["value"] if target is not None else value,
-        }
+        value = target.get("value") if target is not None else value
+        now = _now()
+        dismissed[recommendation_id] = {"by": responder, "at": now, "value": value}
+        if accepted:
+            dismissed[recommendation_id]["accepted"] = True
+        kind, node_id = [*recommendation_id.split(":"), ""][:2]
+        record_decision(
+            status.store,
+            RECOMMENDATION,
+            kind,
+            (target or {}).get("source") or RULES,
+            accepted,
+            responder,
+            workflow_id,
+            node_id or None,
+            recommendation_id,
+            text=_words(target) if target is not None else None,
+            reason=(target or {}).get("reason"),
+            value=value,
+            at=now,
+        )
         seen = set(item.get("acknowledged_ids") or [])
         state = (
             CLOSED
@@ -559,9 +716,34 @@ def dismiss_recommendation(
         status.store.update(
             RECOMMENDATIONS_COLLECTION,
             {"workflow_id": workflow_id},
-            {"recommendations": remaining, "dismissed": dismissed, "status": state},
+            {
+                "recommendations": remaining,
+                "proposed": [p for p in item.get("proposed") or [] if p["id"] != recommendation_id],
+                "dismissed": dismissed,
+                "status": state,
+            },
         )
         return RecommendationItem.model_validate(_public(_item(status, workflow_id) or {}))
+
+
+def _words(recommendation: Record) -> str:
+    """What was recommended, for the decision log."""
+    proposed = recommendation.get("source")
+    return str(recommendation["detail" if proposed else "title"])
+
+
+def applied_effect(status: WorkflowStatusLogger, decision: Decision) -> Dict[str, Any]:
+    """The node's executions, first-pass and failure rate in the :data:`EFFECT_RUNS` runs
+    ``before`` a decision and the first ones ``after`` it (rates None without executions)."""
+    _, _, counted = _runs(status, decision.workflow_id, None)
+    after = [r for r in counted if r["started_at"] >= decision.at][-EFFECT_RUNS:]
+    before = [r for r in counted if r["started_at"] < decision.at][:EFFECT_RUNS]
+
+    def kpis(runs: List[Record]) -> Dict[str, Any]:
+        executions = _node_executions(status, runs)
+        return _kpis(_node_kpis([n for n in executions if n["node_id"] == decision.node_id], [], 1))
+
+    return {"before": kpis(before), "after": kpis(after)}
 
 
 def recommendation_items(
@@ -582,8 +764,12 @@ def recommendation_items(
 
 
 __all__ = [
+    "accept_recommendation",
     "acknowledge_recommendations",
+    "applied_effect",
     "dismiss_recommendation",
+    "propose_recommendation",
+    "RecommendationConflict",
     "recommendation_items",
     "recommendations",
     "recommendation_item",

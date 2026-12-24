@@ -1,6 +1,6 @@
 # MCP
 
-The framework uses the [Model Context Protocol](https://modelcontextprotocol.io) both ways: task nodes call tools of MCP servers, and `agent-framework mcp` serves the framework to MCP clients.
+The framework uses the [Model Context Protocol](https://modelcontextprotocol.io) both ways: task nodes call tools of MCP servers, and the Studio (or `agent-framework mcp`) serves the framework to MCP clients.
 
 ## MCP Tools
 
@@ -24,8 +24,9 @@ engine = WorkflowEngine(
 ```
 
 - **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
-- **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
+- **Secrets.** `${NAME}` in `env`, `headers` and `url` is replaced with the environment variable when the server is connected (`${NAME:-default}`: with the default, if it isn't set), so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
 - **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
+- **Workflow builder.** `"builder": false` keeps a server's tools from the workflow builder and from the Studio's lists of available tools. Workflows that name them can call them all the same.
 - **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run, or `(approved, reason)` to tell the model why a call was rejected. Without a handler, an engine with an escalation store asks a person ([Human-in-the-Loop](human-in-the-loop.md)). A node with such tools fails if the engine has neither.
 
 **2. List the tools a node may call** in its `agent_component`, or let `build()` choose them (see [Using the Workflow Builder](building-workflows.md#using-the-workflow-builder)). Workflows name servers only, never commands or URLs:
@@ -52,6 +53,10 @@ engine = WorkflowEngine(
 - **Connections per run.** A server is started or connected when a node of the run first uses it, and closed when the run ends. A workflow that names a server the engine doesn't have fails validation before any LLM call.
 - **Logging.** With a status logger, every call is recorded as metadata only (see [Workflow Status Logging](status-logging.md)).
 
+### Tool Calls without a Model
+
+A [tool node](../../agent_framework/docs/workflow_definition_schema.md#tool-node) calls one tool with arguments the workflow already has. Its result is the node's output, without an LLM request.
+
 ### REST APIs as MCP Tools
 
 A REST API with an OpenAPI spec becomes an MCP server without writing one: [`examples/rest_api_to_mcp/openapi_to_mcp.py`](../../examples/rest_api_to_mcp/openapi_to_mcp.py) serves every operation of a spec (URL or file) as a tool, over stdio or, with `--http PORT`, streamable HTTP at `/mcp`. It runs [mcp-openapi-proxy](https://pypi.org/project/mcp-openapi-proxy/) (`pip install -e ".[openapi]"`); `--help` lists its options. Configure it like any stdio server, with the API key passed through `env`:
@@ -73,7 +78,17 @@ A REST API with an OpenAPI spec becomes an MCP server without writing one: [`exa
 
 ## MCP Server
 
-`agent-framework mcp` serves the framework itself to MCP clients (`pip install agent-framework[mcp]`). It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
+The [Workflow Studio](studio.md) serves the framework itself to MCP clients, as streamable HTTP at `/mcp` on its own port:
+
+```bash
+claude mcp add --transport http agent-framework http://127.0.0.1:8765/mcp
+```
+
+- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once. Like the Studio's API, it has no authentication; requests from web pages of other hosts are refused.
+- **For workflows too.** Every project has the bundled [`mcp.json`](../../agent_framework/mcp.json), which names this server `agent-framework`, so a workflow's nodes can list its tools (`{"server": "agent-framework", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
+- **Its address** in runs is `AGENT_FRAMEWORK_MCP_URL`. `agent-framework studio` sets it from `--host` and `--port` for its own runs; set it for an `agent-framework worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
+
+`agent-framework mcp` serves the same tools without a Studio (`pip install agent-framework[mcp]`). It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
 
 ```bash
 agent-framework mcp --settings ./studio.json                    # stdio
@@ -99,8 +114,13 @@ agent-framework mcp --server http://127.0.0.1:8765              # call a running
 | `get_workflow_analytics(workflow_id, node_id, last)` | How well a workflow and each of its nodes did in its `last` runs. |
 | `get_recommendations(workflow_id)` | Changes to nodes that the statistics of the runs speak for, with their evidence, for each workflow that has any or for one. |
 | `get_lessons(workflow_id, status)` | The lessons nodes learned from earlier runs, newest first, of all workflows or one. |
-| `propose_lesson(run_id, node_id, lesson)` | Propose a lesson for a task node, from what it did in the run `run_id`. |
-| `suggest_lesson_change(lesson_id, action, reason, text, duplicates)` | Suggest a change of a lesson (see get_lessons), for a person to accept or decline. |
+| `get_decisions(workflow_id, limit)` | What people decided on suggested lessons, changes of lessons and recommendations, newest first, of all workflows or one. |
+| `propose_lesson(run_id, node_id, lesson, proposed_by)` | Propose a lesson for a task node, from what it did in the run `run_id`. |
+| `suggest_lesson_change(lesson_id, action, reason, text, duplicates, proposed_by)` | Suggest a change of a lesson (see get_lessons), for a person to accept or decline. |
+| `propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt, proposed_by)` | Recommend to change a task node's system prompt or output schema, for a person to apply or dismiss in the Studio. |
+| `get_improvement_targets(scope, limit)` | The workflows with something to improve since their last review, the weakest first: new errors, proposed lessons, or lessons that may say the same. |
+| `get_improvement_evidence(target_id)` | What is known about a target's nodes, without data of their runs. |
+| `record_improvement_review(target_id, summary)` | Record that you reviewed a target, with a `summary` of what you found: get_improvement_targets lists it again once there is something new. |
 <!-- END GENERATED: mcp-tools -->
 
-A typical flow is `get_workflows` > `get_workflow_definition(file, type="input")` > `execute_workflow(file, workflow_input)` > `get_execution_status(run_id)`, and for a new workflow `build_workflow` > `get_execution_status` > `save_workflow`. To improve a workflow and its [memory](running-workflows.md#agent-memory): `get_recommendations`, `get_workflow_analytics` and `get_runs` show where it fails, `get_lessons` what its nodes learned and whether it helps; `propose_lesson` then suggests a new lesson and `suggest_lesson_change` a change of one. Both wait in the Studio's Inbox until a person decides: no tool changes the lessons in use. A real run or build needs a model (`--base-url` and `--model`, or the settings); without one the tool fails with *No model configured*. `execute_workflow` and `build_workflow` take `dry_run: true`, which answers every task node with the smallest valid output for its schema: no LLM, placeholder results. Over HTTP the server listens on localhost (`--host` to change) and has no authentication. By default the tools run in-process; with `--server URL` they call a running Studio's REST API instead (the other flags are then ignored). In Python, `build_server(client)` from `agent_framework.mcp_server` returns the server for an `AsyncClient` from `agent_framework.interfaces.client`: `AsyncLocalClient(AppContext.from_settings(...))` or `AsyncHttpClient(url)`; you close the client (`await client.close()`, or `async with`). The sync `Client` (`LocalClient`, `HttpClient`) has the same operations for scripts and the CLI. Operations return the Pydantic models of `agent_framework.application.models` (the REST API's response bodies; `models.dump(result)` gives the JSON data). [`examples/agent_framework_mcp_server.py`](../../examples/agent_framework_mcp_server.py) serves the bundled example workflows; `--demo` calls the tools in-process.
+A typical flow is `get_workflows` > `get_workflow_definition(file, type="input")` > `execute_workflow(file, workflow_input)` > `get_execution_status(run_id)`, and for a new workflow `build_workflow` > `get_execution_status` > `save_workflow`. To do what the [scheduled improvement](improvement.md) does, `get_improvement_targets` > `get_improvement_evidence` > suggestions > `record_improvement_review`. To improve a workflow and its [memory](running-workflows.md#agent-memory): `get_recommendations`, `get_workflow_analytics` and `get_runs` show where it fails, `get_lessons` what its nodes learned and whether it helps; `propose_lesson` then suggests a new lesson, `suggest_lesson_change` a change of one and `propose_recommendation` a change of a node's prompt or output schema. All wait in the Studio's Inbox until a person decides ([`get_decisions`](analytics.md#recommendations) shows what became of earlier ones): no tool changes the lessons or prompts in use. A real run or build needs a model (`--base-url` and `--model`, or the settings); without one the tool fails with *No model configured*. `execute_workflow` and `build_workflow` take `dry_run: true`, which answers every task node with the smallest valid output for its schema: no LLM, placeholder results. Over HTTP the server listens on localhost (`--host` to change) and has no authentication. By default the tools run in-process; with `--server URL` they call a running Studio's REST API instead (the other flags are then ignored). In Python, `build_server(client)` from `agent_framework.mcp_server` returns the server for an `AsyncClient` from `agent_framework.interfaces.client`: `AsyncLocalClient(AppContext.from_settings(...))` or `AsyncHttpClient(url)`; you close the client (`await client.close()`, or `async with`). The sync `Client` (`LocalClient`, `HttpClient`) has the same operations for scripts and the CLI. Operations return the Pydantic models of `agent_framework.application.models` (the REST API's response bodies; `models.dump(result)` gives the JSON data). [`examples/agent_framework_mcp_server.py`](../../examples/agent_framework_mcp_server.py) serves the bundled example workflows; `--demo` calls the tools in-process.

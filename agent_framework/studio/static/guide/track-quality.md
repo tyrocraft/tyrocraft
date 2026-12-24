@@ -34,18 +34,31 @@ When the runs show clearly enough what would help, the workflow's page lists it 
 
 - **A button with the change**, such as *Try …* with the name of a model, opens a copy of the workflow with that change made. Nothing changes until you [save it](create-workflows.md#try-it-and-save-it).
 - Suggestions without such a button, for example to improve a step's instructions, need someone to edit the workflow.
+- A suggestion can also come from an AI assistant: its reason is shown below it, and it may include the whole new instructions for the step. Read them before you save the copy, and take out confidential data.
+- **Mark as applied** tells the Studio that you made such a change yourself. The suggestion only returns if the runs after it show the same problem. When you save a copy opened with the button, this happens by itself.
 - **Dismiss** hides one suggestion until the numbers behind it change clearly.
 - **Acknowledge** takes the workflow's suggestions off the open Inbox list, and they stay on this page.
 
-After a change, look here again once the new version has run at least 10 times.
+After a change, look here again once the new version has run at least 10 times. **Decisions**, at the end of the page, compares the step before and after each change you applied. It also shows how often people agreed with the Studio's suggestions.
 
 ## Look after the lessons
 
 Steps learn from their mistakes: when a model's answer had to be rejected, the step is told so in later runs. The workflow's page lists these **Lessons** at the end, with how often the mistake was made and whether the lesson helped. A lesson is dropped by itself once the mistake stays away.
 
 - **Reword** changes what the step is told.
-- **Pin** keeps a lesson for good, even after someone changes the step's instructions.
+- **Pin** keeps a lesson for good, even after someone changes the step's instructions. The step is always told it, so the Studio can't tell whether it helps.
+- A lesson you approved in the Inbox stays until you delete it. If the step does no better with its lessons than without them, delete it.
 - **Delete** removes it. If the mistake is made again, it is learned again.
 - If the page offers to delete lessons from an earlier version, do so: they may quote data of your runs. They are not used any more.
+
+## Let the Studio suggest improvements
+
+Once a week, the Studio reviews the workflows that have new errors or new lessons, and suggests what would help: clearer lessons, fewer duplicates, or better instructions for a step. You find the suggestions in the **Inbox** and on the workflow's page, with the reason for each. Nothing changes until someone accepts them.
+
+- It uses the model from the settings. Without one, it waits.
+- **Schedules** lists it as *Improve workflows*. *Improve shared nodes* does the same for steps that several workflows have in common. Change their time there, or switch them off.
+- To leave out one workflow, open a copy on the **Create** page and clear *Review this workflow on a schedule* in its **Memory** card.
+
+## Why some executions run without lessons
 
 A few executions run without their lessons on purpose, so that the Studio can tell whether lessons help. Their page says *control group*.

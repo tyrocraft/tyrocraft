@@ -93,7 +93,8 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "workflows", browse: "dir", label: "Workflows", hint: "Workflow definitions; new workflows are saved here." },
   { group: "Directories", name: "prompts", browse: "dir", label: "Prompt directories", list: true, hint: "One per line, searched in order before the bundled prompts." },
   { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
-  { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use." },
+  { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use, beside the framework's own." },
+  { group: "MCP server", name: "mcp_server", label: "Serve at /mcp", options: [["", "On"], ["off", "Off"]], hint: "Offers this Studio to AI assistants and to the workflows that improve others: they can read and run workflows, and suggest lessons and changes for a person to decide on. Applies at once." },
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models the workflow builder (Clarify and build a workflow) chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
@@ -130,7 +131,7 @@ function projectSection(data) {
   for (const field of PROJECT_FIELDS) {
     const value = data.settings[field.name];
     const control = field.options
-      ? choice(value === "files" ? "" : value ?? "", field.options, () => {})
+      ? choice(value === "files" || value === "on" ? "" : value ?? "", field.options, () => {})
       : field.list
       ? el("textarea", { rows: "2", spellcheck: "false", class: "mono" })
       : field.number

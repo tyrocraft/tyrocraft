@@ -17,7 +17,7 @@
   const DUMMY_WIDTH = 8; // a long edge's bend point, kept clear of nodes
   const MARGIN = 8;
   // The markers of tasks and boxes, drawn as the icon (icons.js) of the node's type
-  const MARKER_ICONS = { "💬": "task", "👤": "human", "↻": "loop", "Σ": "aggregator", "ƒ": "function", "⧉": "workflow" };
+  const MARKER_ICONS = { "💬": "task", "👤": "human", "↻": "loop", "Σ": "aggregator", "ƒ": "function", "⚒": "tool", "⧉": "workflow" };
   const MARK_SIZE = 14;
   const MARK_GAP = 6;
   const GATEWAYS = new Set(["exclusive_gateway", "parallel_split", "parallel_join"]);

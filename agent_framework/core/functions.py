@@ -39,6 +39,7 @@ __all__ = [
     "FunctionError",
     "NodeFunction",
     "assemble_workflow_function",
+    "check_items_function",
     "tool_errors",
 ]
 
@@ -145,7 +146,26 @@ def assemble_workflow_function(
     return output
 
 
+def check_items_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+    """The built-in ``check_items``: ``results`` of a loop whose body skips failed items
+    (``error_handling`` ``skip``), which all succeeded.
+
+    Raises:
+        FunctionError: Some items failed: a node of theirs has no output (the error's
+            ``output`` has the results)
+    """
+    results = input_data.get("results") or []
+    failed = sum(any(not output for output in item.values()) for item in results)
+    if failed:
+        raise FunctionError(
+            f"{failed} of {len(results)} items failed (see their nodes or runs)",
+            {"results": results},
+        )
+    return {"results": results}
+
+
 #: The functions every engine knows (a registered function of the same name wins)
 BUILTIN_FUNCTIONS: Dict[str, NodeFunction] = {
     "assemble_workflow": assemble_workflow_function,
+    "check_items": check_items_function,
 }

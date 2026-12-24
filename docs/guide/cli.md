@@ -14,7 +14,7 @@ The project options, which choose the project (or a running Studio) to work on; 
 | `--assets {files,store}` | Where your workflows, schemas and prompts live: 'files' (the directories above; default) or 'store' (in --store, every save a new version) |
 | `--base-url URL` | OpenAI-compatible endpoint for runs started in the studio (API key: the variable api_key_env names in the settings, OPENAI_API_KEY by default); without it only dry runs can be started |
 | `--model MODEL` | Model for task nodes that choose none (the engine's default_model) |
-| `--mcp FILE` | mcp.json with the MCP servers runs started in the studio may use; calls to side-effecting tools wait for approval in the Inbox |
+| `--mcp FILE` | mcp.json with the MCP servers runs started in the studio may use, beside the framework's own; calls to side-effecting tools wait for approval in the Inbox |
 | `--model-registry FILE` | Model registry (see populate_model_registry.py) the workflow builder chooses models from, with those --base-url serves; without either, only --model, assumed to call no tools |
 | `--settings FILE` | Settings file the Settings page edits (default: studio.json beside --store, else in the current directory, else ~/.agent-framework/studio.json, created with a SQLite store that keeps the assets too); the flags above override it until the next save there |
 | `--server URL` | Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working in-process; the studio options are then ignored |
@@ -65,8 +65,14 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework settings get` |  | all | GET /api/settings: the settings, where they come from, their problems. |
 | `agent-framework settings set` | `JSON` | all | PUT /api/settings: check, write and apply the whole settings object. Raises Conflict (no settings file), Invalid (per-field errors). |
 | `agent-framework recommendations list` | `--status STATUS` | all | GET /api/recommendations: Inbox items (status: comma-separated). |
+| `agent-framework recommendations propose` | `workflow_id` `node_id` `kind` `change` `reason` `proposed_by` `--system-prompt SYSTEM_PROMPT` | all | POST /api/recommendations/{id}: recommend a change of a node's system prompt or output schema. Raises Invalid, NotFound, Conflict. |
 | `agent-framework recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | POST /api/recommendations/{id}/acknowledge. Raises Invalid, NotFound. |
+| `agent-framework recommendations accept` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/accept: the change was made. Raises Invalid, NotFound. |
 | `agent-framework recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/dismiss. Raises Invalid, NotFound. |
+| `agent-framework decisions` | `--workflow-id WORKFLOW_ID` `--limit LIMIT` | all | GET /api/decisions: what people decided on lessons and recommendations, and the acceptance rates. |
+| `agent-framework improvement targets` | `--scope SCOPE` `--limit LIMIT` | all | GET /api/improvement/targets: the workflows (scope nodes: the nodes several workflows use) with something to improve since their last review, the weakest first. Raises BadRequest. |
+| `agent-framework improvement evidence` | `target_id` | all | GET /api/improvement/targets/{id}: what is known about its nodes, without data of the runs. Raises NotFound. |
+| `agent-framework improvement review` | `target_id` `summary` | all | POST /api/improvement/targets/{id}/review: it was reviewed, and is listed again once there is something new. Raises NotFound, Invalid. |
 | `agent-framework lessons list` | `--workflow-id WORKFLOW_ID` `--status STATUS` | all | GET /api/lessons: what nodes learned (status: active, proposed, rejected or waiting for a person). Raises BadRequest. |
 | `agent-framework lessons propose` | `run_id` `node_id` `lesson` `proposed_by` | all | POST /api/lessons: propose a lesson for a task node, from what it did in a run, for a person to approve. Raises NotFound, Invalid. |
 | `agent-framework lessons approve` | `lesson_id` `--responder RESPONDER` `--text TEXT` | all | POST /api/lessons/{id}/approve\|reject: decide on a proposed lesson (text: in other words). Raises NotFound, Conflict, Invalid. |

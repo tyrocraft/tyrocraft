@@ -6,8 +6,11 @@ import pytest
 
 from agent_framework.core import WorkflowStatusLogger
 from agent_framework.core.recommendations import (
+    RecommendationConflict,
+    accept_recommendation,
     acknowledge_recommendations,
     dismiss_recommendation,
+    propose_recommendation,
     recommendation_items,
     recommendations,
     refresh_recommendations,
@@ -263,3 +266,62 @@ class TestEngineRefresh:
 
         monkeypatch.setattr(engine_module, "refresh_recommendations", broken)
         assert self._engine().execute(_two_step_workflow(), {}).success
+
+
+class TestProposed:
+    CHANGE = ("prompt", "Say that `answer` is required", "Missing in 8 of 20 runs")
+
+    def test_stays_until_a_person_decides_and_is_not_made_again(self, rec: Recorder) -> None:
+        _runs(rec, 20)
+        item = propose_recommendation(rec.status, "flow", "a", *self.CHANGE, "mcp", "Answer.")
+        [proposed] = item.recommendations
+        assert proposed.action is not None and proposed.action["changes"] == [
+            {
+                "node_id": "a",
+                "path": "agent_component.system_prompt",
+                "value": {"source_type": "inline", "inline": "Answer."},
+            }
+        ]
+        again = propose_recommendation(rec.status, "flow", "a", *self.CHANGE, "mcp", "Answer.")
+        assert len(again.recommendations) == 1
+        acknowledge_recommendations(rec.status, "flow", "ana")
+        refreshed = refresh_recommendations(rec.status, "flow")
+        assert refreshed is not None and refreshed.status == "acknowledged"
+        assert [r.id for r in refreshed.recommendations] == [proposed.id]
+
+        done = accept_recommendation(rec.status, "flow", proposed.id, "ana")
+        assert (done.status, done.recommendations, done.proposed) == ("closed", [], [])
+        again = propose_recommendation(rec.status, "flow", "a", *self.CHANGE, "mcp", "Answer.")
+        assert again.recommendations == []
+        refreshed = refresh_recommendations(rec.status, "flow")
+        assert refreshed is not None and refreshed.recommendations == []
+
+    def test_one_of_each_kind_waits_per_node(self, rec: Recorder) -> None:
+        rec.run([_task(), _task(node_id="b")])
+        for node_id, kind in (("a", "prompt"), ("a", "schema"), ("b", "prompt")):
+            propose_recommendation(rec.status, "flow", node_id, kind, "X", "Y")
+        with pytest.raises(RecommendationConflict, match="system prompt of 'a' waits"):
+            propose_recommendation(rec.status, "flow", "a", "prompt", "Z", "Y")
+        [item] = recommendation_items(rec.status, "open")
+        assert len(item.recommendations) == 3
+
+    @pytest.mark.parametrize(
+        "kind, change, prompt, message",
+        [
+            ("model", "X", None, "kind must be"),
+            ("prompt", " ", None, "A change has"),
+            ("prompt", "X", " ", "A system_prompt has"),
+            ("schema", "X", "Answer.", "goes with the kind prompt"),
+        ],
+    )
+    def test_refused(
+        self, rec: Recorder, kind: str, change: str, prompt: Any, message: str
+    ) -> None:
+        _runs(rec, 1)
+        with pytest.raises(ValueError, match=message):
+            propose_recommendation(rec.status, "flow", "a", kind, change, "Y", None, prompt)
+
+    def test_only_for_a_task_node_that_ran(self, rec: Recorder) -> None:
+        rec.run([_task(node_type="human")])
+        with pytest.raises(KeyError):
+            propose_recommendation(rec.status, "flow", "a", "prompt", "X", "Y")

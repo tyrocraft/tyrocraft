@@ -241,6 +241,7 @@ Every definition of the common schemas, with its `description`:
 | `workflow.json` | `switch_config` | Configuration for multi-way switch/case routing nodes | `common/workflow.json` |
 | `workflow.json` | `aggregation_config` | Configuration for aggregating results from multiple nodes | `common/workflow.json`, `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
 | `workflow.json` | `workflow_node` | A node in the workflow graph representing a task, group, or control flow element | `workflow_assembler_output_schema.json`, `workflow_definition_schema.json` |
+| `workflow.json` | `tool_config` | A tool call without a model: the node calls one tool of an MCP server with its mapped input (input_mapping) as arguments and the tool's result is the node's output | `common/workflow.json` |
 | `workflow.json` | `function_config` | A deterministic step: the node calls a Python function on its mapped input (input_mapping) and its result is the node's output (see agent_framework.core.functions) | `common/workflow.json` |
 | `workflow.json` | `workflow_config` | A workflow run as a node: its mapped input (input_mapping) is the workflow's input and the workflow's output the node's; it runs as its own run, linked to this one (see agent_framework.core.subworkflows) | `common/workflow.json` |
 | `workflow.json` | `human_config` | A human task: the run waits until a person takes one of the actions (see agent_framework.core.escalations). The node's mapped input is shown to the person as context. | `common/workflow.json` |

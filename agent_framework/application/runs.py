@@ -35,7 +35,7 @@ from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
 from ..core.events import record_event
 from ..core.log_handler import log_records
-from ..core.mcp_tools import TOOL_DENIED, load_mcp_config
+from ..core.mcp_tools import TOOL_DENIED
 from ..core.model_discovery import client_endpoint
 from ..core.nosql_engine import NoSQLEngine
 from ..core.records import WORKER_STOPPED
@@ -500,7 +500,7 @@ def engine(
         prompt_dirs=None if assets else ctx.prompt_dirs,
         workflows_dir=None if assets else ctx.workflows_dir,
         escalations=EscalationStore(ctx.run_store()),
-        mcp_servers=ctx.mcp_servers,
+        mcp_servers=ctx.mcp_config(),
         model_registry_path=str(ctx.model_registry_path) if ctx.model_registry_path else None,
         # Lessons from real runs only: a dry run's placeholder outputs teach nothing
         memory=None if dry_run or run_logger is None else NodeMemory(store=ctx.run_store()),
@@ -623,7 +623,7 @@ def _resume_warnings(
     runs, and of finished nodes that run again."""
     checkpoints = CheckpointStore(status.store)
     calls: Dict[Tuple[str, str], int] = {}
-    servers = load_mcp_config(ctx.mcp_servers) if ctx.mcp_servers else {}
+    servers = ctx.mcp_config()
 
     def repeated(call: ToolCall) -> bool:
         server = servers.get(call.server or "")

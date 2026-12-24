@@ -32,9 +32,10 @@ async function sendJson(method, url, body) {
 
 function lastRun(schedule) {
   if (!schedule.last_outcome) return el("span", { class: "muted" }, "–");
-  const status = { started: "succeeded", skipped: "skipped", failed: "failed" }[schedule.last_outcome];
+  const status = { started: "succeeded", skipped: "skipped", failed: "failed", waiting: "waiting" }[schedule.last_outcome];
   return el("span", {},
-    badge(status, schedule.last_outcome), " ", el("span", { title: time(schedule.last_run_at) }, window.studioLib.ago(schedule.last_run_at)),
+    badge(status, schedule.last_outcome), " ",
+    schedule.last_run_at ? el("span", { title: time(schedule.last_run_at) }, window.studioLib.ago(schedule.last_run_at)) : null,
     schedule.last_run_id && schedule.last_outcome === "started"
       ? el("div", {}, el("a", { href: `#/runs/${encodeURIComponent(schedule.last_run_id)}`, class: "mono" }, "Run"))
       : null,
@@ -54,10 +55,11 @@ async function renderSchedules(data) {
     el("td", { class: "workflow-cell" },
       el("div", { class: "run-name" }, el("a", { href: `#/workflows/${workflowPath(s.workflow_file)}` },
         names.get(s.workflow_file) || s.workflow_id || s.workflow_file)),
-      el("div", { class: "run-meta mono" }, s.workflow_file.replace(/^prebuilt:/, ""))),
+      el("div", { class: "run-meta mono" }, s.workflow_file.replace(/^prebuilt:/, "")),
+      s.bundled ? el("div", { class: "muted" }, "Comes with the Studio") : null),
     el("td", {}, window.studioLib.cronText(s.cron) ?? el("code", { class: "nowrap" }, s.cron),
       el("div", { class: "muted" }, window.studioLib.cronText(s.cron) ? el("code", {}, s.cron) : null, " ", s.timezone)),
-    el("td", { "data-label": "Next run" }, s.enabled ? new Date(s.next_run_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : el("span", { class: "muted" }, "paused"),
+    el("td", { "data-label": "Next run" }, s.enabled && s.last_outcome === "waiting" ? "once it can" : s.enabled ? new Date(s.next_run_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : el("span", { class: "muted" }, "paused"),
       el("div", { class: "muted", title: OVERLAP_LABELS[s.overlap] || s.overlap }, s.overlap === "skip" ? "skips overlaps" : "may overlap")),
     el("td", { "data-label": "Last run" }, lastRun(s)),
     el("td", {},
@@ -72,7 +74,7 @@ async function renderSchedules(data) {
   show(
     pageHead("Schedules",
       "Each schedule runs a workflow with the studio's model whenever its cron expression comes due, " +
-      "while the studio is running: runs missed while it was stopped are skipped. Scheduled runs are tagged “scheduled”.",
+      "while the studio is running: runs missed while it was stopped are skipped, except those of the schedules that come with it. Scheduled runs are tagged “scheduled”.",
       linkButton("#/schedules/new", "New schedule", { primary: true, iconName: "plus" })),
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },

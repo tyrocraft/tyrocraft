@@ -80,19 +80,49 @@ class Recommendation(Record):
     value: Optional[Number] = None
     evidence: Optional[Object] = None
     action: Optional[Object] = Field(None, description="The change to make, if any")
+    source: Optional[str] = Field(None, description="Who proposed it, if not a rule: see Decision")
+    reason: Optional[str] = Field(None, description="Why it was proposed")
+    system_prompt: Optional[str] = Field(None, description="The system prompt proposed, if any")
+    proposed_at: Optional[str] = None
 
 
 class RecommendationItem(Record):
     """A recommendations Inbox item
-    (``POST /api/recommendations/{workflow_id}/acknowledge|dismiss``)."""
+    (``POST /api/recommendations/{workflow_id}/acknowledge|accept|dismiss``)."""
 
     workflow_id: str
     status: str
     recommendations: List[Recommendation]
-    dismissed: Dict[str, Any] = Field(description="The evidence value each was dismissed at")
+    proposed: Optional[List[Recommendation]] = Field(
+        None, description="Those of them that were proposed, not found by the rules"
+    )
+    dismissed: Dict[str, Any] = Field(
+        description="Those hidden: the evidence value each was dismissed or (accepted) applied at"
+    )
     acknowledged_ids: List[str]
     opened_at: Optional[str] = None
     updated_at: Optional[str] = None
+
+
+class Decision(Record):
+    """What a person decided on a proposal to improve a workflow."""
+
+    decision_id: str
+    at: str
+    about: str = Field(description="lesson, suggestion (of a change of one) or recommendation")
+    kind: str = Field(
+        description="lesson: lesson; suggestion: its action; recommendation: its kind"
+    )
+    source: str = Field(description="Who proposed it: rules, person, mcp or mcp:<name>")
+    accepted: bool
+    by: Optional[str] = None
+    workflow_id: str
+    node_id: Optional[str] = None
+    item_id: str = Field(description="The lesson's or the recommendation's ID")
+    lesson: Optional[str] = Field(None, description="The lesson it was about, as it was")
+    text: Optional[str] = Field(None, description="The words suggested, or the recommendation")
+    reason: Optional[str] = Field(None, description="Why it was suggested")
+    value: Optional[Number] = Field(None, description="The recommendation's evidence value")
 
 
 class EscalationAction(Record):
@@ -284,9 +314,11 @@ class Schedule(Record):
     last_run_at: Optional[str] = None
     last_run_id: Optional[str] = None
     last_outcome: Optional[str] = None
-    last_error: Optional[str] = None
+    last_error: Optional[str] = Field(None, description="Why it failed, was skipped or waits")
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    catch_up: bool = Field(False, description="Start a run missed while no scheduler ran")
+    bundled: Optional[str] = Field(None, description="Which of the shipped schedules it is")
 
 
 class Event(Record):

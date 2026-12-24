@@ -14,13 +14,14 @@ Agent Framework provides a complete solution for orchestrating LLM-powered workf
 
 <!-- BEGIN GENERATED: schema-enums -->
 - **4 Execution Strategies**: `sequential`, `parallel`, `dag`, `single_task`
-- **9 Node Types**: `task`, `group`, `aggregator`, `conditional`, `loop`, `switch`, `human`, `function`, `workflow`
+- **10 Node Types**: `task`, `group`, `aggregator`, `conditional`, `loop`, `switch`, `human`, `function`, `tool`, `workflow`
 <!-- END GENERATED: schema-enums -->
 - **Intelligent Model Selection**: Capability-based model matching with fallback strategies, plus model recommender nodes whose choice is injected into (or templated into) downstream tasks
 - **Graceful Degradation**: Nodes marked `can_fail_gracefully` (and not `critical_for_success`) may fail without failing the workflow
 - **Progressive Error Recovery**: Retry loops with escalating schema guidance
 - **MCP Tools**: Task nodes can call allowlisted tools from MCP servers (stdio or HTTP), with approval of side-effecting calls
-- **MCP Server**: `agent-framework mcp` lets MCP clients such as Claude Code list, build, save, validate and run your workflows
+- **Scheduled Improvement**: Reviews your workflows once a week and suggests better lessons, prompts and output schemas, for a person to decide on
+- **MCP Server**: The Studio, or `agent-framework mcp`, lets MCP clients such as Claude Code list, build, save, validate and run your workflows
 - **Workflow Builder**: `engine.build()` turns a clarified task into a validated workflow definition
 - **Human-in-the-Loop**: Human nodes suspend a run until a person approves, edits or rejects, through an escalation store any application can answer
 - **Run History**: Optional status logging of every run, node execution and tool call
@@ -164,7 +165,8 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Building Workflows](docs/guide/building-workflows.md) | From a vague request to a validated workflow definition: the task clarifier pins the task down, then `engine.build()` turns it into a workflow. |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is an `agent-framework` command. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
-| [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and `agent-framework mcp` serves the framework to MCP clients. |
+| [Scheduled Improvement](docs/guide/improvement.md) | The framework reviews your workflows on a schedule and suggests better lessons, prompts and output schemas, which people accept or decline. |
+| [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and the Studio (or `agent-framework mcp`) serves the framework to MCP clients. |
 | [Model Registry](docs/guide/model-registry.md) | The model registry stores metadata about available models, enabling intelligent model selection based on task requirements. |
 | [Orchestrating Workflows with Prefect](docs/guide/prefect.md) | Prefect adds scheduling, monitoring and distributed execution around workflow runs: run `engine.execute()` inside a Prefect task. |
 | [Project assets](docs/guide/project-assets.md) | Your workflows, schemas, prompts and MCP configurations are *assets*: `(kind, path)` with text content, kept byte for byte. |
@@ -192,6 +194,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Development](docs/DEVELOPMENT.md) | How to set up a development environment, run the checks, add a component and keep the documentation current. |
 | [Roadmap](docs/ROADMAP.md) | Planned work, each item with its GitHub issue; what is implemented is documented in the guides, not here. |
 | [Refactoring handover (#221)](docs/refactor/HANDOVER.md) | The living handover between the agents carrying out the refactoring tracked in #221 (ADR 0001). |
+| [Improvement handover](docs/refactor/IMPROVEMENT_HANDOVER.md) | The living handover between the tasks of the improvement umbrella (scheduled workflows that improve the agent memory): scope, decisions, status and lessons learned. |
 | [Memory handover](docs/refactor/MEMORY_HANDOVER.md) | The living handover between the tasks of the agent memory umbrella: scope, decisions, status and lessons learned. |
 | [Performance handover](docs/refactor/PERFORMANCE_HANDOVER.md) | The living handover between the tasks of the performance umbrella: scope, status and lessons learned. |
 

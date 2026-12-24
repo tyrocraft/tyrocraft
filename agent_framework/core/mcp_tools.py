@@ -23,9 +23,12 @@ works too)::
 - ``side_effects``: ``true`` for all of the server's tools, or a list of tool names;
   calls to these tools need the engine's approval handler
 - ``timeout_seconds``: per tool call (default 60)
+- ``builder``: ``false`` keeps the server's tools from the workflow builder, and from
+  the lists of available tools; workflows that name them can still call them
 
-``${NAME}`` in ``env`` and ``headers`` values is replaced with the environment
-variable, so secrets stay out of the file. In Python, an entry can also be an
+``${NAME}`` in ``env``, ``headers`` and ``url`` values is replaced with the environment
+variable (``${NAME:-default}``: or the default, if it is not set), so secrets stay out
+of the file. In Python, an entry can also be an
 in-process ``mcp.server.mcpserver.MCPServer``, alone or as ``{"server": obj, ...}``
 with the options above.
 
@@ -72,7 +75,7 @@ CONNECT_TIMEOUT_SECONDS = 60.0
 MAX_TOOL_RESULT_CHARS = 20_000
 
 _SERVER_NAME = re.compile(r"^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$")
-_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _FUNCTION_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 _MAX_FUNCTION_NAME = 64
 
@@ -84,6 +87,10 @@ TOOL_DENIED = "denied"
 
 class MCPConfigError(ValueError):
     """The MCP server configuration or a node's tool list is invalid."""
+
+
+class ToolNotApprovedError(RuntimeError):
+    """The call of a tool node was not approved."""
 
 
 class ToolConnectionError(RuntimeError):
@@ -116,6 +123,7 @@ class MCPServerConfig:
     server: Any = None
     side_effect_tools: FrozenSet[str] = frozenset()
     all_side_effects: bool = False
+    builder: bool = True
     timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS
 
     def has_side_effects(self, tool: str) -> bool:
@@ -146,6 +154,8 @@ def load_mcp_config(
 
 
 def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
+    if isinstance(entry, MCPServerConfig):
+        return entry
     if not isinstance(name, str) or not _SERVER_NAME.match(name):
         raise MCPConfigError(
             f"Invalid MCP server name {name!r}: use letters, digits, '-' and single '_'"
@@ -162,6 +172,7 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
         "url",
         "headers",
         "side_effects",
+        "builder",
         "timeout_seconds",
         "type",
         "server",
@@ -186,6 +197,10 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
             f"MCP server '{name}': 'side_effects' must be true/false or a list of tool names"
         )
 
+    builder = entry.get("builder", True)
+    if not isinstance(builder, bool):
+        raise MCPConfigError(f"MCP server '{name}': 'builder' must be true or false")
+
     timeout = entry.get("timeout_seconds", DEFAULT_TOOL_TIMEOUT_SECONDS)
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
         raise MCPConfigError(f"MCP server '{name}': 'timeout_seconds' must be a positive number")
@@ -205,6 +220,7 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
         server=server,
         side_effect_tools=side_effect_tools,
         all_side_effects=all_side_effects,
+        builder=builder,
         timeout_seconds=float(timeout),
     )
 
@@ -220,17 +236,18 @@ def _string_mapping(server: str, key: str, value: Any) -> Optional[Dict[str, str
 
 
 def _expand_env(server: str, values: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    """Replace ${NAME} with environment variables (at connection time)."""
+    """Replace ${NAME} and ${NAME:-default} with environment variables (at connection time)."""
     if values is None:
         return None
 
     def replace(match: "re.Match[str]") -> str:
-        variable = match.group(1)
-        if variable not in os.environ:
+        variable, default = match.groups()
+        value = os.environ.get(variable, default)
+        if value is None:
             raise MCPConfigError(
                 f"MCP server '{server}' refers to environment variable {variable}, which is not set"
             )
-        return os.environ[variable]
+        return str(value)
 
     return {key: _ENV_REFERENCE.sub(replace, value) for key, value in values.items()}
 
@@ -296,6 +313,21 @@ class ToolResult:
 
     text: str
     is_error: bool
+    #: The result as data, if the tool gave any (never truncated)
+    structured: Any = None
+    #: Whether the call was not approved, so not made
+    denied: bool = False
+
+    def output(self) -> Dict[str, Any]:
+        """The result as a node's output: the tool's JSON object, else ``{"result": ...}``
+        with its JSON value or text."""
+        value = self.structured
+        if value is None:
+            try:
+                value = json.loads(self.text)
+            except ValueError:
+                value = self.text
+        return value if isinstance(value, dict) else {"result": value}
 
 
 def _describe_error(error: BaseException) -> str:
@@ -363,8 +395,9 @@ class _Connection:
                 env=_merged_env(_expand_env(config.name, config.env)),
                 cwd=config.cwd,
             )
+        url = (_expand_env(config.name, {"url": config.url or ""}) or {})["url"]
         if not config.headers:
-            return config.url
+            return url
         httpx2 = importlib.import_module("httpx2")
         streamable_http = importlib.import_module("mcp.client.streamable_http")
         http_client = await stack.enter_async_context(
@@ -373,7 +406,7 @@ class _Connection:
                 timeout=httpx2.Timeout(30.0, read=300.0),
             )
         )
-        return streamable_http.streamable_http_client(config.url, http_client=http_client)
+        return streamable_http.streamable_http_client(url, http_client=http_client)
 
     async def _run(self) -> None:
         try:
@@ -601,7 +634,11 @@ class MCPToolManager:
                     ) from e
                 # Any other protocol error (e.g. a timeout): the model can react to it
                 return ToolResult(text=str(e), is_error=True)
-            return ToolResult(text=_result_text(result), is_error=bool(result.is_error))
+            return ToolResult(
+                text=_result_text(result),
+                is_error=bool(result.is_error),
+                structured=getattr(result, "structured_content", None),
+            )
 
         return call(), timeout
 
@@ -754,11 +791,23 @@ class NodeToolbox:
 
     def _calling(self, function_name: str, raw_arguments: Optional[str]) -> "Steps[str]":
         """The steps of :meth:`call`."""
+        result = yield from self._result(function_name, raw_arguments)
+        return f"Error: {result.text}" if result.is_error else result.text
+
+    async def result_async(self, spec: ToolSpec, arguments: Dict[str, Any]) -> ToolResult:
+        """Call a tool of the node without a model: the result, a failed or not approved
+        call's too. Approval, status record and errors are those of :meth:`call`."""
+        raw = json.dumps(arguments, ensure_ascii=False, default=str)
+        return await drive_async(self._result(spec.function_name, raw))
+
+    def _result(self, function_name: str, raw_arguments: Optional[str]) -> "Steps[ToolResult]":
         self.calls_used += 1
         spec = self._tools.get(function_name)
         if spec is None:
             available = ", ".join(sorted(self._tools))
-            return f"Error: unknown tool '{function_name}'. Available tools: {available}"
+            return ToolResult(
+                f"unknown tool '{function_name}'. Available tools: {available}", is_error=True
+            )
 
         record: Dict[str, Any] = {
             "workflow_id": self._workflow_id,
@@ -776,14 +825,18 @@ class NodeToolbox:
                 raise ValueError("arguments must be a JSON object")
         except ValueError as e:
             yield self._report(record, started, TOOL_FAILED, "invalid_arguments")
-            return f"Error: invalid arguments for '{function_name}': {e}"
+            return ToolResult(f"invalid arguments for '{function_name}': {e}", is_error=True)
 
         if spec.side_effects:
             approved, reason = yield from self._approved(spec, arguments)
             if not approved:
                 yield self._report(record, started, TOOL_DENIED, "not_approved")
                 because = f" Reason: {reason}" if reason else ""
-                return f"Error: the call to '{function_name}' was not approved.{because}"
+                return ToolResult(
+                    f"the call to '{function_name}' was not approved.{because}",
+                    is_error=True,
+                    denied=True,
+                )
 
         try:
             result = yield Effect(
@@ -796,9 +849,9 @@ class NodeToolbox:
         record["result_chars"] = len(result.text)
         if result.is_error:
             yield self._report(record, started, TOOL_FAILED, "tool_error")
-            return f"Error: {result.text}"
-        yield self._report(record, started, TOOL_SUCCEEDED, None)
-        return cast(str, result.text)
+        else:
+            yield self._report(record, started, TOOL_SUCCEEDED, None)
+        return cast(ToolResult, result)
 
     def _approved(
         self, spec: ToolSpec, arguments: Dict[str, Any]
