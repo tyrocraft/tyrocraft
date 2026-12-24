@@ -451,9 +451,11 @@ class TestNodeAnalysis:
         assert model["not_comparable"] == 1
 
     def test_prompt_capped_and_lessons_segments(self, rec: Recorder) -> None:
+        control, taught = {"group": "control"}, {"group": "lessons"}
+        groups = [{}, control, taught, taught, control, taught]  # the first had no lessons yet
         for i in range(6):
             capped = {"max_tokens_configured": 500} if i % 2 else {}  # absent when not capped
-            rec.run([_task(memory={"used": i}, **capped)])
+            rec.run([_task(memory={"used": i, **groups[i]}, **capped)])
         rec.run([_task(system_prompt_hash="p2")], version="1.1.0")
 
         segments = node_analysis(rec.status, "flow", "a")["segments"]
@@ -468,11 +470,10 @@ class TestNodeAnalysis:
         ]
         [lessons] = segments["lessons"]["comparisons"]
         assert [(s["value"], s["executions"]) for s in lessons["segments"]] == [
-            ("0", 1),
-            ("1–2", 2),
-            ("3–5", 3),
+            ("control", 2),
+            ("lessons", 3),
         ]
-        assert segments["lessons"]["not_comparable"] == 1  # p2's execution: alone in its group
+        assert segments["lessons"]["not_comparable"] == 0  # only executions with lessons count
 
     def test_top_errors(self, rec: Recorder) -> None:
         missing = "At 'root': 'answer' is a required property (schema path: required)"

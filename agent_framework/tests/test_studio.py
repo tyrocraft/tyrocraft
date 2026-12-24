@@ -33,7 +33,12 @@ from agent_framework.core.model_registry import ModelRegistry  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.core.schedules import local_timezone  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
-from agent_framework.tests.test_agent_memory_engine import HEADER, LESSON, FlakyClient  # noqa: E402
+from agent_framework.tests.test_agent_memory_engine import (  # noqa: E402
+    HEADER,
+    LESSON,
+    FlakyClient,
+    without_control_group,
+)
 from agent_framework.tests.test_example_workflows import (  # noqa: E402
     EXAMPLES_DIR,
     FEATURE_EXAMPLES_DIR,
@@ -1074,7 +1079,7 @@ def _memory_runs(
     store_path: Path, tmp_path: Path, workflow: Dict[str, Any], *dry_runs: bool
 ) -> Tuple[FlakyClient, List[Dict[str, Any]]]:
     """Studio runs of a workflow, one per dry_runs flag; the LLM and the first node's lessons."""
-    (tmp_path / "flow.json").write_text(json.dumps(workflow))
+    (tmp_path / "flow.json").write_text(json.dumps(without_control_group(workflow)))
     llm = FlakyClient()
     app = create_app(store_path, tmp_path, llm_client=llm.client, default_model="my-model")
     with TestClient(app) as client:
@@ -1100,10 +1105,11 @@ def test_real_runs_learn_and_get_lessons_from_the_run_store(
         node = next(n for n in nodes if n["node_id"] == "first")
         detail = client.get(f"/api/runs/{second_run['run_id']}/nodes/{node['node_run_id']}")
 
-    assert node["memory"] == {"used": 1, "learned": 1}
+    assert node["memory"] == {"used": 1, "learned": 1, "group": "lessons"}
     assert detail.json()["lessons"] == {
         "used": [{"lesson": LESSON, "node_id": "first", "count": 1, "attempt": 1}],
         "learned": [LESSON],
+        "group": "lessons",
         "attempts": 1,
     }
 

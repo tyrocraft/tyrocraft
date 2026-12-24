@@ -266,6 +266,7 @@ class Lessons(Model):
     used: Any = None
     learned: Any = None
     attempts: Any = None
+    group: Optional[str] = Field(None, description="lessons, control or null (none to get)")
 
 
 class Schedule(Record):
@@ -307,4 +308,5 @@ class NodeMemory(Record):
     used: List[Object] = Field(default_factory=list)
     learned: List[str] = Field(default_factory=list)
     attempts: int = 0
+    group: Optional[str] = None
     recorded_at: Optional[str] = None

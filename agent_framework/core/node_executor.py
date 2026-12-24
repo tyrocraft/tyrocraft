@@ -41,12 +41,16 @@ from openai import OpenAI
 from ..dry_run import DryRunClient, full_instance
 from .agent_component import AgentComponent, ChatCompletionsClient, instruction_prompt
 from .agent_memory import (
+    CONTROL_GROUP,
+    DEFAULT_CONTROL_SHARE,
     DEFAULT_MAX_INJECTED,
     DEFAULT_RETIRE_AFTER,
+    LESSONS_GROUP,
     NodeMemory,
     extract_lessons,
     fingerprint,
     format_prompt,
+    in_control_group,
 )
 from .assets import content_hash
 from .data_router import DataRouter
@@ -1345,7 +1349,15 @@ class NodeExecutor:
         except Exception:
             logger.warning(f"Node {node_id}: recalling agent memory failed", exc_info=True)
             return []
-        self._log_memory(node_id, used=lessons)  # exactly what the prompt gets
+        group = None
+        node_run_id = current_node_run_id.get()
+        if self._status_logger is not None and node_run_id:  # else nobody could compare
+            if any(not m["pinned"] for m in lessons):
+                share = settings.get("control_share", DEFAULT_CONTROL_SHARE)
+                group = CONTROL_GROUP if in_control_group(node_run_id, share) else LESSONS_GROUP
+            if group == CONTROL_GROUP:
+                lessons = [m for m in lessons if m["pinned"]]
+        self._log_memory(node_id, used=lessons, group=group)  # exactly what the prompt gets
         return lessons
 
     def _log_memory(self, node_id: str, **memory: Any) -> None:

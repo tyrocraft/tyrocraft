@@ -21,6 +21,8 @@ run, its most relevant lessons are appended to the system prompt.
   counting half as much :data:`SCORE_HALF_LIFE` runs later.
 - **Effect**: a lesson knows how many executions had it in their prompt
   (``injected``) and how many of those made the mistake again (``recurred``).
+  A random share of the executions runs without its lessons, so analytics can
+  tell whether lessons help (:func:`in_control_group`).
 
 Example:
     >>> from agent_framework.core import NodeMemory, WorkflowEngine
@@ -38,6 +40,10 @@ from .assets import content_hash
 from .nosql_engine import NoSQLEngine, open_store
 
 DEFAULT_MAX_INJECTED = 5
+#: Share of the node executions with lessons that run without them, to compare
+DEFAULT_CONTROL_SHARE = 0.1
+#: The groups compared: executions that got their lessons, and those that did not
+LESSONS_GROUP, CONTROL_GROUP = "lessons", "control"
 #: Runs in a row without the mistake after which a lesson is no longer used
 DEFAULT_RETIRE_AFTER = 30
 #: Runs after which a mistake counts half as much for the ranking
@@ -163,6 +169,12 @@ def format_prompt(lessons: List[Dict[str, Any]], node_id: str) -> str:
 def fingerprint(system_prompt: str, output_schema: Dict[str, Any]) -> str:
     """Identifies what a node asks its LLM for: lessons hold until this changes."""
     return content_hash(json.dumps([system_prompt, output_schema], sort_keys=True))
+
+
+def in_control_group(node_run_id: str, share: float) -> bool:
+    """Whether a node execution runs without its lessons: at random, with the given
+    probability, but the same for every retry of the execution."""
+    return int(content_hash(node_run_id)[:8], 16) < share * 16**8
 
 
 def _score(lesson: Dict[str, Any], runs: int) -> float:

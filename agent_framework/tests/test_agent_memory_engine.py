@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from openai import OpenAI
 
-from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
+from agent_framework.core import WorkflowEngine, WorkflowStatusLogger, node_executor
 from agent_framework.core.agent_memory import NodeMemory
 from agent_framework.tests.records import plain
 from agent_framework.tests.test_status_logger import _client, _two_step_workflow
@@ -50,8 +50,16 @@ class FlakyClient:
         return [p for p in self.prompts if f"the {step} step" in p]
 
 
+def without_control_group(workflow: Dict[str, Any]) -> Dict[str, Any]:
+    """The workflow, whose executions all get their lessons unless it says otherwise."""
+    memory = workflow.setdefault("global_config", {}).setdefault("memory", {})
+    memory.setdefault("control_share", 0)
+    return workflow
+
+
 def _run(llm: FlakyClient, memory: NodeMemory, workflow: Dict[str, Any], **engine: Any) -> Any:
     llm.new_run()
+    without_control_group(workflow)
     result = WorkflowEngine(
         default_model="gpt-4", llm_client=llm.client, memory=memory, **engine
     ).execute(workflow, {})
@@ -203,7 +211,7 @@ class TestNodeExecutionMemory:
         assert (recorded["used"], recorded["learned"]) == ([], [LESSON])
 
         node, recorded = _node_memory(status, second.metadata["run_id"], "first")
-        assert node["memory"] == {"used": 1, "learned": 1}
+        assert node["memory"] == {"used": 1, "learned": 1, "group": "lessons"}
         assert recorded is not None
         assert recorded["used"] == [
             {"lesson": LESSON, "node_id": "first", "count": 1, "attempt": 1}
@@ -222,7 +230,7 @@ class TestNodeExecutionMemory:
         llm = FlakyClient(always_invalid=True)
         result = WorkflowEngine(
             default_model="gpt-4", llm_client=llm.client, memory=memory, status_logger=status
-        ).execute(_two_step_workflow(), {})
+        ).execute(without_control_group(_two_step_workflow()), {})
         assert not result.success
 
         node, recorded = _node_memory(status, result.metadata["run_id"], "first")
@@ -249,6 +257,28 @@ class TestNodeExecutionMemory:
         ]
         assert recorded["learned"] == [LESSON]
         assert node["memory"] == {"used": 1, "learned": 1}
+
+    def test_control_group_runs_without_its_lessons_but_with_pinned_ones(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()
+        workflow = _two_step_workflow()
+        workflow["global_config"] = {"memory": {"control_share": 0.5}}
+        _run(llm, memory, workflow, status_logger=status)
+        monkeypatch.setattr(node_executor, "in_control_group", lambda _, share: share == 0.5)
+        llm.prompts.clear()
+        result = _run(llm, memory, workflow, status_logger=status)
+        node, recorded = _node_memory(status, result.metadata["run_id"], "first")
+        assert node["memory"] == {"used": 0, "learned": 1, "group": "control"}
+        assert recorded is not None and recorded["group"] == "control"
+        assert not any(HEADER in p for p in llm.prompts)
+        (lesson,) = memory.recall("two_steps", "first")
+        assert (lesson["count"], lesson["injected"]) == (2, 0)
+
+        memory.store.update(memory.collection, {}, {"pinned": True})
+        result = _run(llm, memory, workflow, status_logger=status)
+        node, _ = _node_memory(status, result.metadata["run_id"], "first")
+        assert node["memory"] == {"used": 1, "learned": 1}  # nothing to compare
 
     def test_workflow_scope_names_the_node_a_lesson_came_from(self) -> None:
         llm, memory, status = FlakyClient(), NodeMemory(), WorkflowStatusLogger()

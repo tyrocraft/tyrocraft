@@ -661,6 +661,13 @@
               "minimum": 0,
               "default": 30,
               "description": "Runs in a row without the mistake after which a lesson is no longer used, until the mistake is made again (0: never)"
+            },
+            "control_share": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.5,
+              "default": 0.1,
+              "description": "Share of the node executions with lessons that run without them, picked at random, to measure whether lessons help (needs a status logger; 0: none). Pinned lessons are always used."
             }
           },
           "additionalProperties": false

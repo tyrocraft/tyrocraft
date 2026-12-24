@@ -502,8 +502,8 @@ function payloadPanel(payload, title, key, name) {
       : jsonBox(payload.data, key, title, name));
 }
 
-function memoryCounts(used, learned) {
-  return `${used} used · ${learned} learned`;
+function memoryCounts(used, learned, group) {
+  return `${used} used · ${learned} learned${group === "control" ? " · control group" : ""}`;
 }
 
 // A node execution's lessons: those its prompt got ("Lessons from previous runs") and those it
@@ -522,11 +522,13 @@ function lessonsPanel(node, lessons) {
           m.count ? ` · seen in ${m.count} ${m.count === 1 ? "run" : "runs"}` : "",
           lessons.attempts > 1 ? ` · from attempt ${m.attempt}` : "",
         ].join("")))))
-      : el("p", { class: "muted" }, "None: there were no lessons yet."),
+      : el("p", { class: "muted" }, lessons?.group === "control"
+        ? "None: this execution was picked at random to run without its lessons, to measure whether they help."
+        : "None: there were no lessons yet."),
     el("h4", {}, "Learned from this execution"),
     learned.length
       ? el("ul", {}, learned.map((lesson) => el("li", {}, lesson)))
-      : el("p", { class: "muted" }, "Nothing: no output was rejected or flagged for review."));
+      : el("p", { class: "muted" }, "Nothing: no output was rejected."));
 }
 
 // Input on the left, output on the right; name: the downloads' file name stem
@@ -1009,7 +1011,7 @@ function nodePanel(run, nodeId) {
     el("dl", { class: "panel-facts" },
       [["Duration", duration(chosen.duration_ms)], ["Attempts", chosen.attempts], ["Model", chosen.model],
         ["Tokens", chosen.total_tokens], ["Tool calls", chosen.tool_calls],
-        ["Memory", chosen.memory ? memoryCounts(chosen.memory.used, chosen.memory.learned) : null]]
+        ["Memory", chosen.memory ? memoryCounts(chosen.memory.used, chosen.memory.learned, chosen.memory.group) : null]]
         .filter(([, value]) => value !== null && value !== undefined && value !== "")
         .map(([term, value]) => el("div", {}, el("dt", {}, term), el("dd", {}, value)))),
     chosen.child_run_id ? childRunLink(run, chosen.child_run_id) : null,

@@ -41,6 +41,7 @@ from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .agent_component import CUT_OFF_ERROR
+from .agent_memory import CONTROL_GROUP, LESSONS_GROUP
 from .status_logger import ABANDONED, FAILED, SKIPPED, SUCCEEDED, WorkflowStatusLogger
 
 DEFAULT_LAST_RUNS = 50
@@ -506,7 +507,7 @@ def workflow_history(
 
 # ----------------------------------------------------------- node analysis
 
-LESSON_BUCKETS = ("off", "0", "1–2", "3–5", "6+")
+LESSON_GROUPS = {CONTROL_GROUP: "without (control group)", LESSONS_GROUP: "with lessons"}
 _SEGMENT_KPIS = (
     "executions",
     "failure_rate",
@@ -560,12 +561,10 @@ def _settings(node: Record) -> Dict[str, Any]:
     }
 
 
-def _lessons_bucket(node: Record) -> str:
+def _lessons_group(node: Record) -> Optional[str]:
+    """Whether the execution got its lessons or, at random, not (None: it had none to get)."""
     memory = node.get("memory")
-    if not isinstance(memory, dict):
-        return "off"
-    used = memory.get("used", 0)
-    return "0" if used == 0 else "1–2" if used <= 2 else "3–5" if used <= 5 else "6+"
+    return memory.get("group") if isinstance(memory, dict) else None
 
 
 def _segments(
@@ -633,8 +632,8 @@ def node_analysis(
     ``segments`` compares by ``model`` and ``system_prompt`` among executions whose
     other settings (model, system prompt, LLM parameters but ``max_tokens``, tool
     definitions) are equal, and by ``capped`` (``max_tokens`` lowered by the
-    token budget) and ``lessons`` (lessons in the prompt: off, 0, 1–2, 3–5, 6+)
-    among those whose settings are all equal. Each comparison lists the settings
+    token budget) and ``lessons`` (``lessons`` in the prompt, or left out at
+    random: ``control``) among those whose settings are all equal. Each comparison lists the settings
     it ``held`` and its segments' KPIs; ``not_comparable`` counts the executions
     that had no other value to be compared with. Only executions with the last
     LLM request fields count.
@@ -643,7 +642,8 @@ def node_analysis(
     response, ``correction``: of the one before, quoted on a retry, ``failure``: the
     error type a failed execution ended with), ``field`` and ``rule`` (see
     :func:`error_group`), most executions first: ``executions``, ``count``,
-    ``share`` of the node's executions, ``last_seen`` and the latest ``example``.
+    ``share`` of the node's executions, ``with_lessons`` (executions that got it
+    with lessons in their prompt), ``last_seen`` and the latest ``example``.
     """
     _, _, counted = _runs(status, workflow_id, last)
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -703,7 +703,13 @@ def _analyze_node(
             min_sample,
         ),
         "lessons": _segments(
-            tasks, "lessons", _lessons_bucket, settings, {}, LESSON_BUCKETS.index, min_sample
+            [n for n in tasks if _lessons_group(n) in LESSON_GROUPS],
+            "lessons",
+            _lessons_group,
+            settings,
+            LESSON_GROUPS,
+            list(LESSON_GROUPS).index,
+            min_sample,
         ),
     }
 
@@ -727,7 +733,10 @@ def _analyze_node(
             kind = node.get("error_cause") or node.get("error_type") or "unknown"
             add("failure", "", kind, node, node.get("error") or kind)
     ranked = sorted(errors.values(), key=lambda e: len(e["runs"]), reverse=True)[:top]
+    taught = {n["node_run_id"] for n in tasks if _lessons_group(n) == LESSONS_GROUP}
     for entry in ranked:
-        entry["executions"] = len(entry.pop("runs"))
+        runs = entry.pop("runs")
+        entry["executions"] = len(runs)
+        entry["with_lessons"] = len(runs & taught)
         entry["share"] = entry["executions"] / len(executions)
     return {"executions": len(executions), "segments": segments, "errors": ranked}

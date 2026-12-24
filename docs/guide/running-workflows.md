@@ -96,7 +96,7 @@ memory.clear("feedback_pipeline", node_id="summarize")     # forget them
 ```
 
 ```json
-"global_config": {"memory": {"enabled": true, "max_injected": 5, "workflow_scope": false, "retire_after": 30}}
+"global_config": {"memory": {"enabled": true, "max_injected": 5, "workflow_scope": false, "retire_after": 30, "control_share": 0.1}}
 ```
 
 - **Process only.** Lessons come from execution metadata, never from workflow input, node inputs or node outputs: a lesson names the field and the rule of the output schema, not the value that was rejected (list indices and keys of dynamic objects become `*`). Lessons stored by earlier versions did quote values: they are never used, and stay in the store until `memory.clear(workflow_id)`.
@@ -104,7 +104,8 @@ memory.clear("feedback_pipeline", node_id="summarize")     # forget them
 - **Current.** A lesson holds for the system prompt and output schema it was learned with, whatever the workflow's `version`: change one of them and the node starts without lessons, change it back and they are there again. After `retire_after` runs in a row without the mistake (default 30, 0: never) a lesson is no longer used, until the mistake is made again.
 - **Relevance.** A lesson counts at most once per workflow run (`run_id`), so a loop repeating an error does not inflate it. A node gets up to `max_injected` lessons: those of the most frequent mistakes first, a run counting half as much 10 runs later.
 - **Effect.** Each lesson counts the node executions that had it in their prompt (`injected`) and those of them that made the mistake all the same (`recurred`). Executions whose LLM request failed count for nothing.
-- **Traceable.** Each lesson keeps `count` (runs with the mistake), `first_seen`, `last_seen`, `last_run_id` and, with a status logger, `node_run_id`. With a status logger, each node execution also keeps the lessons its prompt got (`used`, as they were then, with the `attempt` that first got each) and those it learned, in the `workflow_node_memory` collection (`status.get_node_memory(run_id, node_run_id)`), and its record has the counts (`"memory": {"used": 1, "learned": 0}`; no `memory` when memory was off for the node).
+- **Control group.** With a status logger, a random share of the node executions that have lessons (`control_share`, default 10%, 0: none) runs without them, the retries of an execution like its first attempt. [Analytics](analytics.md) compares the two groups and recommends switching memory off for a node only if lessons make it worse by more than chance.
+- **Traceable.** Each lesson keeps `count` (runs with the mistake), `first_seen`, `last_seen`, `last_run_id` and, with a status logger, `node_run_id`. With a status logger, each node execution also keeps the lessons its prompt got (`used`, as they were then, with the `attempt` that first got each) and those it learned, in the `workflow_node_memory` collection (`status.get_node_memory(run_id, node_run_id)`), and its record has the counts (`"memory": {"used": 1, "learned": 0, "group": "lessons"}`; `group` is `control` for the control group and absent if there were no lessons to give; no `memory` when memory was off for the node).
 - **Opt out** per node with `"agent_component": {"memory": false}`, or for the workflow with `"enabled": false`.
 - **Storage.** In-memory TinyDB by default; pass any `NoSQLEngine` (`open_store(path)` or your own backend). Recording is safe between threads and, with SQLite, between processes. A file-backed TinyDB is rewritten on every write, so for large histories or several processes use a SQLite store (see [Choosing a store](stores.md)).
 - **Never breaks a workflow.** A failing memory store is logged as a warning; the node still runs.

@@ -554,6 +554,7 @@ class WorkflowStatusLogger:
         node_id: str,
         used: Optional[List[Dict[str, Any]]] = None,
         learned: Optional[List[str]] = None,
+        group: Optional[str] = None,
     ) -> None:
         """Record the agent memory of a node execution, attempt by attempt.
 
@@ -562,7 +563,10 @@ class WorkflowStatusLogger:
         seen it); ``learned``: the lessons an attempt recorded. Each attempt of
         the node (a retry builds its prompt anew) adds the lessons not recorded
         yet; a used lesson keeps the ``attempt`` that first got it and its
-        ``count`` then. The node's record gets the counts (``memory``).
+        ``count`` then. ``group``: whether the execution got its lessons
+        (``lessons``) or was picked to run without (``control``); that of the first
+        attempt counts, as a retry may get the lesson of its own failure. The
+        node's record gets the counts and the group (``memory``).
         """
         key = {"run_id": run_id, "node_run_id": node_run_id}
         document = self.store.find_one(self.memory_collection, key)
@@ -581,6 +585,8 @@ class WorkflowStatusLogger:
             attempt = document["attempts"] + 1
             seen = {(m["node_id"], m["lesson"]) for m in document["used"]}
             changes["attempts"] = attempt
+            if attempt == 1 and group is not None:
+                changes["group"] = group
             changes["used"] = document["used"] + [
                 {
                     "lesson": m["lesson"],
@@ -595,7 +601,9 @@ class WorkflowStatusLogger:
             changes["learned"] = list(dict.fromkeys([*document["learned"], *learned]))
         document = {**document, **changes}
         self.store.update(self.memory_collection, key, changes)
-        counts = {"used": len(document["used"]), "learned": len(document["learned"])}
+        counts: Dict[str, Any] = {k: len(document[k]) for k in ("used", "learned")}
+        if "group" in document:
+            counts["group"] = document["group"]
         self.store.update(self.nodes_collection, {"node_run_id": node_run_id}, {"memory": counts})
 
     def get_node_memory(self, run_id: str, node_run_id: str) -> Optional[NodeMemory]:

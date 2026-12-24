@@ -15,6 +15,7 @@ from agent_framework.core.agent_memory import (
     NodeMemory,
     extract_lessons,
     format_prompt,
+    in_control_group,
     lesson_from_error,
 )
 from agent_framework.core.nosql_engine import TinyDBEngine, open_store
@@ -115,6 +116,14 @@ def _record_runs(path, worker, start):
     start.wait()
     for run in range(10):
         memory.record("wf", "a", "1", ["L"], run_id=f"{worker}-{run}")
+
+
+def test_control_group_is_random_with_the_given_share_and_stable():
+    ids = [str(i) for i in range(5000)]
+    picked = [i for i in ids if in_control_group(i, 0.1)]
+    assert 400 < len(picked) < 600
+    assert picked == [i for i in ids if in_control_group(i, 0.1)]
+    assert not any(in_control_group(i, 0) for i in ids)
 
 
 def _runs(memory, times, lessons):
@@ -316,6 +325,7 @@ class TestMemorySchema:
                 "max_injected": 3,
                 "workflow_scope": True,
                 "retire_after": 9,
+                "control_share": 0.2,
             }
         }
         workflow["nodes"][0]["agent_component"]["memory"] = False
