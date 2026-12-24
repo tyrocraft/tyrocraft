@@ -23,7 +23,7 @@ The Inbox may also list **Workflow recommendations**: suggestions for improving 
 
 ## Approve lessons
 
-A workflow can learn from what people do for its failed steps: a note that made a step succeed, or an output someone entered. The Inbox lists them under **Lessons to approve**. No run waits for them, and none is used before someone approves it.
+A workflow can learn from what people do for its failed steps: a note that made a step succeed, or an output someone entered. An AI assistant connected to the framework can suggest lessons too. The Inbox lists them under **Lessons to approve**. No run waits for them, and none is used before someone approves it.
 
 1. Read the lesson. Take out names and other confidential data, because it would be sent to the model with every run.
 2. Change its words if you like, then click **Approve**. The step is told it from the next run on.

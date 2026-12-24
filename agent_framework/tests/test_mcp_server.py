@@ -125,7 +125,46 @@ def test_offers_the_workflow_tools(session: Session, workflows: Path) -> None:
             "get_execution_events",
             "resume_execution",
             "cancel_execution",
+            "get_lessons",
+            "propose_lesson",  # no tool approves, changes or deletes one: people do
         }
+
+    session(scenario)
+
+
+def test_lessons_are_listed_and_proposed_but_not_used(session: Session) -> None:
+    async def scenario(client: Client) -> None:
+        run = await _call(
+            client,
+            "execute_workflow",
+            file=SUMMARY,
+            workflow_input=_example(SUMMARY),
+            dry_run=True,
+        )
+        status = await _status(client, run["run_id"], _done)
+        node = next(n["node_id"] for n in status["nodes"] if n["node_type"] == "task")
+        assert await _call(client, "get_lessons") == {"lessons": []}
+
+        proposal = {"run_id": run["run_id"], "node_id": node, "lesson": "Be  brief."}
+        proposed = await _call(client, "propose_lesson", **proposal)
+        assert (proposed["status"], proposed["pinned"]) == ("proposed", False)
+        assert (proposed["lesson"], proposed["proposed_by"]) == ("Be brief.", "mcp")
+        assert proposed["workflow_id"] == status["workflow_id"]
+        again = await _call(client, "propose_lesson", **proposal)
+        assert (again["lesson_id"], again["count"]) == (proposed["lesson_id"], 1)
+
+        listed = await _call(client, "get_lessons", workflow_id=status["workflow_id"])
+        assert [m["lesson_id"] for m in listed["lessons"]] == [proposed["lesson_id"]]
+        assert await _call(client, "get_lessons", status="active") == {"lessons": []}
+        assert await _call(client, "get_lessons", workflow_id="other") == {"lessons": []}
+
+        for wrong, message in (
+            ({"run_id": "nope"}, "No run 'nope'"),
+            ({"node_id": "nope"}, "No task node 'nope' ran"),
+            ({"lesson": " "}, "1 to 1000 characters"),
+            ({"lesson": "x" * 1001}, "1 to 1000 characters"),
+        ):
+            assert message in await _error(client, "propose_lesson", **{**proposal, **wrong})
 
     session(scenario)
 

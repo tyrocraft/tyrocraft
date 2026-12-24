@@ -556,6 +556,15 @@ class MemoryLessonList(Model):
     )
 
 
+class LessonProposalRequest(Model):
+    """``POST /api/lessons``."""
+
+    run_id: str = Field(description="The run that shows what the lesson is about")
+    node_id: str = Field(description="A task node that ran in it")
+    lesson: str = Field(description="What to tell the node, at most 1000 characters")
+    proposed_by: Optional[str] = None
+
+
 class LessonReviewRequest(Model):
     """``POST /api/lessons/{id}/approve|reject``."""
 

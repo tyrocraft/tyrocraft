@@ -31,6 +31,10 @@ or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
   abandoned run as a new run, also with a changed version of its workflow or from an
   earlier node
 - ``cancel_execution(run_id)``: cancel a running or suspended run
+- ``get_lessons(workflow_id, status)``: what nodes learned from earlier runs, and whether
+  it helps
+- ``propose_lesson(run_id, node_id, lesson)``: suggest a lesson. Only people approve,
+  change or delete lessons: no tool does
 
 A tool whose request the client refuses (an ``ApplicationError``) fails with its
 error.
@@ -49,7 +53,7 @@ from agent_framework.application.errors import ApplicationError
 from agent_framework.application.models import dump
 from agent_framework.interfaces.client.protocol import AsyncClient
 
-#: Who cancels a run through the MCP server, as the run's records say
+#: Who cancels a run or proposes a lesson through the MCP server, as the records say
 RESPONDER = "mcp"
 
 Run = Dict[str, Any]
@@ -266,5 +270,32 @@ def build_server(client: AsyncClient) -> MCPServer:
     async def cancel_execution(run_id: str) -> Dict[str, Any]:
         """Cancel a running or suspended run, and its open escalations."""
         return await call(client.cancel_run, run_id, RESPONDER)
+
+    @server.tool()
+    async def get_lessons(
+        workflow_id: Optional[str] = None,
+        status: Optional[Literal["active", "proposed", "rejected"]] = None,
+    ) -> Dict[str, Any]:
+        """The lessons nodes learned from earlier runs, newest first, of all workflows or one.
+
+        ``text`` (or else ``lesson``) is what the node is told. ``count``: runs with the
+        mistake; ``clean_runs``: runs in a row without it since; ``injected``: executions
+        told the lesson, ``recurred`` of which made the mistake all the same.
+        ``current: false``: not used, the node's prompt or schema changed. ``proposed``
+        ones wait for a person's approval.
+        """
+        listing = await call(client.list_lessons, workflow_id, status)
+        return {"lessons": listing["lessons"]}
+
+    @server.tool()
+    async def propose_lesson(run_id: str, node_id: str, lesson: str) -> Dict[str, Any]:
+        """Propose a lesson for a task node, from what it did in the run ``run_id``.
+
+        It waits in the Studio's Inbox and is not used before a person approves it. Write
+        one general instruction to the node (at most 1000 characters) that holds for any
+        input, without data of the run. Check get_lessons first; a lesson proposed before
+        is returned with its ``status``.
+        """
+        return await call(client.propose_lesson, run_id, node_id, lesson, RESPONDER)
 
     return server

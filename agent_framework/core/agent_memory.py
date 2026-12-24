@@ -38,7 +38,7 @@ Example:
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from .agent_component import CUT_OFF_ERROR, DERIVED_FIELD_ERROR
 from .assets import content_hash
@@ -225,8 +225,12 @@ def fingerprint(system_prompt: str, output_schema: Dict[str, Any]) -> str:
     return content_hash(json.dumps([system_prompt, output_schema], sort_keys=True))
 
 
-def _checked(text: str) -> str:
-    """A lesson's text on one line."""
+def checked_lesson(text: str) -> str:
+    """A lesson's text on one line.
+
+    Raises:
+        ValueError: It is empty or too long
+    """
     text = " ".join(text.split())
     if not text or len(text) > MAX_NOTE_LENGTH:
         raise ValueError(f"A lesson has 1 to {MAX_NOTE_LENGTH} characters, not {len(text)}")
@@ -354,10 +358,10 @@ class NodeMemory:
         run_id: str,
         node_run_id: Optional[str] = None,
         proposed_by: Optional[str] = None,
-    ) -> None:
+    ) -> Dict[str, Any]:
         """Store what a person told or gave a node as a lesson that waits for approval
-        (:meth:`review`). It may hold business data, so it is not used before. The same
-        lesson is not proposed again once it was approved or rejected."""
+        (:meth:`review`); the lesson. It may hold business data, so it is not used before.
+        The same lesson is not proposed again once it was approved or rejected."""
         lesson = _truncate(lesson, MAX_NOTE_LENGTH)
         now = _now()
         key = {
@@ -377,6 +381,7 @@ class NodeMemory:
                 self.store.update_one(
                     self.collection, key, {**seen, "count": existing["count"] + 1}
                 )
+            return cast(Dict[str, Any], self.store.find_one(self.collection, key))
 
     def lessons(
         self, workflow_id: Optional[str] = None, status: Optional[str] = None
@@ -444,7 +449,7 @@ class NodeMemory:
             "reviewed_at": _now(),
         }
         if approve and text is not None:
-            changes["text"] = _checked(text)
+            changes["text"] = checked_lesson(text)
         with self.store.transaction():
             status = self.get(lesson_id)["status"]
             if status != PROPOSED:
@@ -462,7 +467,7 @@ class NodeMemory:
             LessonConflict: It is not in use (proposed or rejected)
             ValueError: The text is empty or too long
         """
-        changes: Dict[str, Any] = {} if text is None else {"text": _checked(text)}
+        changes: Dict[str, Any] = {} if text is None else {"text": checked_lesson(text)}
         if pinned is not None:
             changes["pinned"] = pinned
         with self.store.transaction():

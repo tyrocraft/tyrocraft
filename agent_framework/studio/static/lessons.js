@@ -1,7 +1,7 @@
 "use strict";
 // Workflow Studio: the lessons of the agent memory (GET api/lessons). A workflow's analytics page
 // lists its lessons, to reword, pin or delete (PUT, DELETE api/lessons/<id>); the Inbox asks to
-// approve those proposed from what people did (POST api/lessons/<id>/approve|reject). Uses el,
+// approve those proposed by people or over MCP (POST api/lessons/<id>/approve|reject). Uses el,
 // fill, icon, badge, time, route, fetchJson, needName, responder and updateInboxCount from app.js,
 // and sendJson from schedules.js.
 
@@ -16,20 +16,23 @@ function lessonState(lesson) {
   return ["running", "learned", "Used while the mistake is recent"];
 }
 
+// Who a lesson is from; "mcp" is what the MCP server's tools give as their name
+const proposer = (lesson) => (lesson.proposed_by === "mcp" ? "an AI assistant (MCP)" : lesson.proposed_by || "a person");
+
 const times = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // What is known about a lesson's use and effect
 function lessonFacts(lesson) {
   const run = el("a", { href: `#/runs/${encodeURIComponent(lesson.last_run_id)}` }, time(lesson.last_seen));
   if (lesson.status !== "active") {
-    return ["From ", lesson.proposed_by || "a person", " in the run of ", run,
+    return ["From ", proposer(lesson), " in the run of ", run,
       lesson.reviewed_by ? `, rejected by ${lesson.reviewed_by}` : ""];
   }
   const effect = lesson.injected
     ? ` In the prompt of ${times(lesson.injected, "execution")}, ${lesson.recurred || "none"} of which made the mistake again.`
     : " Not in a prompt yet.";
   if (lesson.proposed_by || lesson.reviewed_by) {
-    return ["From ", lesson.proposed_by || "a person", `, approved by ${lesson.reviewed_by}. Last seen `, run, ".",
+    return ["From ", proposer(lesson), `, approved by ${lesson.reviewed_by}. Last seen `, run, ".",
       lesson.injected ? ` In the prompt of ${times(lesson.injected, "execution")}.` : " Not in a prompt yet."];
   }
   return [`Mistake made in ${times(lesson.count, "run")}, last `, run,
@@ -131,7 +134,7 @@ async function proposedLessons(filter) {
   if (!data.lessons.length) return null;
   return [
     el("h3", {}, "Lessons to approve"),
-    el("p", { class: "muted" }, "People helped these nodes after a failure. Approve what they should always be told, " +
+    el("p", { class: "muted" }, "From people who helped a failed node, or from an AI assistant. Approve what the nodes should always be told, " +
       "in other words if you like. Check for personal or confidential data: it would be sent with every run."),
     data.lessons.map((lesson) => lessonCard(lesson, route, { workflow: true })),
   ];

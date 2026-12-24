@@ -1,4 +1,4 @@
-"""Lessons of the agent memory: list, review, change and delete them.
+"""Lessons of the agent memory: list, propose, review, change and delete them.
 
 Each function takes an :class:`~.context.AppContext` and returns a model of
 :mod:`.models`; failures raise an :class:`~.errors.ApplicationError`.
@@ -7,7 +7,14 @@ Each function takes an :class:`~.context.AppContext` and returns a model of
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
-from ..core.agent_memory import ACTIVE, PROPOSED, REJECTED, LessonConflict, NodeMemory
+from ..core.agent_memory import (
+    ACTIVE,
+    PROPOSED,
+    REJECTED,
+    LessonConflict,
+    NodeMemory,
+    checked_lesson,
+)
 from .analytics import responder_name
 from .context import AppContext
 from .errors import BadRequest, Conflict, Invalid, NotFound
@@ -34,6 +41,36 @@ def list_lessons(
         proposed_count=sum(m["status"] == PROPOSED for m in found),
         old_count=old,
     )
+
+
+def propose_lesson(
+    ctx: AppContext, run_id: str, node_id: str, lesson: str, proposed_by: Any
+) -> MemoryLesson:
+    """Propose a lesson for a task node, from what it did in a run. It is not used before a
+    person approves it; one proposed before is returned as it is (``status``).
+
+    Raises:
+        NotFound: No such run, or no task node of that id ran in it
+        Invalid: An empty or too long lesson, or no name of who proposes it
+    """
+    proposed_by = responder_name(proposed_by)
+    with ctx.status() as logger:
+        run = logger.get_run(run_id)
+    if run is None:
+        raise NotFound(f"No run '{run_id}'")
+    ran = [n for n in run.nodes or [] if n.node_id == node_id and n.node_type == "task"]
+    if not ran or not run.workflow_id:
+        raise NotFound(f"No task node '{node_id}' ran in run '{run_id}'")
+    with _changing(ctx) as memory:
+        proposed = memory.propose(
+            run.workflow_id,
+            node_id,
+            checked_lesson(lesson),
+            run_id,
+            ran[-1].node_run_id,
+            proposed_by,
+        )
+    return MemoryLesson.model_validate(proposed)
 
 
 def review_lesson(

@@ -450,6 +450,17 @@ class ClientContract:
         with self.raises(BadRequest):
             client.list_lessons(status="nope")
 
+        run_id = client.list_runs().runs[-1].run_id
+        proposed = client.propose_lesson(run_id, "a", "New", "ann")
+        assert (proposed.status, proposed.workflow_id) == ("proposed", "flow")
+        assert (proposed.last_run_id, proposed.proposed_by) == (run_id, "ann")
+        client.review_lesson(proposed.lesson_id, "reject", "ben")
+        assert client.propose_lesson(run_id, "a", "New", "ann").status == "rejected"
+        with self.raises(Invalid):
+            client.propose_lesson(run_id, "a", "New", " ")
+        with self.raises(NotFound):
+            client.propose_lesson("nope", "a", "New", "ann")
+
         assert client.delete_lesson(ids["L"]).deleted == 1
         with self.raises(NotFound):
             client.delete_lesson(ids["L"])

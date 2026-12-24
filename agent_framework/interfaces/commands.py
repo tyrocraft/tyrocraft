@@ -183,6 +183,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("recommendations", "acknowledge", "acknowledge"),
     Command("recommendations", "dismiss", "dismiss"),
     Command("lessons", "list", "list_lessons"),
+    Command("lessons", "propose", "propose_lesson"),
     Command("lessons", "approve", "review_lesson", {"verb": "approve"}),
     Command("lessons", "reject", "review_lesson", {"verb": "reject"}, ("text",)),
     Command("lessons", "change", "change_lesson", {}, ("pinned",)),

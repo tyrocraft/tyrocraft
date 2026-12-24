@@ -68,6 +68,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | POST /api/recommendations/{id}/acknowledge. Raises Invalid, NotFound. |
 | `agent-framework recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/dismiss. Raises Invalid, NotFound. |
 | `agent-framework lessons list` | `--workflow-id WORKFLOW_ID` `--status STATUS` | all | GET /api/lessons: what nodes learned (status: active, proposed or rejected). Raises BadRequest. |
+| `agent-framework lessons propose` | `run_id` `node_id` `lesson` `proposed_by` | all | POST /api/lessons: propose a lesson for a task node, from what it did in a run, for a person to approve. Raises NotFound, Invalid. |
 | `agent-framework lessons approve` | `lesson_id` `--responder RESPONDER` `--text TEXT` | all | POST /api/lessons/{id}/approve\|reject: decide on a proposed lesson (text: in other words). Raises NotFound, Conflict, Invalid. |
 | `agent-framework lessons reject` | `lesson_id` `--responder RESPONDER` | all | POST /api/lessons/{id}/approve\|reject: decide on a proposed lesson (text: in other words). Raises NotFound, Conflict, Invalid. |
 | `agent-framework lessons change` | `lesson_id` `--text TEXT` | all | PUT /api/lessons/{id}: reword, pin or unpin a lesson in use. Raises NotFound, Conflict, Invalid. |

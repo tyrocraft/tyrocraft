@@ -746,6 +746,26 @@ class Operations:
 
     @operation
     @staticmethod
+    def propose_lesson(
+        run_id: str, node_id: str, lesson: str, proposed_by: Any
+    ) -> Call[models.MemoryLesson]:
+        """``POST /api/lessons``: propose a lesson for a task node, from what it did in a run,
+        for a person to approve. Raises ``NotFound``, ``Invalid``."""
+        return Call(
+            lambda ctx: lessons_uc.propose_lesson(ctx, run_id, node_id, lesson, proposed_by),
+            models.MemoryLesson,
+            "POST",
+            "/api/lessons",
+            body={
+                "run_id": run_id,
+                "node_id": node_id,
+                "lesson": lesson,
+                "proposed_by": proposed_by,
+            },
+        )
+
+    @operation
+    @staticmethod
     def review_lesson(
         lesson_id: str, verb: str, responder: Any, text: Optional[str] = None
     ) -> Call[models.MemoryLesson]:

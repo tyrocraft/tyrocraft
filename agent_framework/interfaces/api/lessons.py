@@ -10,6 +10,7 @@ from ...application.errors import BadRequest
 from ...application.models import (
     DeletedLessons,
     LessonChangeRequest,
+    LessonProposalRequest,
     LessonReviewRequest,
     MemoryLesson,
     MemoryLessonList,
@@ -25,6 +26,16 @@ async def list_lessons(
 ) -> MemoryLessonList:
     """The lessons of every workflow or one, newest first, and how many wait for approval."""
     return await run_in_threadpool(lessons_uc.list_lessons, ctx, workflow_id, status)
+
+
+@router.post("/lessons", **returns(MemoryLesson), openapi_extra=body(LessonProposalRequest))
+async def propose_lesson(request: Request, ctx: Ctx) -> MemoryLesson:
+    """Propose a lesson for a task node, from what it did in a run, for a person to approve."""
+    refused = BadRequest("Send a JSON object with run_id, node_id, lesson and proposed_by")
+    new = await request_model(request, LessonProposalRequest, refused)
+    return await run_in_threadpool(
+        lessons_uc.propose_lesson, ctx, new.run_id, new.node_id, new.lesson, new.proposed_by
+    )
 
 
 @router.delete("/lessons/old", **returns(DeletedLessons))
