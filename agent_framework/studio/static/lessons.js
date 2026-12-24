@@ -17,8 +17,9 @@ function lessonState(lesson) {
   return ["running", "learned", "Used while the mistake is recent"];
 }
 
-// Who a lesson or suggestion is from; "mcp" is what the MCP server's tools give as their name
-const proposer = (lesson) => (lesson.proposed_by === "mcp" ? "an AI assistant (MCP)" : lesson.proposed_by || "a person");
+// Who a lesson or suggestion is from; "mcp" and "mcp:<name>" are what the MCP server's tools give as theirs
+const proposer = (lesson) => ({ mcp: "an AI assistant (MCP)", "mcp:improvement": "the improvement workflows" }[lesson.proposed_by]
+  ?? (lesson.proposed_by?.startsWith("mcp:") ? `${lesson.proposed_by.slice(4)} (MCP)` : lesson.proposed_by || "a person"));
 
 const times = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 

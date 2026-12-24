@@ -78,6 +78,7 @@ The five parts of a **Cron** time are minute, hour, day of the month, month and 
 Good to know:
 
 - Schedules only work while the Studio is running. Runs missed while it was stopped are not made up.
+- *Improve workflows* comes with the Studio: it [suggests improvements](track-quality.md#let-the-studio-suggest-improvements) once a week. It is the exception to the rule above: a missed run starts with the Studio. You can change it, switch it off or delete it.
 - If the last run is still active when the next one is due, the next one is skipped, unless you choose **Allow overlapping runs**.
 - If a workflow usually takes longer than the time between its runs, the schedule is refused: choose a longer interval or allow overlapping runs.
 - Switch a schedule off under **Enabled** to pause it, or **Delete** it. **Last run** shows whether it started, and why not.

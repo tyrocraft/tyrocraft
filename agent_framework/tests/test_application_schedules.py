@@ -9,6 +9,9 @@ from agent_framework.application import schedules as uc
 from agent_framework.application.context import AppContext
 from agent_framework.application.errors import BadRequest, Invalid, NotFound
 from agent_framework.application.models import dump
+from agent_framework.core.records import Schedule
+from agent_framework.core.schedules import ScheduleWaits
+from agent_framework.dry_run import DryRunClient
 from agent_framework.tests.test_studio import EXAMPLES_DIR, _triage_input
 
 FILE = "support_ticket_triage.json"
@@ -82,3 +85,43 @@ def test_bad_document_is_bad_request(ctx: AppContext) -> None:
 
 def test_an_unknown_run_is_not_active(ctx: AppContext) -> None:
     assert uc.run_active(ctx, "missing") is False
+
+
+class TestShipped:
+    @staticmethod
+    def _shipped(ctx: AppContext) -> Schedule:
+        uc.ship_schedules(ctx)
+        return next(s for s in uc.list_schedules(ctx).schedules if s.bundled)
+
+    def test_a_project_gets_each_once(self, ctx: AppContext) -> None:
+        shipped = self._shipped(ctx)
+        assert (shipped.enabled, shipped.catch_up, shipped.input) == (True, True, {})
+        uc.update_schedule(ctx, shipped.schedule_id, {"cron": "0 6 * * 5"})
+        uc.ship_schedules(ctx)
+        kept = {s.bundled: s.cron for s in uc.list_schedules(ctx).schedules}
+        assert set(kept) == set(uc.BUNDLED) and kept[shipped.bundled] == "0 6 * * 5"
+        for schedule in uc.list_schedules(ctx).schedules:
+            uc.delete_schedule(ctx, schedule.schedule_id)
+        uc.ship_schedules(ctx)
+        assert uc.list_schedules(ctx).schedules == []  # stay deleted
+
+    @pytest.mark.parametrize("name", list(uc.BUNDLED))
+    def test_can_run_and_be_changed(self, ctx: AppContext, name: str) -> None:
+        file, cron = uc.BUNDLED[name]
+        saved = uc.create_schedule(ctx, {"workflow_file": file, "cron": cron})
+        assert saved.workflow_id == name
+
+    def test_waits_for_a_model_and_the_mcp_server(self, ctx: AppContext) -> None:
+        shipped = self._shipped(ctx)
+        with pytest.raises(ScheduleWaits, match="a model"):
+            uc.launch_scheduled(ctx, shipped)
+        ctx.llm_client, ctx.default_model = DryRunClient(), "m"
+        ctx.settings.mcp_server = "off"
+        with pytest.raises(ScheduleWaits, match="the MCP server"):
+            uc.launch_scheduled(ctx, shipped)
+        off = uc.update_schedule(ctx, shipped.schedule_id, {"enabled": False})
+        assert not off.enabled and off.workflow_id == shipped.workflow_id
+        ctx.settings.mcp_server = None
+        ctx.run_worker = False
+        run_id = uc.launch_scheduled(ctx, shipped)
+        assert uc.run_active(ctx, run_id)

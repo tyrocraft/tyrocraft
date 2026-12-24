@@ -432,6 +432,19 @@ class NodeMemory:
             )
         return sorted(found, key=lambda m: str(m["last_seen"]), reverse=True)
 
+    def nodes(self) -> List[Dict[str, Any]]:
+        """Each node that ran with memory: ``workflow_id``, ``node_id`` and, of its latest
+        prompt and schema, the ``fingerprint``, ``runs``, ``last_run_id`` and ``last_run_at``."""
+        latest = {
+            (state["workflow_id"], state["node_id"]): state
+            for state in sorted(
+                self.store.find(self.nodes_collection, {}), key=lambda s: str(s["last_run_at"])
+            )
+        }
+        return [
+            {k: v for k, v in state.items() if not k.startswith("_")} for state in latest.values()
+        ]
+
     def get(self, lesson_id: str) -> Dict[str, Any]:
         """The lesson with this ID.
 

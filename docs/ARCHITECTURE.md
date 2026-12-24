@@ -76,6 +76,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `escalations.py`: Escalations: a workflow run waits for a person's decision (human-in-the-loop).
   - `events.py`: The event log: one document per run, node and escalation state change.
   - `functions.py`: Deterministic workflow steps: the functions `function` nodes call.
+  - `improvement.py`: What could be improved: targets, the evidence for one, and when it was last reviewed.
   - `leases.py`: Leases in a store: one holder at a time, passed on when it stops or dies.
   - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
   - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.

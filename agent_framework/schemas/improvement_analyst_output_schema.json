@@ -1,0 +1,174 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ImprovementAnalystOutput",
+  "description": "What would help the reviewed nodes, for people to decide on",
+  "type": "object",
+  "required": [
+    "summary",
+    "lesson_changes",
+    "new_lessons",
+    "recommendations"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "description": "What was found, in one to three sentences"
+    },
+    "lesson_changes": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Changes of lessons, and answers to proposed ones",
+      "items": {
+        "type": "object",
+        "required": [
+          "lesson_id",
+          "action",
+          "reason",
+          "priority"
+        ],
+        "properties": {
+          "lesson_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The lesson, from the evidence"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "merge",
+              "reword",
+              "delete",
+              "approve",
+              "reject"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "The evidence for it"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "The new words (reword; optional: merge, approve)"
+          },
+          "duplicates": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            },
+            "description": "Lessons to merge into this one (merge)"
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its place among all suggestions, 1 first"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "new_lessons": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Lessons for mistakes that none covers",
+      "items": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "node_id",
+          "lesson",
+          "priority"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The node's latest run, from the evidence"
+          },
+          "node_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The node to tell"
+          },
+          "lesson": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "One general instruction to the node"
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its place among all suggestions, 1 first"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "recommendations": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Changes of prompts and output schemas",
+      "items": {
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "node_id",
+          "kind",
+          "change",
+          "reason",
+          "priority"
+        ],
+        "properties": {
+          "workflow_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The node's workflow"
+          },
+          "node_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The node to change"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "prompt",
+              "schema"
+            ]
+          },
+          "change": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "What to change, in words"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "The evidence for it"
+          },
+          "system_prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The whole new prompt (prompt)"
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its place among all suggestions, 1 first"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

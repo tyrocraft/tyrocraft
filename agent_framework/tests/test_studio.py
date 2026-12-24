@@ -2455,6 +2455,7 @@ def test_memory_settings_are_written_into_global_config(edit_client: TestClient)
         "retire_after": 30,
         "control_share": 0.1,
         "learn_from_people": False,
+        "improve": True,
     }
     expected = {"enabled": False, "max_injected": 3, "workflow_scope": True}
     assert definition["global_config"]["memory"] == expected  # no defaults written

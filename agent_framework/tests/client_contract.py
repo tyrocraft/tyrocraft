@@ -461,6 +461,29 @@ class ClientContract:
         with self.raises(NotFound):
             client.propose_recommendation("flow", "nope", "prompt", "Other", "Why", "mcp")
 
+    def test_improvement(self, client: Client, project: Project) -> None:
+        assert client.list_improvement_targets().total == 0  # no listed file of the workflow
+        definition = json.loads((project.root / "workflows" / FILE).read_text())
+        definition["workflow_id"] = "flow"
+        definition["nodes"][0]["node_id"] = "a"
+        definition["version"] = "1.0.0"
+        (project.root / "workflows" / "flow.json").write_text(json.dumps(definition))
+        run_id = client.list_runs("flow").runs[0].run_id
+        with open_store(str(project.root / "status.sqlite")) as store:
+            NodeMemory(store=store).record("flow", "a", "f", ["L", "M"], run_id=run_id)
+        listed = client.list_improvement_targets()
+        assert [t.target_id for t in listed.targets] == ["workflow:flow"]
+        found = client.improvement_evidence("workflow:flow")
+        assert [use["node_id"] for use in found.nodes[0]["uses"]] == ["a"]
+        assert client.record_improvement_review("workflow:flow", "Fine").summary == "Fine"
+        assert client.list_improvement_targets().total == 0
+        with self.raises(NotFound):
+            client.improvement_evidence("workflow:other")
+        with self.raises(NotFound):
+            client.record_improvement_review("workflow:other", "Fine")
+        with self.raises(Invalid):
+            client.record_improvement_review("workflow:flow", " ")
+
     # Lessons of the agent memory
 
     def test_lessons(self, client: Client, project: Project) -> None:

@@ -2149,8 +2149,9 @@ function memoryForm(definition, commit, state) {
   const control = number("control_share", 50, 100);
   const scope = check("workflow_scope");
   const people = check("learn_from_people");
+  const improve = check("improve");
   const enabled = check("enabled");
-  const enable = () => { for (const input of [max, retire, control, scope, people]) input.disabled = !enabled.checked; };
+  const enable = () => { for (const input of [max, retire, control, scope, people, improve]) input.disabled = !enabled.checked; };
   enabled.addEventListener("change", enable);
   enable();
   describe(memory);
@@ -2164,7 +2165,8 @@ function memoryForm(definition, commit, state) {
     el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"),
     el("label", { class: "field" }, el("span", {}, "Stop using a lesson after so many runs without the mistake (retire_after, 0: never)"), retire),
     el("label", { class: "field" }, el("span", {}, "Executions without lessons, to measure whether they help, in % (control_share, 0–50)"), control),
-    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed nodes; a person approves each (learn_from_people)"));
+    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed nodes; a person approves each (learn_from_people)"),
+    el("label", { class: "check field" }, improve, " Review this workflow on a schedule and suggest improvements; a person decides on each (improve)"));
   details.addEventListener("toggle", () => { state.open = details.open; });
   return el("div", { class: "node-forms" }, details);
 }

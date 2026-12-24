@@ -8,6 +8,9 @@ A schedule is saved only if its workflow passes the run preflight and, unless it
 allows overlapping runs, it doesn't run more often than its runs take (p95). The
 app's :class:`~agent_framework.core.schedules.Scheduler` starts due schedules'
 runs through :func:`launch_scheduled` and asks :func:`run_active` about them.
+
+The framework ships the schedules in :data:`BUNDLED`; :func:`ship_schedules` adds each to
+a project once, so one that was changed or deleted stays that way.
 """
 
 import logging
@@ -16,11 +19,13 @@ from typing import TYPE_CHECKING, Any, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.analytics import workflow_analytics
+from ..core.model_discovery import client_endpoint
 from ..core.schedules import (
     Cron,
     CronError,
     ScheduleError,
     ScheduleStore,
+    ScheduleWaits,
     local_timezone,
     min_interval_seconds,
 )
@@ -36,6 +41,12 @@ logger = logging.getLogger(__name__)
 
 #: Tag of the runs a schedule started
 SCHEDULED_TAG = "scheduled"
+#: The schedules every project gets: name -> workflow file and cron, in local time
+BUNDLED = {
+    "improve_workflows": ("prebuilt:improve_workflows.json", "7 10 * * 1"),
+}
+#: Which of them a project got, in the store's collection
+BUNDLED_COLLECTION = "bundled_schedules"
 #: The fields a create or update may send
 EDITABLE = ("workflow_file", "cron", "timezone", "input", "overlap", "enabled")
 
@@ -114,9 +125,12 @@ def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Saved
             merged["input"], dict
         ):
             raise Invalid("workflow_file (a workflow file) and input (an object) are required")
-        entry = runs.checked_workflow(
-            ctx, merged["workflow_file"], merged["input"], runs.engine(ctx, True)
-        )
+        fields = {k: merged[k] for k in EDITABLE if k in merged}
+        if document != {"enabled": False}:  # one that can't run may still be switched off
+            entry = runs.checked_workflow(
+                ctx, merged["workflow_file"], merged["input"], runs.engine(ctx, True)
+            )
+            fields["workflow_id"] = entry["definition"]["workflow_id"]
         check = check_schedule(ctx, merged["workflow_file"], merged.get("cron"), merged["timezone"])
         if check.too_often and merged["overlap"] != "allow":
             raise Invalid(
@@ -125,8 +139,6 @@ def _save(ctx: "AppContext", document: Any, schedule_id: Optional[str]) -> Saved
                 "or allow overlapping runs",
                 details={"check": dump(check)},
             )
-        fields = {k: merged[k] for k in EDITABLE if k in merged}
-        fields["workflow_id"] = entry["definition"]["workflow_id"]
         try:
             if schedule_id:
                 saved = schedules.update(schedule_id, fields)
@@ -155,12 +167,36 @@ def delete_schedule(ctx: "AppContext", schedule_id: str) -> Deleted:
     return Deleted(deleted=True)
 
 
+def ship_schedules(ctx: "AppContext") -> None:
+    """Add the :data:`BUNDLED` schedules the project never had."""
+    store = ctx.run_store()
+    with store.transaction():
+        store.refresh()
+        for name, (file, cron) in BUNDLED.items():
+            if store.find_one(BUNDLED_COLLECTION, {"name": name}) is not None:
+                continue
+            schedules = ScheduleStore(store)
+            shipped = schedules.create(file, cron, workflow_id=name, catch_up=True)
+            schedules.record(shipped.schedule_id, {"bundled": name})
+            store.insert(BUNDLED_COLLECTION, {"name": name})
+
+
 def launch_scheduled(ctx: "AppContext", schedule: Schedule) -> str:
     """Queue a due schedule's run (tagged :data:`SCHEDULED_TAG`); its run ID.
 
     Called inside the scheduler's fenced store transaction, so it doesn't wait
     for a worker to start the run.
+
+    Raises:
+        ScheduleWaits: A bundled schedule's workflow lacks a model or the MCP server
     """
+    if schedule.bundled is not None:
+        if ctx.llm_client is None or not (
+            ctx.default_model or ctx.model_registry_path or client_endpoint(ctx.llm_client)
+        ):
+            raise ScheduleWaits("Waits for a model: set one in the settings")
+        if not ctx.settings.serves_mcp:
+            raise ScheduleWaits("Waits for the MCP server: it is switched off in the settings")
     tags: List[str] = [SCHEDULED_TAG]
     return runs.start_run(ctx, schedule.workflow_file, schedule.input, False, tags, wait=False)
 

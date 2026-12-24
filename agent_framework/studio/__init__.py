@@ -287,6 +287,7 @@ def create_app(
         )
         app.state.scheduler = scheduler
         if schedule_interval_seconds is not None:
+            await run_in_threadpool(schedules_uc.ship_schedules, ctx)
             scheduler.start()
         if run_worker:  # also picks up runs queued while no worker ran
             await run_in_threadpool(ctx.worker)

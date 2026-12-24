@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ImprovementAnalystInput",
+  "description": "What the improvement analyst reviews",
+  "type": "object",
+  "required": [
+    "evidence",
+    "max_suggestions"
+  ],
+  "properties": {
+    "evidence": {
+      "type": "object",
+      "description": "What is known about the target's nodes (the MCP tool get_improvement_evidence)",
+      "required": [
+        "nodes"
+      ],
+      "properties": {
+        "target_id": {
+          "type": "string"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "max_suggestions": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The most suggestions people want for this target"
+    }
+  },
+  "additionalProperties": false
+}

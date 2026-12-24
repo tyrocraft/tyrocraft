@@ -50,6 +50,12 @@ from ..core.records import (
 from .project_settings import StudioSettings
 
 __all__ = [
+    "ImprovementEvidence",
+    "ImprovementNode",
+    "ImprovementReview",
+    "ImprovementReviewRequest",
+    "ImprovementTarget",
+    "ImprovementTargetList",
     "AcceptanceRate",
     "AcknowledgeRequest",
     "AnalyticsOverview",
@@ -703,6 +709,57 @@ class DecisionList(Model):
     decisions: List[ListedDecision]
     total: int = Field(description="How many there are, listed or not")
     rates: List[AcceptanceRate]
+
+
+# Improvement
+
+
+class ImprovementNode(Model):
+    """A node of an improvement target."""
+
+    workflow_id: str
+    node_id: str
+
+
+class ImprovementTarget(Model):
+    """What an improvement workflow reviews: the task nodes of a workflow."""
+
+    target_id: str
+    nodes: List[ImprovementNode]
+    first_pass_rate: Number = Field(description="The lowest of its nodes")
+    last_run_at: str
+    reviewed_at: Optional[str] = Field(None, description="The last review, if any")
+
+
+class ImprovementTargetList(Model):
+    """``GET /api/improvement/targets``."""
+
+    targets: List[ImprovementTarget]
+    total: int = Field(description="How many are due, listed or not")
+
+
+class ImprovementEvidence(Model):
+    """``GET /api/improvement/targets/{target_id}``."""
+
+    target_id: str
+    nodes: List[Object] = Field(
+        description="Each system prompt and output schema with its uses: the node's rates, "
+        "errors, lessons, open recommendations and earlier decisions"
+    )
+
+
+class ImprovementReviewRequest(Model):
+    """``POST /api/improvement/targets/{target_id}/review``."""
+
+    summary: str = Field(description="What was found, at most 1000 characters")
+
+
+class ImprovementReview(Record):
+    """That a target was reviewed."""
+
+    target_id: str
+    reviewed_at: str
+    summary: str
 
 
 # Escalations

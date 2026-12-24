@@ -314,9 +314,11 @@ class Schedule(Record):
     last_run_at: Optional[str] = None
     last_run_id: Optional[str] = None
     last_outcome: Optional[str] = None
-    last_error: Optional[str] = None
+    last_error: Optional[str] = Field(None, description="Why it failed, was skipped or waits")
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    catch_up: bool = Field(False, description="Start a run missed while no scheduler ran")
+    bundled: Optional[str] = Field(None, description="Which of the shipped schedules it is")
 
 
 class Event(Record):

@@ -51,4 +51,14 @@ Steps learn from their mistakes: when a model's answer had to be rejected, the s
 - **Delete** removes it. If the mistake is made again, it is learned again.
 - If the page offers to delete lessons from an earlier version, do so: they may quote data of your runs. They are not used any more.
 
+## Let the Studio suggest improvements
+
+Once a week, the Studio reviews the workflows that have new errors or new lessons, and suggests what would help: clearer lessons, fewer duplicates, or better instructions for a step. You find the suggestions in the **Inbox** and on the workflow's page, with the reason for each. Nothing changes until someone accepts them.
+
+- It uses the model from the settings. Without one, it waits.
+- **Schedules** lists it as *Improve workflows*. Change the time there, or switch it off.
+- To leave out one workflow, open a copy on the **Create** page and clear *Review this workflow on a schedule* in its **Memory** card.
+
+## Why some executions run without lessons
+
 A few executions run without their lessons on purpose, so that the Studio can tell whether lessons help. Their page says *control group*.

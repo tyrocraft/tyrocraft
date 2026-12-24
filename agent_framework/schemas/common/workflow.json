@@ -699,6 +699,11 @@
               "type": "boolean",
               "default": false,
               "description": "Whether the note of a person that made a failed task node succeed on a retry, and an output a person provided for one, are proposed as lessons. They may hold business data: a person must approve each before it is used."
+            },
+            "improve": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether the prebuilt improvement workflows review this workflow and suggest changes of its lessons, prompts and output schemas, for a person to decide on"
             }
           },
           "additionalProperties": false

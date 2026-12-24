@@ -135,3 +135,17 @@ class TestAssemble:
     def test_missing_building_blocks_fail(self) -> None:
         with pytest.raises(FunctionError, match="Workflow assembly failed"):
             assemble_workflow_function({}, FunctionContext(node_id="assemble"))
+
+
+class TestCheckItems:
+    def test_passes_the_results_on(self) -> None:
+        for results in ([], [{"a": {"x": 1}}, {"a": {"x": 2}, "b": {"y": 1}}]):
+            output = {"results": results}
+            assert BUILTIN_FUNCTIONS["check_items"](output, FunctionContext("n")) == output
+
+    @pytest.mark.parametrize("nothing", [None, {}])
+    def test_fails_with_the_results_if_an_item_failed(self, nothing: Any) -> None:
+        results = [{"a": {"x": 1}}, {"a": {"x": 1}, "b": nothing}]
+        with pytest.raises(FunctionError, match="1 of 2 items failed") as failed:
+            BUILTIN_FUNCTIONS["check_items"]({"results": results}, FunctionContext("n"))
+        assert failed.value.output == {"results": results}

@@ -54,6 +54,7 @@ from agent_framework.application import analytics as analytics_uc
 from agent_framework.application import assets as assets_uc
 from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import events as events_uc
+from agent_framework.application import improvement as improvement_uc
 from agent_framework.application import lessons as lessons_uc
 from agent_framework.application import logs as logs_uc
 from agent_framework.application import models
@@ -637,6 +638,46 @@ class Operations:
             "GET",
             "/api/decisions",
             {"workflow_id": workflow_id, "limit": limit},
+        )
+
+    # Improvement (application/improvement.py)
+
+    @operation
+    @staticmethod
+    def list_improvement_targets(limit: int = 20) -> Call[models.ImprovementTargetList]:
+        """``GET /api/improvement/targets``: the workflows with something to improve since
+        their last review, the weakest first."""
+        return Call(
+            lambda ctx: improvement_uc.list_improvement_targets(ctx, limit),
+            models.ImprovementTargetList,
+            "GET",
+            "/api/improvement/targets",
+            {"limit": limit},
+        )
+
+    @operation
+    @staticmethod
+    def improvement_evidence(target_id: str) -> Call[models.ImprovementEvidence]:
+        """``GET /api/improvement/targets/{id}``: what is known about its nodes, without
+        data of the runs. Raises ``NotFound``."""
+        return Call(
+            lambda ctx: improvement_uc.improvement_evidence(ctx, target_id),
+            models.ImprovementEvidence,
+            "GET",
+            f"/api/improvement/targets/{_segment(target_id)}",
+        )
+
+    @operation
+    @staticmethod
+    def record_improvement_review(target_id: str, summary: str) -> Call[models.ImprovementReview]:
+        """``POST /api/improvement/targets/{id}/review``: it was reviewed, and is listed
+        again once there is something new. Raises ``NotFound``, ``Invalid``."""
+        return Call(
+            lambda ctx: improvement_uc.record_improvement_review(ctx, target_id, summary),
+            models.ImprovementReview,
+            "POST",
+            f"/api/improvement/targets/{_segment(target_id)}/review",
+            body={"summary": summary},
         )
 
     # Escalations (application/escalations.py)

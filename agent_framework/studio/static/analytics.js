@@ -482,7 +482,7 @@ function recommendationsSection(workflowId, file, last, refresh) {
 const PROPOSALS = { lesson: "New lesson", suggestion: "Change of a lesson", recommendation: "Recommendation" };
 const decisionKind = (d) => (d.about === "lesson" ? PROPOSALS.lesson
   : `${PROPOSALS[d.about] ?? d.about}: ${(RECOMMENDATION_KINDS[d.kind] ?? d.kind).toLowerCase()}`);
-const decisionSource = (source) => ({ rules: "the Studio's rules", person: "people", mcp: "AI assistants (MCP)" }[source] ?? source.replace(/^mcp:/, ""));
+const decisionSource = (source) => ({ rules: "the Studio's rules", person: "people", mcp: "AI assistants (MCP)", "mcp:improvement": "the improvement workflows" }[source] ?? source.replace(/^mcp:/, ""));
 
 // What people decided on the workflow's lessons and recommendations, and how often they
 // accepted them; nothing while there are no decisions

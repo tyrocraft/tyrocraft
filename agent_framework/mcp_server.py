@@ -46,6 +46,9 @@ or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
 - ``propose_recommendation(workflow_id, node_id, kind, change, reason, system_prompt)``:
   recommend to change a node's system prompt or output schema. Only people decide: no
   tool changes the lessons or prompts in use
+- ``get_improvement_targets(limit)``, ``get_improvement_evidence(target_id)`` and
+  ``record_improvement_review(target_id, summary)``: what to improve next, what is known
+  about it, and that it was reviewed (the prebuilt improvement workflows use them)
 
 A tool whose request the client refuses (an ``ApplicationError``) fails with its
 error.
@@ -53,6 +56,7 @@ error.
 schema: no LLM, placeholder results.
 """
 
+import re
 from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
@@ -150,6 +154,15 @@ def _status(run: Run) -> Run:
             for key in ("status", "workflow_definition", "validation", "error", "build_run_id")
         },
     }
+
+
+def _proposer(name: Optional[str]) -> str:
+    """Who a proposal is recorded to be from: always an MCP client, whatever it calls itself."""
+    if name is None:
+        return RESPONDER
+    if not re.fullmatch(r"[\w-]{1,40}", name):
+        raise ToolError("proposed_by takes 1 to 40 letters, digits, - and _")
+    return f"{RESPONDER}:{name}"
 
 
 def tool_error(error: ApplicationError) -> ToolError:
@@ -379,15 +392,18 @@ def build_server(client: AsyncClient) -> MCPServer:
         return await call(client.list_decisions, workflow_id, limit)
 
     @server.tool()
-    async def propose_lesson(run_id: str, node_id: str, lesson: str) -> Dict[str, Any]:
+    async def propose_lesson(
+        run_id: str, node_id: str, lesson: str, proposed_by: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Propose a lesson for a task node, from what it did in the run ``run_id``.
 
         It waits in the Studio's Inbox and is not used before a person approves it. Write
         one general instruction to the node (at most 1000 characters) that holds for any
         input, without data of the run. Check get_lessons and get_decisions first; a lesson proposed before
-        is returned with its ``status``.
+        is returned with its ``status``. ``proposed_by``: a name of yours, for the
+        decision log.
         """
-        return await call(client.propose_lesson, run_id, node_id, lesson, RESPONDER)
+        return await call(client.propose_lesson, run_id, node_id, lesson, _proposer(proposed_by))
 
     @server.tool()
     async def suggest_lesson_change(
@@ -396,6 +412,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         reason: str,
         text: Optional[str] = None,
         duplicates: Optional[List[str]] = None,
+        proposed_by: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Suggest a change of a lesson (see get_lessons), for a person to accept or decline.
 
@@ -404,10 +421,12 @@ def build_server(client: AsyncClient) -> MCPServer:
         all. ``delete``: it doesn't help or is wrong. ``approve`` (also as ``text``) or
         ``reject``: for a ``proposed`` lesson. ``reason``: the evidence, for the person who
         decides. The lesson's ``suggestion`` shows what became of it; at most one is open
-        per lesson, and one that was declined is not suggested again.
+        per lesson, and one that was declined is not suggested again. ``proposed_by``: a
+        name of yours, for the decision log.
         """
+        proposer = _proposer(proposed_by)
         return await call(
-            client.suggest_lesson_change, lesson_id, action, reason, RESPONDER, text, duplicates
+            client.suggest_lesson_change, lesson_id, action, reason, proposer, text, duplicates
         )
 
     @server.tool()
@@ -418,6 +437,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         change: str,
         reason: str,
         system_prompt: Optional[str] = None,
+        proposed_by: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Recommend to change a task node's system prompt or output schema, for a person to
         apply or dismiss in the Studio.
@@ -426,7 +446,8 @@ def build_server(client: AsyncClient) -> MCPServer:
         shares. ``change``: what to change, in words; ``reason``: the evidence, for the
         person who decides; ``system_prompt``: with ``prompt``, the whole new prompt. No
         data of the runs in any of them. At most one of each kind waits per node; one that
-        was dismissed is not recommended again.
+        was dismissed is not recommended again. ``proposed_by``: a name of yours, for the
+        decision log.
         """
         return await call(
             client.propose_recommendation,
@@ -435,8 +456,35 @@ def build_server(client: AsyncClient) -> MCPServer:
             kind,
             change,
             reason,
-            RESPONDER,
+            _proposer(proposed_by),
             system_prompt,
         )
+
+    @server.tool()
+    async def get_improvement_targets(limit: int = 20) -> Dict[str, Any]:
+        """The workflows with something to improve since their last review, the weakest first:
+        new errors, proposed lessons, or lessons that may say the same.
+
+        Pass a ``target_id`` to get_improvement_evidence, suggest what helps (propose_lesson,
+        suggest_lesson_change, propose_recommendation), then record_improvement_review.
+        """
+        return await call(client.list_improvement_targets, limit)
+
+    @server.tool()
+    async def get_improvement_evidence(target_id: str) -> Dict[str, Any]:
+        """What is known about a target's nodes, without data of their runs.
+
+        Each of ``nodes`` is a system prompt and output schema with its ``uses``: the node's
+        rates, with its lessons and without them, the fields and rules of its ``errors``, its
+        ``lessons``, open ``recommendations`` and earlier ``decisions``. ``run_id``: its
+        latest run, for propose_lesson.
+        """
+        return await call(client.improvement_evidence, target_id)
+
+    @server.tool()
+    async def record_improvement_review(target_id: str, summary: str) -> Dict[str, Any]:
+        """Record that you reviewed a target, with a ``summary`` of what you found:
+        get_improvement_targets lists it again once there is something new."""
+        return await call(client.record_improvement_review, target_id, summary)
 
     return server

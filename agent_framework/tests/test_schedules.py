@@ -19,6 +19,7 @@ from agent_framework.core.schedules import (
     ScheduleNotFound,
     Scheduler,
     ScheduleStore,
+    ScheduleWaits,
     local_timezone,
     min_interval_seconds,
 )
@@ -230,6 +231,48 @@ def test_scheduler_skips_missed_runs(schedules: ScheduleStore) -> None:
     stored = plain(schedules.get(created["schedule_id"]))
     assert stored and stored["next_run_at"] == at(35).isoformat()
     assert scheduler.tick(at(33)) == [] and runs.started == []
+
+
+def test_a_run_missed_by_a_schedule_that_catches_up_starts_once(schedules: ScheduleStore) -> None:
+    schedule = schedules.create("a.json", "0 9 * * *", timezone="UTC", catch_up=True, now=FRIDAY)
+    started: List[Schedule] = []
+    scheduler = Scheduler(schedules, lambda s: started.append(s) or "run", lambda run_id: False)
+    days_later = datetime(2026, 12, 23, 15, tzinfo=UTC)
+    scheduler.skip_missed(days_later)
+    scheduler.tick(days_later)
+    scheduler.tick(days_later)
+    assert len(started) == 1
+    found = schedules.get(schedule.schedule_id)
+    assert found is not None and found.next_run_at == "2026-12-24T09:00:00+00:00"
+
+
+def test_a_schedule_waits_until_its_run_can_start(schedules: ScheduleStore) -> None:
+    schedule = schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=FRIDAY)
+    missing = ["a model"]
+
+    def launch(due: Schedule) -> str:
+        if missing:
+            raise ScheduleWaits(f"Waits for {missing[0]}")
+        return "run"
+
+    scheduler = Scheduler(schedules, launch, lambda run_id: False)
+    waits = {"last_outcome": "waiting", "last_error": "Waits for a model"}
+    assert scheduler.tick(at(5)) == [{"schedule_id": schedule.schedule_id, **waits}]
+    assert scheduler.tick(at(6)) == []  # said once
+    found = schedules.get(schedule.schedule_id)
+    assert found is not None and found.last_run_at is None
+    assert found.next_run_at == at(5).isoformat()  # still due
+    missing.clear()
+    [started] = scheduler.tick(at(7))
+    assert (started["last_outcome"], started["last_error"]) == ("started", None)
+    assert started["next_run_at"] == at(10).isoformat()
+
+
+def test_a_changed_schedule_waits_no_more(schedules: ScheduleStore) -> None:
+    schedule = schedules.create("a.json", "*/5 * * * *", timezone="UTC", now=FRIDAY)
+    schedules.record(schedule.schedule_id, {"last_outcome": "waiting", "last_error": "x"})
+    changed = schedules.update(schedule.schedule_id, {"enabled": False})
+    assert (changed.last_outcome, changed.last_error, changed.next_run_at) == (None, None, None)
 
 
 def test_scheduler_thread_starts_and_stops(schedules: ScheduleStore) -> None:
