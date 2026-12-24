@@ -283,7 +283,7 @@
     "loop_config": {
       "type": "object",
       "description": "Configuration for loop/iteration nodes",
-      "required": ["condition_type"],
+      "required": ["condition_type", "loop_body"],
       "properties": {
         "condition_type": {
           "$ref": "enums.json#/$defs/loop_condition_type"
@@ -302,7 +302,7 @@
         },
         "success_condition": {
           "type": "string",
-          "description": "JSONPath or expression to evaluate for 'until_success' or 'until_condition'"
+          "description": "JSONPath or expression that ends an 'until_condition' loop, checked before each iteration"
         },
         "iterate_over": {
           "type": "string",
@@ -312,6 +312,12 @@
           "type": "string",
           "description": "Only for 'for_each': condition each item must meet to be processed, with the item as 'item' (e.g. \"item.method == 'RICE'\", \"item.score >= workflow_input.min_score\", \"$.item.tags[0] == 'urgent'\"). Items that fail it are skipped; max_iterations counts processed items.",
           "minLength": 1
+        },
+        "max_parallel_iterations": {
+          "type": "integer",
+          "description": "Only for 'for_each': how many iterations run at the same time (1: one after another). An iteration that runs beside others can't read their outputs.",
+          "minimum": 1,
+          "default": 1
         },
         "loop_body": {
           "type": "array",
@@ -324,7 +330,7 @@
         "accumulate_results": {
           "type": "boolean",
           "default": true,
-          "description": "Whether to accumulate results from each iteration"
+          "description": "Whether the loop's output keeps the results of every iteration; false: only the last one's"
         }
       },
       "additionalProperties": false
@@ -650,11 +656,6 @@
               "$ref": "enums.json#/$defs/time_unit"
             }
           }
-        },
-        "retry_failed_workflow": {
-          "type": "boolean",
-          "default": false,
-          "description": "Whether to allow retrying the entire workflow on failure"
         },
         "preserve_intermediate_outputs": {
           "type": "boolean",

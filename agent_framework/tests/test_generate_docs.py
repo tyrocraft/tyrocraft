@@ -144,4 +144,5 @@ class TestFromCode:
     def test_package_layout_uses_docstrings(self) -> None:
         layout = gen.package_layout(gen.ROOT / "README.md", gen.ROOT)
         assert "- `core/`: " in layout and "  - `workflow_engine.py`: WorkflowEngine" in layout
+        assert "  - `nodes/`: The node types" in layout
         assert "tests" not in layout and ":func:" not in layout

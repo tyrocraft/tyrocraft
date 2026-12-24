@@ -1,10 +1,10 @@
 # Roadmap
 
-Planned work, each item with its GitHub issue; what is implemented is documented in the guides, not here. Close the issue and remove the item when it is done.
+Planned work and [smaller ideas](#smaller-ideas), each with its GitHub issue; what is implemented is documented in the guides, not here. Close the issue and remove the item when it is done.
 
-## Workflow Studio: Next Steps
+## Vision Nodes
 
-Logins and roles: the [Workflow Studio](guide/studio.md) has no login today; a name entered in the browser is recorded with claims, answers and cancels ([#144](https://github.com/mn567250/agent-framework/issues/144)).
+Images as input to a workflow step, for example a scanned invoice or a screenshot ([#380](https://github.com/mn567250/agent-framework/issues/380)). Model discovery already records which models accept images (`vision_understanding`).
 
 ## Data Retrieval Nodes
 
@@ -67,3 +67,14 @@ Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by 
 - Resource limits (CPU, memory, disk)
 - Allowlisted packages only
 - No access to host filesystem
+
+## Smaller ideas
+
+- **Logins and roles for the Studio** ([#481](https://github.com/mn567250/agent-framework/issues/481)). The [Workflow Studio](guide/studio.md) has no login; a name entered in the browser is recorded with claims, answers and cancels.
+- **Tool calls side by side** ([#474](https://github.com/mn567250/agent-framework/issues/474)). Those of one model message run one after another. Only for tools without side effects.
+- **Compact input** ([#475](https://github.com/mn567250/agent-framework/issues/475)). Models get their input as indented JSON, 6–25% more characters than compact JSON in the bundled examples. Measure the effect on the answers first.
+- **Fewer store writes** ([#476](https://github.com/mn567250/agent-framework/issues/476)). SQLite's single writer limits how many short runs the workers of a store can do. Fewer, larger transactions would help, but weaken crash recovery.
+- **Analytics of long histories** ([#477](https://github.com/mn567250/agent-framework/issues/477)). The overview loads every stored run.
+- **`agent-framework worker --max-jobs`** ([#478](https://github.com/mn567250/agent-framework/issues/478)). `Worker` has the limit, the command doesn't.
+- **Lessons from human nodes** ([#479](https://github.com/mn567250/agent-framework/issues/479)). People teach the [agent memory](guide/running-workflows.md#agent-memory) only at failed nodes, not by what they edit or reject at human nodes.
+- **Similar nodes** ([#480](https://github.com/mn567250/agent-framework/issues/480)). Nodes with the same prompt but another output schema don't count as shared when [improving nodes](guide/improvement.md).

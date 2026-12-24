@@ -39,11 +39,11 @@ class TestDataRouterBasics:
 
         router.store_output("node_1", output)
 
-        assert router.has_output("node_1")
+        assert "node_1" in router.node_outputs
 
         assert router.get_output("node_1") == output
 
-        assert not router.has_output("node_2")
+        assert "node_2" not in router.node_outputs
 
     def test_get_nonexistent_output(self, sample_input):
         """Test getting output from non-existent node."""
@@ -283,76 +283,9 @@ class TestDataRouterContextManagement:
 
         router.clear_node_output("node_1")
 
-        assert not router.has_output("node_1")
+        assert "node_1" not in router.node_outputs
 
-        assert router.has_output("node_2")
-
-    def test_clear_all_outputs(self):
-        """Test clearing all outputs."""
-
-        router = DataRouter({})
-
-        router.store_output("node_1", {"data": 1})
-
-        router.store_output("node_2", {"data": 2})
-
-        router.clear_all_outputs()
-
-        assert router.node_outputs == {}
-
-    def test_context_snapshot_and_restore(self):
-        """Test taking and restoring context snapshots."""
-
-        router = DataRouter({"original": "input"})
-
-        router.store_output("step_1", {"result": "first"})
-
-        # Take snapshot
-
-        snapshot = router.get_context_snapshot()
-
-        # Modify context
-
-        router.store_output("step_2", {"result": "second"})
-
-        router.clear_node_output("step_1")
-
-        # Restore
-
-        router.restore_context(snapshot)
-
-        assert router.has_output("step_1")
-
-        assert not router.has_output("step_2")
-
-        assert router.workflow_input == {"original": "input"}
-
-    def test_input_preview(self):
-        """Test getting input preview."""
-
-        router = DataRouter({"data": [1, 2, 3]})
-
-        router.store_output("step_1", {"result": "ok"})
-
-        input_mapping = {
-            "available": {"from": "workflow_input.data"},
-            "from_node": {"from": "step_1.output.result"},
-            "missing": {"from": "step_2.output.data"},
-            "optional_missing": {"from": "step_3.output.data", "optional": True},
-            "with_default": {"from": "step_4.output.data", "default": "fallback"},
-        }
-
-        preview = router.get_node_input_preview(input_mapping, "test")
-
-        assert preview["available"]["status"] == "resolved"
-
-        assert preview["from_node"]["status"] == "resolved"
-
-        assert preview["missing"]["status"] == "pending"
-
-        assert preview["optional_missing"]["status"] == "optional_missing"
-
-        assert preview["with_default"]["status"] == "default"
+        assert "node_2" in router.node_outputs
 
 
 class TestDataRouterTemplateStrings:

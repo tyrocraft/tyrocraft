@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "workflow_id": "support_ticket_triage",
   "workflow_name": "Support Ticket Triage",
-  "description": "Runnable tour of every node type on the dag strategy: a task classifies a support ticket, a switch routes it to a category handler, a conditional escalates urgent tickets, a group gathers context in parallel, a loop summarizes each earlier message, an aggregator merges the gathered context and a final task composes the reply from explicitly mapped branch outputs.",
+  "description": "Runnable tour of branches, groups and loops on the dag strategy: a task classifies a support ticket, a switch routes it to a category handler, a conditional escalates urgent tickets, a group gathers context in parallel, a loop summarizes each earlier message, an aggregator merges the gathered context and a final task composes the reply from explicitly mapped branch outputs.",
   "version": "1.0.0",
   "execution_strategy": "dag",
   "workflow_input": {
@@ -539,6 +539,7 @@
         "condition_type": "for_each",
         "iterate_over": "workflow_input.history",
         "max_iterations": 20,
+        "max_parallel_iterations": 3,
         "loop_body": [
           "summarize_message"
         ]

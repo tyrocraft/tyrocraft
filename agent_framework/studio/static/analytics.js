@@ -369,7 +369,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
 
 // ------------------------------------------------------------ recommendations
 
-const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", prompt: "Prompt", schema: "Output schema" };
+const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", prompt: "Prompt", schema: "Output schema" };
 
 // A copy of the definition with a recommendation's changes made (path from the definition,
 // or from the node named); "scale" multiplies a number, rounded up to the next hundred
@@ -429,7 +429,7 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     el("div", { class: "recommendation-head" },
       el("span", { class: "status skipped" }, RECOMMENDATION_KINDS[recommendation.kind] || recommendation.kind),
       el("strong", {}, recommendation.title),
-      el("a", { href: `#node-${encodeURIComponent(recommendation.node_id)}`, class: "muted", onclick: (event) => {
+      !recommendation.node_id ? el("span", { class: "muted" }, "whole workflow") : el("a", { href: `#node-${encodeURIComponent(recommendation.node_id)}`, class: "muted", onclick: (event) => {
         event.preventDefault();
         openAnalyticsNodes.add(recommendation.node_id);
         document.getElementById(`node-${recommendation.node_id}`)?.scrollIntoView({ behavior: "smooth" });
@@ -503,7 +503,7 @@ function decisionsSection(workflowId) {
       el("details", {},
         el("summary", {}, data.total > data.decisions.length ? `The latest ${data.decisions.length} of ${data.total}` : "Each decision"),
         el("ul", {}, data.decisions.map((d) => el("li", {},
-          `${time(d.at)}: ${d.by || "someone"} ${d.accepted ? "accepted" : "declined"} “${d.text || d.lesson || d.item_id}” (${decisionKind(d)}, ${d.node_id ?? ""})`,
+          `${time(d.at)}: ${d.by || "someone"} ${d.accepted ? "accepted" : "declined"} “${d.text || d.lesson || d.item_id}” (${decisionKind(d)}, ${d.node_id ?? "whole workflow"})`,
           d.effect ? el("div", { class: "muted" }, `Before: ${rates(d.effect.before)}. After: ${rates(d.effect.after)}.`) : null)))));
   }, (error) => fill(section, el("p", { class: "error" }, `Can't load the decisions: ${error.message}`)));
   return section;

@@ -114,6 +114,8 @@ print(f"Workflow completed: {result.success}")
 print(f"Output: {json.dumps(result.output, indent=2)}")
 ```
 
+**Imports.** What you need comes from `agent_framework.core`; the [public API](./docs/guide/public-api.md) lists the supported names.
+
 **Choosing the model.** The bundled example workflows set no model, so pass `default_model` (the model your server serves) to run them. How a task node's model is chosen otherwise (`selected_model`, the model registry, `suggested_model`) is in the [AgentComponent Configuration](./agent_framework/docs/workflow_definition_schema.md#agentcomponent-configuration) reference.
 
 **Your own schemas and prompts.** Keep them in your project, e.g. next to your workflow files, and pass their directories:
@@ -132,7 +134,7 @@ File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support
 | `reply_approval.json` | A human node: a person approves, edits or rejects a drafted reply ([Human-in-the-Loop](docs/guide/human-in-the-loop.md)) |
 | `simple_sequential_workflow.json` | Three-step `sequential` pipeline with inline schemas |
 | `parallel_analysis_workflow.json` | `dag` fan-out into four analyses plus an aggregator |
-| `support_ticket_triage.json` | Every node type but `human`: switch, conditional, group, loop, aggregator |
+| `support_ticket_triage.json` | Branches, groups and loops on the `dag` strategy: switch, conditional, group, loop, aggregator |
 | `model_recommender_with_auto_injection.json` | Recommended model and parameters injected into a task |
 | `model_recommender_with_template_strings.json` | The same, mapped explicitly with `${...}` templates |
 | `workflow_builder_template.json` | Example of an LLM-assembled builder layout (the `WorkflowAssembler` approach); not the real builder (that is `agent_framework/workflows/workflow_builder.json`, run by `engine.build()`) |
@@ -170,6 +172,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Model Registry](docs/guide/model-registry.md) | The model registry stores metadata about available models, enabling intelligent model selection based on task requirements. |
 | [Orchestrating Workflows with Prefect](docs/guide/prefect.md) | Prefect adds scheduling, monitoring and distributed execution around workflow runs: run `engine.execute()` inside a Prefect task. |
 | [Project assets](docs/guide/project-assets.md) | Your workflows, schemas, prompts and MCP configurations are *assets*: `(kind, path)` with text content, kept byte for byte. |
+| [Public API](docs/guide/public-api.md) | What library users import comes from `agent_framework.core`, and this page lists it: these names stay, or are deprecated before they go. |
 | [Running Workflows](docs/guide/running-workflows.md) | `engine.execute()` validates a workflow definition, runs it and returns its result; this page covers the run itself, its execution plan, failures, intermediate outputs and agent memory. |
 | [Serving LLMs with vLLM and SGlang](docs/guide/serving-models.md) | The framework integrates with LLM serving engines through OpenAI-compatible APIs. |
 | [Workflow Status Logging](docs/guide/status-logging.md) | A `WorkflowStatusLogger` records the status of every run and every node execution, including nodes run inside groups, loops, switches and conditionals. |
@@ -192,11 +195,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | Document | About |
 |---|---|
 | [Development](docs/DEVELOPMENT.md) | How to set up a development environment, run the checks, add a component and keep the documentation current. |
-| [Roadmap](docs/ROADMAP.md) | Planned work, each item with its GitHub issue; what is implemented is documented in the guides, not here. |
-| [Refactoring handover (#221)](docs/refactor/HANDOVER.md) | The living handover between the agents carrying out the refactoring tracked in #221 (ADR 0001). |
-| [Improvement handover](docs/refactor/IMPROVEMENT_HANDOVER.md) | The living handover between the tasks of the improvement umbrella (scheduled workflows that improve the agent memory): scope, decisions, status and lessons learned. |
-| [Memory handover](docs/refactor/MEMORY_HANDOVER.md) | The living handover between the tasks of the agent memory umbrella: scope, decisions, status and lessons learned. |
-| [Performance handover](docs/refactor/PERFORMANCE_HANDOVER.md) | The living handover between the tasks of the performance umbrella: scope, status and lessons learned. |
+| [Roadmap](docs/ROADMAP.md) | Planned work and smaller ideas, each with its GitHub issue; what is implemented is documented in the guides, not here. |
 
 **Design**
 

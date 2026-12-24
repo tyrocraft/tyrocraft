@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Rebuild the workflow builder workflow definition from source files.
+"""Generate the bundled workflow builder, ``workflows/workflow_builder.json``.
 
-This script dynamically generates workflows/workflow_builder.json by using
-existing core components (SchemaLoader, PromptLoader, WorkflowValidator) to ensure
-that schemas and prompts are the single source of truth.
+Change the workflow builder here, never in the JSON file: a test runs ``--check``.
+Schemas and prompts are referenced by file, not copied into the definition, which
+is validated before it is written or compared.
 
 The workflow structure implements:
 - workflow_input: task_clarifier_output (the clarified task). The models the
@@ -20,20 +20,17 @@ The workflow structure implements:
 
 The meta-workflow outputs ``{"workflow_definition", "validation"}``.
 
-Key Principles:
-- Use SchemaLoader and PromptLoader for all schema/prompt access
-- Use file references instead of inline content where possible
-- Use PrebuiltAgentComponents where available
-- Use WorkflowValidator for validation
-- Never hard-code JSON structures or prompts
-
 Usage:
-    python -m agent_framework.scripts.rebuild_workflow_builder
+    python -m agent_framework.scripts.rebuild_workflow_builder            # rewrite the file if stale
+    python -m agent_framework.scripts.rebuild_workflow_builder --check    # exit 1 if it is stale
+
+The timestamp ``metadata.generated_at`` doesn't count: the file is neither stale
+nor rewritten when only that would change.
 
 Options:
-    --validate    Validate the generated definition
-    --dry-run     Print the definition without writing to file
-    --output      Specify custom output path
+    --check       Write nothing; exit 1 if the file is out of date
+    --dry-run     Print the definition without writing it
+    --output      Another file to write or check
 """
 
 import argparse
@@ -41,11 +38,8 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
-from agent_framework.core.prompt_loader import PromptLoader
-
-# Import core components
 from agent_framework.core.schema_loader import SchemaLoader
 from agent_framework.core.workflow_validator import WorkflowValidator
 
@@ -53,7 +47,6 @@ from agent_framework.core.workflow_validator import WorkflowValidator
 SCRIPT_DIR = Path(__file__).parent.resolve()
 PACKAGE_DIR = SCRIPT_DIR.parent
 SCHEMAS_DIR = PACKAGE_DIR / "schemas"
-PROMPTS_DIR = PACKAGE_DIR / "prompts"
 OUTPUT_PATH = PACKAGE_DIR / "workflows" / "workflow_builder.json"
 
 #: A valid input, so the studio's Run form starts from something runnable
@@ -96,13 +89,11 @@ PROMPT_BUILDER_NODE_IDS = [
 
 
 class WorkflowBuilder:
-    """Builder for the workflow_builder workflow definition using core components."""
+    """Builds the definition of the workflow builder."""
 
     def __init__(self) -> None:
-        """Initialize the builder with schema and prompt loaders."""
-        self.schema_loader = SchemaLoader(str(SCHEMAS_DIR))
-        self.prompt_loader = PromptLoader(str(PROMPTS_DIR))
-        self.validator = WorkflowValidator(self.schema_loader)
+        """Set up the validator with the bundled schemas."""
+        self.validator = WorkflowValidator(SchemaLoader(str(SCHEMAS_DIR)))
 
     def build_schema_reference(self, schema_name: str) -> Dict[str, str]:
         """Create a file-based schema reference.
@@ -455,6 +446,7 @@ class WorkflowBuilder:
                     "model_recommender",
                 ],
                 "max_iterations": 20,
+                "max_parallel_iterations": 3,
                 "accumulate_results": True,
             },
             "output_mapping": {"consumed_by": ["assemble"], "is_workflow_output": False},
@@ -615,74 +607,56 @@ class WorkflowBuilder:
         return definition
 
 
-def main() -> None:
-    """Main entry point for the script."""
-    parser = argparse.ArgumentParser(
-        description="Rebuild the workflow builder workflow definition from source files using core components."
-    )
-    parser.add_argument(
-        "--validate",
-        action="store_true",
-        help="Validate the generated definition using WorkflowValidator",
-    )
-    parser.add_argument(
-        "--dry-run", action="store_true", help="Print the definition without writing to file"
-    )
-    parser.add_argument("--output", type=str, default=None, help="Specify custom output path")
+def to_json(definition: Dict[str, Any]) -> str:
+    """The text of the generated file."""
+    return json.dumps(definition, indent=2)
 
-    args = parser.parse_args()
 
-    # Build the workflow definition
-    print("Building workflow builder definition using core components...")
+def is_current(path: Path, definition: Dict[str, Any]) -> bool:
+    """Whether ``path`` holds ``definition``, apart from the time it was generated."""
+    try:
+        text = path.read_text(encoding="utf-8")
+        generated_at = json.loads(text)["metadata"]["generated_at"]
+    except (OSError, ValueError, KeyError, TypeError):  # missing, not JSON or no definition
+        return False
+    metadata = {**definition["metadata"], "generated_at": generated_at}
+    return text == to_json({**definition, "metadata": metadata})
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="Exit 1 if the file is out of date")
+    mode.add_argument("--dry-run", action="store_true", help="Print the definition, write nothing")
+    parser.add_argument("--output", type=Path, default=OUTPUT_PATH, help="File to write or check")
+    args = parser.parse_args(argv)
+
     builder = WorkflowBuilder()
     definition = builder.build_workflow_definition()
-
-    # Validate if requested
-    if args.validate:
-        print("Validating definition using WorkflowValidator...")
-        is_valid, errors = builder.validator.validate(definition)
-        if not is_valid:
-            print("❌ Validation errors:", file=sys.stderr)
-            for error in errors:
-                print(f"  - {error}", file=sys.stderr)
-            sys.exit(1)
-        print("✅ Validation passed.")
-
-    # Output
-    output_path = Path(args.output) if args.output else OUTPUT_PATH
+    is_valid, errors = builder.validator.validate(definition)
+    if not is_valid:
+        print("The generated definition is invalid:", file=sys.stderr)
+        for error in errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
 
     if args.dry_run:
-        print("\n--- Generated Definition ---")
-        print(json.dumps(definition, indent=2))
+        print(to_json(definition))
+    elif is_current(args.output, definition):
+        print(f"current: {args.output}")
+    elif args.check:
+        print(f"stale: {args.output}")
+        print(
+            "Change the workflow builder in agent_framework/scripts/rebuild_workflow_builder.py, "
+            "then run python -m agent_framework.scripts.rebuild_workflow_builder",
+            file=sys.stderr,
+        )
+        return 1
     else:
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(definition, f, indent=2)
-        print(f"✅ Workflow builder definition written to: {output_path}")
-
-    # Print summary
-    node_count = len(definition["nodes"])
-    aggregator_count = sum(1 for n in definition["nodes"] if n["node_type"] == "aggregator")
-    loop_count = sum(1 for n in definition["nodes"] if n["node_type"] == "loop")
-    group_count = sum(1 for n in definition["nodes"] if n["node_type"] == "group")
-    switch_count = sum(1 for n in definition["nodes"] if n["node_type"] == "switch")
-    task_count = sum(1 for n in definition["nodes"] if n["node_type"] == "task")
-
-    print("\n📊 Summary:")
-    print(f"  Total nodes: {node_count}")
-    print(f"  - Task nodes: {task_count}")
-    print(f"  - Loop nodes: {loop_count}")
-    print(f"  - Group nodes: {group_count}")
-    print(f"  - Switch nodes: {switch_count}")
-    print(f"  - Aggregator nodes: {aggregator_count}")
-    print(f"  Version: {definition['version']}")
-    print(f"  Execution strategy: {definition['execution_strategy']}")
-    print("\n✨ Key improvements:")
-    print("  - Uses SchemaLoader and PromptLoader for all schemas/prompts")
-    print("  - File references instead of inline content")
-    print("  - Loop over subtasks with loop_body; switch runs only the selected prompt builder")
-    print("  - Switch node for conditional routing to prompt builders")
-    print("  - WorkflowValidator integration for validation")
+        args.output.write_text(to_json(definition), encoding="utf-8")
+        print(f"updated: {args.output}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

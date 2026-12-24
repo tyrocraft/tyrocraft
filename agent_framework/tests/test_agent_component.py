@@ -241,20 +241,16 @@ class TestLLMComponent:
         with pytest.raises(ValueError, match="Expected JSON object"):
             component._parse_llm_response(response)
 
-    def test_field_exists_in_data(self, component):
-        """Test checking if field exists in data."""
-        data = {"result": "test", "metadata": {"processing_time": 1.5}}
-        assert component._field_exists_in_data(data, "result") is True
-        assert component._field_exists_in_data(data, "metadata.processing_time") is True
-        assert component._field_exists_in_data(data, "nonexistent") is False
-        assert component._field_exists_in_data(data, "metadata.nonexistent") is False
-
-    def test_get_field_value(self, component):
-        """Test getting field value from data."""
-        data = {"result": "test", "metadata": {"processing_time": 1.5}}
-        assert component._get_field_value(data, "result") == "test"
-        assert component._get_field_value(data, "metadata.processing_time") == 1.5
-        assert component._get_field_value(data, "nonexistent") is None
+    def test_missing_optional_derived_field_is_no_error(self):
+        """Only the output schema decides whether a derived field may be missing."""
+        component = AgentComponent(
+            input_schema={"type": "object", "properties": {}},
+            output_schema={"type": "object", "properties": {"derived": {"type": "string"}}},
+            system_prompt="Test",
+            llm_client=Mock(spec=OpenAI),
+        )
+        assert component._validate_output_data({}) == (True, [])
+        assert component._validate_output_data({"derived": ""})[0] is False
 
     def test_validate_output_data_valid(self, component):
         """Test validating valid output data."""

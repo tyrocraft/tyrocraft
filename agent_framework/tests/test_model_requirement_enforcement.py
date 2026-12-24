@@ -294,9 +294,7 @@ class TestModelRequirementEnforcement:
             }
 
             # Patch AgentComponent
-            with patch(
-                "agent_framework.core.node_executor.AgentComponent", return_value=mock_agent
-            ):
+            with patch("agent_framework.core.nodes.task.AgentComponent", return_value=mock_agent):
                 result = asyncio.run(node_executor._execute_task_node(node))
 
             assert result.success is True
@@ -333,7 +331,7 @@ class TestModelRequirementEnforcement:
         mock_agent.execute.return_value = {"result": "success"}
 
         with patch(
-            "agent_framework.core.node_executor.AgentComponent", return_value=mock_agent
+            "agent_framework.core.nodes.task.AgentComponent", return_value=mock_agent
         ) as agent_cls:
             result = asyncio.run(node_executor._execute_task_node(node))
 

@@ -23,22 +23,15 @@ from agent_framework.application.errors import Invalid  # noqa: E402
 from agent_framework.core import WorkflowValidator  # noqa: E402
 from agent_framework.core.nosql_engine import open_store  # noqa: E402
 from agent_framework.core.recommendations import refresh_recommendations  # noqa: E402
-from agent_framework.dry_run import DryRunClient  # noqa: E402
 from agent_framework.interfaces.client import AsyncHttpClient, AsyncLocalClient  # noqa: E402
 from agent_framework.mcp_server import build_server, tool_error  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR  # noqa: E402
+from agent_framework.tests.test_human_in_the_loop import SchemaClient  # noqa: E402
 
 SUMMARY = "single_task_summary.json"
 APPROVAL = "reply_approval.json"
-
-
-class _RealClient:
-    """Answers task nodes with minimal valid outputs, as a real (not dry-run) client."""
-
-    def __init__(self) -> None:
-        self.chat = DryRunClient().chat
 
 
 def _example(file: str) -> Dict[str, Any]:
@@ -359,7 +352,7 @@ def test_a_run_waiting_for_a_person_can_be_cancelled(session: Session) -> None:
         assert newer["events"] == logged["events"][logged["events"].index(requested[0]) + 1 :]
         assert "No run" in await _error(client, "get_execution_events", run_id="nope")
 
-    session(scenario, llm_client=_RealClient(), default_model="m")
+    session(scenario, llm_client=SchemaClient(), default_model="m")
 
 
 def test_builds_a_workflow_from_a_task_description(session: Session) -> None:

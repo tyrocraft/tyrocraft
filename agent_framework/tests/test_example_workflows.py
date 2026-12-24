@@ -13,7 +13,8 @@ from unittest.mock import Mock
 import pytest
 from openai import OpenAI
 
-from agent_framework.core import SchemaLoader, SchemaResolver, WorkflowEngine, WorkflowValidator
+from agent_framework.core import SchemaLoader, WorkflowEngine, WorkflowValidator
+from agent_framework.core.schema_resolver import SchemaResolver
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
 #: The examples the studio offers as templates, and those that only show a feature

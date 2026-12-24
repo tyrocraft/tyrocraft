@@ -7,8 +7,7 @@ The node's fields (`human_config`: title, message, severity, timeout, actions an
 The engine needs an **escalation store**, where the question waits and anyone sharing the store can answer it:
 
 ```python
-from agent_framework.core import TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
-from agent_framework.core.escalations import EscalationStore
+from agent_framework.core import EscalationStore, TinyDBEngine, WorkflowEngine, WorkflowStatusLogger
 
 store = TinyDBEngine("./data/workflow_status.json")
 escalations = EscalationStore(store)

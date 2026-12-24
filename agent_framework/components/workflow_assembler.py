@@ -4,17 +4,10 @@ This component assembles complete workflow definitions from the outputs
 of all upstream pipeline components.
 """
 
-from typing import Any, Dict, Optional
-
-from agent_framework.core import (
-    ChatCompletionsClient,
-    PrebuiltAgentComponent,
-    PromptLoader,
-    SchemaLoader,
-)
+from agent_framework.core.prebuilt_agent_component import BundledComponent
 
 
-class WorkflowAssembler(PrebuiltAgentComponent):
+class WorkflowAssembler(BundledComponent):
     """Assembles complete workflow definitions from pipeline component outputs.
 
     The WorkflowAssembler is the final component in the workflow builder pipeline.
@@ -77,29 +70,4 @@ class WorkflowAssembler(PrebuiltAgentComponent):
         >>> print(f"Confidence: {result['metadata']['confidence']}")
     """
 
-    def __init__(
-        self,
-        llm_client: ChatCompletionsClient,
-        schema_loader: Optional[SchemaLoader] = None,
-        prompt_loader: Optional[PromptLoader] = None,
-        max_retries: int = 3,
-        llm_parameters: Optional[Dict[str, Any]] = None,
-    ):
-        """Initialize the WorkflowAssembler.
-
-        Args:
-            llm_client: LLM client (OpenAI-compatible interface)
-            schema_loader: SchemaLoader instance for loading pre-built schemas
-            prompt_loader: PromptLoader instance for loading pre-built prompts
-            max_retries: Maximum retry attempts (default: 3)
-            llm_parameters: LLM parameters for each request, including the
-                ``"model"`` to call (required to execute)
-        """
-        super().__init__(
-            component_name="workflow_assembler",
-            schema_loader=schema_loader,
-            prompt_loader=prompt_loader,
-            llm_client=llm_client,
-            max_retries=max_retries,
-            llm_parameters=llm_parameters,
-        )
+    component_name = "workflow_assembler"

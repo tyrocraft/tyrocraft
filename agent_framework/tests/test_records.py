@@ -31,8 +31,8 @@ from agent_framework.core.records import (
     ToolCall,
     dump,
 )
-from agent_framework.core.schedules import ScheduleStore
 from agent_framework.core.status_logger import WorkflowStatusLogger
+from agent_framework.runtime.scheduler import ScheduleStore
 
 FIXTURE = Path(__file__).parent / "fixtures" / "store_documents.json"
 DOCUMENTS: Dict[str, Dict[str, Dict[str, Any]]] = json.loads(FIXTURE.read_text())

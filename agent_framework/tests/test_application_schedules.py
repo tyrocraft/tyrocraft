@@ -10,8 +10,8 @@ from agent_framework.application.context import AppContext
 from agent_framework.application.errors import BadRequest, Invalid, NotFound
 from agent_framework.application.models import dump
 from agent_framework.core.records import Schedule
-from agent_framework.core.schedules import ScheduleWaits
 from agent_framework.dry_run import DryRunClient
+from agent_framework.runtime.scheduler import ScheduleWaits
 from agent_framework.tests.test_studio import EXAMPLES_DIR, _triage_input
 
 FILE = "support_ticket_triage.json"

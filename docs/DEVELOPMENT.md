@@ -18,6 +18,22 @@ CI (`.github/workflows/ci.yml`) runs the lint job, the documentation check and t
 
 Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip them in `git blame`.
 
+## Writing code
+
+- **Blocking and async versions side by side.** The engine is async; the blocking API (`execute`, `wait`, `call`) stays for library users. Write logic that both need once, as a step function of [`core/effects.py`](../agent_framework/core/effects.py). It must not catch `BaseException`, or a cancellation gets lost.
+- **No blocking calls in `async def`.** Ruff's `ASYNC` rules don't see store or file access inside our own functions: run those with `asyncio.to_thread`, and code that users provide with `effects.in_thread`.
+- **Stores.** Users have their own `NoSQLEngine`s: give it no new abstract methods or arguments. Add a method with a default built on `find`, and override it in `SQLiteEngine` where SQL is faster. After a change to queries or indexes, measure all frequent queries, not only the one to fix.
+- **Models.** Responses are validated, so a field typed too narrowly turns a correct answer into a 500: use `Optional[...] = None` for what may be missing and `Number` for what may be whole.
+- **Dependencies.** Declare every package the code imports in `pyproject.toml`, also one that another dependency brings along (`test_packaging.py`).
+- **Public API.** `agent_framework.core` exports only what users need, listed on [its page](guide/public-api.md). Import anything else from its module, and change the export and the page together (`test_public_api.py`).
+- **Node settings.** A new one also needs a look at `core/resume.py`: unless `_IGNORED` or `_LOOP_END` lists it, a change of it makes a resumed run execute the node again, and an unfinished loop start over.
+- **Dropped settings.** Add one that saved workflows may contain to `_REMOVED_SETTINGS` in `core/workflow_validator.py`, so that the error says what to do.
+- **Data by node ID.** What a run keeps for each node belongs in `DataLayer` (`core/data_router.py`), not in a dictionary of the executor: parallel iterations of a loop run the same nodes at the same time.
+- **Logger names** are stored with the log records. If a module moves, keep its logger's name, or teach `logOrigin` (`studio/static/lib.js`) the new one besides the old.
+- **Not dead code.** Nothing in the package uses `WorkflowAssembler`, the engine's `set_llm_client` and `get_workflow_schema`, or some helpers of `PromptLoader`, `SchemaLoader`, `SchemaValidator` and `SchemaComparator`: they are for library users.
+- **JSON Schemas.** Check them with `schema_validator.check_schema`, which remembers valid ones, not with `Draft7Validator.check_schema`.
+- **Lessons from errors** ([agent memory](guide/running-workflows.md#agent-memory)) must not quote output values, which may be personal data: build their text with `agent_memory.lesson_from_error`.
+
 ## Writing tests
 
 Add tests for new behavior in `agent_framework/tests/test_<module>.py`. `AgentComponent` accepts any object with a callable `chat.completions.create`, so a test double only needs that method:
@@ -51,6 +67,13 @@ def test_component_execution():
 
 [`examples/fake_llm.py`](../examples/fake_llm.py) has reusable stand-ins (`scripted_llm`, `schema_llm`) for whole workflows.
 
+- **Order, not time.** Control the order of parallel work with events or `GatedClient` (`test_workflow_engine_async.py`), not with sleeps, and count work instead of asserting durations.
+- **Threads.** A blocking test double must be released inside its coroutine: `asyncio.run` waits for its threads. A helper thread that raises while a run waits for its answer makes the test hang, not fail.
+- **Several processes** need a SQLite store; TinyDB works in one process only. A finished run doesn't mean that its job is finished: wait for the job (`_finished_job` in `test_worker.py`).
+- **Agent memory.** The control group withholds lessons from some executions: set `control_share: 0` where a test expects a lesson in a prompt.
+- **A new [operation](ARCHITECTURE.md#layers)** needs a call in `client_contract.py`, its module in `MODULES` of `test_client_local.py` and its route in the count of `test_api.py`.
+- **Side by side.** Don't use `pytest-xdist`: some tests share state within a file or across files. Only fixed parts of the suite may run at the same time, for example `test_studio.py`, `test_studio_*.py`, the files before them and those after.
+
 ## Adding a bundled component
 
 A new bundled component needs:
@@ -58,12 +81,23 @@ A new bundled component needs:
 1. Input/output schemas `schemas/{name}_input_schema.json` and `schemas/{name}_output_schema.json`
 2. A system prompt `prompts/{name}/system.md` (optionally `correction.md`)
 3. The name added to `AvailablePrebuiltComponents` in `core/prebuilt_agent_component.py`
-4. A `PrebuiltAgentComponent` subclass in `components/{name}.py`, exported from `components/__init__.py`
+4. A `BundledComponent` subclass in `components/{name}.py` that sets `component_name`, exported from `components/__init__.py`
 5. Tests in `tests/`
 
 For a component that only your application uses, `PrebuiltAgentComponent` with your own `SchemaLoader` and `PromptLoader` (or `AgentComponent` with your own schemas and prompt) is enough; see the [LLM Components Guide](../agent_framework/docs/README_LLM_COMPONENTS.md).
 
 Write docstrings (Google style) for public classes and functions.
+
+## Changing the workflow builder
+
+`agent_framework/workflows/workflow_builder.json` is generated. Change it in [`agent_framework/scripts/rebuild_workflow_builder.py`](../agent_framework/scripts/rebuild_workflow_builder.py), never by hand, then regenerate:
+
+```bash
+python -m agent_framework.scripts.rebuild_workflow_builder           # rewrite the file if it is stale
+python -m agent_framework.scripts.rebuild_workflow_builder --check   # exit 1 if it is stale
+```
+
+Both validate the definition and ignore the timestamp in its `metadata`. `test_rebuild_workflow_builder.py` runs the check, so a change by hand or a forgotten regeneration fails in CI.
 
 ## Documentation
 

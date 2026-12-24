@@ -6,10 +6,10 @@ from typing import Any, Dict, Tuple
 
 import pytest
 
+from agent_framework.application.workflow_export import UnresolvedReferences, inline_references
 from agent_framework.core import PREBUILT_WORKFLOWS_DIR, WorkflowEngine, WorkflowValidator
 from agent_framework.core.prompt_loader import PromptLoader
 from agent_framework.core.schema_loader import SchemaLoader
-from agent_framework.core.workflow_export import UnresolvedReferences, inline_references
 from agent_framework.dry_run import DryRunClient
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR
 

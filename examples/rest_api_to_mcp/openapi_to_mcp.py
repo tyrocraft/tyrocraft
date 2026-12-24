@@ -105,7 +105,7 @@ def configure(args: argparse.Namespace) -> None:
 
 def list_tools(argv: List[str]) -> None:
     """Start this script over stdio, as the engine would, and print its tools."""
-    from agent_framework.core.mcp_tools import MCPToolManager, load_mcp_config
+    from agent_framework.core import MCPToolManager, load_mcp_config
 
     args = [__file__, *(a for a in argv if a != "--list")]
     manager = MCPToolManager(load_mcp_config({"api": {"command": sys.executable, "args": args}}))

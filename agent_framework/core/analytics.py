@@ -42,6 +42,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 from .agent_component import CUT_OFF_ERROR
 from .agent_memory import CONTROL_GROUP, LESSONS_GROUP
+from .dependency_graph import top_level_containers
 from .status_logger import ABANDONED, FAILED, SKIPPED, SUCCEEDED, WorkflowStatusLogger
 
 DEFAULT_LAST_RUNS = 50
@@ -198,14 +199,73 @@ def _runs(
     return all_runs, real, counted if last is None else counted[:last]
 
 
-def _node_executions(status: WorkflowStatusLogger, runs: List[Record]) -> List[Record]:
-    """The finished node executions (succeeded, failed or skipped) of some runs."""
+def _node_records(status: WorkflowStatusLogger, runs: List[Record]) -> List[Record]:
+    """All node execution records of some runs, whatever their status."""
     run_ids = [r["run_id"] for r in runs]
-    return [
-        n
-        for n in status.store.find(status.nodes_collection, {"run_id": {"$in": run_ids}})
-        if n.get("status") in (SUCCEEDED, FAILED, SKIPPED)
-    ]
+    return list(status.store.find(status.nodes_collection, {"run_id": {"$in": run_ids}}))
+
+
+def _finished(records: List[Record]) -> List[Record]:
+    """The node executions that ended (succeeded, failed or skipped)."""
+    return [n for n in records if n.get("status") in (SUCCEEDED, FAILED, SKIPPED)]
+
+
+def _node_executions(status: WorkflowStatusLogger, runs: List[Record]) -> List[Record]:
+    """The finished node executions of some runs."""
+    return _finished(_node_records(status, runs))
+
+
+def _waited(status: WorkflowStatusLogger, records: List[Record]) -> List[Record]:
+    """The node executions that waited for a person, themselves or in the run they started."""
+    waited = [n for n in records if n.get("escalation_id")]
+    started = {n["child_run_id"]: n for n in records if n.get("child_run_id")}
+    if started:
+        inside = status.store.find(status.nodes_collection, {"run_id": {"$in": list(started)}})
+        waited += [started[n["run_id"]] for n in _waited(status, inside)]
+    return waited
+
+
+def node_durations(
+    status: WorkflowStatusLogger,
+    workflow_definition: Dict[str, Any],
+    runs: List[Record],
+    records: List[Record],
+    min_executions: int = DEFAULT_MIN_EXECUTIONS,
+) -> Dict[str, float]:
+    """The median duration in ms of each top-level node over its executions in ``records``
+    (all node execution records of the workflow's ``runs``, whatever their status).
+
+    Left out are executions that waited for a person, or ran a node that did, and those
+    that may have restored a part from checkpoints: of runs that resume another one, and
+    of nodes that a run started twice. A node with fewer than ``min_executions`` others
+    has no duration, or 0 if some waited: the time of people is not the workflow's.
+    """
+    resumed = {r["run_id"] for r in runs if r.get("resumed_from")}
+    owner = top_level_containers(workflow_definition)
+    waited = {
+        (n["run_id"], owner.get(n["node_id"], n["node_id"])) for n in _waited(status, records)
+    }
+    by_node: Dict[str, Dict[str, List[Record]]] = defaultdict(lambda: defaultdict(list))
+    for record in records:
+        if record["run_id"] not in resumed:
+            by_node[record["node_id"]][record["run_id"]].append(record)
+    durations: Dict[str, float] = {}
+    for node in workflow_definition.get("nodes", []):
+        node_id = node.get("node_id")
+        if node_id in owner or node_id not in by_node:
+            continue
+        times = [
+            executions[0]["duration_ms"]
+            for run_id, executions in by_node[node_id].items()
+            if len(executions) == 1
+            and (run_id, node_id) not in waited
+            and executions[0].get("duration_ms") is not None
+        ]
+        if len(times) >= min_executions:
+            durations[node_id] = _percentile(times, 0.5)
+        elif any((run_id, node_id) in waited for run_id in by_node[node_id]):
+            durations[node_id] = 0.0
+    return durations
 
 
 def workflow_analytics(

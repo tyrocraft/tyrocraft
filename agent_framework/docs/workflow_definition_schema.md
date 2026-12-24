@@ -102,6 +102,14 @@ Both `workflow_input` and `workflow_output` follow the same pattern with a `sche
 - `file`: Reference external schema file, e.g. `"file_path": "my_schema.json"` (looked up as described in [Your own schemas and prompts](../../README.md#quick-start))
 - `reference`: Use JSON Schema `$ref` (e.g., `"reference": "common/subtask.json#/$defs/subtask_package"`)
 
+**Input given as strings.** `"validation": { "coerce_types": true }` in `workflow_input` (default `false`) is for inputs from forms, CSV rows or environment variables. Before the input is validated, a string becomes the integer, number or boolean its schema asks for:
+
+- Only strings in JSON notation are converted: `"5"`, `"0.5"`, `"true"`, but not `"5.0"` for an integer, `"007"` or `"True"`.
+- It applies in nested objects and arrays too, and to the first alternative of `anyOf` and `oneOf` that then fits. A value the schema already allows never changes: `"5"` stays a string for `["integer", "string"]`.
+- What can't be converted stays as it is and fails validation as usual.
+- The nodes and the `on_start` hook get the converted input. The dict you pass is not modified, and the recorded run shows the input as given.
+- A workflow run by a [workflow node](#workflow-node) follows its own setting.
+
 ## Node Types
 
 ### Task Node
@@ -201,8 +209,7 @@ Iterates over items or repeats until a condition is met.
     "condition_type": "for_each",
     "iterate_over": "extract_items.output.items",
     "loop_body": ["process_item", "classify_item"],
-    "max_iterations": 50,
-    "accumulate_results": true
+    "max_iterations": 50
   }
 }
 ```
@@ -211,9 +218,11 @@ Iterates over items or repeats until a condition is met.
 - `count`: Run the body `count` times (at most `max_iterations`)
 - `until_success`: Repeat until every body node succeeds in an iteration
 - `until_condition`: Repeat until `success_condition` is true (checked before each iteration)
-- `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see [Filtering items](#filtering-items))
+- `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see [Filtering items](#filtering-items)), and `max_parallel_iterations` runs several at the same time (see [Parallel iterations](#parallel-iterations))
 
-`max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output.
+`max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output. With `accumulate_results: false` (default `true`), `results` holds only the last iteration's entry and `iterations` is still the full count: for long loops, or if only the last attempt matters.
+
+`loop_body` is required; a loop with an empty list does nothing.
 
 #### Filtering items
 
@@ -232,6 +241,26 @@ A `for_each` loop can skip items with a `filter_condition`, evaluated for each i
 - **Limit.** `max_iterations` counts the processed items, not the skipped ones. The loop's metadata reports `items_total` and `items_filtered_out`.
 - **Errors.** A condition that can't be evaluated for an item fails the loop.
 - **Scope.** `filter_condition` is only valid with `for_each`.
+
+#### Parallel iterations
+
+A `for_each` loop runs its iterations one after another. With `max_parallel_iterations` (default 1), up to that many run at the same time, each with the body's nodes in sequence:
+
+```json
+"loop_config": {
+  "condition_type": "for_each",
+  "iterate_over": "workflow_input.messages",
+  "loop_body": ["summarize_message"],
+  "max_parallel_iterations": 3
+}
+```
+
+- **Each iteration has its own data.** Its nodes read the current item, the outputs of their own iteration and those from before the loop, not the outputs of other iterations. Leave the default if an iteration builds on the one before; `filter_condition` can't read outputs of the loop's body either. The other loop types always run in sequence, and validation refuses the setting for them.
+- **Results.** `results` is in item order, whatever finishes first, and nodes after the loop that read a body node's output get the last item's.
+- **The limit is per loop** and separate from `max_parallel`: nested parallel loops, and loops that run in parallel, multiply. Mind what a local model server can take.
+- **Failure and limits.** Once an iteration fails, or the token budget or time is used up, no other starts. Those running finish, then the loop fails; its retry runs all of them again. A cancelled run stops them all.
+- **Side effects** happen side by side: tools that change something run in any order, and a person may get several questions of the loop at once.
+- **[Agent memory](../../docs/guide/running-workflows.md#agent-memory).** What one iteration learns no longer reaches those that already run.
 
 **Loop Context and Data Flow:**
 
@@ -691,6 +720,8 @@ Unknown keys, unknown strategies and fallback references to missing nodes are re
 
 Nodes listed as children of a container (`group_nodes`, `loop_config.loop_body`, conditional branches, switch cases) are executed by that container only, never on their own, so only the selected branch of a conditional or switch runs.
 
+When more nodes are ready than `max_parallel` allows (`parallel` and `dag`), the node with the most nodes left in its chain, itself included, starts first, whatever they take; equal ones start in the order of the definition.
+
 ### Sequential
 
 Nodes execute in dependency order, one at a time:
@@ -765,6 +796,7 @@ The example workflows, one per feature, are listed in the [Quick Start](../../RE
   - Nodes outside the loop may not use these loop-only references
 - **Config templates**: every `${...}` template in `execution_config` or `model_requirements.selected_model` references `workflow_input...` or `<node_id>.output...` of an existing upstream node (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node) or is a loop context reference, e.g. `Node 'summarize' execution_config.temperature template '${ghost.output.t}' references non-existent node 'ghost'`
 - **Component schemas**: agent component `input_schema`/`output_schema` sources are complete and inline schemas are valid JSON Schemas
+- **Node configs**: every task, group, conditional, aggregator and loop node has its `agent_component`, `group_nodes`, `conditional_config`, `aggregation_config` or `loop_config`, e.g. `Task node 'summarize' is missing agent_component`
 - **Aggregators, switches and loops**: their sources, cases and configuration are valid
 - **Tool nodes**: tool nodes and only they have a `tool_config`
 - **Function nodes**: function nodes and only they have a `function_config`; that it names a function the engine knows is checked by the engine
@@ -793,7 +825,7 @@ The `validation` block switches groups of these checks off; a missing flag (or b
 | `validate_data_flow` | **Data flow** and **Config templates** |
 | `validate_schemas` | **Component schemas**: each agent component `input_schema`/`output_schema` has the field its `source_type` needs (`inline`, `file_path` or `reference`) and an inline schema is a valid draft-07 JSON Schema |
 
-The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Aggregators, switches and loops**, **Function nodes**, **Tool nodes**, **Workflow nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
+The other checks always run: **Schema** (the definition itself; the other checks rely on it), **References**, **Cycles**, **Run cycles**, **Node configs**, **Aggregators, switches and loops**, **Function nodes**, **Tool nodes**, **Workflow nodes**, **`single_task`**, **Orchestration hints**, hook and escalation handler names (`engine.validate()`) and **MCP tools**. A data flow or component schema error that was not checked fails the node when it runs.
 
 Custom validators are not supported; validate data with a task or conditional node, or in an `on_node_complete` hook.
 
@@ -877,7 +909,7 @@ Provide hints for runtime optimization:
 
 - `can_fail_gracefully: true`: the node may fail without failing the workflow (see [Failure Semantics](../../docs/guide/running-workflows.md#failure-semantics)).
 - `critical_for_success: true`: a failure of the node always fails the workflow. It overrides `can_fail_gracefully`, so validation rejects a node that sets both to `true`. With neither set, a failure fails the workflow as well.
-- `parallel_candidate: true`: with the `parallel` strategy, such nodes are started first.
+- `parallel_candidate: true`: of nodes that would start [in the order of the definition](#execution-strategies), such nodes start first.
 
 ## Generating Workflows from a Task
 

@@ -9,7 +9,8 @@ its output schema. The generated workflow is then executed as well.
 import copy
 import json
 import re
-from typing import Any, Callable, Dict, List
+from contextvars import ContextVar
+from typing import Any, Callable, Dict, List, Sequence
 from unittest.mock import Mock
 
 import pytest
@@ -18,7 +19,6 @@ from openai import OpenAI
 from agent_framework.core import (
     ModelRegistry,
     SchemaLoader,
-    SchemaResolver,
     WorkflowEngine,
     WorkflowExecutionResult,
     get_workflow_builder_definition,
@@ -26,6 +26,7 @@ from agent_framework.core import (
 from agent_framework.core.functions import FunctionError
 from agent_framework.core.llm_client import openai_client
 from agent_framework.core.model_discovery import ModelDiscoveryError, assumed_model
+from agent_framework.core.schema_resolver import SchemaResolver
 from agent_framework.core.workflow_assembly import (
     WorkflowAssemblyError,
     assemble_workflow,
@@ -96,6 +97,29 @@ def full_instance(schema: Any) -> Any:
     return None
 
 
+#: The request scripted_llm answers now: the builder handles subtasks side by side
+_request: ContextVar[str] = ContextVar("request", default="")
+
+
+def subtask_index(request: str) -> int:
+    """Which of ``SUBTASKS`` a builder node's request is about."""
+    data = json.loads(request.rsplit("## Input Data\n\n```json", 1)[1].split("```", 1)[0])
+    subtask = data.get("subtask_specification") or data.get("subtask") or data
+    return [s["subtask_id"] for s in SUBTASKS].index(subtask["subtask_id"])
+
+
+def by_subtask(answers: Sequence[Any]) -> Callable[[], Any]:
+    """Gives the answered request's subtask its next answer: the second one the last of
+    ``answers``, the first one the others in turn. The last one of each is repeated."""
+    left = [list(answers[:-1]), [answers[-1]]]
+
+    def answer() -> Any:
+        own = left[subtask_index(_request.get())]
+        return own.pop(0) if len(own) > 1 else own[0]
+
+    return answer
+
+
 def scripted_llm(workflow: Dict[str, Any], respond: Callable[[str, Any], Any]) -> Mock:
     """Mock OpenAI client: finds the calling node by its system prompt.
 
@@ -116,6 +140,7 @@ def scripted_llm(workflow: Dict[str, Any], respond: Callable[[str, Any], Any]) -
         matches = [(nid, schema) for nid, prompt, schema in nodes if prompt in content]
         assert len(matches) == 1, f"expected one node prompt in the call, found {len(matches)}"
         node_id, schema = matches[0]
+        _request.set(content)
         response = Mock()
         response.choices = [Mock()]
         response.choices[0].message.content = json.dumps(respond(node_id, full_instance(schema)))
@@ -219,7 +244,7 @@ def _enriched(index: int) -> Dict[str, Any]:
 
 def builder_responder(methods: List[str]) -> Callable[[str, Any], Any]:
     """Answers for the workflow builder: scripted plan, one method per subtask."""
-    method_calls = iter(methods)
+    method = by_subtask(methods)
 
     def respond(node_id: str, generated: Any) -> Any:
         if node_id == "decompose_task":
@@ -232,7 +257,7 @@ def builder_responder(methods: List[str]) -> Callable[[str, Any], Any]:
                 for s in enriched
             ]
         elif node_id == "method_recommender":
-            generated["recommendation"]["primary_method"] = next(method_calls)
+            generated["recommendation"]["primary_method"] = method()
         elif node_id.endswith("_prompt_builder"):
             generated["orchestration"]["quality_requirements"]["error_handling"] = {
                 "strategy": "retry",
@@ -353,7 +378,7 @@ class TestBuild:
             return (
                 {}
                 if node_id == "design_contracts"
-                else builder_responder(["RICE"])(node_id, generated)
+                else builder_responder(["RICE", "RICE"])(node_id, generated)
             )
 
         client = scripted_llm(get_workflow_builder_definition(), respond)
@@ -376,9 +401,7 @@ def _builder_output() -> Dict[str, Any]:
     for _ in SUBTASKS:
         iterations.append(
             {
-                "method_recommender": respond(
-                    "method_recommender", generated("method_recommender")
-                ),
+                "method_recommender": generated("method_recommender"),
                 "route_to_prompt_builder": {
                     "switch_value": "RICE",
                     "matched_case": "RICE",
@@ -504,6 +527,13 @@ class TestBuilderDefinition:
         assert definition["workflow_id"] == "workflow_builder"
         assert definition["nodes"]
 
+    def test_the_constant_is_deprecated(self) -> None:
+        """``WORKFLOW_BUILDER_DEFINITION`` still works, with a warning that names the function."""
+        with pytest.warns(DeprecationWarning, match=r"get_workflow_builder_definition\(\)"):
+            from agent_framework.core import WORKFLOW_BUILDER_DEFINITION
+
+        assert WORKFLOW_BUILDER_DEFINITION == get_workflow_builder_definition()
+
     def test_workflow_builder_definition_is_valid(self) -> None:
         """build() executes this definition, so it must validate against the workflow schema."""
         engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))
@@ -548,15 +578,14 @@ class TestAvailableModels:
 
     @staticmethod
     def _recommending(*model_ids: str) -> Callable[[str, Any], Any]:
-        """A builder responder whose model recommender answers the given ids in turn."""
-        answers = iter(model_ids)
-        # Enough methods for retried loop iterations
-        base = builder_responder(["RICE", "Chain-of-Thought"] * 25)
+        """A builder responder whose model recommender answers the given ids (by_subtask)."""
+        model_id = by_subtask(model_ids)
+        base = builder_responder(["RICE", "Chain-of-Thought"])
 
         def respond(node_id: str, generated: Any) -> Any:
             generated = base(node_id, generated)
             if node_id == "model_recommender":
-                generated["recommendation"]["selected_model"]["model_id"] = next(answers)
+                generated["recommendation"]["selected_model"]["model_id"] = model_id()
             return generated
 
         return respond
@@ -676,7 +705,7 @@ class TestAvailableModels:
 
     def test_a_model_that_never_becomes_available_fails_the_build(self) -> None:
         client = scripted_llm(
-            get_workflow_builder_definition(), self._recommending(*["gpt-imaginary"] * 50)
+            get_workflow_builder_definition(), self._recommending("gpt-imaginary", "gpt-imaginary")
         )
         result = WorkflowEngine(default_model="gpt-4", llm_client=client).build(
             CLARIFIER_OUTPUT, available_models=MODELS

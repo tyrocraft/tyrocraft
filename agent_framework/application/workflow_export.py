@@ -13,9 +13,9 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
-from .prompt_loader import DEFAULT_PROMPT_DIRECTORY, PromptLoader
-from .schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
-from .schema_resolver import SchemaResolver
+from ..core.prompt_loader import DEFAULT_PROMPT_DIRECTORY, PromptLoader
+from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
+from ..core.schema_resolver import SchemaResolver
 
 __all__ = ["UnresolvedReferences", "inline_references"]
 
@@ -33,7 +33,7 @@ class UnresolvedReferences(ValueError):
 def _name(kind: str, source: Dict[str, Any]) -> str:
     """The asset name a source refers to, as the loaders look it up."""
     if source.get("source_type") == "component":
-        return f"{source.get('component') or source.get('component_name')}/system"
+        return f"{source.get('component')}/system"
     target = str(source.get("file_path") or source.get("reference") or "")
     if kind == "schema":
         return target.split("#", 1)[0]

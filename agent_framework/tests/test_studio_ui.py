@@ -648,7 +648,8 @@ def test_log_helpers() -> None:
         ("errorLine", [traceback]),
         ("errorLine", ["just text"]),
         ("logOrigin", ["agent_framework.runtime.worker"]),
-        ("logOrigin", ["agent_framework.core.schedules"]),
+        ("logOrigin", ["agent_framework.runtime.scheduler"]),
+        ("logOrigin", ["agent_framework.core.schedules"]),  # a record of an older version
         ("logOrigin", ["agent_framework.application.settings"]),
         ("logOrigin", ["uvicorn.error"]),
         ("logOrigin", ["httpx"]),
@@ -656,7 +657,7 @@ def test_log_helpers() -> None:
     assert re.fullmatch(r"\d\d:\d5:09\.042", today)
     assert re.fullmatch(r"\d+ Dec \d\d:\d5:09\.000", yesterday)
     assert (error, plain) == ("ValueError: two problems", "just text")
-    assert origins == ["Worker", "Scheduler", "Studio", "Server", "httpx"]
+    assert origins == ["Worker", "Scheduler", "Scheduler", "Studio", "Server", "httpx"]
 
 
 def _function(source: str, name: str) -> str:
@@ -746,6 +747,14 @@ def test_workflow_analytics_tab_has_the_workflow_page_head() -> None:
     assert "workflowHead(detail, downloadMessage)" in _function(app, "renderWorkflow")
     tab = _function(analytics, "renderWorkflowAnalytics")
     assert "workflowHead(detail, downloadMessage, crumb)" in tab
+
+
+def test_a_recommendation_for_the_whole_workflow_links_to_no_node() -> None:
+    analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
+    kinds = re.search(r"const RECOMMENDATION_KINDS = {(.*?)};", analytics)
+    assert kinds is not None and 'speed: "Speed"' in kinds[1]
+    card = _function(analytics, "recommendationCard")
+    assert '!recommendation.node_id ? el("span", { class: "muted" }, "whole workflow")' in card
 
 
 def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
@@ -2054,6 +2063,8 @@ const [url, shots] = process.argv.slice(1);
   // The Inbox: approve one proposal in other words, reject the other
   await page.goto(`${url}/#/inbox`);
   await cards.first().waitFor();
+  // Loaded on its own, maybe after the cards
+  await page.locator("#inbox-count:not(:empty)").waitFor();
   out.count = await page.locator("#inbox-count").textContent();
   out.proposed = await page.locator(".lesson textarea").evaluateAll((all) => all.map((e) => e.value).sort());
   await shot("inbox");

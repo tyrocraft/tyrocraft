@@ -5,8 +5,22 @@ This module provides data routing functionality for workflow node inputs and out
 
 import copy
 import logging
+from collections import ChainMap
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    MutableMapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from .schema_resolver import SchemaResolver
 from .workflow_exceptions import DataRoutingError
@@ -21,6 +35,24 @@ def _execution_config_keys() -> FrozenSet[str]:
         "agent_component", "execution_config"
     )
     return frozenset(schema["properties"])
+
+
+@dataclass
+class DataLayer:
+    """What a run keeps by node ID. The run has one; an iteration of a loop that runs
+    them side by side has its own on top: it reads through to the ones below and
+    writes only to its own (see :meth:`DataRouter.own_layer`)."""
+
+    outputs: MutableMapping[str, Dict[str, Any]] = field(default_factory=dict)
+    #: Each task node's fingerprint and the lessons its prompt got
+    recalled: MutableMapping[str, Tuple[str, List[Dict[str, Any]]]] = field(default_factory=dict)
+
+
+# The router and layer of the loop iteration this task belongs to. With the router,
+# because a function node may run another workflow in the same context
+_iteration_layer: ContextVar[Optional[Tuple["DataRouter", DataLayer]]] = ContextVar(
+    "iteration_layer", default=None
+)
 
 
 class DataRouter:
@@ -65,7 +97,7 @@ class DataRouter:
         """
         self._workflow_input = workflow_input
         self._workflow_id = workflow_id
-        self._node_outputs: Dict[str, Dict[str, Any]] = {}
+        self._run_layer = DataLayer()
         self.available: Dict[str, List[Dict[str, Any]]] = available or {}
 
     @property
@@ -74,9 +106,40 @@ class DataRouter:
         return self._workflow_input
 
     @property
-    def node_outputs(self) -> Dict[str, Dict[str, Any]]:
+    def _layer(self) -> DataLayer:
+        """The current iteration's layer, else the run's."""
+        current = _iteration_layer.get()
+        return current[1] if current is not None and current[0] is self else self._run_layer
+
+    @contextmanager
+    def own_layer(self) -> Iterator[DataLayer]:
+        """Give the tasks created in this block a layer of their own on top of the
+        current one. :meth:`merge_layer` makes what they stored visible to others."""
+        below = self._layer
+        layer = DataLayer(
+            outputs=ChainMap({}, below.outputs), recalled=ChainMap({}, below.recalled)
+        )
+        token = _iteration_layer.set((self, layer))
+        try:
+            yield layer
+        finally:
+            _iteration_layer.reset(token)
+
+    def merge_layer(self, layer: DataLayer) -> None:
+        """Store in the current layer what was stored in ``layer`` (of :meth:`own_layer`)."""
+        assert isinstance(layer.outputs, ChainMap) and isinstance(layer.recalled, ChainMap)
+        self._layer.outputs.update(layer.outputs.maps[0])
+        self._layer.recalled.update(layer.recalled.maps[0])
+
+    @property
+    def node_outputs(self) -> MutableMapping[str, Dict[str, Any]]:
         """Get all node outputs."""
-        return self._node_outputs
+        return self._layer.outputs
+
+    @property
+    def recalled(self) -> MutableMapping[str, Tuple[str, List[Dict[str, Any]]]]:
+        """Each task node's fingerprint and the lessons its prompt got, in this run."""
+        return self._layer.recalled
 
     def store_output(self, node_id: str, output: Dict[str, Any]) -> None:
         """Store the output of a node.
@@ -85,7 +148,7 @@ class DataRouter:
             node_id: The node ID
             output: The node's output data
         """
-        self._node_outputs[node_id] = output
+        self.node_outputs[node_id] = output
 
     def get_output(self, node_id: str) -> Optional[Dict[str, Any]]:
         """Get the output of a specific node.
@@ -95,17 +158,7 @@ class DataRouter:
         Returns:
             The node's output data, or None if not available
         """
-        return self._node_outputs.get(node_id)
-
-    def has_output(self, node_id: str) -> bool:
-        """Check if a node has produced output.
-
-        Args:
-            node_id: The node ID
-        Returns:
-            True if node has output
-        """
-        return node_id in self._node_outputs
+        return self.node_outputs.get(node_id)
 
     def route_input(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
         """Route input data to a node based on its input mapping.
@@ -255,7 +308,7 @@ class DataRouter:
         else:
             # Source is from a node output
             node_id = parts[0]
-            output = self._node_outputs.get(node_id)
+            output = self.node_outputs.get(node_id)
             if output is None:
                 return None
             # Skip "output" prefix if present
@@ -374,7 +427,7 @@ class DataRouter:
         for node in output_nodes:
             node_id = node.get("node_id", "")
             output_mapping = node.get("output_mapping", {})
-            node_output = self._node_outputs.get(node_id)
+            node_output = self.node_outputs.get(node_id)
             if node_output is None:
                 continue
             output_field = output_mapping.get("workflow_output_field")
@@ -386,36 +439,6 @@ class DataRouter:
 
         return result
 
-    def get_node_input_preview(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
-        """Get a preview of what input data a node would receive.
-        Similar to route_input but returns debug info instead of raising errors.
-
-        Args:
-            input_mapping: The input_mapping from node definition
-            node_id: The node ID
-        Returns:
-            Dictionary with field status (resolved, pending, error)
-        """
-        preview: Dict[str, Any] = {}
-        for field_name, mapping in input_mapping.items():
-            source = mapping.get("from", "")
-            is_optional = mapping.get("optional", False)
-            default = mapping.get("default")
-            try:
-                value = self._get_value_from_source(source)
-                if value is not None:
-                    preview[field_name] = {"status": "resolved", "value": value}
-                elif default is not None:
-                    preview[field_name] = {"status": "default", "value": default}
-                elif is_optional:
-                    preview[field_name] = {"status": "optional_missing"}
-                else:
-                    preview[field_name] = {"status": "pending", "source": source}
-            except Exception as e:
-                preview[field_name] = {"status": "error", "error": str(e)}
-
-        return preview
-
     def clear_node_output(self, node_id: str) -> None:
         """Clear the output of a specific node.
         Useful for re-executing nodes or cleaning up.
@@ -423,32 +446,7 @@ class DataRouter:
         Args:
             node_id: The node ID
         """
-        if node_id in self._node_outputs:
-            del self._node_outputs[node_id]
-
-    def clear_all_outputs(self) -> None:
-        """Clear all node outputs."""
-        self._node_outputs.clear()
-
-    def get_context_snapshot(self) -> Dict[str, Any]:
-        """Get a snapshot of the current routing context.
-
-        Returns:
-            Dictionary with workflow_input and all node_outputs
-        """
-        return {
-            "workflow_input": copy.deepcopy(self._workflow_input),
-            "node_outputs": copy.deepcopy(self._node_outputs),
-        }
-
-    def restore_context(self, snapshot: Dict[str, Any]) -> None:
-        """Restore routing context from a snapshot.
-
-        Args:
-            snapshot: Context snapshot from get_context_snapshot
-        """
-        self._workflow_input = copy.deepcopy(snapshot.get("workflow_input", {}))
-        self._node_outputs = copy.deepcopy(snapshot.get("node_outputs", {}))
+        self.node_outputs.pop(node_id, None)
 
     def _is_model_recommender_output(self, output: Any) -> bool:
         """Check if output matches model recommender schema.
@@ -525,7 +523,7 @@ class DataRouter:
         """
         # Find the nearest upstream recommender node
         for upstream_id in upstream:
-            output = self._node_outputs.get(upstream_id)
+            output = self.node_outputs.get(upstream_id)
             if output is not None and self._is_model_recommender_output(output):
                 recommendation = output.get("recommendation", {})
 

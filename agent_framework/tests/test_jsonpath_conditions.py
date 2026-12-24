@@ -134,6 +134,21 @@ class TestJSONPathConditions:
             node_executor._evaluate_condition(condition, "test_node")
         assert "Invalid JSONPath expression" in str(exc_info.value)
 
+    def test_invalid_jsonpath_error_names_the_whole_condition(self, node_executor):
+        """Also with an operator, and in the field of a switch."""
+        condition = "$.a.[ == 'x'"
+        with pytest.raises(ConditionEvaluationError, match="Invalid JSONPath") as exc_info:
+            node_executor._evaluate_condition(condition, "test_node")
+        assert condition in str(exc_info.value)
+        with pytest.raises(ConditionEvaluationError, match="Invalid JSONPath"):
+            node_executor._evaluate_switch_field("$.a.[", "test_node")
+
+    def test_switch_field_jsonpath(self, node_executor):
+        """The first match, or None."""
+        value = node_executor._evaluate_switch_field
+        assert value(" $.workflow_input.document_type", "test_node") == "contract"
+        assert value("$.workflow_input.nonexistent", "test_node") is None
+
     def test_backward_compatibility_simple_path(self, node_executor):
         """Test that simple path resolution still works (backward compatibility)."""
         condition = "workflow_input.document_type == 'contract'"

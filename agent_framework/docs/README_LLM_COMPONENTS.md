@@ -14,7 +14,7 @@ Both provide:
 - Execution metadata tracking
 - Error handling with typed exceptions
 
-Both are exported from `agent_framework.core`.
+Both are imported from `agent_framework.core` ([public API](../../docs/guide/public-api.md)).
 
 ## AgentComponent
 

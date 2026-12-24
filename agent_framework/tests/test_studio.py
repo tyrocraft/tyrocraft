@@ -33,7 +33,7 @@ from agent_framework.core.agent_memory import NodeMemory  # noqa: E402
 from agent_framework.core.escalations import EscalationStore  # noqa: E402
 from agent_framework.core.model_registry import ModelRegistry  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
-from agent_framework.core.schedules import local_timezone  # noqa: E402
+from agent_framework.runtime.scheduler import local_timezone  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
 from agent_framework.tests.test_agent_memory_engine import (  # noqa: E402
     HEADER,
@@ -921,7 +921,7 @@ def test_cli_passes_schema_directories(
 
 
 def test_task_nodes_have_their_prompt_templates(client: TestClient) -> None:
-    from agent_framework.core.node_executor import INPUT_PLACEHOLDER
+    from agent_framework.core.nodes.task import INPUT_PLACEHOLDER
 
     workflow = _load("support_ticket_triage")
     prompts = client.get("/api/workflows/support_ticket_triage.json").json()["prompts"]
@@ -1087,6 +1087,33 @@ def test_real_run_uses_the_configured_client_and_model(run_store_path: Path) -> 
     assert {call.kwargs["model"] for call in llm.chat.completions.create.call_args_list} == {
         "my-model"
     }
+
+
+def test_real_runs_refresh_the_recommendations(
+    monkeypatch: pytest.MonkeyPatch, run_store_path: Path
+) -> None:
+    """The engine does so only if asked to, and the Studio asks, without any setting."""
+    from agent_framework.core import recommendations
+
+    refreshed: List[str] = []
+    monkeypatch.setattr(
+        recommendations,
+        "refresh_recommendations",
+        lambda status, flow, definition: refreshed.append(flow),
+    )
+    workflow = _load("simple_sequential_workflow")
+    app = create_app(
+        run_store_path, EXAMPLES_DIR, llm_client=schema_driven_llm(workflow), default_model="m"
+    )
+    with TestClient(app) as client:
+        example = workflow["workflow_input"]["examples"][0]
+        response = _start(client, "simple_sequential_workflow.json", input=example)
+        assert response.status_code == 202, response.text
+        _finished(client, response.json()["run_id"])
+        deadline = time.time() + 10  # refreshed after the run is recorded as finished
+        while not refreshed and time.time() < deadline:
+            time.sleep(0.02)
+    assert refreshed == [workflow["workflow_id"]]
 
 
 def test_real_run_needs_a_model(run_store_path: Path) -> None:

@@ -17,10 +17,9 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.assets import AssetCatalog, AssetError
 from ..core.dependency_graph import execution_plan
-from ..core.node_executor import task_prompt_template
+from ..core.nodes.task import task_prompt_template
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
-from ..core.workflow_export import UnresolvedReferences, inline_references
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import full_instance
 from ..visualization import to_graph, to_mermaid
@@ -38,6 +37,7 @@ from .models import (
     WorkflowList,
     WorkflowSummary,
 )
+from .workflow_export import UnresolvedReferences, inline_references
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -450,7 +450,7 @@ def export_workflow(ctx: "AppContext", file: str, mode: str = "stored") -> Workf
 
     ``stored``: the file as saved, byte for byte. ``self_contained``: its
     definition with every schema and prompt reference inlined
-    (:func:`~agent_framework.core.workflow_export.inline_references`, with the
+    (:func:`~agent_framework.application.workflow_export.inline_references`, with the
     studio's loaders), as ``<name>_self_contained.json``; ``metadata.exported``
     also lists the hook and escalation handler names left as names
     (``unchecked_references``: they name code).

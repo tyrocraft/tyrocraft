@@ -64,9 +64,9 @@ The Agent Framework follows a strict unidirectional data flow:
 │  • Pure value types and atomic definitions                                      │
 ├─────────────────────────────────────────────────────────────────────────────────┤
 │  LEVEL 1: PRIMITIVE PATTERNS                                                    │
-│  ┌─────────────────┐  ┌──────────────────┐  ┌─────────────────────┐             │
-│  │ confidence.json │  │ data_contract.json│  │method_recommendation│             │
-│  └─────────────────┘  └──────────────────┘  └─────────────────────┘             │
+│  ┌──────────────────┐  ┌─────────────────────┐                                  │
+│  │data_contract.json│  │method_recommendation│                                  │
+│  └──────────────────┘  └─────────────────────┘                                  │
 │  • Reference only Level 0 (tools.json and decomposition_context.json are also   │
 │    Level 1 building blocks)                                                     │
 │  • Simple composite patterns                                                    │
@@ -120,7 +120,6 @@ Common schemas (in `/schemas/common/`) are **shared building blocks** available 
 | `enums.json` | Nothing (foundation) |
 | `fields.json` | `enums.json` |
 | `metadata.json` | `enums.json` |
-| `confidence.json` | `enums.json` |
 | `decomposition_context.json` | `enums.json`, `fields.json` |
 | `data_contract.json` | `enums.json`, `fields.json` |
 | `tools.json` | Nothing (self-contained) |
@@ -394,7 +393,6 @@ Each common schema file should have a clear, focused responsibility:
 | `enums.json` | All enumeration types |
 | `fields.json` | Atomic field definitions with validation |
 | `metadata.json` | Metadata patterns (timestamps, versions, tags) |
-| `confidence.json` | Confidence scoring patterns |
 | `decomposition_context.json` | Shared primitives for subtask/workflow decomposition context |
 | `data_contract.json` | Input/output contract structures |
 | `method_recommendation.json` | Method selection patterns |
@@ -408,7 +406,7 @@ Lower levels change less frequently than higher levels:
 
 ```
 MOST STABLE    ▲  enums.json, fields.json
-               │  metadata.json, confidence.json, decomposition_context.json
+               │  metadata.json, decomposition_context.json
                │  orchestration.json, data_contract.json
                │  subtask.json, workflow.json
                │  Component input/output schemas

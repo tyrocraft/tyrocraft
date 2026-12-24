@@ -251,7 +251,7 @@ class TestNestedNodes:
 
     def test_loop_iterations(self, run: Dict[str, Any]) -> None:
         summaries = self._by_id(run)["summarize_message"]
-        assert [n["loop_iteration"] for n in summaries] == [0, 1]
+        assert sorted(n["loop_iteration"] for n in summaries) == [0, 1]  # side by side
         assert {n["parent_node_id"] for n in summaries} == {"summarize_history"}
         assert self._by_id(run)["summarize_history"][0]["loop_iteration"] is None
 

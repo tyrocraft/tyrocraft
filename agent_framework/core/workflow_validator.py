@@ -15,6 +15,21 @@ from .workflow_exceptions import (
     WorkflowValidationError,
 )
 
+# Where a node of each type keeps what it runs (see validate_node_configs)
+_NODE_CONFIG_KEYS = {
+    "task": "agent_component",
+    "group": "group_nodes",
+    "conditional": "conditional_config",
+    "aggregator": "aggregation_config",
+    "loop": "loop_config",
+}
+
+# Settings that older versions accepted but ignored: (their parent's path, name)
+_REMOVED_SETTINGS = (
+    (("workflow_input", "validation"), "strict"),
+    (("global_config",), "retry_failed_workflow"),
+)
+
 
 class WorkflowValidator:
     """Validates workflow definitions against schema and structural rules.
@@ -83,10 +98,11 @@ class WorkflowValidator:
         4. Component schema validation: agent_component input/output schema
            sources are complete and inline schemas are valid JSON Schemas
            (``validation.validate_schemas``)
-        5. Aggregation source validation (always)
-        6. Switch, loop and human node validation (always)
-        7. A single_task workflow has exactly one top-level node (always)
-        8. No node sets both orchestration_hints can_fail_gracefully and
+        5. Every node has the config its node_type runs from (always)
+        6. Aggregation source validation (always)
+        7. Switch, loop and human node validation (always)
+        8. A single_task workflow has exactly one top-level node (always)
+        9. No node sets both orchestration_hints can_fail_gracefully and
            critical_for_success to true (always)
 
         A ``validation`` flag that is missing counts as ``true``.
@@ -115,6 +131,7 @@ class WorkflowValidator:
         if self.is_enabled(workflow_definition, "validate_schemas"):
             checks.append(self.validate_component_schemas)
         checks += [
+            self.validate_node_configs,
             self.validate_aggregation_sources,
             self.validate_switch_nodes,
             self.validate_loop_nodes,
@@ -194,7 +211,25 @@ class WorkflowValidator:
             Tuple of (is_valid, error_messages)
         """
         schema = self._get_workflow_schema()
-        return SchemaValidator.validate(workflow_definition, schema)
+        valid, errors = SchemaValidator.validate(workflow_definition, schema)
+        if not valid:
+            errors += self._removed_settings(workflow_definition)
+        return valid, errors
+
+    @staticmethod
+    def _removed_settings(workflow_definition: Dict[str, Any]) -> List[str]:
+        """What to do about settings in the definition that no longer exist."""
+        hints = []
+        for path, name in _REMOVED_SETTINGS:
+            parent: Any = workflow_definition
+            for key in path:
+                parent = parent.get(key) if isinstance(parent, dict) else None
+            if isinstance(parent, dict) and name in parent:
+                hints.append(
+                    f"'{'.'.join((*path, name))}' no longer exists. It never had an effect: "
+                    "delete it from the workflow, which then runs as before"
+                )
+        return hints
 
     @staticmethod
     def _fallback_node(error_handling: Any) -> Optional[str]:
@@ -571,31 +606,16 @@ class WorkflowValidator:
         is_valid = len(errors) == 0
         return is_valid, errors
 
-    def validate_task_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
-        """Validate that task nodes have required agent_component configuration.
-
-        Args:
-            workflow_definition: The workflow definition to validate
-        Returns:
-            Tuple of (is_valid, error_messages)
-        """
-        errors: List[str] = []
-        nodes = workflow_definition.get("nodes", [])
-        for node in nodes:
-            if node.get("node_type") != "task":
-                continue
-            node_id = node.get("node_id", "unknown")
-            agent_component = node.get("agent_component")
-            if not agent_component:
-                errors.append(f"Task node '{node_id}' is missing agent_component configuration")
-                continue
-            # Check required fields
-            required_fields = ["input_schema", "output_schema", "system_prompt"]
-            for field in required_fields:
-                if field not in agent_component:
-                    errors.append(f"Task node '{node_id}' agent_component is missing '{field}'")
-        is_valid = len(errors) == 0
-        return is_valid, errors
+    def validate_node_configs(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
+        """Check that every task, group, conditional, aggregator and loop node has the
+        config it runs from (the other node types have their own checks)."""
+        errors = [
+            f"{node_type.capitalize()} node '{node.get('node_id', 'unknown')}' is missing {key}"
+            for node in workflow_definition.get("nodes", [])
+            for node_type, key in _NODE_CONFIG_KEYS.items()
+            if node.get("node_type") == node_type and node.get(key) is None
+        ]
+        return not errors, errors
 
     def validate_tool_nodes(self, workflow_definition: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """Check that every tool node has a tool_config and only tool nodes do (which
@@ -857,7 +877,8 @@ class WorkflowValidator:
         """Validate loop node configuration.
 
         Checks:
-        - a filter_condition is only used with condition_type 'for_each'
+        - filter_condition and max_parallel_iterations are only used with condition_type
+          'for_each'
         - a 'for_each' loop names what to iterate over (iterate_over)
 
         Args:
@@ -872,11 +893,12 @@ class WorkflowValidator:
             node_id = node.get("node_id", "unknown")
             loop_config = node.get("loop_config", {})
             condition_type = loop_config.get("condition_type")
-            if "filter_condition" in loop_config and condition_type != "for_each":
-                errors.append(
-                    f"Loop node '{node_id}' has a filter_condition, which only applies to "
-                    f"condition_type 'for_each' (got '{condition_type}')"
-                )
+            for setting in ("filter_condition", "max_parallel_iterations"):
+                if setting in loop_config and condition_type != "for_each":
+                    errors.append(
+                        f"Loop node '{node_id}' has a {setting}, which only applies to "
+                        f"condition_type 'for_each' (got '{condition_type}')"
+                    )
             if condition_type == "for_each" and not loop_config.get("iterate_over"):
                 errors.append(f"Loop node '{node_id}' (for_each) has no iterate_over")
         return len(errors) == 0, errors

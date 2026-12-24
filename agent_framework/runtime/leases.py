@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Iterator, Optional
 
-from .nosql_engine import NoSQLEngine
+from ..core.nosql_engine import NoSQLEngine
 
 #: Where named leases live
 LEASES_COLLECTION = "leases"  # in nosql_engine.NOT_COPIED

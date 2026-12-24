@@ -126,15 +126,17 @@
           "minimum": 0,
           "maximum": 1,
           "description": "Capability score for required text-based dimensions"
-        },
-        "^(vision_understanding|ocr_quality|audio_understanding|video_understanding|image_generation|audio_generation|video_generation)$": {
-          "type": ["number", "null"],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Capability score for optional multimodal dimensions. Null if not applicable."
         }
       },
-      "additionalProperties": false
+      "additionalProperties": {
+        "type": ["number", "null"],
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Capability score for optional multimodal dimensions. Null if not applicable."
+      },
+      "propertyNames": {
+        "$ref": "common/enums.json#/$defs/capability_dimension"
+      }
     },
     "domain_tags": {
       "type": "array",

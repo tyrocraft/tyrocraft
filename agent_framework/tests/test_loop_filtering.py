@@ -177,6 +177,20 @@ class TestValidation:
         assert not is_valid
         assert any("only applies to condition_type 'for_each'" in e for e in errors)
 
+    def test_parallel_iterations_need_for_each(self, engine: WorkflowEngine) -> None:
+        assert engine.validate(_workflow(None, max_parallel_iterations=3)) == (True, [])
+        for condition_type in ("count", "until_condition", "until_success"):
+            workflow = _workflow(None, max_parallel_iterations=1, condition_type=condition_type)
+            is_valid, errors = engine.validate(workflow)
+            assert not is_valid
+            assert any("has a max_parallel_iterations, which only applies to" in e for e in errors)
+
+    @pytest.mark.parametrize("limit", [0, 1.5, "3", None])
+    def test_the_limit_of_parallel_iterations_is_a_positive_integer(
+        self, engine: WorkflowEngine, limit: Any
+    ) -> None:
+        assert not engine.validate(_workflow(None, max_parallel_iterations=limit))[0]
+
     def test_empty_filter_is_rejected(self, engine: WorkflowEngine) -> None:
         assert not engine.validate(_workflow(""))[0]
 
@@ -186,3 +200,12 @@ class TestValidation:
         is_valid, errors = engine.validate(workflow)
         assert not is_valid
         assert any("has no iterate_over" in e for e in errors)
+
+    def test_a_loop_needs_a_body(self, engine: WorkflowEngine) -> None:
+        workflow = _workflow(None, loop_body=[])  # as in the Studio's template of a new loop
+        del workflow["nodes"][1]
+        assert engine.validate(workflow) == (True, [])
+        del workflow["nodes"][0]["loop_config"]["loop_body"]
+        is_valid, [error] = engine.validate(workflow)
+        assert not is_valid
+        assert "'loop_body' is a required property" in error

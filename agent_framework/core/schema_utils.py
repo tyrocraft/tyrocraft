@@ -1,8 +1,4 @@
-"""Schema utilities shared by the schema classes: field paths, types and traversal.
-
-This module provides common utility functions used across schema management classes
-to eliminate code duplication.
-"""
+"""Shared helpers for field paths in schemas and data, schema types and traversal."""
 
 from typing import Any, Callable, Dict, Optional, Set
 
@@ -83,6 +79,21 @@ def get_field_schema_by_path(schema: Dict[str, Any], field_path: str) -> Optiona
         current_schema = current_schema["properties"][part]
 
     return current_schema
+
+
+def get_value_by_path(data: Any, field_path: str, default: Any = None) -> Any:
+    """Get the value at a dot-separated path of nested dictionaries (list indices
+    are not supported), or ``default`` if there is none.
+
+    Example:
+        >>> get_value_by_path({"address": {"street": "Main St"}}, "address.street")
+        'Main St'
+    """
+    for part in field_path.split("."):
+        if not isinstance(data, dict) or part not in data:
+            return default
+        data = data[part]
+    return data
 
 
 def extract_field_paths(schema: Dict[str, Any], prefix: str = "") -> Set[str]:

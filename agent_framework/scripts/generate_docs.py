@@ -97,7 +97,7 @@ INDEX_GROUPS = (
     ("Studio user guide", ("agent_framework/studio/static/guide",)),
     ("Guides", ("docs/guide",)),
     ("Reference", ("agent_framework/docs", "agent_framework/schemas/common", "examples")),
-    ("Project", ("docs/DEVELOPMENT.md", "docs/ROADMAP.md", "docs/refactor")),
+    ("Project", ("docs/DEVELOPMENT.md", "docs/ROADMAP.md")),
     ("Design", ("docs", "docs/adr")),
 )
 
@@ -223,8 +223,11 @@ def package_layout(path: Path, root: Path) -> str:
         if (item / "__init__.py").exists():
             lines.append(f"- `{item.name}/`: {_docstring_summary(item / '__init__.py')}")
             if item.name == "core":
-                for module in sorted(item.glob("*.py")):
-                    if not module.name.startswith("_"):
+                for module in sorted(item.iterdir()):
+                    if (module / "__init__.py").exists():
+                        summary = _docstring_summary(module / "__init__.py")
+                        lines.append(f"  - `{module.name}/`: {summary}")
+                    elif module.suffix == ".py" and not module.name.startswith("_"):
                         lines.append(f"  - `{module.name}`: {_docstring_summary(module)}")
         elif item.suffix == ".py":
             lines.append(f"- `{item.name}`: {_docstring_summary(item)}")

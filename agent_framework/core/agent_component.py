@@ -16,6 +16,7 @@ from .effects import call as call_maybe_async
 from .llm_client import as_sync_client, create_async
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
+from .schema_utils import get_value_by_path
 from .schema_validator import SchemaValidator, check_schema
 from .workflow_exceptions import WorkflowCancelledError
 
@@ -24,6 +25,8 @@ from .workflow_exceptions import WorkflowCancelledError
 CUT_OFF_ERROR = "LLM response cut off by the token limit"
 # How the error of an empty derived field starts (the field follows)
 DERIVED_FIELD_ERROR = "Derived field '"
+#: Stands for a field that is not in the data (unlike None, which is a value)
+_MISSING = object()
 
 TOOL_INSTRUCTION = (
     "\n\n## Tools\n\nYou can call the provided tools to look things up or act before you "
@@ -643,12 +646,11 @@ class AgentComponent:
         # Validate that derived fields have values (not just None/empty),
         # unless the field's schema explicitly allows null
         for field_path, field_schema in derived_fields.items():
-            if self._field_exists_in_data(output_data, field_path):
-                field_value = self._get_field_value(output_data, field_path)
-                if field_value is None and self._schema_allows_null(field_schema):
-                    continue
-                if field_value is None or field_value == "":
-                    all_errors.append(f"{DERIVED_FIELD_ERROR}{field_path}' has empty value")
+            field_value = get_value_by_path(output_data, field_path, default=_MISSING)
+            if field_value is None and self._schema_allows_null(field_schema):
+                continue
+            if field_value is None or field_value == "":
+                all_errors.append(f"{DERIVED_FIELD_ERROR}{field_path}' has empty value")
 
         is_valid = len(all_errors) == 0
         return is_valid, all_errors
@@ -662,48 +664,6 @@ class AgentComponent:
         if isinstance(field_type, list):
             return "null" in field_type
         return field_type == "null" or ("const" in field_schema and field_schema["const"] is None)
-
-    @staticmethod
-    def _field_exists_in_data(data: Dict[str, Any], field_path: str) -> bool:
-        """Check if a field exists in data by path.
-
-        Args:
-            data: Data dictionary
-            field_path: Dot-separated field path
-
-        Returns:
-            True if field exists, False otherwise
-        """
-        parts = field_path.split(".")
-        current = data
-
-        for part in parts:
-            if not isinstance(current, dict) or part not in current:
-                return False
-            current = current[part]
-
-        return True
-
-    @staticmethod
-    def _get_field_value(data: Dict[str, Any], field_path: str) -> Any:
-        """Get field value from data by path.
-
-        Args:
-            data: Data dictionary
-            field_path: Dot-separated field path
-
-        Returns:
-            Field value, or None if not found
-        """
-        parts = field_path.split(".")
-        current = data
-
-        for part in parts:
-            if not isinstance(current, dict) or part not in current:
-                return None
-            current = current[part]
-
-        return current
 
     def _build_correction_prompt(
         self, invalid_output: str, validation_errors: List[str], attempt: int

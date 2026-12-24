@@ -69,9 +69,9 @@
               "type": "object",
               "description": "Validation configuration",
               "properties": {
-                "strict": {"type": "boolean", "default": true},
-                "coerce_types": {"type": "boolean", "default": false}
-              }
+                "coerce_types": {"type": "boolean", "default": false, "description": "Whether strings in the input become the integer, number or boolean the schema asks for"}
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

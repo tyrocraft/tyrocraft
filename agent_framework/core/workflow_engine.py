@@ -8,9 +8,7 @@ import contextvars
 import copy
 import functools
 import itertools
-import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import Mapping
@@ -51,9 +49,9 @@ from .dependency_graph import (
     get_child_node_ids,
     upstream_node_ids,
 )
-from .effects import call as call_maybe_async
 from .escalations import EscalationStore
 from .functions import BUILTIN_FUNCTIONS, FunctionError, NodeFunction
+from .limits import RunLimits
 from .llm_client import as_sync_client, request_scope
 from .mcp_tools import (
     ApprovalHandler,
@@ -66,11 +64,10 @@ from .node_executor import (
     HookFunction,
     NodeExecutionResult,
     NodeExecutor,
-    resolve_function,
+    call_hook,
     timeout_to_seconds,
 )
 from .prompt_loader import PromptLoader
-from .recommendations import refresh_recommendations
 from .result_aggregator import ResultAggregator
 from .resume import Resumption
 from .schema_loader import SchemaLoader
@@ -102,8 +99,6 @@ T = TypeVar("T")
 
 #: How often a run checks for cancel requests (``EscalationStore.cancel_run``)
 CANCEL_POLL_SECONDS = 1.0
-#: A node's output in a condition, mapping or template: ``name.output`` or ``$['name']``
-_OUTPUT_REFERENCE = re.compile(r"""(\w+)(?:\.output\b|\\?['"]\])""")
 
 
 @dataclass
@@ -133,6 +128,20 @@ class WorkflowExecutionResult:
     nodes_failed: int = 0
     metadata: Dict[str, Any] = field(default_factory=dict)
     tags: List[str] = field(default_factory=list)
+
+
+def _check_argument(valid: bool, name: str, got: Any, expected: str) -> None:
+    """Refuse an invalid argument of the engine's constructor."""
+    if not valid:
+        raise AssertionError(f"Invalid {name}: {got}. Must be {expected}.")
+
+
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and value > 0
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 class WorkflowEngine:
@@ -189,7 +198,7 @@ class WorkflowEngine:
         prompt_dirs: Optional[Sequence[Union[str, Path]]] = None,
         escalations: Optional[EscalationStore] = None,
         assets: Optional[AssetCatalog] = None,
-        recommendations: Union[bool, Mapping[str, Any]] = True,
+        recommendations: Union[bool, Mapping[str, Any]] = False,
         checkpoints: Optional[CheckpointStore] = None,
         workflows_dir: Optional[Union[str, Path]] = None,
         default_node_timeout_seconds: Optional[int] = None,
@@ -266,11 +275,11 @@ class WorkflowEngine:
             memory: Optional NodeMemory: task nodes record lessons about their
                 runs and get the most relevant ones in their system prompt,
                 per workflow_id and node (see ``global_config.memory``)
-            recommendations: With a status logger and ``escalations``, refresh
-                the workflow's recommendations Inbox item after each run but
-                dry runs (see ``agent_framework.core.recommendations``); a
-                mapping gives the options (``last``, ``delta``,
-                ``min_executions``, ``error_share``); False: never
+            recommendations: True, with a status logger and ``escalations``:
+                refresh the workflow's recommendations Inbox item after each run
+                but dry runs (see ``agent_framework.core.recommendations``); a
+                mapping, even an empty one, does too and gives the options
+                (``last``, ``delta``, ``min_executions``, ``error_share``)
             checkpoints: Save a checkpoint after each finished top-level node and
                 group or loop body member; a run executed again under its run ID
                 (re-claimed by a worker) restores them and skips those nodes (see
@@ -287,82 +296,46 @@ class WorkflowEngine:
         """
         llm_client = as_sync_client(llm_client)
         validate_llm_client(llm_client)
-        if schema_loader is not None and not isinstance(schema_loader, SchemaLoader):
-            raise AssertionError(
-                f"Invalid schema_loader: {type(schema_loader)}. Must be SchemaLoader-instance."
-            )
-        if prompt_loader is not None and not isinstance(prompt_loader, PromptLoader):
-            raise AssertionError(
-                f"Invalid prompt_loader: {type(prompt_loader)}. Must be PromptLoader-instance."
-            )
-        if not isinstance(max_parallel, int) or (
-            isinstance(max_parallel, int) and max_parallel <= 0
+        for name, value, cls in (
+            ("schema_loader", schema_loader, SchemaLoader),
+            ("prompt_loader", prompt_loader, PromptLoader),
+            ("memory", memory, NodeMemory),
+            ("status_logger", status_logger, WorkflowStatusLogger),
+            ("escalations", escalations, EscalationStore),
         ):
-            raise AssertionError(
-                f"Invalid max_parallel: {type(max_parallel)}. Must be positive int-type."
-            )
-        if not isinstance(default_timeout_seconds, int) or (
-            isinstance(default_timeout_seconds, int) and default_timeout_seconds <= 0
+            valid = value is None or isinstance(value, cls)
+            _check_argument(valid, name, type(value), f"{cls.__name__}-instance")
+        for name, number in (
+            ("max_parallel", max_parallel),
+            ("default_timeout_seconds", default_timeout_seconds),
         ):
-            raise AssertionError(
-                f"Invalid default_timeout_seconds: {type(default_timeout_seconds)}. Must be positive int-type."
-            )
-        for name, seconds in (
-            ("default_node_timeout_seconds", default_node_timeout_seconds),
-            ("timeout_override_seconds", timeout_override_seconds),
-            ("node_timeout_override_seconds", node_timeout_override_seconds),
+            _check_argument(_is_positive_int(number), name, type(number), "positive int-type")
+        limits = RunLimits(
+            default_node_timeout_seconds=default_node_timeout_seconds,
+            timeout_override_seconds=timeout_override_seconds,
+            node_timeout_override_seconds=node_timeout_override_seconds,
+            default_max_tokens=default_max_tokens,
+            max_tokens_override=max_tokens_override,
+            default_token_budget=default_token_budget,
+            token_budget_override=token_budget_override,
+        )
+        for name, limit in vars(limits).items():
+            valid = limit is None or _is_positive_int(limit)
+            _check_argument(valid, name, repr(limit), "positive int-type")
+        for name, text in (
+            ("model_registry_path", model_registry_path),
+            ("default_model", default_model),
         ):
-            if seconds is not None and (not isinstance(seconds, int) or seconds <= 0):
-                raise AssertionError(f"Invalid {name}: {seconds!r}. Must be positive int-type.")
-        for name, tokens in (
-            ("default_max_tokens", default_max_tokens),
-            ("max_tokens_override", max_tokens_override),
-            ("default_token_budget", default_token_budget),
-            ("token_budget_override", token_budget_override),
-        ):
-            if tokens is not None and (not isinstance(tokens, int) or tokens <= 0):
-                raise AssertionError(f"Invalid {name}: {tokens!r}. Must be positive int-type.")
-        if model_registry_path is not None and (
-            not isinstance(model_registry_path, str)
-            or (isinstance(model_registry_path, str) and len(model_registry_path.strip()) == 0)
-        ):
-            raise AssertionError(
-                f"Invalid model_registry_path: {type(model_registry_path)}. Must be non-empty str-type."
-            )
-
-        if default_model is not None and (
-            not isinstance(default_model, str) or not default_model.strip()
-        ):
-            raise AssertionError(
-                f"Invalid default_model: {type(default_model)}. Must be non-empty str-type."
-            )
-
-        if not isinstance(allow_import_hooks, bool):
-            raise AssertionError(
-                f"Invalid allow_import_hooks: {type(allow_import_hooks)}. Must be bool-type."
-            )
-
-        if model_endpoints is not None and not isinstance(model_endpoints, Mapping):
-            raise AssertionError(
-                f"Invalid model_endpoints: {type(model_endpoints)}. Must be Mapping-type."
-            )
+            valid = text is None or _is_text(text)
+            _check_argument(valid, name, type(text), "non-empty str-type")
+        valid = isinstance(allow_import_hooks, bool)
+        _check_argument(valid, "allow_import_hooks", type(allow_import_hooks), "bool-type")
+        valid = model_endpoints is None or isinstance(model_endpoints, Mapping)
+        _check_argument(valid, "model_endpoints", type(model_endpoints), "Mapping-type")
         for model_id, client in (model_endpoints or {}).items():
-            if not isinstance(model_id, str) or not model_id.strip():
-                raise AssertionError(
-                    f"Invalid model_endpoints key: {model_id!r}. Must be non-empty str-type."
-                )
+            valid = _is_text(model_id)
+            _check_argument(valid, "model_endpoints key", repr(model_id), "non-empty str-type")
             validate_llm_client(as_sync_client(client))
-
-        if memory is not None and not isinstance(memory, NodeMemory):
-            raise AssertionError(f"Invalid memory: {type(memory)}. Must be NodeMemory-instance.")
-        if status_logger is not None and not isinstance(status_logger, WorkflowStatusLogger):
-            raise AssertionError(
-                f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
-            )
-        if escalations is not None and not isinstance(escalations, EscalationStore):
-            raise AssertionError(
-                f"Invalid escalations: {type(escalations)}. Must be EscalationStore-instance."
-            )
         if escalations is not None and status_logger is None:
             # Suspended runs, heartbeats and cancel requests live on the run records
             status_logger = WorkflowStatusLogger(store=escalations.store)
@@ -398,13 +371,7 @@ class WorkflowEngine:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._scope_token: Optional[contextvars.Token[Any]] = None
         self._default_timeout_seconds = default_timeout_seconds
-        self._default_node_timeout_seconds = default_node_timeout_seconds
-        self._timeout_override_seconds = timeout_override_seconds
-        self._node_timeout_override_seconds = node_timeout_override_seconds
-        self._default_max_tokens = default_max_tokens
-        self._max_tokens_override = max_tokens_override
-        self._default_token_budget = default_token_budget
-        self._token_budget_override = token_budget_override
+        self._limits = limits
         self._model_registry_path = model_registry_path
         self._default_model = default_model
         self._model_endpoints = {
@@ -844,6 +811,8 @@ class WorkflowEngine:
                 and self._escalations is not None
                 and not isinstance(self._llm_client, DryRunClient)
             ):
+                from .recommendations import refresh_recommendations  # only if switched on
+
                 options = (
                     dict(self._recommendations)
                     if isinstance(self._recommendations, Mapping)
@@ -853,6 +822,7 @@ class WorkflowEngine:
                     refresh_recommendations,
                     status,
                     workflow_definition.get("workflow_id", "unknown"),
+                    definition=workflow_definition,
                     **options,
                 )
         return result
@@ -878,7 +848,11 @@ class WorkflowEngine:
         workflow_id = workflow_definition.get("workflow_id", "unknown")
 
         # Determine timeout: parameter > override > global_config > default
-        timeout = timeout_seconds if timeout_seconds is not None else self._timeout_override_seconds
+        timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else self._limits.timeout_override_seconds
+        )
         if timeout is None:
             global_config = workflow_definition.get("global_config", {})
             workflow_timeout_config = global_config.get("workflow_timeout", {})
@@ -901,9 +875,9 @@ class WorkflowEngine:
                 workflow_definition, available
             )
             # Step 2: Validate workflow input
-            self._validate_workflow_input(workflow_definition, workflow_input)
+            typed_input = self._validate_workflow_input(workflow_definition, workflow_input)
             # Step 3: Initialize execution context
-            self._initialize_execution(workflow_definition, workflow_input)
+            self._initialize_execution(workflow_definition, typed_input)
             resumes = await self._restore_checkpoints()
             self._executor.set_workflow_deadline(timeout, start_time)
 
@@ -913,10 +887,11 @@ class WorkflowEngine:
                     "on_start",
                     {
                         "workflow_id": workflow_id,
-                        "workflow_input": workflow_input,
+                        "workflow_input": typed_input,
                         "timestamp": time.time(),
                     },
                 )
+                # As given: a resumed run converts it again and compares it with this one
                 await self._mark_started(workflow_definition, workflow_input)
 
             # Step 4: Execute nodes based on strategy
@@ -1184,45 +1159,36 @@ class WorkflowEngine:
 
     def _validate_workflow_input(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
-    ) -> None:
+    ) -> Dict[str, Any]:
         """Validate the workflow input against the input schema.
 
         Args:
             workflow_definition: The workflow definition
-            workflow_input: The workflow input data
+            workflow_input: The workflow input data (not modified)
+        Returns:
+            The input for the nodes: with ``validation.coerce_types`` a converted copy
         Raises:
             WorkflowValidationError: If input validation fails
         """
         workflow_schemas = self._schema_resolver.resolve_workflow_schemas(workflow_definition)
         input_schema = workflow_schemas.get("input_schema")
         if input_schema:
+            input_settings = workflow_definition["workflow_input"].get("validation") or {}
+            if input_settings.get("coerce_types"):
+                workflow_input = SchemaValidator.coerce_types(workflow_input, input_schema)
             is_valid, errors = SchemaValidator.validate(workflow_input, input_schema)
             if not is_valid:
                 raise WorkflowValidationError(
                     errors=[f"Input validation: {e}" for e in errors],
                     workflow_id=workflow_definition.get("workflow_id"),
                 )
+        return workflow_input
 
     async def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
-        """Call a lifecycle hook if it exists (awaited if it is a coroutine function,
-        else in a thread).
-
-        Args:
-            hook_name: Name of the hook (e.g., "on_start", "on_complete")
-            context: Context data to pass to the hook function
-        """
-        hook_ref = self._hooks.get(hook_name)
-        if not hook_ref:
-            return
-
-        try:
-            hook_func = resolve_function(hook_ref, self._hook_functions, self._allow_import_hooks)
-            await call_maybe_async(hook_func, context)
-        except Exception as e:
-            # Log hook errors but don't fail the workflow
-            logger.warning(
-                "Hook '%s' failed: %s", hook_name, e, exc_info=logger.isEnabledFor(logging.DEBUG)
-            )
+        """Call a lifecycle hook if the workflow has it (see call_hook)."""
+        if ref := self._hooks.get(hook_name):
+            functions, allow_import = self._hook_functions, self._allow_import_hooks
+            await call_hook(hook_name, ref, functions, allow_import, context, logger)
 
     def _initialize_execution(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
@@ -1290,12 +1256,7 @@ class WorkflowEngine:
             escalations=self._escalations,
             functions=self._functions,
             ancestors=self._ancestors,
-            default_node_timeout=self._default_node_timeout_seconds,
-            node_timeout_override=self._node_timeout_override_seconds,
-            default_max_tokens=self._default_max_tokens,
-            max_tokens_override=self._max_tokens_override,
-            default_token_budget=self._default_token_budget,
-            token_budget_override=self._token_budget_override,
+            limits=self._limits,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -1331,26 +1292,6 @@ class WorkflowEngine:
         self._restored = {}
         self._choices = {}
         self._schema_resolver.available = None
-
-    def _get_descendant_node_ids(self, node_id: str) -> Set[str]:
-        """Get all nodes (transitively) executed by a container node.
-
-        Args:
-            node_id: The container node ID
-        Returns:
-            Set of descendant node IDs
-        """
-        descendants: Set[str] = set()
-        pending = [node_id]
-        while pending:
-            current = pending.pop()
-            if current not in self._graph:
-                continue
-            for child in get_child_node_ids(self._graph.get_node(current)):
-                if child not in descendants:
-                    descendants.add(child)
-                    pending.append(child)
-        return descendants
 
     def _is_graceful_failure(self, node_id: str) -> bool:
         """Whether a failure of this node may be tolerated (orchestration hint).
@@ -1456,8 +1397,8 @@ class WorkflowEngine:
     ) -> Dict[str, NodeExecutionResult]:
         """Execute nodes in parallel, each as soon as the nodes it waits for are done.
 
-        Prioritizes nodes marked as parallel_candidate in orchestration hints
-        among those that become ready together.
+        When more nodes are ready than ``max_parallel`` allows, those with the longest
+        chain of nodes after them start first (:meth:`_by_remaining_chain`).
 
         Args:
             time_limit: Timeout in seconds
@@ -1466,35 +1407,26 @@ class WorkflowEngine:
             Dictionary of node results
         """
         results: Dict[str, NodeExecutionResult] = {}
-        completed: Set[str] = set()
-        reads = self._undeclared_reads()
-        limit = asyncio.Semaphore(self._max_parallel)
+        graph = self._graph.scheduling_graph()  # children run via their container
+        chains = graph.get_remaining_chains()
         tasks: Dict[asyncio.Task[NodeExecutionResult], str] = {}  # in flight, as started
         started: Set[str] = set()
         starting = True  # False: in-flight nodes finish, nothing new starts
 
-        async def run(node_id: str) -> NodeExecutionResult:
-            async with limit:
-                return await self._run_top_level_node(node_id)
-
         try:
             while True:
                 self._check_timeout(time_limit, start_time)
-                # Get nodes ready for execution (children run via their container)
                 ready_nodes = [
                     node_id
-                    for node_id in self._graph.get_ready_nodes(completed)
-                    if starting
-                    and node_id in reads
-                    and node_id not in started
-                    and reads[node_id] <= completed
+                    for node_id in graph.get_ready_nodes(set(results))
+                    if starting and node_id not in started
                 ]
                 if ready_nodes and self._token_budget_exhausted(ready_nodes[0]):
                     starting, ready_nodes = False, []
-                # Optimize execution order based on parallel_candidate hint
-                for node_id in self._optimize_parallel_execution(ready_nodes):
+                free = self._max_parallel - len(tasks)
+                for node_id in self._by_remaining_chain(ready_nodes, chains)[:free]:
                     started.add(node_id)
-                    tasks[asyncio.create_task(run(node_id))] = node_id
+                    tasks[asyncio.create_task(self._run_top_level_node(node_id))] = node_id
                 if not tasks:
                     return results  # No more nodes to execute
 
@@ -1502,9 +1434,6 @@ class WorkflowEngine:
                 for task in [task for task in tasks if task in finished]:
                     node_id = tasks.pop(task)
                     done = results[node_id] = task.result()
-                    # A container node is done together with everything it ran
-                    completed.add(node_id)
-                    completed.update(self._get_descendant_node_ids(node_id))
                     if done.success:
                         self._router.store_output(node_id, done.output)
                     elif not done.metadata["can_fail_gracefully"]:
@@ -1518,39 +1447,6 @@ class WorkflowEngine:
             # In-flight nodes finish before the error propagates
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-
-    def _undeclared_reads(self) -> Dict[str, Set[str]]:
-        """For each top-level node, the top-level nodes it waits for besides its
-        dependencies: those whose output it (or a node it runs) names, e.g. in a
-        condition, without depending on them.
-
-        Only nodes that are fewer dependencies away from the start count, so nodes
-        never wait for each other; an output of any other node may not be there yet.
-        """
-        family = {
-            node_id: {node_id} | self._get_descendant_node_ids(node_id)
-            for node_id in self._graph.get_all_node_ids() - self._child_node_ids
-        }
-        depth: Dict[str, int] = {}
-        done: Set[str] = set()
-        while ready := [
-            n for n in self._graph.get_ready_nodes(done) if n in family and n not in depth
-        ]:
-            level = len(set(depth.values()))
-            for node_id in ready:
-                depth[node_id] = level
-                done |= family[node_id]
-        owner = {member: node_id for node_id in depth for member in family[node_id]}
-        reads: Dict[str, Set[str]] = {}
-        for node_id in depth:
-            nodes = [self._graph.get_node(member) for member in family[node_id]]
-            named = _OUTPUT_REFERENCE.findall(json.dumps(nodes, default=str))
-            reads[node_id] = {
-                owner[name]
-                for name in named
-                if name in owner and depth[owner[name]] < depth[node_id]
-            }
-        return reads
 
     async def _execute_dag(
         self, time_limit: float, start_time: float
@@ -1783,7 +1679,7 @@ class WorkflowEngine:
         stored in the data router (its own and its child nodes')."""
         if self._checkpoints is None:
             return
-        node_ids = {result.node_id} | self._get_descendant_node_ids(result.node_id)
+        node_ids = {result.node_id} | self._graph.get_contained_node_ids(result.node_id)
         outputs = {
             node_id: output
             for node_id, output in self._router.node_outputs.items()
@@ -1927,7 +1823,7 @@ class WorkflowEngine:
         # (e.g. the cases of a switch inside a loop body) are left to it.
         nested: Set[str] = set()
         for node_id in node_ids:
-            nested.update(self._get_descendant_node_ids(node_id))
+            nested.update(self._graph.get_contained_node_ids(node_id))
         node_ids = [node_id for node_id in node_ids if node_id not in nested]
         if strategy == "parallel":
             # The members run as tasks of their own (with this task's context:
@@ -2008,29 +1904,23 @@ class WorkflowEngine:
             if node_id not in output_node_ids:
                 result.output = {}
 
-    def _optimize_parallel_execution(self, ready_nodes: List[str]) -> List[str]:
-        """Optimize the order of ready nodes based on orchestration hints.
-
-        Prioritizes nodes marked as parallel_candidate.
+    def _by_remaining_chain(self, ready_nodes: List[str], chains: Dict[str, int]) -> List[str]:
+        """Ready nodes in the order to start them: the longest chain of nodes that starts
+        with the node first (its recorded duration would take a store query per run); of
+        equal ones, those with the ``parallel_candidate`` hint, then as in the definition.
 
         Args:
-            ready_nodes: List of node IDs ready for execution
+            ready_nodes: Node IDs ready for execution, in definition order
+            chains: How many nodes each one's chain has (get_remaining_chains)
         Returns:
-            Reordered list with parallel candidates prioritized
+            Reordered list
         """
-        parallel_candidates = []
-        non_candidates = []
 
-        for node_id in ready_nodes:
-            node = self._graph.get_node(node_id)
-            hints = node.get("orchestration_hints", {})
-            if hints.get("parallel_candidate", False):
-                parallel_candidates.append(node_id)
-            else:
-                non_candidates.append(node_id)
+        def rank(node_id: str) -> Tuple[int, bool]:
+            hints = self._graph.get_node(node_id).get("orchestration_hints", {})
+            return -chains[node_id], not hints.get("parallel_candidate", False)
 
-        # Return parallel candidates first, then others
-        return parallel_candidates + non_candidates
+        return sorted(ready_nodes, key=rank)
 
     def _build_workflow_output(self, workflow_definition: Dict[str, Any]) -> Dict[str, Any]:
         """Build the final workflow output.

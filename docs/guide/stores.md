@@ -130,7 +130,7 @@ with engine.transaction():  # check-then-write, atomic across processes
 The abstract `NoSQLEngine` interface makes it simple to add MongoDB support:
 
 ```python
-from agent_framework.core.nosql_engine import NoSQLEngine
+from agent_framework.core import NoSQLEngine
 from pymongo import MongoClient
 
 class MongoDBEngine(NoSQLEngine):

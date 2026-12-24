@@ -2,11 +2,14 @@
 
 import asyncio
 import threading
-from typing import Any, List
+from types import SimpleNamespace
+from typing import Any, Callable, List
 
 import pytest
 
 from agent_framework.core.effects import Effect, Steps, call, drive, drive_async
+from agent_framework.core.llm_client import create_async
+from agent_framework.core.nodes.task import _execute_component
 
 
 def _steps(log: List[str]) -> "Steps[int]":
@@ -81,3 +84,33 @@ def test_call_awaits_coroutine_functions_and_threads_the_rest() -> None:
         return await call(double, 2), await call(lambda x: x + 1, 2)
 
     assert asyncio.run(main()) == (4, 3)
+
+
+def empty(*args: Any, **kwargs: Any) -> Any:
+    return next(iter([]))
+
+
+def _step() -> "Steps[Any]":
+    return (yield Effect(empty))
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        lambda: call(empty),
+        lambda: drive_async(_step()),
+        lambda: create_async(
+            SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=empty)))
+        ),
+        lambda: _execute_component(SimpleNamespace(execute=empty), {}),  # type: ignore[arg-type]
+    ],
+    ids=["function", "effect", "synchronous client", "component"],
+)
+def test_a_stop_iteration_in_a_thread_is_an_error(run: Callable[[], Any]) -> None:
+    """#462: Python before 3.13 can't pass it to the waiting task, which then never ends."""
+
+    async def main() -> None:
+        with pytest.raises(RuntimeError, match="empty raised StopIteration"):
+            await asyncio.wait_for(run(), 10)
+
+    asyncio.run(main())

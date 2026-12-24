@@ -1,6 +1,6 @@
 """Recommendations: what to change in a workflow, from its recorded runs.
 
-:func:`recommendations` applies five rules to each node's executions over the
+:func:`recommendations` applies its rules to each node's executions over the
 last runs (see :func:`~agent_framework.core.analytics.node_analysis`):
 
 - ``error``: the same validation error (field and rule) in at least
@@ -14,12 +14,18 @@ last runs (see :func:`~agent_framework.core.analytics.node_analysis`):
   and by more than chance, than the control group without: none for the node.
 - ``change``: the node's newest system prompt, workflow version or tool
   definitions do worse by ``delta`` than the ones before: review or revert it.
+- ``speed`` (only with the workflow's ``definition``): a run would take less time, by
+  ``delta`` of it and :data:`MIN_GAIN_MS`, if nodes that don't depend on each other ran at
+  the same time, a node on the critical path didn't wait for one whose output it never
+  reads, or a ``for_each`` loop ran several iterations at the same time. The estimate is
+  an upper limit, from the nodes' median durations
+  (:func:`~agent_framework.core.analytics.node_durations`).
 
 A comparison needs ``min_executions`` on both sides. ``delta`` and
 ``min_executions`` are the trend thresholds of
 :func:`~agent_framework.core.analytics.workflow_analytics`. Each recommendation
 has a stable ``id``, its ``evidence``, the ``value`` it rests on (a rate
-difference, or an error's share) and, where the change is clear, an
+difference, an error's share, or the share of the run time to gain) and, where the change is clear, an
 ``action``: ``changes`` to a copy of the workflow definition (``path`` from the
 definition or, with ``node_id``, from that node; ``value`` to set, or ``scale``
 to multiply a number by).
@@ -30,7 +36,7 @@ until a person applies or dismisses it.
 
 The recommendations of a workflow are kept as one Inbox item in the status
 store (:func:`refresh_recommendations`, which the engine calls after each run
-with an escalation store): ``open`` while it holds recommendations not yet
+if its ``recommendations`` argument says so): ``open`` while it holds recommendations not yet
 acknowledged, ``acknowledged`` once a person has seen them, ``closed`` when
 none are left. A dismissed recommendation stays hidden until its ``value``
 moves by ``delta`` from the dismissed one, an applied one (:func:`accept_recommendation`)
@@ -42,21 +48,26 @@ import json
 import math
 from collections import defaultdict
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from .agent_memory import CONTROL_GROUP, LESSONS_GROUP, checked_lesson
 from .analytics import (
     DEFAULT_DELTA,
     DEFAULT_MIN_EXECUTIONS,
     _analyze_node,
+    _finished,
     _node_executions,
     _node_kpis,
+    _node_records,
+    _percentile,
     _runs,
     _segments,
     _settings,
+    node_durations,
 )
 from .assets import content_hash
 from .decisions import RECOMMENDATION, RULES, record_decision, source_of
+from .dependency_graph import DependencyGraph, get_child_node_ids
 from .records import Decision, RecommendationItem
 from .status_logger import WorkflowStatusLogger
 
@@ -69,6 +80,10 @@ OPEN, ACKNOWLEDGED, CLOSED = "open", "acknowledged", "closed"
 #: What :func:`propose_recommendation` can change of a node, and in words
 PROPOSALS = {"prompt": "system prompt", "schema": "output schema"}
 MAX_PROMPT_LENGTH = 50_000
+#: The least time per run that a ``speed`` recommendation must promise
+MIN_GAIN_MS = 500
+#: The ``max_parallel_iterations`` that the ``speed`` rule suggests and estimates with
+PARALLEL_ITERATIONS = 3
 
 
 class RecommendationConflict(ValueError):
@@ -128,7 +143,7 @@ def _rec(
     return {
         "id": f"{kind}:{node_id}:{key}" if key else f"{kind}:{node_id}",
         "kind": kind,
-        "node_id": node_id,
+        "node_id": node_id or None,  # "": the whole workflow
         "title": title,
         "detail": detail,
         "value": value,
@@ -357,6 +372,227 @@ def _change_rule(
     return []
 
 
+def _seconds(ms: float) -> str:
+    return f"{ms / 1000:.1f} s"
+
+
+def _speed_rules(
+    status: WorkflowStatusLogger,
+    definition: Dict[str, Any],
+    runs: List[Record],
+    records: List[Record],
+    delta: float,
+    min_executions: int,
+) -> List[Dict[str, Any]]:
+    """What would shorten the chain of top-level nodes that determines the run time.
+
+    Without durations of all of them, nothing: the longest may be missing.
+    """
+    workflow = DependencyGraph(definition)
+    graph = workflow.scheduling_graph()
+    times = node_durations(status, definition, runs, records, min_executions)
+    if not graph.nodes or any(node_id not in times for node_id in graph.nodes):
+        return []
+    times = {node_id: times[node_id] for node_id in graph.nodes}
+    waits = {node_id: set(deps) for node_id, deps in graph.dependencies.items()}
+    strategy = definition.get("execution_strategy", "sequential")
+    at_once = (definition.get("global_config") or {}).get("max_parallel_nodes")
+    one_by_one = strategy == "sequential" or at_once == 1
+
+    def run_ms(waits: Dict[str, Set[str]], times: Dict[str, float]) -> float:
+        if one_by_one:
+            return sum(times.values())
+        return sum(times[n] for n in _critical_path(waits, times))
+
+    path = graph.get_execution_order() if one_by_one else _critical_path(waits, times)
+    total = run_ms(waits, times)
+    found: List[Dict[str, Any]] = []
+
+    def add(
+        node_id: str,
+        key: str,
+        title: str,
+        detail: str,
+        estimated_ms: float,
+        evidence: Dict[str, Any],
+        action: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        gain = total - estimated_ms
+        if gain < MIN_GAIN_MS or gain / total < delta - _EPSILON:
+            return
+        share = {n: times[n] / total for n in path}
+        shares = " → ".join(f"{n} {_percent(share[n])}" for n in path if share[n] >= 0.01)
+        detail = (
+            f"{detail} Estimated from median durations: {_seconds(estimated_ms)} instead of "
+            f"{_seconds(total)} per run ({shares}), at best."
+        )
+        evidence = {
+            "run_ms": total,
+            "estimated_ms": estimated_ms,
+            "critical_path": [
+                {"node_id": n, "duration_ms": times[n], "share": share[n]} for n in path
+            ],
+            **evidence,
+        }
+        found.append(_rec("speed", node_id, key, title, detail, gain / total, evidence, action))
+
+    named = _named(workflow, waits)
+    order = graph.get_execution_order()
+    if (
+        strategy == "sequential"
+        and at_once != 1
+        # Else a node may read an output that is there only because of the order
+        and all(
+            named[node_id] & set(order[:position]) <= _upstream(waits, node_id)
+            for position, node_id in enumerate(order)
+        )
+    ):
+        add(
+            "",
+            "dag",
+            "Run nodes that don't depend on each other at the same time",
+            "The workflow runs one node after the other, but not all of them depend on each "
+            "other. With the execution strategy dag, the others run at the same time. Check "
+            "first whether some have side effects (such as writing or sending something) that "
+            "must happen in the order of today.",
+            sum(times[n] for n in _critical_path(waits, times)),
+            {},
+            {
+                "label": "Try the strategy dag",
+                "changes": [{"path": "execution_strategy", "value": "dag"}],
+            },
+        )
+    for before, node_id in zip(path, path[1:], strict=False):
+        if one_by_one or before in named[node_id]:
+            continue
+        # What the node reads further up it still has to wait for
+        others = waits[node_id] - {before} | named[node_id] & _upstream(waits, node_id)
+        add(
+            node_id,
+            f"waits:{before}",
+            f"Check whether {node_id} has to wait for {before}",
+            f"{node_id} depends on {before} but doesn't seem to read its output, and both are on "
+            "the critical path. Keep the dependency if it is there on purpose, for example "
+            f"because {node_id} has to run last, or only after {before} succeeded.",
+            run_ms({**waits, node_id: others}, times),
+            {"waits_for": before},
+        )
+    for node_id in path:
+        iterations = _iterations(workflow, node_id, records)
+        if iterations < 2:
+            continue
+        rounds = math.ceil(iterations / PARALLEL_ITERATIONS)
+        effects = _side_effects(workflow, node_id)
+        add(
+            node_id,
+            "iterations",
+            f"Check whether {node_id} can run iterations at the same time"
+            if effects
+            else f"Run iterations of {node_id} at the same time",
+            f"The loop runs its iterations (median: {iterations}) one after the other. "
+            f"loop_config.max_parallel_iterations: {PARALLEL_ITERATIONS} runs that many at a time. "
+            + (
+                f"Only do so if the side effects of {', '.join(effects)} may happen in any order."
+                if effects
+                else "Its nodes read nothing of the iteration before, and none calls tools or "
+                "functions, which could have side effects."
+            ),
+            run_ms(waits, {**times, node_id: times[node_id] * rounds / iterations}),
+            {"iterations": iterations, "side_effects": effects},
+            None
+            if effects
+            else {
+                "label": f"Try {PARALLEL_ITERATIONS} iterations at a time",
+                "changes": [
+                    {
+                        "node_id": node_id,
+                        "path": "loop_config.max_parallel_iterations",
+                        "value": PARALLEL_ITERATIONS,
+                    }
+                ],
+            },
+        )
+    return found
+
+
+def _critical_path(waits: Dict[str, Set[str]], times: Dict[str, float]) -> List[str]:
+    nodes = [{"node_id": n, "dependencies": [d for d in waits if d in waits[n]]} for n in waits]
+    return DependencyGraph({"nodes": nodes}).get_critical_path(times)
+
+
+def _upstream(waits: Dict[str, Set[str]], node_id: str) -> Set[str]:
+    """All that must be done before the node starts."""
+    found: Set[str] = set()
+    pending = [node_id]
+    while pending:
+        new = waits[pending.pop()] - found
+        found |= new
+        pending += new
+    return found
+
+
+def _named(workflow: DependencyGraph, waits: Dict[str, Set[str]]) -> Dict[str, Set[str]]:
+    """For each top-level node, the others whose output it, or a node it runs, may read:
+    those it names, and upstream model recommenders, whose choice a task takes over."""
+    family = {n: [n, *workflow.get_contained_node_ids(n)] for n in waits}
+    owner = {member: n for n, members in family.items() for member in members}
+    recommenders = {
+        owner[n]
+        for n in owner
+        if n in workflow
+        and "model_recommend" in json.dumps(workflow.nodes[n].get("agent_component"))
+    }
+    named: Dict[str, Set[str]] = {}
+    for node_id, members in family.items():
+        nodes = [m for m in members if m in workflow]
+        found = {owner[name] for m in nodes for name in workflow.named_nodes(m) if name in owner}
+        if any(workflow.get_node_type(m) == "task" for m in nodes):
+            found |= recommenders & _upstream(waits, node_id)
+        named[node_id] = found - {node_id}
+    return named
+
+
+def _iterations(workflow: DependencyGraph, node_id: str, records: List[Record]) -> int:
+    """The median number of iterations of a ``for_each`` loop that runs them one after the
+    other although none reads an output of the one before; 0 for any other node."""
+    config = workflow.get_node(node_id).get("loop_config") or {}
+    if (
+        workflow.get_node_type(node_id) != "loop"
+        or config.get("condition_type") != "for_each"
+        or config.get("max_parallel_iterations", 1) > 1
+    ):
+        return 0
+    body: List[str] = []  # in the order in which the nodes run
+    pending = list(reversed(config.get("loop_body", [])))
+    while pending:
+        child = pending.pop()
+        if child in workflow and child not in body:
+            body.append(child)
+            pending += reversed(get_child_node_ids(workflow.get_node(child)))
+    for position, child in enumerate(body):
+        if workflow.named_nodes(child) & set(body[position:]):
+            return 0  # its own or a later node's output: the iteration's before
+    counts: Dict[str, Set[int]] = defaultdict(set)
+    for record in records:
+        if record.get("parent_node_id") == node_id and record.get("loop_iteration") is not None:
+            counts[record["run_id"]].add(record["loop_iteration"])
+    return int(_percentile([len(c) for c in counts.values()], 0.5)) if counts else 0
+
+
+def _side_effects(workflow: DependencyGraph, node_id: str) -> List[str]:
+    """The nodes a loop runs that may do more than return an output, in definition order."""
+    inside = workflow.get_contained_node_ids(node_id)
+    return [
+        n
+        for n, node in workflow.nodes.items()
+        if n in inside
+        and (
+            workflow.get_node_type(n) in ("tool", "function", "workflow")
+            or (node.get("agent_component") or {}).get("tools")
+        )
+    ]
+
+
 def recommendations(
     status: WorkflowStatusLogger,
     workflow_id: str,
@@ -365,14 +601,17 @@ def recommendations(
     min_executions: int = DEFAULT_MIN_EXECUTIONS,
     error_share: float = DEFAULT_ERROR_SHARE,
     since: str = "",
+    definition: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
-    or those of them started ``since`` a time."""
+    or those of them started ``since`` a time. ``speed`` needs the workflow's
+    ``definition``."""
     _, _, counted = _runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
     by_node: Dict[str, List[Record]] = defaultdict(list)
-    for node in sorted(_node_executions(status, counted), key=lambda n: n.get("started_at") or ""):
+    records = _node_records(status, counted)
+    for node in sorted(_finished(records), key=lambda n: n.get("started_at") or ""):
         by_node[node["node_id"]].append(node)
 
     found: List[Dict[str, Any]] = []
@@ -396,6 +635,8 @@ def recommendations(
         found += _change_rule(
             node_id, "version", _version_segments(executions, versions), delta, min_executions
         )
+    if definition is not None:
+        found += _speed_rules(status, definition, counted, records, delta, min_executions)
     return found
 
 
@@ -733,15 +974,18 @@ def _words(recommendation: Record) -> str:
 
 
 def applied_effect(status: WorkflowStatusLogger, decision: Decision) -> Dict[str, Any]:
-    """The node's executions, first-pass and failure rate in the :data:`EFFECT_RUNS` runs
-    ``before`` a decision and the first ones ``after`` it (rates None without executions)."""
+    """The node's executions (all nodes' if the decision is on the whole workflow),
+    first-pass and failure rate in the :data:`EFFECT_RUNS` runs ``before`` a decision and
+    the first ones ``after`` it (rates None without executions)."""
     _, _, counted = _runs(status, decision.workflow_id, None)
     after = [r for r in counted if r["started_at"] >= decision.at][-EFFECT_RUNS:]
     before = [r for r in counted if r["started_at"] < decision.at][:EFFECT_RUNS]
 
     def kpis(runs: List[Record]) -> Dict[str, Any]:
         executions = _node_executions(status, runs)
-        return _kpis(_node_kpis([n for n in executions if n["node_id"] == decision.node_id], [], 1))
+        return _kpis(
+            _node_kpis([n for n in executions if decision.node_id in (None, n["node_id"])], [], 1)
+        )
 
     return {"before": kpis(before), "after": kpis(after)}
 

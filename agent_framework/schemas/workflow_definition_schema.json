@@ -70,17 +70,13 @@
           "type": "object",
           "description": "Additional validation configuration",
           "properties": {
-            "strict": {
-              "type": "boolean",
-              "default": true,
-              "description": "Whether to enforce strict schema validation"
-            },
             "coerce_types": {
               "type": "boolean",
               "default": false,
-              "description": "Whether to attempt type coercion on input"
+              "description": "Whether strings in the input become the integer, number or boolean the schema asks for (\"5\" becomes 5) before it is validated"
             }
-          }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

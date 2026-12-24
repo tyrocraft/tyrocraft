@@ -242,6 +242,7 @@
       "loop_config": {
         "condition_type": "for_each",
         "iterate_over": "decompose_task.output.execution_plan.subtasks",
+        "loop_body": [],
         "max_iterations": 20,
         "accumulate_results": true
       },

@@ -307,36 +307,6 @@ class TestResultAggregatorConcat:
         assert result == {}
 
 
-class TestResultAggregatorMetadata:
-    """Test suite for aggregation with metadata."""
-
-    @pytest.fixture
-    def aggregator(self):
-        """Create ResultAggregator instance."""
-
-        return ResultAggregator(workflow_id="test")
-
-    def test_aggregate_with_metadata(self, aggregator):
-        """Test aggregation includes metadata."""
-
-        results = [{"data": "a"}, {"data": "b"}]
-
-        config = {"source_nodes": ["node_1", "node_2"]}
-
-        aggregated = aggregator.aggregate_with_metadata(results, "merge", config)
-
-        assert "_aggregation_metadata" in aggregated
-
-        assert aggregated["_aggregation_metadata"]["strategy"] == "merge"
-
-        assert aggregated["_aggregation_metadata"]["source_count"] == 2
-
-        assert aggregated["_aggregation_metadata"]["source_nodes"] == [
-            "node_1",
-            "node_2",
-        ]
-
-
 class TestResultAggregatorUnknownStrategy:
     """Test suite for unknown strategy handling."""
 

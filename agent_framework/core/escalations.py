@@ -474,11 +474,6 @@ class EscalationStore:
             )
             return self._cancel_escalations(run_id, by)
 
-    def cancel_escalations(self, run_id: str, by: str) -> int:
-        """Cancel a run's active escalations, not the run; how many."""
-        with self.store.transaction():
-            return self._cancel_escalations(run_id, _responder(by))
-
     def keep_for_resume(self, run_id: str, node_run_ids: Iterable[str], by: str) -> int:
         """Keep the escalations of the node executions a lost worker left open for
         the resumed run (:meth:`resume`); cancel the run's other active ones.

@@ -108,7 +108,7 @@ class TestDependencyGraphConstruction:
 
         assert len(graph) == 5
 
-        assert graph.get_node_dependencies("merge") == [
+        assert graph.dependencies["merge"] == [
             "branch_a",
             "branch_b",
             "branch_c",
@@ -121,9 +121,9 @@ class TestDependencyGraphConstruction:
 
         # start has no dependencies but 3 dependents
 
-        assert graph.get_node_dependencies("start") == []
+        assert graph.dependencies["start"] == []
 
-        assert set(graph.get_node_dependents("start")) == {
+        assert set(graph.dependents["start"]) == {
             "branch_a",
             "branch_b",
             "branch_c",
@@ -131,7 +131,7 @@ class TestDependencyGraphConstruction:
 
         # merge depends on all branches
 
-        assert len(graph.get_node_dependencies("merge")) == 3
+        assert len(graph.dependencies["merge"]) == 3
 
 
 class TestDependencyGraphExecution:
@@ -470,31 +470,16 @@ class TestDependencyGraphAdvanced:
 
         assert path[-1] == "f"
 
-    def test_is_parallelizable(self, complex_workflow):
-        """Test parallelizability check."""
-
+    def test_critical_path_by_duration(self, complex_workflow):
+        """One slow node wins over a longer chain of fast ones."""
+        complex_workflow["nodes"].append({"node_id": "slow", "node_type": "task"})
         graph = DependencyGraph(complex_workflow)
+        fast = dict.fromkeys("abcdef", 100)
 
-        # b and c can run in parallel
-
-        assert graph.is_parallelizable(["b", "c"])
-
-        # b and d cannot (d depends on b)
-
-        assert not graph.is_parallelizable(["b", "d"])
-
-    def test_subgraph(self, complex_workflow):
-        """Test creating a subgraph."""
-
-        graph = DependencyGraph(complex_workflow)
-
-        subgraph = graph.get_subgraph({"a", "b", "c"})
-
-        assert len(subgraph) == 3
-
-        assert "a" in subgraph
-
-        assert "d" not in subgraph
+        assert graph.get_critical_path({**fast, "slow": 5000}) == ["slow"]
+        assert graph.get_critical_path({**fast, "c": 150, "slow": 300}) == ["a", "c", "e", "f"]
+        assert graph.get_critical_path({"d": 100}) == ["a", "b", "d"]  # the others count as 0
+        assert graph.get_critical_path({}) == graph.get_critical_path() == ["a", "b", "d", "f"]
 
     def test_iteration(self, complex_workflow):
         """Test iterating over graph."""

@@ -22,7 +22,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from .agent_memory import (
+from ..core.agent_memory import (
     ACTIVE,
     CONTROL_GROUP,
     LESSONS_GROUP,
@@ -32,10 +32,10 @@ from .agent_memory import (
     NodeMemory,
     lesson_text,
 )
-from .analytics import _analyze_node, _lessons_group, _node_executions, _node_kpis, _runs
-from .decisions import decisions, source_of
-from .recommendations import recommendation_item
-from .status_logger import WorkflowStatusLogger
+from ..core.analytics import _analyze_node, _lessons_group, _node_executions, _node_kpis, _runs
+from ..core.decisions import decisions, source_of
+from ..core.recommendations import recommendation_item
+from ..core.status_logger import WorkflowStatusLogger
 
 REVIEWS_COLLECTION = "improvement_reviews"
 #: What is reviewed: workflows, or nodes that several workflows use; and the prefixes of a

@@ -335,6 +335,7 @@ def _lose_worker(
         {"condition_type": "count", "count": 3, "max_iterations": 10},
         # A while loop: its condition is evaluated again from the restored outputs
         {"condition_type": "until_condition", "success_condition": "c.output.call == 3"},
+        {"condition_type": "count", "count": 3, "accumulate_results": False},
     ],
 )
 # 5: b of iteration 1 (the nested group's first member); 6: c (its second); 7: a
@@ -538,6 +539,7 @@ def _changed(workflow: Dict[str, Any], node_id: str, **loop: Any) -> Dict[str, A
         (6, "a", {}, 1, "a c abc z"),  # b doesn't read from a
         (6, "z", {}, 1, "c abc z"),
         (6, "l", {"count": 2}, 1, "c z"),  # when it ends is checked again
+        (6, "l", {"accumulate_results": False}, 1, "c abc z"),  # only its output changes
         (4, "a", {}, 1, "abc abc z"),  # right after an iteration
         (6, "l", {"loop_body": ["g", "a"]}, None, "bca bca bca z"),  # another body starts over
         # At z, after the loop: a finished loop runs again if anything in it changed

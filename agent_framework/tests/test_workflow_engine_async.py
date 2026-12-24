@@ -5,7 +5,7 @@ import json
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -156,6 +156,53 @@ def test_max_parallel_bounds_the_running_nodes(make_engine):
 
     assert result.success, result.error
     assert client.max_active == 2
+
+
+@pytest.mark.parametrize("strategy", ["parallel", "dag"])
+def test_the_longest_remaining_chain_starts_first(make_engine, strategy):
+    def nodes(*hinted: str) -> List[Dict[str, Any]]:
+        found = [
+            _task("x"),
+            _task("y"),
+            _task("root"),
+            _task("middle", ["root"]),
+            _task("z"),
+            _task("end", ["middle"]),
+        ]
+        for node in found:
+            node["orchestration_hints"] = {"parallel_candidate": node["node_id"] in hinted}
+        return found
+
+    def order(max_parallel: int, *hinted: str) -> List[str]:
+        started: List[str] = []
+        engine = make_engine(SlowAsyncClient(delay=0.01), max_parallel=max_parallel)
+        run = engine._run_top_level_node
+
+        async def record(node_id: str) -> Any:
+            started.append(node_id)
+            return await run(node_id)
+
+        engine._run_top_level_node = record
+        result = engine.execute(_workflow(strategy, nodes(*hinted)), {})
+        assert result.success, result.error
+        return started
+
+    # A node that becomes ready later still goes before shorter chains that wait. Equal
+    # ones start in the order of the definition, those with the hint first
+    assert order(1) == ["root", "middle", "x", "y", "z", "end"]
+    assert order(1, "z") == ["root", "middle", "z", "x", "y", "end"]
+    assert order(10)[:4] == ["root", "x", "y", "z"]
+
+
+def test_a_node_that_waits_for_a_slot_does_not_start_after_a_failure(make_engine):
+    class Failing(SlowAsyncClient):
+        async def create(self, **params: Any) -> Any:
+            raise RuntimeError("down")
+
+    engine = make_engine(Failing(), max_parallel=1)
+    result = engine.execute(_workflow("dag", [_task("a"), _task("b")]), {})
+    assert not result.success
+    assert list(result.node_results) == ["a"]
 
 
 def test_requests_of_a_synchronous_client_run_at_the_same_time(make_engine):
@@ -679,8 +726,10 @@ class SlowStore(TinyDBEngine):
         super().__init__()
         self.delay = delay
         self.saves = 0
+        self.threads: set = set()  # those that called it
 
     def _slow(self) -> None:
+        self.threads.add(threading.get_ident())
         time.sleep(self.delay)
 
     def insert(self, collection, document):
@@ -722,36 +771,22 @@ def test_a_slow_store_does_not_block_other_runs_on_the_loop(make_engine):
         )
 
     async def main():
-        gaps = []
-
-        async def ticker(done: asyncio.Event) -> None:
-            last = time.monotonic()
-            while not done.is_set():
-                await asyncio.sleep(0.005)
-                now = time.monotonic()
-                gaps.append(now - last)
-                last = now
-
-        done = asyncio.Event()
-        ticks = asyncio.create_task(ticker(done))
-        one, two = engine(), engine()
-        results = await asyncio.gather(
+        return await asyncio.gather(
             one.execute_async(workflow, {}, run_id="one"),
             two.execute_async(workflow, {}, run_id="two"),
         )
-        done.set()
-        await ticks
-        return results, gaps
 
     store.delay = 0  # a first run warms up imports and caches
     asyncio.run(engine().execute_async(workflow, {}, run_id="warm-up"))
-    store.delay, store.saves = delay, 0
+    one, two = engine(), engine()
+    store.delay, store.saves, store.threads = delay, 0, set()
 
-    results, gaps = asyncio.run(main())
+    results = asyncio.run(main())
+    threads = store.threads.copy()
 
     assert all(r.success for r in results), [r.error for r in results]
-    # The loop kept ticking while store calls slept in threads
-    assert max(gaps) < delay, f"the loop was blocked for {max(gaps):.3f}s"
+    # No store call slept on the loop's thread
+    assert threads and threading.get_ident() not in threads
     assert store.saves == 6  # per run: its start and one checkpoint per node
     for run_id in ("one", "two"):
         events = [(e.kind, e.status) for e in events_after(store, 0, run_id)]

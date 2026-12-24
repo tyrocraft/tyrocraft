@@ -1,5 +1,6 @@
 """Comprehensive tests for NodeExecutor class."""
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
@@ -8,7 +9,9 @@ from openai import OpenAI
 from agent_framework.core.data_router import DataRouter
 from agent_framework.core.node_executor import NodeExecutionResult, NodeExecutor
 from agent_framework.core.result_aggregator import ResultAggregator
+from agent_framework.core.schema_loader import DEFAULT_SCHEMA_DIRECTORY
 from agent_framework.core.schema_resolver import SchemaResolver
+from agent_framework.core.status_logger import current_loop_iteration
 from agent_framework.core.workflow_exceptions import (
     LoopExecutionError,
     NodeExecutionError,
@@ -203,7 +206,7 @@ class TestTaskNodeExecution:
         }
 
         # Mock AgentComponent execute
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success", "data": "test"}
             mock_agent.return_value = mock_instance
@@ -231,7 +234,7 @@ class TestTaskNodeExecution:
             "input_mapping": {"input_data": {"from": "prev_node.data"}},
         }
 
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -477,7 +480,7 @@ class TestLoopNodeExecution:
             "loop_config": {
                 "condition_type": "until_condition",  # condition_type not iteration_type
                 "loop_body": ["loop_body_node"],  # loop_body (list) not body
-                "condition": "loop_body.output.count",  # Path includes 'output'
+                "success_condition": "loop_body.output.count",  # Path includes 'output'
                 "max_iterations": 5,
             },
         }
@@ -485,8 +488,92 @@ class TestLoopNodeExecution:
         result = node_executor.execute_node(node)
 
         assert result.success is True
-        # Should iterate until count is truthy (at least 1)
-        assert iteration_count >= 1
+        assert iteration_count == 1  # count is truthy after the first one
+
+    @pytest.mark.parametrize(
+        "met_after, max_iterations, expected", [(0, 5, 0), (2, 5, 2), (2, 2, 2), (3, 2, 2)]
+    )
+    def test_until_condition_counts_the_iterations_that_ran(
+        self, node_executor, met_after, max_iterations, expected
+    ):
+        """Not the check that ended the loop."""
+        router = node_executor._data_router
+        router.store_output("body", {"n": 0})
+
+        def run_body(nodes, strategy):
+            output = {"n": router.get_output("body")["n"] + 1}
+            router.store_output("body", output)
+            return [NodeExecutionResult(node_id="body", node_type="task", output=output)]
+
+        node_executor.set_group_executor(run_body)
+        config = {
+            "condition_type": "until_condition",
+            "success_condition": f"body.output.n >= {met_after}",
+            "loop_body": ["body"],
+            "max_iterations": max_iterations,
+        }
+
+        result = node_executor.execute_node(
+            {"node_id": "loop", "node_type": "loop", "loop_config": config}
+        )
+
+        assert result.output["iterations"] == len(result.output["results"]) == expected
+        assert result.metadata["actual_iterations"] == expected
+
+    @pytest.mark.parametrize(
+        "loop",
+        [
+            {"condition_type": "count"},
+            {"condition_type": "until_condition", "success_condition": "body.output.missing"},
+            {"condition_type": "until_success"},
+            {"condition_type": "for_each", "iterate_over": "workflow_input.items"},
+        ],
+        ids=lambda loop: loop["condition_type"],
+    )
+    @pytest.mark.parametrize(
+        "setting, kept",
+        [
+            ({}, [0, 1]),
+            ({"accumulate_results": True}, [0, 1]),
+            ({"accumulate_results": False}, [1]),
+        ],
+    )
+    def test_accumulate_results(self, node_executor, loop, setting, kept):
+        """Without it, the output holds the last iteration only; max_iterations and the
+        iterations' numbers (0, 1, ...) don't depend on it."""
+
+        def run_body(nodes, strategy):
+            output = {"n": current_loop_iteration.get()}
+            return [
+                NodeExecutionResult(
+                    node_id="body", node_type="task", output=output, success=False, error="no"
+                )
+            ]
+
+        node_executor.set_group_executor(run_body)
+        config = {**loop, **setting, "loop_body": ["body"], "max_iterations": 2}
+
+        result = node_executor.execute_node(
+            {"node_id": "loop", "node_type": "loop", "loop_config": config}
+        )
+
+        assert result.output == {"iterations": 2, "results": [{"body": {"n": n}} for n in kept]}
+        assert result.metadata["actual_iterations"] == 2
+
+    def test_accumulate_results_false_without_iterations(self, node_executor):
+        node_executor.set_group_executor(Mock())
+        config = {
+            "condition_type": "for_each",
+            "iterate_over": "workflow_input.nothing",
+            "loop_body": ["body"],
+            "accumulate_results": False,
+        }
+
+        result = node_executor.execute_node(
+            {"node_id": "loop", "node_type": "loop", "loop_config": config}
+        )
+
+        assert result.output == {"iterations": 0, "results": []}
 
 
 class TestGroupNodeExecution:
@@ -522,7 +609,7 @@ class TestGroupNodeExecution:
             "node_id": "group1",
             "node_type": "group",
             "group_nodes": ["sub_node1", "sub_node2"],  # Note: group_nodes, not group_config.nodes
-            "group_execution_strategy": "sequential",  # Note: group_execution_strategy at top level
+            "group_execution": "sequential",
         }
 
         result = node_executor.execute_node(node)
@@ -540,7 +627,7 @@ class TestGroupNodeExecution:
             "node_id": "group2",
             "node_type": "group",
             "group_nodes": ["sub_node1", "sub_node2", "sub_node3"],  # Note: group_nodes
-            "group_execution_strategy": "parallel",  # Note: group_execution_strategy at top level
+            "group_execution": "parallel",
         }
 
         result = node_executor.execute_node(node)
@@ -660,7 +747,7 @@ class TestErrorHandlingStrategies:
         """Test retry strategy succeeding after initial failure."""
         call_count = 0
 
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
 
             def mock_execute(input_data):
                 nonlocal call_count
@@ -693,7 +780,7 @@ class TestErrorHandlingStrategies:
 
     def test_retry_strategy_with_zero_retries_runs_once(self, node_executor):
         """Regression: max_retries 0 made no attempt at all ("Node was not executed")."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -718,7 +805,7 @@ class TestErrorHandlingStrategies:
 
     def test_skip_strategy_on_failure(self, node_executor):
         """Test skip strategy marking failed node as successful."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.side_effect = Exception("Permanent failure")
             mock_agent.return_value = mock_instance
@@ -749,7 +836,7 @@ class TestErrorHandlingStrategies:
         )
         node_executor.set_node_executor_callback(lambda x: fallback_result)
 
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.side_effect = Exception("Primary failed")
             mock_agent.return_value = mock_instance
@@ -816,7 +903,7 @@ class TestLifecycleHooks:
 
     def test_hook_called_on_node_start(self, node_executor, hook_calls):
         """Test that hooks are called during node execution."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -866,7 +953,7 @@ class TestEdgeCases:
         node = {"node_type": "task"}
 
         # Should handle gracefully with default node_id
-        with patch("agent_framework.core.node_executor.AgentComponent"):
+        with patch("agent_framework.core.nodes.task.AgentComponent"):
             # This might raise an error or use "unknown" as node_id
             try:
                 result = node_executor.execute_node(node)
@@ -887,6 +974,12 @@ class TestEdgeCases:
         except Exception as e:
             # Errors for unknown types are acceptable
             assert "unknown" in str(e).lower() or "type" in str(e).lower()
+
+    def test_every_node_type_of_the_schema_has_its_method(self):
+        """A node type is found by the name of its method, inherited from its module's class."""
+        enums = json.loads((DEFAULT_SCHEMA_DIRECTORY / "common" / "enums.json").read_text())
+        for node_type in enums["$defs"]["node_type"]["enum"]:
+            assert callable(getattr(NodeExecutor, f"_execute_{node_type}_node", None)), node_type
 
     def test_conditional_node_missing_config(self, node_executor):
         """Test conditional node without config."""
@@ -970,7 +1063,7 @@ class TestGlobalConfiguration:
 
     def test_node_config_overrides_global(self, node_executor_with_global_config):
         """Test that node-level config overrides global config."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.side_effect = Exception("Error")
             mock_agent.return_value = mock_instance
@@ -1020,7 +1113,7 @@ class TestLLMParametersPassing:
 
     def test_execution_config_passed_to_agent_component(self, node_executor):
         """Test that execution_config parameters are passed to AgentComponent."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1049,7 +1142,7 @@ class TestLLMParametersPassing:
 
     def test_model_id_from_selected_model(self, node_executor):
         """Test that model_id is extracted from model_requirements.selected_model."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1077,7 +1170,7 @@ class TestLLMParametersPassing:
 
     def test_llm_parameters_with_all_execution_params(self, node_executor):
         """Test that all execution parameters are correctly passed."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1119,7 +1212,7 @@ class TestLLMParametersPassing:
 
     def test_backward_compatibility_no_execution_config(self, node_executor):
         """Test backward compatibility when no execution_config is provided."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1146,7 +1239,7 @@ class TestLLMParametersPassing:
 
     def test_execution_config_only_no_model(self, node_executor):
         """Test that execution_config works without selected_model."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1174,7 +1267,7 @@ class TestLLMParametersPassing:
 
     def test_model_only_no_execution_config(self, node_executor):
         """Test that selected_model works without execution_config."""
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_instance = Mock()
             mock_instance.execute.return_value = {"result": "success"}
             mock_agent.return_value = mock_instance
@@ -1336,7 +1429,7 @@ class TestModelRecommenderAutoInjection:
         }
 
         # Execute
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_agent_instance = Mock()
             mock_agent_instance.process.return_value = {"result": "success"}
             mock_agent.return_value = mock_agent_instance
@@ -1400,7 +1493,7 @@ class TestModelRecommenderAutoInjection:
         }
 
         # Execute
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_agent_instance = Mock()
             mock_agent_instance.process.return_value = {"result": "success"}
             mock_agent.return_value = mock_agent_instance
@@ -1457,7 +1550,7 @@ class TestModelRecommenderAutoInjection:
         }
 
         # Execute
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_agent_instance = Mock()
             mock_agent_instance.process.return_value = {"result": "success"}
             mock_agent.return_value = mock_agent_instance
@@ -1513,7 +1606,7 @@ class TestModelRecommenderAutoInjection:
         }
 
         # Execute
-        with patch("agent_framework.core.node_executor.AgentComponent") as mock_agent:
+        with patch("agent_framework.core.nodes.task.AgentComponent") as mock_agent:
             mock_agent_instance = Mock()
             mock_agent_instance.process.return_value = {"result": "success"}
             mock_agent.return_value = mock_agent_instance
@@ -1830,7 +1923,7 @@ class TestTaskPromptTemplate:
         import json
 
         from agent_framework.core import PromptLoader, SchemaLoader, WorkflowEngine
-        from agent_framework.core.node_executor import INPUT_PLACEHOLDER, task_prompt_template
+        from agent_framework.core.nodes.task import INPUT_PLACEHOLDER, task_prompt_template
         from agent_framework.tests.test_example_workflows import EXAMPLES_DIR, schema_driven_llm
 
         workflow = json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text())
@@ -1865,7 +1958,7 @@ class TestTaskPromptTemplate:
 
     def test_unresolvable_prompt_raises_the_resolution_error(self) -> None:
         from agent_framework.core import PromptLoader, SchemaLoader
-        from agent_framework.core.node_executor import task_prompt_template
+        from agent_framework.core.nodes.task import task_prompt_template
         from agent_framework.core.workflow_exceptions import WorkflowSchemaResolutionError
         from agent_framework.tests.test_status_logger import _task
 

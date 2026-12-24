@@ -22,7 +22,7 @@ kpis = workflow_analytics(status, "feedback_pipeline", run_id=run_id)   # kpis["
 Over a longer history, and for one node in depth:
 
 ```python
-from agent_framework.core.analytics import analytics_overview, node_analysis, workflow_history
+from agent_framework.core import analytics_overview, node_analysis, workflow_history
 
 analytics_overview(status)                     # one row per workflow, degrading ones first
 history = workflow_history(status, "feedback_pipeline", last=200)   # last=None: all runs
@@ -56,16 +56,33 @@ for found in recommendations(status, "feedback_pipeline"):   # over the last 200
 | `capping` | Executions whose `max_tokens` the token budget lowered do worse than the others | Raise the budget | `token_budget` × 1.5 |
 | `lessons` | Executions with lessons in their prompt do worse than the control group without, by more than chance (z-test, 2.6) | No lessons for the node | the node's `memory` off |
 | `change` | The node's newest system prompt, workflow version or tool definitions do worse than the ones before | Review or revert the change | – |
+| `speed` | A run would take at least 10% (`delta`) and half a second less, see [below](#speed) | Run nodes or loop iterations at the same time, or check a dependency | the strategy or loop limit set, where nothing speaks against it |
 
 A comparison needs `min_executions` (default 10) on both sides and a difference of `delta` (default 10 percentage points) in first-pass or failure rate: the [trend thresholds](#workflow-analytics).
 
-- **Inbox item.** With a status logger and an escalation store (`escalations`), the engine refreshes the workflow's recommendations after each run (`WorkflowEngine(recommendations=...)`: `False` to switch it off, or a mapping of options; dry runs never). They are one item per workflow in the store's `workflow_recommendations` collection (`refresh_recommendations`, `recommendation_items`): `open` while it holds a recommendation not yet acknowledged, `acknowledged` after `acknowledge_recommendations(status, workflow_id, responder)`, `closed` when none are left; no item while there is nothing to recommend. `dismiss_recommendation(status, workflow_id, id, responder)` hides one until its value moves by `delta` from the dismissed one.
+- **Inbox item.** With a status logger and an escalation store (`escalations`), the engine refreshes the workflow's recommendations after each run if asked to: `WorkflowEngine(recommendations=True)`, or a mapping of options instead of `True` (default `False`; dry runs never). Runs of the Studio, its workers, the CLI and the MCP server always do. The recommendations are one item per workflow in the store's `workflow_recommendations` collection (`refresh_recommendations`, `recommendation_items`): `open` while it holds a recommendation not yet acknowledged, `acknowledged` after `acknowledge_recommendations(status, workflow_id, responder)`, `closed` when none are left; no item while there is nothing to recommend. `dismiss_recommendation(status, workflow_id, id, responder)` hides one until its value moves by `delta` from the dismissed one.
 - **Proposed.** `propose_recommendation(status, workflow_id, node_id, kind, change, reason, proposed_by, system_prompt)` adds a recommendation the rules can't make: to change the node's system prompt (`prompt`, optionally with the whole new prompt, which the Studio opens in a copy of the workflow) or output schema (`schema`). It joins the workflow's Inbox item, stays until a person applies or dismisses it, and is not made again then. At most one of each kind waits per node. Also `agent-framework recommendations propose`, `POST /api/recommendations/{workflow_id}` and the MCP tool [`propose_recommendation`](mcp.md#mcp-server).
 - **Applied.** `accept_recommendation(status, workflow_id, id, responder)` records that the change was made. It hides the recommendation until the runs since then speak for it again on their own. The Studio records it when a copy with the recommended change is saved, or with **Mark as applied**.
-- **Decisions.** What people decide on recommendations, and on [lessons and suggested changes of lessons](running-workflows.md#agent-memory), is kept in the store's `workflow_decisions` collection, also after the lesson is deleted or the recommendation returns. `decisions(store, workflow_id)` of `agent_framework.core.decisions` lists them, newest first, with what it was `about` (`lesson`, `suggestion`, `recommendation`), its `kind`, `source` (`rules`, `person`, `mcp` or `mcp:<name>`), `accepted` and `by`; `acceptance_rates` counts them by these. For an applied recommendation, `applied_effect(status, decision)` compares the node's first-pass and failure rate in the up to 50 runs before and after. The rates are for people to read: nothing is tuned by them. Also `agent-framework decisions`, `GET /api/decisions?workflow_id=&limit=`, the MCP tool `get_decisions` and the end of a workflow's analytics page.
+- **Decisions.** What people decide on recommendations, and on [lessons and suggested changes of lessons](running-workflows.md#agent-memory), is kept in the store's `workflow_decisions` collection, also after the lesson is deleted or the recommendation returns. `decisions(store, workflow_id)` of `agent_framework.core.decisions` lists them, newest first, with what it was `about` (`lesson`, `suggestion`, `recommendation`), its `kind`, `source` (`rules`, `person`, `mcp` or `mcp:<name>`), `accepted` and `by`; `acceptance_rates` counts them by these. For an applied recommendation, `applied_effect(status, decision)` compares the node's first-pass and failure rate (all nodes', if the recommendation is about the whole workflow) in the up to 50 runs before and after. The rates are for people to read: nothing is tuned by them. Also `agent-framework decisions`, `GET /api/decisions?workflow_id=&limit=`, the MCP tool `get_decisions` and the end of a workflow's analytics page.
 - **Command line.** `agent-framework analytics` (on the project of `--settings`/`--store`, as every command) prints every workflow's KPIs and recommendation count as JSON; with a `WORKFLOW_ID`, its KPIs, history and recommendations; with `--node NODE` too, the node's segments, top errors, trend and recommendations. `--last N` or `all` sets the runs of history, node analysis and recommendations (default 200). The numbers are the Studio API's: the overview counts each workflow's Inbox item, and the project's analytics settings apply (`--settings FILE`, default: the `studio.json` next to `--store`, as for the other commands). With `--server URL` the numbers come from a running Studio instead. The exit code is 1 when a workflow (or the node) degrades or has recommendations, for a cron job or CI step; an error prints `error: ...` and exits with the other commands' error codes:
 
 ```bash
 agent-framework analytics feedback_pipeline --store sqlite:///data/status.sqlite > analytics.json \
   || echo "feedback_pipeline needs attention"
 ```
+
+### Speed
+
+The `speed` rule compares the recorded durations with the workflow's structure, so it needs the definition: `recommendations(status, workflow_id, definition=workflow)`. The engine passes the one it ran, the Studio and the CLI the version that ran last, if one of the project's files has it.
+
+The run time is that of the critical path: the chain of nodes with the largest sum of median durations (`DependencyGraph.get_critical_path(durations)`), or all nodes of a `sequential` workflow. The recommendation names each node's share of it, in `evidence["critical_path"]` too. There are three findings:
+
+| Finding | Recommends |
+|---|---|
+| A `sequential` workflow has nodes that don't depend on each other | The strategy `dag`, unless a node reads an output that it doesn't depend on |
+| A node on the critical path depends on a node whose output it doesn't seem to read | Only to check whether the dependency is needed: it may be there on purpose, e.g. to run last |
+| A `for_each` loop runs its iterations one after another, and none reads an output of the one before | `max_parallel_iterations: 3` (see [Parallel iterations](../../agent_framework/docs/workflow_definition_schema.md#parallel-iterations)); only to check it if the loop runs tools, functions or workflows, which may have side effects |
+
+- **Estimates are upper limits.** `max_parallel` and a model server that handles one request at a time leave less of the gain. `value` is the share of the run time to gain.
+- **What is measured.** Top-level nodes, each with at least `min_executions` executions; otherwise there is no `speed` recommendation. Time spent waiting for people is left out, as are dry runs and nodes that a resumed run restored in part.
+- **Side effects.** At the same time also means in another order. Check nodes that write or send something before you apply a change.

@@ -57,6 +57,30 @@ class TestWorkflowEngineSetup:
 
             yield str(schema_dir), str(prompt_dir)
 
+    @pytest.mark.parametrize(
+        "argument, value, message",
+        [
+            ("schema_loader", 1, "<class 'int'>. Must be SchemaLoader-instance."),
+            ("prompt_loader", 1, "<class 'int'>. Must be PromptLoader-instance."),
+            ("memory", 1, "<class 'int'>. Must be NodeMemory-instance."),
+            ("status_logger", 1, "<class 'int'>. Must be WorkflowStatusLogger-instance."),
+            ("escalations", 1, "<class 'int'>. Must be EscalationStore-instance."),
+            ("max_parallel", 0, "<class 'int'>. Must be positive int-type."),
+            ("max_parallel", None, "<class 'NoneType'>. Must be positive int-type."),
+            ("default_timeout_seconds", 1.5, "<class 'float'>. Must be positive int-type."),
+            ("timeout_override_seconds", 0, "0. Must be positive int-type."),
+            ("default_max_tokens", "5", "'5'. Must be positive int-type."),
+            ("model_registry_path", " ", "<class 'str'>. Must be non-empty str-type."),
+            ("default_model", 1, "<class 'int'>. Must be non-empty str-type."),
+            ("allow_import_hooks", None, "<class 'NoneType'>. Must be bool-type."),
+            ("model_endpoints", [], "<class 'list'>. Must be Mapping-type."),
+        ],
+    )
+    def test_invalid_argument(self, argument, value, message):
+        with pytest.raises(AssertionError) as error:
+            WorkflowEngine(llm_client=Mock(spec=OpenAI), **{argument: value})
+        assert str(error.value) == f"Invalid {argument}: {message}"
+
     def test_initialization_defaults(self, temp_dirs):
         """Test initialization with default parameters."""
 
@@ -178,7 +202,14 @@ class TestWorkflowEngineValidation:
             "execution_strategy": "sequential",
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
-            "nodes": [{"node_id": "step_1", "node_type": "task", "dependencies": []}],
+            "nodes": [
+                {
+                    "node_id": "step_1",
+                    "node_type": "task",
+                    "agent_component": {},
+                    "dependencies": [],
+                }
+            ],
         }
 
     def test_validate_valid_workflow(self, engine, valid_workflow):
@@ -265,10 +296,15 @@ class TestWorkflowEngineExecutionPlan:
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
             "nodes": [
-                {"node_id": "a", "node_type": "task", "dependencies": []},
-                {"node_id": "b", "node_type": "task", "dependencies": ["a"]},
-                {"node_id": "c", "node_type": "task", "dependencies": ["a"]},
-                {"node_id": "d", "node_type": "task", "dependencies": ["b", "c"]},
+                {"node_id": "a", "node_type": "task", "agent_component": {}, "dependencies": []},
+                {"node_id": "b", "node_type": "task", "agent_component": {}, "dependencies": ["a"]},
+                {"node_id": "c", "node_type": "task", "agent_component": {}, "dependencies": ["a"]},
+                {
+                    "node_id": "d",
+                    "node_type": "task",
+                    "agent_component": {},
+                    "dependencies": ["b", "c"],
+                },
             ],
         }
 
@@ -301,15 +337,20 @@ class TestWorkflowEngineExecutionPlan:
             "workflow_input": {"schema": {"source_type": "inline", "inline": {}}},
             "workflow_output": {"schema": {"source_type": "inline", "inline": {}}},
             "nodes": [
-                {"node_id": "start", "node_type": "task", "dependencies": []},
+                {
+                    "node_id": "start",
+                    "node_type": "task",
+                    "agent_component": {},
+                    "dependencies": [],
+                },
                 {
                     "node_id": "group",
                     "node_type": "group",
                     "dependencies": ["start"],
                     "group_nodes": ["g1", "g2"],
                 },
-                {"node_id": "g1", "node_type": "task", "dependencies": []},
-                {"node_id": "g2", "node_type": "task", "dependencies": []},
+                {"node_id": "g1", "node_type": "task", "agent_component": {}, "dependencies": []},
+                {"node_id": "g2", "node_type": "task", "agent_component": {}, "dependencies": []},
                 {
                     "node_id": "loop",
                     "node_type": "loop",
@@ -320,9 +361,14 @@ class TestWorkflowEngineExecutionPlan:
                         "loop_body": ["body"],
                     },
                 },
-                {"node_id": "body", "node_type": "task", "dependencies": []},
+                {"node_id": "body", "node_type": "task", "agent_component": {}, "dependencies": []},
                 # Depends on a group member: runs once the group is done
-                {"node_id": "end", "node_type": "task", "dependencies": ["g2", "loop"]},
+                {
+                    "node_id": "end",
+                    "node_type": "task",
+                    "agent_component": {},
+                    "dependencies": ["g2", "loop"],
+                },
             ],
         }
 
@@ -3875,30 +3921,19 @@ class TestExecutionStrategies:
                     "node_id": "group1",
                     "node_type": "group",
                     "dependencies": [],
-                    "group_config": {
-                        "execution_strategy": "unknown_strategy",
-                        "nodes": [
-                            {
-                                "node_id": "task1",
-                                "node_type": "task",
-                                "agent_component": {
-                                    "input_schema": {
-                                        "source_type": "file",
-                                        "file_path": "task_input.json",
-                                    },
-                                    "output_schema": {
-                                        "source_type": "file",
-                                        "file_path": "task_output.json",
-                                    },
-                                    "system_prompt": {
-                                        "source_type": "file",
-                                        "file_path": "task/system.md",
-                                    },
-                                },
-                                "input_mapping": {},
-                            },
-                        ],
+                    "group_nodes": ["task1"],
+                    "group_execution": "unknown_strategy",
+                },
+                {
+                    "node_id": "task1",
+                    "node_type": "task",
+                    "dependencies": [],
+                    "agent_component": {
+                        "input_schema": {"source_type": "file", "file_path": "task_input.json"},
+                        "output_schema": {"source_type": "file", "file_path": "task_output.json"},
+                        "system_prompt": {"source_type": "file", "file_path": "task/system.md"},
                     },
+                    "input_mapping": {"text": {"from": "workflow_input.text"}},
                 },
             ],
         }
@@ -3909,6 +3944,7 @@ class TestExecutionStrategies:
         # Should default to sequential and execute successfully
         assert result.success
         assert len(result.node_results) == 1
+        assert result.node_results["group1"].output == {"task1": {"result": "processed"}}
 
     def test_input_validation_error_path(self, engine):
         """Test workflow input validation error handling."""
@@ -4879,7 +4915,9 @@ class TestModelEndpointRouting:
             WorkflowEngine(
                 llm_client=Mock(spec=OpenAI), default_model="gpt-4", model_endpoints={"m": object()}
             )
-        with pytest.raises(AssertionError, match="model_endpoints"):
+        with pytest.raises(
+            AssertionError, match="Invalid model_endpoints key: ''. Must be non-empty str-type."
+        ):
             WorkflowEngine(
                 llm_client=Mock(spec=OpenAI),
                 default_model="gpt-4",

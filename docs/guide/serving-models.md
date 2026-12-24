@@ -121,7 +121,7 @@ The endpoint's host (`host:port`, without credentials or path) is recorded as `e
 
 ## Discovering the served models
 
-The models a server at a base URL serves are discovered with `discover_models(base_url, api_key)` in `agent_framework.core.model_discovery`. It lists them with `GET {base_url}/models`, which every OpenAI-compatible server answers, and adds what the server says about each model where it says it:
+The models a server at a base URL serves are discovered with `discover_models(base_url, api_key)` of `agent_framework.core`. It lists them with `GET {base_url}/models`, which every OpenAI-compatible server answers, and adds what the server says about each model where it says it:
 
 | Server | Asked | Details |
 |---|---|---|

@@ -21,10 +21,11 @@ import asyncio
 import concurrent.futures
 import inspect
 import threading
-from contextvars import ContextVar, copy_context
-from functools import partial
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Callable, Coroutine, Optional, Protocol, Set, TypeVar
+
+from .effects import in_thread
 
 T = TypeVar("T")
 
@@ -196,8 +197,7 @@ async def create_async(client: Any, **params: Any) -> Any:
         return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(request, loop))
     if is_async_client(client):
         return await client.chat.completions.create(**params)
-    create = partial(copy_context().run, client.chat.completions.create, **params)
-    return await asyncio.get_running_loop().run_in_executor(_REQUEST_THREADS, create)
+    return await in_thread(client.chat.completions.create, executor=_REQUEST_THREADS, **params)
 
 
 def openai_client(base_url: Optional[str], api_key: str, **options: Any) -> SyncLLMClient:

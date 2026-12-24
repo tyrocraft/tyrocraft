@@ -1,6 +1,6 @@
 # Schema Management Components
 
-The schema management classes in `agent_framework/core` load, validate, compare and describe JSON schemas. All are exported from `agent_framework.core` except the utility functions in `agent_framework.core.schema_utils`. For the schema files themselves, see the [common schemas](../schemas/common/README.md) and the [Schema Design Guide](../../docs/SCHEMA_DESIGN_GUIDE.md).
+The schema management classes in `agent_framework/core` load, validate, compare and describe JSON schemas. Import them, and the utility functions below, from `agent_framework.core` ([public API](../../docs/guide/public-api.md)). For the schema files themselves, see the [common schemas](../schemas/common/README.md) and the [Schema Design Guide](../../docs/SCHEMA_DESIGN_GUIDE.md).
 
 ## Components
 
@@ -73,7 +73,7 @@ Compares schemas to identify relationships and transformations.
 **Usage Example**:
 
 ```python
-from agent_framework.core.schema_guidance import SchemaGuidance
+from agent_framework.core import SchemaGuidance
 
 # Create guidance generator with your schema
 schema = {
@@ -218,7 +218,7 @@ Common utility functions used across schema management classes to eliminate code
 
 **Usage Example:**
 ```python
-from agent_framework.core.schema_utils import (
+from agent_framework.core import (
     build_field_path,
     normalize_type,
     extract_field_paths
@@ -322,7 +322,7 @@ summary = SchemaComparator.get_transformation_summary(
 
 ### Using Utilities Directly
 ```python
-from agent_framework.core.schema_utils import traverse_schema_properties
+from agent_framework.core import traverse_schema_properties
 
 def print_field_info(field_path, field_schema):
     print(f"{field_path}: {field_schema.get('type')}")

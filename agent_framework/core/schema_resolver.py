@@ -232,7 +232,7 @@ class SchemaResolver:
         Example:
             >>> prompt_source = {
             ...     "source_type": "component",
-            ...     "component_name": "task_decomposer"
+            ...     "component": "task_decomposer"
             ... }
             >>> prompt = resolver.resolve_prompt(prompt_source)
         """
@@ -305,12 +305,11 @@ class SchemaResolver:
         """Resolve a component-based prompt source.
 
         Args:
-            prompt_source: Prompt source with ``component`` (the schema field;
-                ``component_name`` is accepted as a legacy alias)
+            prompt_source: Prompt source with ``component``
         Returns:
             Prompt string from component
         """
-        component_name = prompt_source.get("component") or prompt_source.get("component_name")
+        component_name = prompt_source.get("component")
         if not component_name:
             raise ValueError("Component prompt source missing 'component' field")
         prompt_type = prompt_source.get("prompt_type", "system")
@@ -347,10 +346,7 @@ class SchemaResolver:
         elif source_type == "file":
             return cast("str", prompt_source.get("file_path", "<unknown>"))
         elif source_type == "component":
-            return cast(
-                "str",
-                prompt_source.get("component") or prompt_source.get("component_name", "<unknown>"),
-            )
+            return cast("str", prompt_source.get("component", "<unknown>"))
         return "<unknown>"
 
     def resolve_agent_component_config(

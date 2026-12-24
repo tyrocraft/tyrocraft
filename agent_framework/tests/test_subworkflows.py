@@ -16,8 +16,8 @@ from agent_framework.core.nosql_engine import TinyDBEngine
 from agent_framework.core.subworkflows import child_run_id, load_workflow_file
 from agent_framework.core.workflow_exceptions import WorkflowError
 from agent_framework.core.workflow_validator import WorkflowValidator
-from agent_framework.dry_run import DryRunClient
 from agent_framework.tests.records import plain
+from agent_framework.tests.test_human_in_the_loop import SchemaClient
 
 
 def _schema(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -66,13 +66,6 @@ def double(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
     return {"y": data["x"] * 2}
 
 
-class Client:
-    """A dry run's answers, but a real client to the engine: human nodes ask people."""
-
-    def __init__(self) -> None:
-        self.chat = DryRunClient().chat
-
-
 class Setup:
     """A workflows directory with a child workflow, and an engine with a status logger."""
 
@@ -85,7 +78,7 @@ class Setup:
         self.escalations = EscalationStore(self.store, poll_seconds=0.02)
         self.status = WorkflowStatusLogger(store=self.store)
         self.engine = WorkflowEngine(
-            llm_client=Client(),
+            llm_client=SchemaClient(),
             status_logger=self.status,
             escalations=self.escalations,
             workflows_dir=self.dir,
@@ -286,7 +279,7 @@ def test_the_run_page_lists_child_runs_and_their_questions(tmp_path: Path) -> No
     store = ctx.run_store()
     started: List[str] = []
     engine = WorkflowEngine(
-        llm_client=Client(),
+        llm_client=SchemaClient(),
         status_logger=runs.RunLogger(store, on_start=started.append),
         escalations=(escalations := EscalationStore(store, poll_seconds=0.02)),
         workflows_dir=setup.dir,

@@ -1,14 +1,17 @@
 """Tests for recommendations: the rules, their thresholds, and the per-workflow Inbox item."""
 
-from typing import Any, List
+import json
+from typing import Any, Dict, List
 
 import pytest
 
-from agent_framework.core import WorkflowStatusLogger
+from agent_framework.core import PREBUILT_WORKFLOWS_DIR, WorkflowStatusLogger
+from agent_framework.core.decisions import decisions
 from agent_framework.core.recommendations import (
     RecommendationConflict,
     accept_recommendation,
     acknowledge_recommendations,
+    applied_effect,
     dismiss_recommendation,
     propose_recommendation,
     recommendation_items,
@@ -142,6 +145,193 @@ class TestRules:
         assert _kinds(rec, delta=0.05, min_executions=11) == []
 
 
+def _node(node_id: str, *dependencies: str, **config: Any) -> Dict[str, Any]:
+    return {"node_id": node_id, "node_type": "task", "dependencies": [*dependencies], **config}
+
+
+def _reads(source: str) -> Dict[str, Any]:
+    return {"input_mapping": {"text": {"from": source}}}
+
+
+class TestSpeed:
+    """What would shorten a run, by the recorded durations and the workflow's definition."""
+
+    def _speed(
+        self,
+        strategy: str,
+        nodes: List[Dict[str, Any]],
+        seconds: Dict[str, float],
+        iterations: int = 0,
+        runs: int = 10,
+        **options: Any,
+    ) -> List[Dict[str, Any]]:
+        """The recommendations after ``runs`` runs in which each node took ``seconds``
+        (and each loop had ``iterations``)."""
+        rec = Recorder()
+        inside = [
+            _task(node_id=child, parent_node_id=node["node_id"], loop_iteration=i)
+            for node in nodes
+            if node["node_type"] == "loop"
+            for child in node["loop_config"]["loop_body"]
+            for i in range(iterations)
+        ]
+        for _ in range(runs):
+            rec.run([_task(node_id=n, duration_ms=s * 1000) for n, s in seconds.items()] + inside)
+        definition = {"workflow_id": "flow", "execution_strategy": strategy, "nodes": nodes}
+        found = recommendations(rec.status, "flow", **{"definition": definition, **options})
+        assert all(r["kind"] == "speed" for r in found)
+        return found
+
+    def test_independent_nodes_of_a_sequential_workflow(self) -> None:
+        nodes = [_node("a"), _node("b"), _node("c"), _node("end", "a", "b", "c")]
+        nodes[3].update(input_mapping={n: {"from": f"{n}.output"} for n in "abc"})
+        seconds = {"a": 3, "b": 3, "c": 3, "end": 3}
+        [found] = self._speed("sequential", nodes, seconds)
+        assert (found["id"], found["node_id"]) == ("speed::dag", None)
+        assert found["value"] == pytest.approx(0.5)
+        assert found["evidence"]["run_ms"] == 12_000
+        assert found["evidence"]["estimated_ms"] == 6000
+        assert [n["share"] for n in found["evidence"]["critical_path"]] == [0.25] * 4
+        assert found["action"]["changes"] == [{"path": "execution_strategy", "value": "dag"}]
+        assert "side effects" in found["detail"]
+        assert "6.0 s instead of 12.0 s" in found["detail"]
+
+        assert self._speed("dag", nodes, seconds) == []
+        assert self._speed("sequential", nodes, seconds, definition=None) == []
+
+    def test_nothing_to_gain(self) -> None:
+        chain = [_node("a"), _node("b", "a", **_reads("a.output.x")), _node("c")]
+        assert self._speed("sequential", chain[:2], {"a": 3, "b": 3}) == []
+        # c could run beside them: under 10% of the run, then under half a second
+        assert self._speed("sequential", chain, {"a": 9, "b": 9, "c": 1.9}) == []
+        assert self._speed("sequential", chain, {"a": 0.2, "b": 0.2, "c": 0.4}) == []
+        assert self._speed("sequential", chain, {"a": 3, "b": 3, "c": 3}) != []
+
+    def test_not_enough_runs_of_every_node(self) -> None:
+        nodes = [_node("a"), _node("b")]
+        assert self._speed("sequential", nodes, {"a": 3, "b": 3}, runs=9) == []
+        assert self._speed("sequential", [*nodes, _node("new")], {"a": 3, "b": 3}) == []
+
+    def test_no_dag_for_a_node_that_relies_on_the_order(self) -> None:
+        nodes = [_node("a"), _node("b", **_reads("a.x"))]  # reads a without depending on it
+        assert self._speed("sequential", nodes, {"a": 3, "b": 3}) == []
+
+    def test_dependency_that_is_never_read(self) -> None:
+        nodes = [
+            _node("load"),
+            _node("slow", "load", **_reads("load.output")),
+            _node("last", "slow", **_reads("load.output")),
+        ]
+        [found] = self._speed("dag", nodes, {"load": 1, "slow": 5, "last": 4})
+        assert (found["id"], found["node_id"]) == ("speed:last:waits:slow", "last")
+        # it still waits for what it reads further up
+        assert found["evidence"]["estimated_ms"] == 6000
+        assert found["title"] == "Check whether last has to wait for slow"
+        assert found["action"] is None
+
+    @pytest.mark.parametrize(
+        "config, inside",
+        [
+            (_reads("slow"), []),
+            (_reads("${slow.output.x}"), []),
+            (
+                {
+                    "node_type": "aggregator",
+                    "aggregation_config": {"strategy": "merge", "source_nodes": ["slow"]},
+                },
+                [],
+            ),
+            (
+                {
+                    "node_type": "conditional",
+                    "conditional_config": {"condition": "$.slow['output'].x == 1", "if_true": "in"},
+                },
+                [_node("in")],
+            ),
+            ({"node_type": "group", "group_nodes": ["in"]}, [_node("in", **_reads("slow.output"))]),
+        ],
+        ids=["mapping", "template", "aggregator", "condition", "inside a group"],
+    )
+    def test_dependency_that_is_read(self, config: Any, inside: Any) -> None:
+        seconds = {"slow": 5, "last": 5}
+        nodes = [_node("slow"), _node("last", "slow", **config), *inside]
+        assert self._speed("dag", nodes, seconds) == []
+        assert self._speed("dag", [_node("slow"), _node("last", "slow")], seconds) != []
+
+    def test_a_task_takes_over_the_choice_of_a_model_recommender(self) -> None:
+        schema = {"source_type": "file", "file_path": "model_recommender_output_schema.json"}
+        nodes = [_node("pick", agent_component={"output_schema": schema}), _node("work", "pick")]
+        assert self._speed("dag", nodes, {"pick": 5, "work": 5}) == []
+
+    def _loop(self, *body: Dict[str, Any], **config: Any) -> List[Dict[str, Any]]:
+        loop = {"condition_type": "for_each", "iterate_over": "workflow_input.items", **config}
+        loop["loop_body"] = [n["node_id"] for n in body]
+        return [_node("each", node_type="loop", loop_config=loop), *body]
+
+    def test_loop_with_independent_iterations(self) -> None:
+        nodes = self._loop(_node("draft"), _node("check", **_reads("draft.output")))
+        [found] = self._speed("dag", nodes, {"each": 10}, iterations=5)
+        assert (found["id"], found["node_id"]) == ("speed:each:iterations", "each")
+        assert found["evidence"]["iterations"] == 5
+        assert found["evidence"]["estimated_ms"] == 4000  # two rounds instead of five
+        assert found["action"]["changes"] == [
+            {"node_id": "each", "path": "loop_config.max_parallel_iterations", "value": 3}
+        ]
+        assert self._speed("dag", nodes, {"each": 10}, iterations=1) == []
+
+    def test_loop_whose_nodes_may_have_side_effects_gets_a_question(self) -> None:
+        nodes = self._loop(_node("send", node_type="tool"), _node("draft"))
+        [found] = self._speed("dag", nodes, {"each": 10}, iterations=5)
+        assert found["title"].startswith("Check whether each ")
+        assert "side effects of send" in found["detail"]
+        assert found["action"] is None
+
+    @pytest.mark.parametrize(
+        "config, body",
+        [
+            ({"max_parallel_iterations": 2}, [_node("draft")]),
+            ({"condition_type": "count"}, [_node("draft")]),
+            ({}, [_node("draft", **_reads("draft.output"))]),
+            ({}, [_node("draft", **_reads("check.output")), _node("check")]),
+        ],
+        ids=["already parallel", "not for_each", "reads itself", "reads a later node"],
+    )
+    def test_loop_that_is_no_candidate(self, config: Any, body: Any) -> None:
+        assert self._speed("dag", self._loop(*body, **config), {"each": 10}, iterations=5) == []
+
+    def test_deliberate_order_of_improve_target_gets_at_most_a_question(self) -> None:
+        path = PREBUILT_WORKFLOWS_DIR / "improve_target.json"
+        definition = json.loads(path.read_text(encoding="utf-8"))
+        loops = ["change_lessons", "add_lessons", "recommend"]
+        seconds = {"load_evidence": 1, "analyse": 5, "record_review": 5}
+        found = self._speed(
+            "dag",
+            definition["nodes"],
+            {**seconds, **dict.fromkeys(loops, 9), "recommend": 20},
+            iterations=5,
+            definition=definition,
+        )
+        assert [r["id"] for r in found] == [
+            "speed:record_review:waits:recommend",
+            "speed:recommend:iterations",
+        ]
+        assert [r["action"] for r in found] == [None, None]
+
+    def test_dismissed_and_applied(self) -> None:
+        rec = Recorder()
+        definition = {"workflow_id": "flow", "nodes": [_node("a"), _node("b")]}
+        for _ in range(10):
+            rec.run([_task(node_id=n, duration_ms=3000) for n in "ab"])
+        item = refresh_recommendations(rec.status, "flow", definition=definition)
+        assert item is not None and [r.id for r in item.recommendations] == ["speed::dag"]
+        accept_recommendation(rec.status, "flow", "speed::dag", "ada")
+        item = refresh_recommendations(rec.status, "flow", definition=definition)
+        assert item is not None and item.recommendations == []
+        [decision] = decisions(rec.status.store, "flow")
+        assert (decision.kind, decision.node_id) == ("speed", None)
+        assert applied_effect(rec.status, decision)["before"]["executions"] == 20
+
+
 class TestInboxItem:
     def _model_case(self, rec: Recorder) -> None:
         _runs(rec, 10, llm_parameters={"model": "m2", "temperature": 0.2})
@@ -209,7 +399,7 @@ class TestInboxItem:
 
 
 class TestEngineRefresh:
-    """The engine refreshes a workflow's item after each run with an escalation store."""
+    """An engine that is asked to refreshes a workflow's item after each run."""
 
     def _engine(self, **options: Any) -> Any:
         from agent_framework.core import WorkflowEngine
@@ -226,46 +416,63 @@ class TestEngineRefresh:
         )
 
     def _calls(self, monkeypatch: pytest.MonkeyPatch) -> List[Any]:
-        import agent_framework.core.workflow_engine as engine_module
+        import agent_framework.core.recommendations as module
 
         calls: List[Any] = []
         monkeypatch.setattr(
-            engine_module,
+            module,
             "refresh_recommendations",
             lambda status, workflow_id, **options: calls.append((workflow_id, options)),
         )
         return calls
 
-    def test_after_each_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        "given, options", [(True, {}), ({}, {}), ({"delta": 0.2}, {"delta": 0.2})]
+    )
+    def test_after_each_run(
+        self, monkeypatch: pytest.MonkeyPatch, given: Any, options: Any
+    ) -> None:
         from agent_framework.tests.test_status_logger import _two_step_workflow
 
         calls = self._calls(monkeypatch)
-        engine = self._engine(recommendations={"delta": 0.2})
+        engine = self._engine(recommendations=given)
         engine.execute(_two_step_workflow(), {})
-        assert calls == [("two_steps", {"delta": 0.2})]
+        assert calls == [("two_steps", {"definition": _two_step_workflow(), **options})]
 
-    def test_off_dry_runs_and_without_escalations(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_not_by_default_nor_for_dry_runs_and_without_escalations(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from agent_framework.core import WorkflowEngine
         from agent_framework.dry_run import DryRunClient
         from agent_framework.tests.test_status_logger import _client, _two_step_workflow
 
         calls = self._calls(monkeypatch)
+        self._engine().execute(_two_step_workflow(), {})
         self._engine(recommendations=False).execute(_two_step_workflow(), {})
-        self._engine(llm_client=DryRunClient()).execute(_two_step_workflow(), {})
+        self._engine(recommendations=True, llm_client=DryRunClient()).execute(
+            _two_step_workflow(), {}
+        )
         WorkflowEngine(
-            default_model="gpt-4", llm_client=_client(), status_logger=WorkflowStatusLogger()
+            default_model="gpt-4",
+            llm_client=_client(),
+            status_logger=WorkflowStatusLogger(),
+            recommendations=True,
         ).execute(_two_step_workflow(), {})
         assert calls == []
 
     def test_a_failing_refresh_never_fails_the_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import agent_framework.core.workflow_engine as engine_module
+        import agent_framework.core.recommendations as module
         from agent_framework.tests.test_status_logger import _two_step_workflow
 
+        calls: List[Any] = []
+
         def broken(*args: Any, **kwargs: Any) -> None:
+            calls.append(args)
             raise RuntimeError("store down")
 
-        monkeypatch.setattr(engine_module, "refresh_recommendations", broken)
-        assert self._engine().execute(_two_step_workflow(), {}).success
+        monkeypatch.setattr(module, "refresh_recommendations", broken)
+        assert self._engine(recommendations=True).execute(_two_step_workflow(), {}).success
+        assert calls
 
 
 class TestProposed:

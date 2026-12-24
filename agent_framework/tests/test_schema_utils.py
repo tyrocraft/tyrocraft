@@ -1,9 +1,12 @@
 """Tests for schema_utils module."""
 
+import pytest
+
 from agent_framework.core.schema_utils import (
     build_field_path,
     extract_field_paths,
     get_field_schema_by_path,
+    get_value_by_path,
     normalize_type,
     traverse_schema_properties,
 )
@@ -108,6 +111,30 @@ class TestGetFieldSchemaByPath:
 
         field_schema = get_field_schema_by_path(schema, "field")
         assert field_schema is None
+
+
+class TestGetValueByPath:
+    """Tests for get_value_by_path function."""
+
+    DATA = {"result": "test", "metadata": {"time": 1.5, "note": None}, "items": [1]}
+
+    @pytest.mark.parametrize(
+        "path, value",
+        [
+            ("result", "test"),
+            ("metadata.time", 1.5),
+            ("metadata.note", None),  # a value, not a missing field
+            ("nonexistent", "missing"),
+            ("metadata.nonexistent", "missing"),
+            ("result.nested", "missing"),
+            ("items.0", "missing"),  # no list indices
+        ],
+    )
+    def test_value_or_default(self, path, value):
+        assert get_value_by_path(self.DATA, path, default="missing") == value
+
+    def test_default_is_none(self):
+        assert get_value_by_path(self.DATA, "nonexistent") is None
 
 
 class TestExtractFieldPaths:
