@@ -692,6 +692,8 @@ Complex dependency patterns:
               └─→ [validate] ────────────────────────┘
 ```
 
+With `parallel` and `dag`, a node starts as soon as its own dependencies are done, whatever else is still running: `analyze` above doesn't wait for `validate`. Declare every node whose output a node reads in its `dependencies`. As a safeguard, a node whose condition, mapping or template names the output of a node that is fewer dependencies away from the start waits for that one too. After a failure that may not be tolerated, running nodes finish and no other starts.
+
 ### Single Task
 
 For one-step workflows and testing: runs the workflow's only top-level node (one that no group, loop, conditional, switch or fallback runs; its children run as usual). Validation rejects a `single_task` workflow with more than one top-level node and names the extra nodes; use `sequential`, `parallel` or `dag` for those.

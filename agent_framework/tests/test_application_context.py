@@ -1,6 +1,7 @@
 """AppContext constructors and the Studio's mapping of application errors."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,10 @@ from agent_framework.application import (
     Unavailable,
 )
 from agent_framework.application.project_settings import SettingsError
+from agent_framework.application.runs import get_run, list_runs
+from agent_framework.core import nosql_engine
+from agent_framework.core.nosql_engine import SQLiteEngine, open_store
+from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.studio import create_app, error_response
 
 
@@ -97,6 +102,30 @@ def test_from_store_opens_the_store(tmp_path, monkeypatch):
     assert ctx._run_stores == []
 
 
+def test_sqlite_reads_and_writes_dont_wait_for_each_other(tmp_path):
+    ctx = AppContext.from_store(f"sqlite:///{tmp_path}/runs.sqlite")
+    store = ctx.run_store()
+    store.insert("c", {"n": 1})
+    other = open_store(ctx.store)  # as another process has it
+    other._conn.execute("PRAGMA busy_timeout = 0")  # waiting for a lock is an error
+
+    with ctx.status() as logger:
+        assert logger.store.count("c") == 1
+        other.insert("c", {"n": 2})
+        with ThreadPoolExecutor(1) as thread:
+            thread.submit(store.insert, "c", {"n": 3}).result(timeout=5)
+        assert logger.store.count("c") == 1  # one state for the whole read
+    with store.transaction(), ThreadPoolExecutor(1) as thread:
+
+        def read() -> int:
+            with ctx.status() as logger:
+                return logger.store.count("c")
+
+        assert thread.submit(read).result(timeout=5) == 3
+    other.close()
+    ctx.close()
+
+
 def test_apply_replaces_settings(tmp_path):
     ctx = AppContext.from_store(tmp_path / "runs.json")
     settings = ctx.settings.merged({"assets": "store", "degradation_delta": 20})
@@ -104,4 +133,42 @@ def test_apply_replaces_settings(tmp_path):
     assert ctx.settings is settings
     assert ctx.recommendation_options() == {"delta": 0.2}
     assert ctx.catalog() is not None
+    ctx.close()
+
+
+def test_a_limited_run_list_loads_only_those_runs(tmp_path, monkeypatch):
+    ctx = AppContext.from_store(f"sqlite:///{tmp_path}/runs.sqlite")
+    status = WorkflowStatusLogger(store=ctx.run_store())
+    for i in range(5):
+        status.workflow_started(f"r{i}", {"workflow_id": f"w{i % 2}"})
+    status.workflow_started("r0", {"workflow_id": "w0"})  # started again: the latest
+    monkeypatch.setattr(SQLiteEngine, "find", None)  # it would load every run
+
+    listed = list_runs(ctx, limit=2)
+
+    assert [run.run_id for run in listed.runs] == ["r0", "r4"]
+    assert listed.workflow_ids == ["w0", "w1"]
+    ctx.close()
+
+
+def test_a_run_page_does_not_load_the_payloads_of_its_nodes(tmp_path, monkeypatch):
+    ctx = AppContext.from_store(f"sqlite:///{tmp_path}/runs.sqlite")
+    status = WorkflowStatusLogger(store=ctx.run_store())
+    status.workflow_started("r", {"workflow_id": "w"})
+    status.record_payload("r", "input", {"own": True})
+    node = status.node_started("r", "w", {"node_id": "n"})
+    status.record_payload("r", "output", {"secretly": "large"}, node_run_id=node, node_id="n")
+    loaded = []
+    monkeypatch.setattr(
+        nosql_engine.json,
+        "loads",
+        lambda text: loaded.append(text) or json.JSONDecoder().decode(text),
+    )
+
+    run = get_run(ctx, "r")
+
+    assert [p.data for p in run.payloads] == [{"own": True}]
+    assert [(p.kind, p.data) for p in run.nodes[0].payloads] == [("output", None)]
+    assert run.nodes[0].payloads[0].size_bytes == len('{"secretly": "large"}')
+    assert loaded and not any("secretly" in text for text in loaded)
     ctx.close()

@@ -605,15 +605,27 @@ class WorkflowStatusLogger:
         )
         return NodeMemory.model_validate(_public(document)) if document is not None else None
 
-    def get_payloads(self, run_id: str, node_run_id: Optional[str] = None) -> List[Payload]:
-        """Captured payloads of a run (or of one node execution): inputs before outputs."""
+    def get_payloads(
+        self, run_id: str, node_run_id: Optional[str] = None, own: bool = False
+    ) -> List[Payload]:
+        """Captured payloads of a run (of one node execution with ``node_run_id``, only
+        the run's own input and output with ``own``): inputs before outputs."""
         filters: Dict[str, Any] = {"run_id": run_id}
-        if node_run_id is not None:
+        if own or node_run_id is not None:
             filters["node_run_id"] = node_run_id
-        payloads = [
-            Payload.model_validate(_public(p))
-            for p in self.store.find(self.payloads_collection, filters)
-        ]
+        return self._payloads(self.store.find(self.payloads_collection, filters))
+
+    def get_payload_sizes(self, run_id: str) -> List[Payload]:
+        """:meth:`get_payloads` of a run without their content (``data``, ``preview``)."""
+        return self._payloads(
+            self.store.find_without(
+                self.payloads_collection, {"run_id": run_id}, ("data", "preview")
+            )
+        )
+
+    @staticmethod
+    def _payloads(documents: List[Dict[str, Any]]) -> List[Payload]:
+        payloads = [Payload.model_validate(_public(p)) for p in documents]
         return sorted(payloads, key=lambda p: (p.recorded_at or "", p.kind != "input"))
 
     def purge_payloads(
@@ -702,12 +714,12 @@ class WorkflowStatusLogger:
             filters["started_at"] = started
         if finished_after is not None:
             filters["finished_at"] = {"$gt": _iso(finished_after)}
-        runs = [
-            RunSummary.model_validate(_public(r))
-            for r in self.store.find(self.runs_collection, filters)
-        ]
-        runs.sort(key=lambda r: r.started_at or "", reverse=True)
-        return runs[:limit] if limit is not None else runs
+        if limit is not None:
+            found = self.store.find_latest(self.runs_collection, filters, "started_at", limit)
+        else:
+            found = self.store.find(self.runs_collection, filters)
+            found = sorted(found, key=lambda r: r.get("started_at") or "", reverse=True)
+        return [RunSummary.model_validate(_public(r)) for r in found]
 
     # ------------------------------------------------------------------ helpers
 

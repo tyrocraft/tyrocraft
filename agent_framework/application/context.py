@@ -238,13 +238,17 @@ class AppContext:
         """A status logger on a fresh store, for reads.
 
         TinyDB caches query results per instance and would not see runs another
-        process records meanwhile. Reads wait for this process's run writes, so
-        they never see a half-written file.
+        process records meanwhile, and its reads wait for this process's run writes
+        (and these for them), so they never see a half-written file. SQLite reads a
+        snapshot: no one waits.
         """
-        runs = self._run_stores
-        writing: ContextManager[Any] = runs[0].transaction() if runs else nullcontext()
-        with writing, open_store(self.store, auto_create_dir=False) as reading:
-            yield WorkflowStatusLogger(store=reading)
+        with open_store(self.store, auto_create_dir=False) as reading:
+            reads: Optional[ContextManager[Any]] = reading.snapshot()
+            if reads is None:
+                runs = self._run_stores
+                reads = runs[0].transaction() if runs else nullcontext()
+            with reads:
+                yield WorkflowStatusLogger(store=reading)
 
     @contextmanager
     def escalations(self) -> Iterator[EscalationStore]:

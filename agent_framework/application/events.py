@@ -136,8 +136,9 @@ def _going(ctx: "AppContext", run_id: Optional[str]) -> bool:
 
 
 def prune_events_due(ctx: "AppContext", every: float = PRUNE_SECONDS) -> Optional[int]:
-    """Prune the log records, the checkpoints and the events (:func:`prune_events`) unless some process (worker or scheduler leader) did in
-    the last ``every`` seconds; how many events it deleted, None if it was not due.
+    """Prune the log records, the checkpoints and the events (:func:`prune_events`) and
+    optimize the store, unless some process (worker or scheduler leader) did in the
+    last ``every`` seconds; how many events it deleted, None if it was not due.
 
     Whoever takes the store's ``PRUNE_LEASE`` prunes and keeps it until it expires
     (each call is a new holder), so one process at a time prunes, at most every
@@ -148,4 +149,6 @@ def prune_events_due(ctx: "AppContext", every: float = PRUNE_SECONDS) -> Optiona
         return None
     _prune_checkpoints(ctx)
     _prune_logs(ctx)
-    return prune_events(ctx)
+    pruned = prune_events(ctx)
+    ctx.run_store().optimize()
+    return pruned

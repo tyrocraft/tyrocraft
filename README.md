@@ -192,6 +192,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Development](docs/DEVELOPMENT.md) | How to set up a development environment, run the checks, add a component and keep the documentation current. |
 | [Roadmap](docs/ROADMAP.md) | Planned work, each item with its GitHub issue; what is implemented is documented in the guides, not here. |
 | [Refactoring handover (#221)](docs/refactor/HANDOVER.md) | The living handover between the agents carrying out the refactoring tracked in #221 (ADR 0001). |
+| [Performance handover](docs/refactor/PERFORMANCE_HANDOVER.md) | The living handover between the tasks of the performance umbrella: scope, status and lessons learned. |
 
 **Design**
 

@@ -34,6 +34,9 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 - `insert_many(collection, documents)`: Insert multiple documents, returns list of IDs
 - `find(collection, query, limit, skip)`: Find documents matching a query
 - `find_one(collection, query)`: Find first matching document
+- `find_latest(collection, query, field, limit)`: The matching documents with the highest `field` (e.g. a time), highest first; SQLite loads only those
+- `find_without(collection, query, fields)`: The matching documents without (large) fields; SQLite doesn't load them
+- `distinct(collection, field)`: The different strings documents have as `field`
 - `update(collection, query, update_data)`: Update all matching documents
 - `update_one(collection, query, update_data)`: Update first matching document
 - `delete(collection, query)`: Delete all matching documents
@@ -43,6 +46,8 @@ For example, recording 2,000 runs with five status updates each took 36 s with a
 - `list_collections()`: List all collection names
 - `close()`: Close database connection
 - `transaction()`: Re-entrant context manager for check-then-write sequences (atomic within the process by default; across processes for SQLite)
+- `snapshot()`: Context manager whose reads all see one state while others write (SQLite), or `None` if the engine can't
+- `optimize()`: Speed up queries, for regular maintenance (SQLite samples its indexes to choose the best one; TinyDB does nothing). The Studio and workers call it about once an hour; call it yourself for a store only your application uses
 - `refresh()`: Drop cached data so the next read sees other processes' writes (TinyDB clears its query caches; SQLite needs nothing)
 
 **Query Operators** (TinyDB and SQLite implementations):

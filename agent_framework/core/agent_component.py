@@ -16,7 +16,7 @@ from .effects import call as call_maybe_async
 from .llm_client import as_sync_client, create_async
 from .schema_comparator import SchemaComparator
 from .schema_guidance import SchemaGuidance
-from .schema_validator import SchemaValidator
+from .schema_validator import SchemaValidator, check_schema
 from .workflow_exceptions import WorkflowCancelledError
 
 #: Added to the instruction when the component may call tools
@@ -300,11 +300,10 @@ class AgentComponent:
         Raises:
             ValueError: If input schema is invalid
         """
-        from jsonschema import Draft7Validator
         from jsonschema.exceptions import SchemaError
 
         try:
-            Draft7Validator.check_schema(self.input_schema)
+            check_schema(self.input_schema)
         except SchemaError as e:
             raise ValueError(f"Invalid input schema: {e}") from e
 
@@ -314,11 +313,10 @@ class AgentComponent:
         Raises:
             ValueError: If output schema is invalid
         """
-        from jsonschema import Draft7Validator
         from jsonschema.exceptions import SchemaError
 
         try:
-            Draft7Validator.check_schema(self.output_schema)
+            check_schema(self.output_schema)
         except SchemaError as e:
             raise ValueError(f"Invalid output schema: {e}") from e
 

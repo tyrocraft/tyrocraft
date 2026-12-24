@@ -33,6 +33,7 @@ Example:
 
 import hashlib
 import json
+import math
 import sqlite3
 import threading
 import weakref
@@ -49,6 +50,7 @@ from typing import (
     Literal,
     Optional,
     Self,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -257,6 +259,26 @@ class NoSQLEngine(ABC):
         """
         pass
 
+    def find_latest(
+        self, collection: str, query: Optional[Dict[str, Any]], field: str, limit: int
+    ) -> List[Dict[str, Any]]:
+        """The ``limit`` documents matching the query with the highest ``field`` (a string,
+        e.g. an ISO time), highest first; those without it last."""
+        found = self.find(collection, query)
+        return sorted(found, key=lambda doc: doc.get(field) or "", reverse=True)[:limit]
+
+    def find_without(
+        self, collection: str, query: Optional[Dict[str, Any]], fields: Sequence[str]
+    ) -> List[Dict[str, Any]]:
+        """The documents matching the query without ``fields`` (large ones not needed)."""
+        found = self.find(collection, query)
+        return [{k: v for k, v in doc.items() if k not in fields} for doc in found]
+
+    def distinct(self, collection: str, field: str) -> List[str]:
+        """The different strings that documents of a collection have as ``field``, sorted."""
+        values = (doc.get(field) for doc in self.find(collection))
+        return sorted({value for value in values if isinstance(value, str)})
+
     def transaction(self) -> ContextManager[Any]:
         """A re-entrant block whose reads and writes no other user of the store interleaves.
 
@@ -266,6 +288,16 @@ class NoSQLEngine(ABC):
         """
         lock = self.__dict__.setdefault("_transaction_lock", threading.RLock())
         return cast("ContextManager[Any]", lock)
+
+    def snapshot(self) -> Optional[ContextManager[Any]]:
+        """A block whose reads all see the store as it was at the first one, while others
+        write on; don't write in it. None if the engine can't: hold
+        :meth:`transaction` of the instance that writes instead."""
+        return None
+
+    def optimize(self) -> None:
+        """Let the engine prepare for faster queries, now and then (maintenance)."""
+        return None  # nothing to do by default
 
     def refresh(self) -> None:
         """Drop anything cached, so the next read sees what other processes wrote."""
@@ -671,6 +703,23 @@ class SQLiteEngine(NoSQLEngine):
             finally:
                 self._depth = 0
 
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """A read transaction: in WAL mode it neither waits for writers nor holds them up."""
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                self._conn.execute("ROLLBACK")  # nothing was written
+
+    def optimize(self) -> None:
+        """Sample the indexes (``ANALYZE``): without statistics, SQLite guesses which index
+        of several finds the fewest documents. They are kept in the file."""
+        with self.transaction():
+            self._conn.execute("PRAGMA analysis_limit = 400")  # rows per index: takes ms
+            self._conn.execute("ANALYZE")
+
     def _create_wanted_indexes(self) -> None:
         # Only inside a write transaction: creating an index needs the write
         # lock, and a read must never wait for it
@@ -735,11 +784,53 @@ class SQLiteEngine(NoSQLEngine):
         """Find documents in a collection matching a query, in insertion order."""
         with self._lock:
             where, params = self._where(collection, query)
+            # ORDER BY id makes SQLite read the whole collection in that order rather than
+            # look up a list or range in the field's index; +id sorts what the index finds
+            sort = any(
+                isinstance(v, dict) and ("$in" in v or _COMPARISONS.keys() & v.keys())
+                for v in (query or {}).values()
+            )
             rows = self._conn.execute(
-                f"SELECT doc FROM documents WHERE {where} ORDER BY id LIMIT ? OFFSET ?",
+                f"SELECT doc FROM documents WHERE {where}"
+                f" ORDER BY {'+id' if sort else 'id'} LIMIT ? OFFSET ?",
                 [*params, limit or -1, skip or 0],
             )
             return [json.loads(row[0]) for row in rows]
+
+    def find_latest(
+        self, collection: str, query: Optional[Dict[str, Any]], field: str, limit: int
+    ) -> List[Dict[str, Any]]:
+        """The ``limit`` documents with the highest ``field``; only those are loaded."""
+        with self._lock:
+            where, params = self._where(collection, query)
+            rows = self._conn.execute(
+                f"SELECT doc FROM documents WHERE {where}"
+                f" ORDER BY {_value(field)} DESC, id LIMIT ?",
+                [*params, max(0, limit)],
+            )
+            return [json.loads(row[0]) for row in rows]
+
+    def find_without(
+        self, collection: str, query: Optional[Dict[str, Any]], fields: Sequence[str]
+    ) -> List[Dict[str, Any]]:
+        """The documents matching the query without ``fields``, which are not loaded."""
+        with self._lock:
+            where, params = self._where(collection, query)
+            doc = ", ".join(["doc", *map(_path, fields)])
+            rows = self._conn.execute(
+                f"SELECT json_remove({doc}) FROM documents WHERE {where} ORDER BY id", params
+            )
+            return [json.loads(row[0]) for row in rows]
+
+    def distinct(self, collection: str, field: str) -> List[str]:
+        """The different strings that documents of a collection have as ``field``, sorted."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT DISTINCT {_value(field)} FROM documents"
+                f" WHERE collection = ? AND {_type(field)} = 'text' ORDER BY 1",
+                [collection],
+            )
+            return [row[0] for row in rows]
 
     def find_one(self, collection: str, query: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Find a single document matching a query."""
@@ -831,6 +922,10 @@ def _type(field: str) -> str:
     return f"json_type(doc, {_path(field)})"
 
 
+#: The JSON types that compare as numbers, as SQL literals
+_NUMBER_TYPES = "'integer', 'real', 'true', 'false'"
+
+
 def _json_equal(stored: str, wanted: str) -> bool:
     """Python equality of two JSON texts (SQL function json_equal)."""
     return bool(json.loads(stored) == json.loads(wanted))
@@ -841,7 +936,7 @@ def _equals(value_sql: str, type_sql: str, value: Any) -> Tuple[str, List[Any]]:
     if value is None:
         return f"{type_sql} = 'null'", []
     if isinstance(value, (bool, int, float)):  # True == 1 == 1.0, as in Python
-        return f"{type_sql} IN ('integer', 'real', 'true', 'false') AND {value_sql} = ?", [value]
+        return f"{type_sql} IN ({_NUMBER_TYPES}) AND {value_sql} = ?", [value]
     if isinstance(value, str):
         return f"{type_sql} = 'text' AND {value_sql} = ?", [value]
     # Objects and arrays: compared in Python, so key order doesn't matter
@@ -858,14 +953,30 @@ def _condition(field: str, op: str, value: Any) -> Tuple[str, List[Any]]:
         return f"{type_sql} IS NOT NULL AND NOT coalesce({clause}, 0)", params
     if op in _COMPARISONS:
         if isinstance(value, (bool, int, float)):
-            types = "'integer', 'real', 'true', 'false'"
+            types = _NUMBER_TYPES
         elif isinstance(value, str):
             types = "'text'"
         else:
             return "0", []
         return f"{type_sql} IN ({types}) AND {value_sql} {_COMPARISONS[op]} ?", [value]
     if op == "$in":
-        parts = [_equals(value_sql, type_sql, item) for item in value]
+        # Strings and numbers as one list each: SQLite looks it up in the field's index
+        texts = [v for v in value if isinstance(v, str)]
+        numbers = [v for v in value if isinstance(v, (bool, int, float)) and math.isfinite(v)]
+        parts = [
+            (
+                f"{type_sql} IN ({types}) AND {value_sql} IN (SELECT value FROM json_each(?))",
+                [json.dumps(items)],
+            )
+            for types, items in (("'text'", texts), (_NUMBER_TYPES, numbers))
+            if items
+        ]
+        parts += [
+            _equals(value_sql, type_sql, v)
+            for v in value
+            if not isinstance(v, (str, bool, int, float))
+            or (isinstance(v, float) and not math.isfinite(v))
+        ]
         if not parts:
             return "0", []
         clause = " OR ".join(f"({c})" for c, _ in parts)

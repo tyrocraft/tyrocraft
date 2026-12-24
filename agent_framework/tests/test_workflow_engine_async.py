@@ -158,6 +158,107 @@ def test_max_parallel_bounds_the_running_nodes(make_engine):
     assert client.max_active == 2
 
 
+def test_requests_of_a_synchronous_client_run_at_the_same_time(make_engine):
+    # More than asyncio's own threads (at most 32); each request waits for all the others
+    together = threading.Barrier(40, timeout=10)
+
+    def create(**params: Any) -> Any:
+        together.wait()
+        return _response('{"result": "ok"}')
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    nodes = [_task(f"n{i}") for i in range(40)]
+
+    result = make_engine(client, max_parallel=40).execute(_workflow("parallel", nodes), {})
+
+    assert result.success, result.error
+
+
+class GatedClient(SlowAsyncClient):
+    """Answers a node's request (its prompt names it) once the node it is gated by was asked."""
+
+    def __init__(self, gates: Dict[str, str], answers: Optional[Dict[str, str]] = None) -> None:
+        super().__init__(0)
+        self.gates, self.answers = gates, answers or {}
+        self.asked: list = []
+
+    async def create(self, **params: Any) -> Any:
+        node_id = params["messages"][0]["content"].split()[1]
+        self.asked.append(node_id)
+        deadline = time.monotonic() + 5
+        while self.gates.get(node_id, node_id) not in self.asked:
+            assert time.monotonic() < deadline, f"{node_id} waits for {self.gates[node_id]}"
+            await asyncio.sleep(0.01)
+        return _response(self.answers.get(node_id, '{"result": "ok"}'))
+
+
+def _named(node_id: str, dependencies=(), **fields: Any) -> Dict[str, Any]:
+    node = {**_task(node_id, dependencies), **fields}
+    node["agent_component"]["system_prompt"]["inline"] = f"Node {node_id} ."
+    return node
+
+
+@pytest.mark.parametrize("strategy", ["dag", "parallel"])
+def test_a_node_starts_once_its_dependencies_are_done(make_engine, strategy):
+    # slow is only answered once fast's successors ran: it must not hold them up
+    client = GatedClient({"slow": "third"})
+    nodes = [
+        _named("slow"),
+        _named("fast"),
+        _named("second", ["fast"]),
+        _named("third", ["second"]),
+    ]
+
+    result = make_engine(client).execute(_workflow(strategy, nodes), {})
+
+    assert result.success, result.error
+    assert list(result.node_results) == ["fast", "second", "third", "slow"]
+
+
+@pytest.mark.parametrize(
+    "condition", ["slow.output.n > 1", "$.slow.output.n > 1", "$['slow']['output']['n'] > 1"]
+)
+def test_an_output_read_without_a_dependency_is_waited_for(make_engine, condition):
+    client = GatedClient({"slow": "other"}, {"slow": '{"n": 2}'})
+    decide = {
+        "node_id": "decide",
+        "node_type": "conditional",
+        "dependencies": ["fast"],
+        "conditional_config": {
+            "condition": condition,
+            "if_true": "yes",
+            "if_false": "no",
+        },
+    }
+    nodes = [_named("fast"), _named("slow"), _named("other", ["fast"]), decide]
+    nodes += [_named("yes"), _named("no")]
+
+    result = make_engine(client).execute(_workflow("dag", nodes), {})
+
+    assert result.success, result.error
+    assert "yes" in client.asked and "no" not in client.asked
+
+
+def test_after_a_critical_failure_running_nodes_finish_and_no_other_starts(make_engine):
+    client = GatedClient({"slow": "bad", "bad": "slow"}, {"bad": "not JSON"})
+    nodes = [_named("slow"), _named("bad"), _named("after_slow", ["slow"])]
+    nodes[1]["agent_component"]["max_retries"] = 1
+    client.gates["slow"] = "never"  # until bad has failed
+
+    async def main() -> Any:
+        engine = make_engine(client)
+        run = asyncio.create_task(engine.execute_async(_workflow("dag", nodes), {}))
+        await asyncio.sleep(0.5)
+        client.asked.append("never")
+        return await run
+
+    result = asyncio.run(main())
+
+    assert not result.success
+    assert result.node_results["slow"].success and not result.node_results["bad"].success
+    assert "after_slow" not in client.asked
+
+
 def test_execute_and_execute_async_agree(make_engine):
     workflow = _workflow("dag", [_task("a"), _task("b", ["a"]), _task("c", ["a"])])
 

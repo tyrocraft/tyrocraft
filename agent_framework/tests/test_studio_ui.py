@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -1267,7 +1268,7 @@ const [url, run] = process.argv.slice(1);
           const { width } = e.getBoundingClientRect();
           if (Math.abs(width - (pitch - 16)) > 1.1) starts.push([`${e.className} width`, width]);
         }
-        for (const e of document.querySelectorAll("header > *, .bar-side > *, main :is(button, a.button)")) { // nor a label
+        for (const e of document.querySelectorAll("header > *, .bar-side > *, main :is(button:not(.log-message), a.button)")) { // nor a label (a log message is, on purpose)
           if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline") starts.push([`${e.textContent} cut off`, e.scrollWidth]);
         }
         // The sections show their names, and the Inbox ends the third column, also with many items
@@ -1341,6 +1342,7 @@ def test_page_layouts(tmp_path: Path) -> None:
         response = _start(client, "support_ticket_triage.json", input={"ticket": "Hi"})
         run_id = response.json()["run_id"]
         assert _finished(client, run_id, timeout=30)["status"] == "failed"
+        logging.getLogger("agent_framework.tests").error("A message longer than its line. " * 50)
         with _serving(app) as url:
             done = subprocess.run(
                 ["node", "-e", _LAYOUT_SCRIPT, url, f"/runs/{run_id}"],

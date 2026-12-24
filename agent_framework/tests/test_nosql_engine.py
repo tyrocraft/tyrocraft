@@ -699,6 +699,30 @@ class TestEngineParity:
         assert self.ids(engine, {"v": {"$exists": True}}) == [1, 2, 3]
         assert self.ids(engine, {"v": {"$exists": False}}) == [4]
 
+    def test_find_latest(self, engine):
+        times = ["2026-01-02", None, "2026-01-03", "2026-01-01", "2026-01-03"]
+        engine.insert_many("t", [{"n": n, "at": at} for n, at in enumerate(times)])
+        engine.insert("t", {"n": 5})
+        latest = lambda query, limit: [  # noqa: E731
+            doc["n"] for doc in engine.find_latest("t", query, "at", limit)
+        ]
+        assert latest(None, 3) == [2, 4, 0]  # equal ones as inserted
+        assert latest({"n": {"$ne": 4}}, 10) == [2, 0, 3, 1, 5]
+        assert latest({}, 0) == []
+
+    def test_find_without(self, engine):
+        engine.insert_many("t", [{"n": 1, "a.b": 1, "big": {"x": [1]}}, {"n": 2}])
+        assert [
+            {k: v for k, v in doc.items() if not k.startswith("_")}
+            for doc in engine.find_without("t", {}, ("big", "a.b"))
+        ] == [{"n": 1}, {"n": 2}]
+        assert engine.find_one("t", {"n": 1})["big"] == {"x": [1]}  # still stored
+
+    def test_distinct(self, engine):
+        engine.insert_many("t", [{"w": w} for w in ("b", "a", "b", None, 1, ["a"])] + [{}])
+        assert engine.distinct("t", "w") == ["a", "b"]
+        assert engine.distinct("none", "w") == []
+
     def test_ne_needs_the_field(self, engine):
         assert self.ids(engine, {"v": {"$ne": 1}}) == [1, 3]
         assert self.ids(engine, {"v": {"$ne": None}}) == [2, 3]
@@ -713,6 +737,9 @@ class TestEngineParity:
     def test_in_and_contains(self, engine):
         assert self.ids(engine, {"v": {"$in": [None, "1"]}}) == [1, 3]
         assert self.ids(engine, {"v": {"$in": []}}) == []
+        assert self.ids(engine, {"v": {"$in": [True, "x"]}}) == [2]
+        assert self.ids(engine, {"v": {"$in": [1.0, None]}}) == [1, 2]
+        assert self.ids(engine, {"v": {"$in": [float("inf"), "1"]}}) == [3]
         assert self.ids(engine, {"tags": {"$contains": "b"}}) == [1]
 
     def test_objects_compare_by_content(self, engine):
@@ -802,6 +829,42 @@ class TestSQLiteStore:
                 ).fetchone()[0]
                 == 3
             )  # not m, k
+
+    def test_queries_use_the_index_that_finds_least(self, tmp_path):
+        def plan(engine, query):
+            sent = []
+            engine._conn.set_trace_callback(sent.append)
+            engine.find("events", query)
+            engine._conn.set_trace_callback(None)
+            return engine._conn.execute(f"EXPLAIN QUERY PLAN {sent[0]}").fetchall()[0][-1]
+
+        path = tmp_path / "s.sqlite"
+        one_run = {"run_id": "r1", "seq": {"$gt": 0}}  # every seq matches, few run IDs
+        latest = {"seq": {"$gt": 1998}}
+        with open_store(path) as engine:
+            engine.find("events", one_run)
+            engine.insert_many("events", [{"run_id": f"r{i // 5}", "seq": i} for i in range(2000)])
+            assert "<expr>>?" in plan(engine, latest)
+            engine.optimize()
+        with open_store(path) as again:  # the file keeps the statistics
+            assert "<expr>=?" in plan(again, one_run)
+            assert "<expr>>?" in plan(again, latest)  # not every event in order
+            assert [e["seq"] for e in again.find("events", one_run)] == [5, 6, 7, 8, 9]
+            assert [e["seq"] for e in again.find("events", latest)] == [1999]
+
+    def test_a_long_list_is_looked_up_in_the_index(self):
+        with open_store("sqlite:///:memory:") as engine:
+            engine.insert_many("runs", [{"run_id": f"r{i}"} for i in range(1500)])
+            wanted = [f"r{i}" for i in reversed(range(1200))]  # an OR per item is too deep
+            engine.find("runs", {"run_id": {"$in": wanted}})
+            engine.insert("runs", {"run_id": "last"})  # creates the index
+            sent = []
+            engine._conn.set_trace_callback(sent.append)
+            found = engine.find("runs", {"run_id": {"$in": wanted}})
+            engine._conn.set_trace_callback(None)
+            assert [d["run_id"] for d in found] == [f"r{i}" for i in range(1200)]  # as inserted
+            plan = engine._conn.execute(f"EXPLAIN QUERY PLAN {sent[0]}").fetchall()
+            assert any("<expr>=?" in step[-1] for step in plan), plan
 
     def test_transaction_rolls_back_and_nests(self):
         with open_store("sqlite:///:memory:") as engine:
