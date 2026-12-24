@@ -38,3 +38,14 @@ When the runs show clearly enough what would help, the workflow's page lists it 
 - **Acknowledge** takes the workflow's suggestions off the open Inbox list, and they stay on this page.
 
 After a change, look here again once the new version has run at least 10 times.
+
+## Look after the lessons
+
+Steps learn from their mistakes: when a model's answer had to be rejected, the step is told so in later runs. The workflow's page lists these **Lessons** at the end, with how often the mistake was made and whether the lesson helped. A lesson is dropped by itself once the mistake stays away.
+
+- **Reword** changes what the step is told.
+- **Pin** keeps a lesson for good, even after someone changes the step's instructions.
+- **Delete** removes it. If the mistake is made again, it is learned again.
+- If the page offers to delete lessons from an earlier version, do so: they may quote data of your runs. They are not used any more.
+
+A few executions run without their lessons on purpose, so that the Studio can tell whether lessons help. Their page says *control group*.

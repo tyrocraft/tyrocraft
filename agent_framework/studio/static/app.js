@@ -2124,23 +2124,33 @@ function memoryForm(definition, commit, state) {
     describe(WorkflowEdit.memoryOf(definition));
     commit();
   };
-  const enabled = el("input", { type: "checkbox", onchange: () => {
-    max.disabled = scope.disabled = !enabled.checked;
-    set({ enabled: enabled.checked });
-  } });
-  const max = el("input", { type: "number", min: "0", max: "50", step: "1", onchange: () => {
-    const value = Number(max.value);
-    if (max.value === "" || !Number.isInteger(value) || value < 0 || value > 50) {
-      max.value = WorkflowEdit.memoryOf(definition).max_injected;
-      return;
-    }
-    set({ max_injected: value });
-  } });
-  const scope = el("input", { type: "checkbox", onchange: () => set({ workflow_scope: scope.checked }) });
-  enabled.checked = memory.enabled === true;
-  max.value = memory.max_injected;
-  scope.checked = memory.workflow_scope === true;
-  max.disabled = scope.disabled = !enabled.checked;
+  // A whole number from 0 to max, stored divided by scale (a percentage as a share)
+  const number = (key, max, scale = 1) => {
+    const input = el("input", { type: "number", min: "0", max: String(max), step: "1", onchange: () => {
+      const value = Number(input.value);
+      if (input.value === "" || !Number.isInteger(value) || value < 0 || value > max) {
+        input.value = Math.round(WorkflowEdit.memoryOf(definition)[key] * scale);
+        return;
+      }
+      set({ [key]: value / scale });
+    } });
+    input.value = Math.round(memory[key] * scale);
+    return input;
+  };
+  const check = (key) => {
+    const input = el("input", { type: "checkbox", onchange: () => set({ [key]: input.checked }) });
+    input.checked = memory[key] === true;
+    return input;
+  };
+  const max = number("max_injected", 50);
+  const retire = number("retire_after", 100000);
+  const control = number("control_share", 50, 100);
+  const scope = check("workflow_scope");
+  const people = check("learn_from_people");
+  const enabled = check("enabled");
+  const enable = () => { for (const input of [max, retire, control, scope, people]) input.disabled = !enabled.checked; };
+  enabled.addEventListener("change", enable);
+  enable();
   describe(memory);
   const details = el("details", { class: "node-card memory-card", ...(state.open ? { open: "" } : {}) },
     el("summary", {}, "Memory ", status),
@@ -2149,7 +2159,10 @@ function memoryForm(definition, commit, state) {
       "workflow and node, and the most relevant are added to the node's system prompt."),
     el("label", { class: "check field" }, enabled, " Memory on (global_config.memory.enabled)"),
     el("label", { class: "field" }, el("span", {}, "Lessons per node (max_injected, 0–50)"), max),
-    el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"));
+    el("label", { class: "check field" }, scope, " Also the lessons of the other nodes (workflow_scope)"),
+    el("label", { class: "field" }, el("span", {}, "Stop using a lesson after so many runs without the mistake (retire_after, 0: never)"), retire),
+    el("label", { class: "field" }, el("span", {}, "Executions without lessons, to measure whether they help, in % (control_share, 0–50)"), control),
+    el("label", { class: "check field" }, people, " Propose lessons from what people do for failed nodes; a person approves each (learn_from_people)"));
   details.addEventListener("toggle", () => { state.open = details.open; });
   return el("div", { class: "node-forms" }, details);
 }
@@ -3011,8 +3024,9 @@ async function updateInboxCount() {
   if (!count) return;
   try {
     const data = await fetchJson("api/escalations?status=open,claimed&limit=1");
-    // Open recommendations items and unread finished runs count as Inbox items too
+    // Open recommendations items, lessons to approve and unread finished runs count as Inbox items too
     data.open_count += (await fetchJson("api/recommendations?status=open")).open_count;
+    data.open_count += (await fetchJson("api/lessons?status=proposed")).proposed_count;
     data.open_count += (await finishedRuns()).length;
     count.textContent = data.open_count ? String(data.open_count) : "";
     if (prefs().notify && shownOpenCount !== null && data.open_count > shownOpenCount
@@ -3097,7 +3111,7 @@ function finishedItems(runs) {
 
 async function renderInbox(data, filter, severity) {
   const address = (name, level) => `#/inbox?filter=${name}${level ? `&severity=${level}` : ""}`;
-  const recommended = await recommendationItems(filter);
+  const [recommended, proposed] = await Promise.all([recommendationItems(filter), proposedLessons(filter)]);
   const finished = finishedItems(data.finished);
   const tabs = el("nav", { class: "chips", "aria-label": "Which escalations" },
     Object.entries(INBOX_FILTERS).map(([name, { label }]) =>
@@ -3132,14 +3146,15 @@ async function renderInbox(data, filter, severity) {
     resolved: "Nothing resolved yet.",
   }[filter] ?? "Nothing here.";
   show(
-    pageHead("Inbox", ["Runs waiting for a person, finished runs, and workflows with new recommendations from their analytics.",
+    pageHead("Inbox", ["Runs waiting for a person, finished runs, workflows with new recommendations from their analytics, and lessons to approve.",
       name ? [" You answer as ", el("a", { href: "#/settings", title: "Change your name in Settings" }, name), "."] : null]),
     name ? null : el("p", { class: "notice warning" }, "To claim and answer escalations, ",
       el("a", { href: "#/settings" }, "set your name in Settings"), "."),
     el("div", { class: "toolbar" }, tabs, severities),
     finished,
     recommended,
-    finished || recommended ? el("h3", {}, "Escalations") : null,
+    proposed,
+    finished || recommended || proposed ? el("h3", {}, "Escalations") : null,
     rows.length
       ? el("div", { class: "table-scroll" }, el("table", { class: "runs" },
         gridColumns([1.5, 0.5, 1], 3),

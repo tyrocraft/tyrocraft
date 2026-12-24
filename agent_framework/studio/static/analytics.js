@@ -362,7 +362,8 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
       lineChart(history.workflow, "duration_p95", { title: "Duration p95", format: duration, versions }),
       lineChart(history.workflow, "tokens", { title: "Tokens per run (mean)", format: asNumber(0), versions })),
     el("h3", {}, "Nodes"),
-    history.nodes.length ? nodes : el("p", { class: "empty" }, "No node executions yet."));
+    history.nodes.length ? nodes : el("p", { class: "empty" }, "No node executions yet."),
+    lessonsSection(workflowId));
 }
 
 // ------------------------------------------------------------ recommendations

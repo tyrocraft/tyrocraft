@@ -29,7 +29,7 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 | 5 | Lessons for the upstream node that caused invalid input | done | #415 |
 | 6 | Lessons from people, with approval | done | #416 |
 | 7 | Lessons over the API, the client and the command line | done | #417 |
-| 8 | Studio: view, edit, pin, approve and delete lessons | open | |
+| 8 | Studio: view, edit, pin, approve and delete lessons | done | #418 |
 
 ## Tasks
 
@@ -53,3 +53,13 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 - **#5.** `NodeMemory.teach` stores a lesson for a node that ran before (`used` counts `recurred`); `record` stays for the node's own execution. The executor keeps each node's fingerprint and lessons of the run in `_recalled`. A lesson for another node shows as `[node_id] ...` under *learned* of the execution that found it.
 - **#6.** `NodeMemory` has `propose`, `lessons`, `get`, `review`, `change` and `delete` by `lesson_id`. A person's words go to `text` (`lesson_text`); `lesson` stays what identifies the mistake. A proposal has the status `proposed` and an empty fingerprint. Only lessons of the first format have no `lesson_id`; `clear` deletes them with the others, so task 7 needs a way to delete only them.
 - **#7.** An operation of the client protocol needs a call in `tests/client_contract.py`, its module in `MODULES` of `test_client_local` and its route in the count of `test_api`. Optional booleans are flags on the command line, hence `lessons pin` and `unpin`.
+- **#8.** `studio/static/lessons.js`; `STUDIO_TEST_SHOTS=<dir>` makes its browser test write screenshots.
+
+## Open ends
+
+Not part of this umbrella:
+
+- What a person provides teaches only for failed nodes; edits and rejections at human nodes do not.
+- Timeouts, LLM errors and tool errors teach nothing: a prompt can hardly prevent them.
+- A shared store over several projects would mix lessons of workflows with the same `workflow_id`.
+- The control group is per execution, not per lesson: it shows whether a node's lessons help together; `injected` and `recurred` hint at single ones.

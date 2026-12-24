@@ -21,6 +21,14 @@ There are three kinds of request:
 
 The Inbox may also list **Workflow recommendations**: suggestions for improving a workflow, for the people who maintain it. No run waits for them. **Acknowledge** takes one off the open list.
 
+## Approve lessons
+
+A workflow can learn from what people do for its failed steps: a note that made a step succeed, or an output someone entered. The Inbox lists them under **Lessons to approve**. No run waits for them, and none is used before someone approves it.
+
+1. Read the lesson. Take out names and other confidential data, because it would be sent to the model with every run.
+2. Change its words if you like, then click **Approve**. The step is told it from the next run on.
+3. **Reject** what was only right for that one run.
+
 ## See which runs finished
 
 You don't have to watch a long run: once it ends, **Open** lists it under **Finished runs**. Click it to open the run with its result or its error. **Mark all as read** clears the list.

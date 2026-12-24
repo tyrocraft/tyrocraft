@@ -24,10 +24,12 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from agent_framework.core.agent_memory import NodeMemory  # noqa: E402
 from agent_framework.core.dependency_graph import execution_plan  # noqa: E402
 from agent_framework.core.nosql_engine import open_store  # noqa: E402
 from agent_framework.core.status_logger import WorkflowStatusLogger  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.tests.test_analytics import Recorder, _task  # noqa: E402
 from agent_framework.tests.test_studio import (  # noqa: E402
     _finished,
     _has_playwright,
@@ -2033,3 +2035,100 @@ def test_the_inbox_lists_finished_runs_until_they_are_read(tmp_path: Path) -> No
     assert len(out["failed"]) == 1 and "no answer" in out["failed"][0]
     assert out["both"] == 2
     assert out["read"] == out["reloaded"] == 0
+
+
+_LESSONS_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  await page.addInitScript(() => localStorage.setItem("workflow-studio.responder", "kim"));
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(String(error)));
+  page.on("dialog", (dialog) => dialog.accept());
+  const shot = async (name) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }); };
+  const cards = page.locator(".lesson");
+  // The Inbox: approve one proposal in other words, reject the other
+  await page.goto(`${url}/#/inbox`);
+  await cards.first().waitFor();
+  out.count = await page.locator("#inbox-count").textContent();
+  out.proposed = await page.locator(".lesson textarea").evaluateAll((all) => all.map((e) => e.value).sort());
+  await shot("inbox");
+  const about = (value) => cards.filter({ has: page.locator("textarea") }).nth(out.order.indexOf(value));
+  out.order = await page.locator(".lesson textarea").evaluateAll((all) => all.map((e) => e.value));
+  await about("Shout").getByRole("button", { name: "Reject" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 1);
+  await cards.locator("textarea").fill("Answer briefly.");
+  await cards.getByRole("button", { name: "Approve" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 0);
+  // The workflow's analytics page: reword, pin, delete, and the old format
+  await page.goto(`${url}/#/analytics/flow`);
+  await cards.first().waitFor();
+  await shot("lessons");
+  out.listed = await page.locator(".lesson p:not(.muted)").allTextContents();
+  const learned = cards.filter({ hasText: "learned" });
+  await learned.getByRole("button", { name: "Reword" }).click();
+  await learned.locator("textarea").fill("Say yes or no.");
+  await learned.getByRole("button", { name: "Save" }).click();
+  const reworded = cards.filter({ hasText: "Say yes or no." });
+  await reworded.getByRole("button", { name: "Pin" }).click();
+  await reworded.getByRole("button", { name: "Unpin" }).waitFor();
+  out.states = (await page.locator(".lesson .status").allTextContents()).sort();
+  const brief = cards.filter({ hasText: "Answer briefly." });
+  await brief.getByRole("button", { name: "Unpin" }).click();
+  await brief.getByText("switched off").waitFor();
+  await brief.getByRole("button", { name: "Pin" }).click();
+  await brief.getByText("pinned").waitFor();
+  await cards.filter({ hasText: "Shout" }).getByRole("button", { name: "Delete" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".lesson").length === 2);
+  await page.getByRole("button", { name: "Delete them" }).click();
+  await page.getByRole("button", { name: "Delete them" }).waitFor({ state: "detached" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  out.overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  await shot("lessons-phone");
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
+    tmp_path: Path,
+) -> None:
+    store_path = str(tmp_path / "status.sqlite")
+    with open_store(store_path) as store:
+        Recorder(store).run([_task()])
+        memory = NodeMemory(store=store)
+        memory.record("flow", "a", "f", ['`answer` must be one of: "yes", "no".'], run_id="r1")
+        memory.propose("flow", "a", "Be brief", run_id="r1", proposed_by="ann")
+        memory.propose("flow", "a", "Shout", run_id="r1", proposed_by="ann")
+        store.insert(memory.collection, {"workflow_id": "flow", "lesson": "SECRET", "count": 1})
+    app = create_app(store_path, tmp_path)
+    with TestClient(app), _serving(app) as url:
+        shots = os.environ.get("STUDIO_TEST_SHOTS", "")  # a directory, to look at the pages
+        done = subprocess.run(
+            ["node", "-e", _LESSONS_SCRIPT, url, shots],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["errors"] == []
+    assert out["count"] == "2"
+    assert out["proposed"] == ["Be brief", "Shout"]
+    assert sorted(out["listed"]) == [
+        "Answer briefly.",
+        "Shout",
+        '`answer` must be one of: "yes", "no".',
+    ]
+    assert out["states"] == ["pinned", "pinned", "rejected"]
+    assert out["overflow"] <= 0
+    with open_store(store_path) as store:
+        memory = NodeMemory(store=store)
+        lessons = {m["text"]: (m["pinned"], m.get("reviewed_by")) for m in memory.lessons("flow")}
+        assert lessons == {"Answer briefly.": (True, "kim"), "Say yes or no.": (True, None)}
+        assert memory.count_old() == 0

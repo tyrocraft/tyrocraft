@@ -267,6 +267,7 @@ def test_serves_the_ui(client: TestClient) -> None:
         '<script src="settings.js" defer>',
         '<script src="analytics.js" defer>',
         '<script src="schedules.js" defer>',
+        '<script src="lessons.js" defer>',
         '<script src="logs.js" defer>',
         '<script src="help.js" defer>',
         '<script src="app.js" defer>',
@@ -2422,9 +2423,17 @@ def test_memory_settings_are_written_into_global_config(edit_client: TestClient)
         ["setMemory", {"max_injected": 3, "workflow_scope": True}],
         ["memoryOf"],
     )
-    assert results[0] == {"enabled": True, "max_injected": 5, "workflow_scope": False}
+    assert results[0] == {
+        "enabled": True,
+        "max_injected": 5,
+        "workflow_scope": False,
+        "retire_after": 30,
+        "control_share": 0.1,
+        "learn_from_people": False,
+    }
     expected = {"enabled": False, "max_injected": 3, "workflow_scope": True}
-    assert definition["global_config"]["memory"] == results[-1] == expected
+    assert definition["global_config"]["memory"] == expected  # no defaults written
+    assert results[-1] == {**results[0], **expected}
     body = edit_client.post("/api/validate", json=definition).json()
     assert body["valid"], body["errors"]
 
