@@ -268,6 +268,12 @@ class NoSQLEngine(ABC):
         lock = self.__dict__.setdefault("_transaction_lock", threading.RLock())
         return cast("ContextManager[Any]", lock)
 
+    def snapshot(self) -> Optional[ContextManager[Any]]:
+        """A block whose reads all see the store as it was at the first one, while others
+        write on; don't write in it. None if the engine can't: hold
+        :meth:`transaction` of the instance that writes instead."""
+        return None
+
     def refresh(self) -> None:
         """Drop anything cached, so the next read sees what other processes wrote."""
         return None  # nothing cached by default
@@ -671,6 +677,16 @@ class SQLiteEngine(NoSQLEngine):
                 self._conn.execute("COMMIT")
             finally:
                 self._depth = 0
+
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """A read transaction: in WAL mode it neither waits for writers nor holds them up."""
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                self._conn.execute("ROLLBACK")  # nothing was written
 
     def _create_wanted_indexes(self) -> None:
         # Only inside a write transaction: creating an index needs the write

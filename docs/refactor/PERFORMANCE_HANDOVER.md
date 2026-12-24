@@ -21,7 +21,7 @@ The living handover between the tasks of the performance umbrella: scope, status
 | 3 | Check each JSON Schema once | done | #400 |
 | 4 | DAG scheduler: start a node once its dependencies are done | done | #401 |
 | 5 | Synchronous LLM clients: threads follow `max_parallel` | done | #402 |
-| 6 | Studio reads don't take SQLite's write lock | open | |
+| 6 | Studio reads don't take SQLite's write lock | done | #403 |
 | 7 | Run lists: apply the limit in the store query | open | |
 | 8 | Run page: don't load the nodes' payload data | open | |
 
@@ -47,3 +47,6 @@ Numbers: 4 cores, Python 3.11, simulated LLM.
 - **#3.** `schema_validator.check_schema` replaces `Draft7Validator.check_schema`; use it for new code too.
 - **#4.** Conditions, switches and loops may read outputs of nodes they do not depend on (validation does not check them); only the waves had ordered those. `_undeclared_reads` keeps that order. Tests control the order with `GatedClient` (a request is answered once another node asked), not with sleeps.
 - **#5.** Requests of synchronous clients wait in `llm_client._REQUEST_THREADS` (up to 256 threads, started on demand). Hooks, node functions and store work still use asyncio's default threads (CPU count + 4): many long blocking node functions at once would queue there.
+- **#6.** `AppContext.status()` reads in `NoSQLEngine.snapshot()`: a WAL read transaction on SQLite; `None` (TinyDB, custom engines) means the writer's lock is held as before. Its engine is opened anew each time and never writes, so fields only it queries get no index (indexes are created by the instance that queried them, at its next write).
+- New store features must not add abstract methods or arguments to `NoSQLEngine`: users have their own engines. Give the base class a default built on `find`, and override it in `SQLiteEngine`.
+- Two browser tests are flaky on `main` too. `test_an_unchanged_studio_gives_no_new_images` fails about 1 in 8 times (the `new-workflow` image differs), the same on `main` and on task 6. `test_page_layouts` fails when a worker of the test before it logs "I/O operation on closed file" late, which its Logs page then shows. Run the checks again after such a failure, once it is clear that it is one of these; never skip the tests.

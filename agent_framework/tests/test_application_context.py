@@ -1,6 +1,7 @@
 """AppContext constructors and the Studio's mapping of application errors."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from agent_framework.application import (
     Unavailable,
 )
 from agent_framework.application.project_settings import SettingsError
+from agent_framework.core.nosql_engine import open_store
 from agent_framework.studio import create_app, error_response
 
 
@@ -95,6 +97,30 @@ def test_from_store_opens_the_store(tmp_path, monkeypatch):
     assert ctx.run_store() is ctx.run_store()
     ctx.close()
     assert ctx._run_stores == []
+
+
+def test_sqlite_reads_and_writes_dont_wait_for_each_other(tmp_path):
+    ctx = AppContext.from_store(f"sqlite:///{tmp_path}/runs.sqlite")
+    store = ctx.run_store()
+    store.insert("c", {"n": 1})
+    other = open_store(ctx.store)  # as another process has it
+    other._conn.execute("PRAGMA busy_timeout = 0")  # waiting for a lock is an error
+
+    with ctx.status() as logger:
+        assert logger.store.count("c") == 1
+        other.insert("c", {"n": 2})
+        with ThreadPoolExecutor(1) as thread:
+            thread.submit(store.insert, "c", {"n": 3}).result(timeout=5)
+        assert logger.store.count("c") == 1  # one state for the whole read
+    with store.transaction(), ThreadPoolExecutor(1) as thread:
+
+        def read() -> int:
+            with ctx.status() as logger:
+                return logger.store.count("c")
+
+        assert thread.submit(read).result(timeout=5) == 3
+    other.close()
+    ctx.close()
 
 
 def test_apply_replaces_settings(tmp_path):
