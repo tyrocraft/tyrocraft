@@ -66,7 +66,9 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework settings set` | `JSON` | all | PUT /api/settings: check, write and apply the whole settings object. Raises Conflict (no settings file), Invalid (per-field errors). |
 | `agent-framework recommendations list` | `--status STATUS` | all | GET /api/recommendations: Inbox items (status: comma-separated). |
 | `agent-framework recommendations acknowledge` | `workflow_id` `--responder RESPONDER` | all | POST /api/recommendations/{id}/acknowledge. Raises Invalid, NotFound. |
+| `agent-framework recommendations accept` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/accept: the change was made. Raises Invalid, NotFound. |
 | `agent-framework recommendations dismiss` | `workflow_id` `recommendation_id` `--responder RESPONDER` `--value VALUE` | all | POST /api/recommendations/{id}/dismiss. Raises Invalid, NotFound. |
+| `agent-framework decisions` | `--workflow-id WORKFLOW_ID` `--limit LIMIT` | all | GET /api/decisions: what people decided on lessons and recommendations, and the acceptance rates. |
 | `agent-framework lessons list` | `--workflow-id WORKFLOW_ID` `--status STATUS` | all | GET /api/lessons: what nodes learned (status: active, proposed, rejected or waiting for a person). Raises BadRequest. |
 | `agent-framework lessons propose` | `run_id` `node_id` `lesson` `proposed_by` | all | POST /api/lessons: propose a lesson for a task node, from what it did in a run, for a person to approve. Raises NotFound, Invalid. |
 | `agent-framework lessons approve` | `lesson_id` `--responder RESPONDER` `--text TEXT` | all | POST /api/lessons/{id}/approve\|reject: decide on a proposed lesson (text: in other words). Raises NotFound, Conflict, Invalid. |

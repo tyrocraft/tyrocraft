@@ -70,6 +70,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `checkpoints.py`: Per-node checkpoints: a re-claimed run, or a new run that resumes a failed one,
   - `core_exceptions.py`: Exceptions of AgentComponent: invalid input, invalid output and LLM errors.
   - `data_router.py`: DataRouter: node outputs, input mappings, `${...}` templates and model recommender injection.
+  - `decisions.py`: The decision log: what people decided on proposals to improve a workflow.
   - `dependency_graph.py`: DependencyGraph: execution order, parallel groups and critical path of a workflow.
   - `effects.py`: Logic written once, run synchronously or awaited.
   - `escalations.py`: Escalations: a workflow run waits for a person's decision (human-in-the-loop).

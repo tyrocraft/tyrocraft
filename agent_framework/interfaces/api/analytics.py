@@ -10,6 +10,7 @@ from ...application.errors import BadRequest, Invalid, NotFound
 from ...application.models import (
     AcknowledgeRequest,
     AnalyticsOverview,
+    DecisionList,
     DismissRequest,
     NodeAnalysis,
     RecommendationItem,
@@ -90,6 +91,17 @@ async def list_recommendations(
     return await run_in_threadpool(analytics_uc.list_recommendations, ctx, status)
 
 
+@router.get("/decisions", **returns(DecisionList))
+async def list_decisions(
+    ctx: Ctx,
+    workflow_id: Optional[str] = None,
+    limit: int = Query(50, ge=1, description="How many decisions"),
+) -> DecisionList:
+    """What people decided on lessons and recommendations, newest first, with the effect of
+    applied recommendations and the acceptance rates."""
+    return await run_in_threadpool(analytics_uc.list_decisions, ctx, workflow_id, limit)
+
+
 @router.post(
     "/recommendations/{workflow_id}/{verb}",
     **returns(RecommendationItem),
@@ -113,17 +125,17 @@ async def recommendation_action(
     workflow_id: str, verb: str, request: Request, ctx: Ctx
 ) -> RecommendationItem:
     """``acknowledge`` ``{"responder"}`` closes the Inbox item until a new recommendation
-    comes; ``dismiss`` ``{"responder", "id"}`` hides one until its evidence moves."""
+    comes; ``accept`` ``{"responder", "id"}`` records that the change was made, ``dismiss``
+    that it won't be, and hides the recommendation until its evidence moves."""
     if verb == "acknowledge":
         ack = await request_model(
             request, AcknowledgeRequest, Invalid("A responder name is required")
         )
         return await run_in_threadpool(analytics_uc.acknowledge, ctx, workflow_id, ack.responder)
-    if verb == "dismiss":
-        dismiss = await request_model(request, DismissRequest)
-        return await run_in_threadpool(
-            analytics_uc.dismiss, ctx, workflow_id, dismiss.id, dismiss.responder, dismiss.value
-        )
+    decide = {"accept": analytics_uc.accept, "dismiss": analytics_uc.dismiss}.get(verb)
+    if decide is not None:
+        new = await request_model(request, DismissRequest)
+        return await run_in_threadpool(decide, ctx, workflow_id, new.id, new.responder, new.value)
     raise NotFound(f"Unknown action '{verb}'")
 
 

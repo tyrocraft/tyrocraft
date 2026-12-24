@@ -2093,6 +2093,10 @@ const [url, shots] = process.argv.slice(1);
   await page.setViewportSize({ width: 390, height: 844 });
   out.overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   await shot("lessons-phone");
+  // What was decided, and how often it was accepted
+  out.rates = await page.locator(".decisions tbody tr").allTextContents();
+  await page.locator(".decisions summary").click();
+  out.decisions = await page.locator(".decisions li").allTextContents();
   await browser.close();
   process.stdout.write(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
@@ -2136,6 +2140,8 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
         '`answer` must be one of: "yes", "no".',
     ]
     assert out["states"] == ["pinned", "pinned", "rejected"]
+    assert out["rates"] == ["New lessonpeople1 of 2 (50%)"]
+    assert ["accepted “Be brief”" in d for d in out["decisions"]] == [True, False]
     assert out["overflow"] <= 0
     with open_store(store_path) as store:
         memory = NodeMemory(store=store)

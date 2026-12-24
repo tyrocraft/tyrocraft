@@ -25,7 +25,7 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 
 | # | Task | Status | PR |
 |---|---|---|---|
-| 1 | Decision log and acceptance rates | open | |
+| 1 | Decision log and acceptance rates | done | #PR1 |
 | 2 | Approved lessons are measured | open | |
 | 3 | Prompt and schema fixes as recommendations, with an MCP tool | open | |
 | 4 | MCP server on by default, default `mcp.json`, setting | open | |
@@ -45,3 +45,5 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 
 ## Lessons learned
 
+- **#1.** `core/decisions.py` (`record_decision`, `decisions`, `acceptance_rates`). `NodeMemory.review` and `review_suggestion` and `recommendations._decide` log. `proposed_by` `mcp` or `mcp:<name>` is an own source, every other name counts as `person`. An applied recommendation (`accept`) stays in the item's `dismissed` with `accepted: true` and is judged by the runs since then (`recommendations(since=)`). A new kind of proposal needs a name in `PROPOSALS` or `RECOMMENDATION_KINDS` of `analytics.js`.
+- `uv pip install -p .venv pytest-xdist`, then `PYTEST_ADDOPTS="-n 4"` runs the whole suite in a fraction of the time, also in `scripts/ci_local.sh`.

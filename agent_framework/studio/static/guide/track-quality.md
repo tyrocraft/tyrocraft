@@ -34,10 +34,11 @@ When the runs show clearly enough what would help, the workflow's page lists it 
 
 - **A button with the change**, such as *Try …* with the name of a model, opens a copy of the workflow with that change made. Nothing changes until you [save it](create-workflows.md#try-it-and-save-it).
 - Suggestions without such a button, for example to improve a step's instructions, need someone to edit the workflow.
+- **Mark as applied** tells the Studio that you made such a change yourself. The suggestion only returns if the runs after it show the same problem. When you save a copy opened with the button, this happens by itself.
 - **Dismiss** hides one suggestion until the numbers behind it change clearly.
 - **Acknowledge** takes the workflow's suggestions off the open Inbox list, and they stay on this page.
 
-After a change, look here again once the new version has run at least 10 times.
+After a change, look here again once the new version has run at least 10 times. **Decisions**, at the end of the page, compares the step before and after each change you applied. It also shows how often people agreed with the Studio's suggestions.
 
 ## Look after the lessons
 

@@ -24,6 +24,7 @@ from pydantic import ConfigDict, Field, RootModel
 
 from ..core.records import (
     AssetRef,
+    Decision,
     Escalation,
     EscalationAction,
     EscalationEvent,
@@ -49,6 +50,7 @@ from ..core.records import (
 from .project_settings import StudioSettings
 
 __all__ = [
+    "AcceptanceRate",
     "AcknowledgeRequest",
     "AnalyticsOverview",
     "AssetHistory",
@@ -56,8 +58,10 @@ __all__ = [
     "AssetVersion",
     "AssetsCopied",
     "Browse",
+    "ListedDecision",
     "ListedModel",
     "ListedTool",
+    "NodeRates",
     "ModelList",
     "ToolList",
     "BuildRecord",
@@ -65,6 +69,9 @@ __all__ = [
     "Comparison",
     "CopyAssetsRequest",
     "CopyStoreRequest",
+    "Decision",
+    "DecisionEffect",
+    "DecisionList",
     "Deleted",
     "DismissRequest",
     "ErrorGroup",
@@ -250,7 +257,7 @@ class AcknowledgeRequest(Model):
 
 
 class DismissRequest(Model):
-    """``POST /api/recommendations/{workflow_id}/dismiss``."""
+    """``POST /api/recommendations/{workflow_id}/accept|dismiss``."""
 
     responder: Optional[str] = None
     id: str = Field(description="The recommendation ID")
@@ -634,8 +641,48 @@ class WorkflowRecommendations(Model):
     workflow_id: str
     last: Optional[int]
     recommendations: List[Recommendation]
-    dismissed: int = Field(description="How many are hidden as dismissed")
+    dismissed: int = Field(description="How many are hidden as dismissed or applied")
     item: Optional[RecommendationItem]
+
+
+class NodeRates(Model):
+    """How well a node did in some runs."""
+
+    executions: int
+    first_pass_rate: Optional[Number]
+    failure_rate: Optional[Number]
+
+
+class DecisionEffect(Model):
+    """A node before and after a person applied a recommendation for it."""
+
+    before: NodeRates
+    after: NodeRates
+
+
+class ListedDecision(Decision):
+    """A decision of the log."""
+
+    effect: Optional[DecisionEffect] = Field(None, description="Of an applied recommendation")
+
+
+class AcceptanceRate(Model):
+    """How many proposals of one kind from one source people accepted."""
+
+    about: str
+    kind: str
+    source: str
+    decisions: int
+    accepted: int
+    rate: Number
+
+
+class DecisionList(Model):
+    """``GET /api/decisions``."""
+
+    decisions: List[ListedDecision]
+    total: int = Field(description="How many there are, listed or not")
+    rates: List[AcceptanceRate]
 
 
 # Escalations

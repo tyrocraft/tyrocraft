@@ -37,6 +37,8 @@ or with ``--server URL`` an ``AsyncHttpClient`` calling a running Studio:
 - ``get_recommendations(workflow_id)``: changes the runs' statistics speak for
 - ``get_lessons(workflow_id, status)``: what nodes learned from earlier runs, and whether
   it helps
+- ``get_decisions(workflow_id, limit)``: what people accepted and declined of what was
+  suggested, and how often
 - ``propose_lesson(run_id, node_id, lesson)``: suggest a lesson
 - ``suggest_lesson_change(lesson_id, action, reason, text, duplicates)``: suggest to reword,
   merge or delete a lesson, or to approve or reject a proposed one. Only people decide:
@@ -360,12 +362,24 @@ def build_server(client: AsyncClient) -> MCPServer:
         return {"lessons": listing["lessons"]}
 
     @server.tool()
+    async def get_decisions(workflow_id: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+        """What people decided on suggested lessons, changes of lessons and recommendations,
+        newest first, of all workflows or one.
+
+        Read it before you suggest anything: don't suggest again what was declined
+        (``accepted: false``), nor the same in other words. ``rates``: how many of each
+        kind from each source were accepted. ``effect``: the node before and after an
+        applied recommendation.
+        """
+        return await call(client.list_decisions, workflow_id, limit)
+
+    @server.tool()
     async def propose_lesson(run_id: str, node_id: str, lesson: str) -> Dict[str, Any]:
         """Propose a lesson for a task node, from what it did in the run ``run_id``.
 
         It waits in the Studio's Inbox and is not used before a person approves it. Write
         one general instruction to the node (at most 1000 characters) that holds for any
-        input, without data of the run. Check get_lessons first; a lesson proposed before
+        input, without data of the run. Check get_lessons and get_decisions first; a lesson proposed before
         is returned with its ``status``.
         """
         return await call(client.propose_lesson, run_id, node_id, lesson, RESPONDER)

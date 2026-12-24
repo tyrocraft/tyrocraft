@@ -576,6 +576,39 @@ class Operations:
             body={"responder": responder, "id": recommendation_id, "value": value},
         )
 
+    @operation
+    @staticmethod
+    def accept(
+        workflow_id: str,
+        recommendation_id: str,
+        responder: Any,
+        value: Optional[float] = None,
+    ) -> Call[models.RecommendationItem]:
+        """``POST /api/recommendations/{id}/accept``: the change was made. Raises
+        ``Invalid``, ``NotFound``."""
+        return Call(
+            lambda ctx: analytics_uc.accept(ctx, workflow_id, recommendation_id, responder, value),
+            models.RecommendationItem,
+            "POST",
+            f"/api/recommendations/{_segment(workflow_id)}/accept",
+            body={"responder": responder, "id": recommendation_id, "value": value},
+        )
+
+    @operation
+    @staticmethod
+    def list_decisions(
+        workflow_id: Optional[str] = None, limit: int = 50
+    ) -> Call[models.DecisionList]:
+        """``GET /api/decisions``: what people decided on lessons and recommendations, and
+        the acceptance rates."""
+        return Call(
+            lambda ctx: analytics_uc.list_decisions(ctx, workflow_id, limit),
+            models.DecisionList,
+            "GET",
+            "/api/decisions",
+            {"workflow_id": workflow_id, "limit": limit},
+        )
+
     # Escalations (application/escalations.py)
 
     @operation

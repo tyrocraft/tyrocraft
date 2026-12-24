@@ -27,6 +27,8 @@ run, its most relevant lessons are appended to the system prompt.
   (``injected``) and how many of those made the mistake again (``recurred``).
   A random share of the executions runs without its lessons, so analytics can
   tell whether lessons help (:func:`in_control_group`).
+- **Decisions**: what people decide on proposed lessons and suggested changes goes to
+  the decision log (:mod:`.decisions`).
 
 Example:
     >>> from agent_framework.core import NodeMemory, WorkflowEngine
@@ -42,6 +44,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from .agent_component import CUT_OFF_ERROR, DERIVED_FIELD_ERROR
 from .assets import content_hash
+from .decisions import record_decision, source_of
 from .nosql_engine import NoSQLEngine, open_store
 
 DEFAULT_MAX_INJECTED = 5
@@ -462,9 +465,10 @@ class NodeMemory:
         if approve and text is not None:
             changes["text"] = checked_lesson(text)
         with self.store.transaction():
-            status = self.get(lesson_id)["status"]
-            if status != PROPOSED:
+            lesson = self.get(lesson_id)
+            if (status := lesson["status"]) != PROPOSED:
                 raise LessonConflict(f"The lesson is {status}, it does not wait for approval")
+            self._decided("lesson", "lesson", lesson, lesson, approve, responder)
             self.store.update_one(self.collection, {"lesson_id": lesson_id}, changes)
             return self.get(lesson_id)
 
@@ -593,6 +597,7 @@ class NodeMemory:
                 }
             }
             action = suggestion["action"]
+            self._decided("suggestion", action, lesson, suggestion, accept, responder)
             text = suggestion["text"] if text is None else text
             if accept and action == "delete":
                 self.delete(lesson_id)
@@ -610,6 +615,31 @@ class NodeMemory:
                 self.change(lesson_id, text, pinned or None)
             self.store.update_one(self.collection, {"lesson_id": lesson_id}, reviewed)
             return self.get(lesson_id)
+
+    def _decided(
+        self,
+        about: str,
+        kind: str,
+        lesson: Dict[str, Any],
+        proposal: Dict[str, Any],
+        accepted: bool,
+        responder: Optional[str],
+    ) -> None:
+        """Log what a person decided on ``proposal``: the lesson, or its suggestion."""
+        record_decision(
+            self.store,
+            about,
+            kind,
+            source_of(proposal.get("proposed_by")),
+            accepted,
+            responder,
+            lesson["workflow_id"],
+            lesson["node_id"],
+            lesson["lesson_id"],
+            lesson=lesson_text(lesson),
+            text=proposal.get("text"),
+            reason=proposal.get("reason"),
+        )
 
     def delete(self, lesson_id: str) -> bool:
         """Delete a lesson; whether there was one."""

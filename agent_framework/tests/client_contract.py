@@ -410,6 +410,36 @@ class ClientContract:
         with self.raises(NotFound):
             client.dismiss("other", RECOMMENDATION, "ann")
 
+    def test_decisions(self, client: Client) -> None:
+        assert client.list_decisions().decisions == []
+        applied = client.accept("flow", RECOMMENDATION, "ann")
+        assert applied.recommendations == [] and applied.dismissed[RECOMMENDATION]["accepted"]
+        found = client.workflow_recommendations("flow")
+        assert (found.recommendations, found.dismissed) == ([], 1)
+        run_id = client.list_runs().runs[-1].run_id
+        for lesson, verb in (("Be brief", "approve"), ("Shout", "reject")):
+            proposed = client.propose_lesson(run_id, "a", lesson, "mcp")
+            client.review_lesson(proposed.lesson_id, verb, "ben")
+        listed = client.list_decisions("flow", limit=2)
+        assert [(d.about, d.lesson, d.accepted, d.by) for d in listed.decisions] == [
+            ("lesson", "Shout", False, "ben"),
+            ("lesson", "Be brief", True, "ben"),
+        ]
+        assert listed.total == 3
+        assert [(r.kind, r.source, r.accepted, r.decisions) for r in listed.rates] == [
+            ("lesson", "mcp", 1, 2),
+            ("model", "rules", 1, 1),
+        ]
+        effect = client.list_decisions("flow").decisions[-1].effect
+        assert effect is not None
+        assert (effect.before.executions, effect.before.first_pass_rate) == (20, 0.5)
+        assert (effect.after.executions, effect.after.first_pass_rate) == (0, None)
+        assert client.list_decisions("other").total == 0
+        with self.raises(Invalid):
+            client.accept("flow", RECOMMENDATION, "")
+        with self.raises(NotFound):
+            client.accept("other", RECOMMENDATION, "ann")
+
     # Lessons of the agent memory
 
     def test_lessons(self, client: Client, project: Project) -> None:

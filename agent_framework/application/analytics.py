@@ -6,15 +6,19 @@ first, applies its analytics settings (``analytics_options()``,
 :mod:`~agent_framework.application.errors`.
 """
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ..core import analytics as core
+from ..core import decisions as log
 from ..core import recommendations as recs
 from ..core.status_logger import WorkflowStatusLogger
 from .context import AppContext
 from .errors import Invalid, NotFound
 from .models import (
+    AcceptanceRate,
     AnalyticsOverview,
+    DecisionList,
+    ListedDecision,
     NodeAnalysis,
     OverviewRow,
     Recommendation,
@@ -23,6 +27,7 @@ from .models import (
     WorkflowAnalytics,
     WorkflowHistory,
     WorkflowRecommendations,
+    dump,
 )
 
 
@@ -83,11 +88,9 @@ def workflow_recommendations(
     with ctx.status() as logger:
         found = recs.recommendations(logger, workflow_id, last=last, **options)
         item = recs.recommendation_item(logger, workflow_id)
-    shown = recs.without_dismissed(
-        found,
-        item.dismissed if item else {},
-        **({"delta": options["delta"]} if "delta" in options else {}),
-    )
+        shown = recs.without_dismissed(
+            logger, workflow_id, found, item.dismissed if item else {}, last=last, **options
+        )
     return WorkflowRecommendations(
         workflow_id=workflow_id,
         last=last,
@@ -147,16 +150,62 @@ def dismiss(
         Invalid: No responder name
         NotFound: The workflow has no such recommendation
     """
+    return _decide(
+        ctx, recs.dismiss_recommendation, workflow_id, recommendation_id, responder, value
+    )
+
+
+def accept(
+    ctx: AppContext,
+    workflow_id: str,
+    recommendation_id: str,
+    responder: Any,
+    value: Optional[float] = None,
+) -> RecommendationItem:
+    """Record that the recommended change was made, which hides the recommendation until
+    later runs speak for it again (``value``: as for :func:`dismiss`, like the errors)."""
+    return _decide(
+        ctx, recs.accept_recommendation, workflow_id, recommendation_id, responder, value
+    )
+
+
+def _decide(
+    ctx: AppContext,
+    decide: Callable[..., RecommendationItem],
+    workflow_id: str,
+    recommendation_id: str,
+    responder: Any,
+    value: Optional[float],
+) -> RecommendationItem:
     responder = responder_name(responder)
     with ctx.escalations() as store:
+        status = WorkflowStatusLogger(store=store.store)
         try:
-            item = recs.dismiss_recommendation(
-                WorkflowStatusLogger(store=store.store),
-                workflow_id,
-                recommendation_id,
-                responder,
-                value,
-            )
+            return decide(status, workflow_id, recommendation_id, responder, value)
         except KeyError:
             raise NotFound(f"No such recommendation of '{workflow_id}'") from None
-    return item
+
+
+def list_decisions(
+    ctx: AppContext, workflow_id: Optional[str] = None, limit: int = 50
+) -> DecisionList:
+    """The newest ``limit`` decisions of people on lessons, suggested changes of lessons and
+    recommendations, of every workflow or one, with the ``effect`` of applied
+    recommendations, and the acceptance rates of all of them."""
+    with ctx.status() as logger:
+        found = log.decisions(logger.store, workflow_id)
+        listed = [
+            ListedDecision.model_validate(
+                {
+                    **dump(d),
+                    **(
+                        {"effect": recs.applied_effect(logger, d)}
+                        if d.about == log.RECOMMENDATION and d.accepted
+                        else {}
+                    ),
+                }
+            )
+            for d in found[:limit]
+        ]
+    rates = [AcceptanceRate.model_validate(rate) for rate in log.acceptance_rates(found)]
+    return DecisionList(decisions=listed, total=len(found), rates=rates)

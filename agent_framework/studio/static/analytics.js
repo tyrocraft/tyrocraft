@@ -363,7 +363,8 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
       lineChart(history.workflow, "tokens", { title: "Tokens per run (mean)", format: asNumber(0), versions })),
     el("h3", {}, "Nodes"),
     history.nodes.length ? nodes : el("p", { class: "empty" }, "No node executions yet."),
-    lessonsSection(workflowId));
+    lessonsSection(workflowId),
+    decisionsSection(workflowId));
 }
 
 // ------------------------------------------------------------ recommendations
@@ -395,7 +396,7 @@ function applyChanges(definition, changes) {
 }
 
 // Opens an Edit copy of the workflow (next version) with the recommendation's changes made
-async function prepareEdit(file, recommendation, message) {
+async function prepareEdit(workflowId, file, recommendation, message) {
   try {
     const detail = await fetchJson(`api/workflows/${workflowPath(file)}`);
     const { definition, problems } = applyChanges(detail.definition, recommendation.action.changes);
@@ -403,19 +404,24 @@ async function prepareEdit(file, recommendation, message) {
       fill(message, el("span", { class: "error" }, `Can't prepare it: ${problems.join("; ")}. Change it on the Create page yourself.`));
       return;
     }
-    editCopy({ ...detail, definition });
+    editCopy({ ...detail, definition }, { workflow_id: workflowId, id: recommendation.id, value: recommendation.value });
   } catch (error) {
     fill(message, el("span", { class: "error" }, `Can't open the workflow: ${error.message}`));
   }
 }
 
+// Records that a recommendation's change was made ("accept") or won't be ("dismiss")
+function decideOn(workflowId, { id, value }, verb) {
+  return postJson(`api/recommendations/${encodeURIComponent(workflowId)}/${verb}`, { responder: responder() || "studio", id, value });
+}
+
 function recommendationCard(workflowId, file, recommendation, refresh) {
   const message = el("span", {});
-  const dismiss = async () => {
+  const decide = async (verb) => {
     if (needName(message)) return;
-    const { response, body } = await postJson(`api/recommendations/${encodeURIComponent(workflowId)}/dismiss`,
-      { responder: responder(), id: recommendation.id, value: recommendation.value });
-    if (!response.ok) return fill(message, el("span", { class: "error" }, body.error || "Not dismissed"));
+    const { response, body } = await decideOn(workflowId, recommendation, verb);
+    if (!response.ok) return fill(message, el("span", { class: "error" }, body.error || "Not saved"));
+    updateInboxCount();
     refresh();
   };
   const action = recommendation.action;
@@ -433,9 +439,10 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     el("div", { class: "recommendation-actions" },
       action && file
         ? el("button", { class: "primary", title: "Open an Edit copy (next version) with this change, to review and save",
-          onclick: () => prepareEdit(file, recommendation, message) }, icon("edit"), action.label)
+          onclick: () => prepareEdit(workflowId, file, recommendation, message) }, icon("edit"), action.label)
         : null,
-      el("button", { title: "Hide it until its evidence changes by the trend threshold", onclick: dismiss }, icon("close"), "Dismiss"),
+      el("button", { title: "You made this change: hide it unless later runs show the same", onclick: () => decide("accept") }, icon("check"), "Mark as applied"),
+      el("button", { title: "Hide it until its evidence changes by the trend threshold", onclick: () => decide("dismiss") }, icon("close"), "Dismiss"),
       message));
 }
 
@@ -461,7 +468,39 @@ function recommendationsSection(workflowId, file, last, refresh) {
       data.recommendations.length
         ? data.recommendations.map((r) => recommendationCard(workflowId, file, r, refresh))
         : el("p", { class: "muted" }, "Nothing to recommend: no rule found clear enough evidence in these runs."),
-      data.dismissed ? el("p", { class: "muted" }, `${data.dismissed} dismissed, hidden until their evidence changes.`) : null);
+      data.dismissed ? el("p", { class: "muted" }, `${data.dismissed} applied or dismissed, hidden until their evidence changes.`) : null);
   }, (error) => fill(section, el("p", { class: "error" }, `Can't load the recommendations: ${error.message}`)));
+  return section;
+}
+
+// ------------------------------------------------------------ decisions
+
+const PROPOSALS = { lesson: "New lesson", suggestion: "Change of a lesson", recommendation: "Recommendation" };
+const decisionKind = (d) => (d.about === "lesson" ? PROPOSALS.lesson
+  : `${PROPOSALS[d.about] ?? d.about}: ${(RECOMMENDATION_KINDS[d.kind] ?? d.kind).toLowerCase()}`);
+const decisionSource = (source) => ({ rules: "the Studio's rules", person: "people", mcp: "AI assistants (MCP)" }[source] ?? source.replace(/^mcp:/, ""));
+
+// What people decided on the workflow's lessons and recommendations, and how often they
+// accepted them; nothing while there are no decisions
+function decisionsSection(workflowId) {
+  const section = el("section", { class: "decisions", "aria-label": "Decisions" });
+  fetchJson(`api/decisions?workflow_id=${encodeURIComponent(workflowId)}&limit=20`).then((data) => {
+    if (!data.total) return;
+    const rates = ({ executions, first_pass_rate: first, failure_rate: failed }) => (executions
+      ? `${percent(first)} first pass, ${percent(failed)} failed (${executions} executions)` : "no executions yet");
+    fill(section,
+      el("h3", {}, "Decisions"),
+      el("p", { class: "muted" }, "What people decided on suggested lessons and recommendations, and how often they agreed."),
+      el("div", { class: "table-scroll" }, el("table", { class: "runs" },
+        el("thead", {}, el("tr", {}, ["Suggested", "By", "Accepted"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, data.rates.map((r) => el("tr", {},
+          el("td", {}, decisionKind(r)), el("td", {}, decisionSource(r.source)),
+          el("td", {}, `${r.accepted} of ${r.decisions} (${percent(r.rate)})`)))))),
+      el("details", {},
+        el("summary", {}, data.total > data.decisions.length ? `The latest ${data.decisions.length} of ${data.total}` : "Each decision"),
+        el("ul", {}, data.decisions.map((d) => el("li", {},
+          `${time(d.at)}: ${d.by || "someone"} ${d.accepted ? "accepted" : "declined"} “${d.text || d.lesson || d.item_id}” (${decisionKind(d)}, ${d.node_id ?? ""})`,
+          d.effect ? el("div", { class: "muted" }, `Before: ${rates(d.effect.before)}. After: ${rates(d.effect.after)}.`) : null)))));
+  }, (error) => fill(section, el("p", { class: "error" }, `Can't load the decisions: ${error.message}`)));
   return section;
 }

@@ -99,6 +99,7 @@ agent-framework mcp --server http://127.0.0.1:8765              # call a running
 | `get_workflow_analytics(workflow_id, node_id, last)` | How well a workflow and each of its nodes did in its `last` runs. |
 | `get_recommendations(workflow_id)` | Changes to nodes that the statistics of the runs speak for, with their evidence, for each workflow that has any or for one. |
 | `get_lessons(workflow_id, status)` | The lessons nodes learned from earlier runs, newest first, of all workflows or one. |
+| `get_decisions(workflow_id, limit)` | What people decided on suggested lessons, changes of lessons and recommendations, newest first, of all workflows or one. |
 | `propose_lesson(run_id, node_id, lesson)` | Propose a lesson for a task node, from what it did in the run `run_id`. |
 | `suggest_lesson_change(lesson_id, action, reason, text, duplicates)` | Suggest a change of a lesson (see get_lessons), for a person to accept or decline. |
 <!-- END GENERATED: mcp-tools -->
