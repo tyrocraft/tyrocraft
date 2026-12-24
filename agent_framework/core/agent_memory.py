@@ -20,6 +20,9 @@ run, its most relevant lessons are appended to the system prompt.
 - **Relevance**: a lesson counts once per workflow run (``run_id``), so a loop
   repeating an error does not inflate it. Lessons are ranked by that count, a run
   counting half as much :data:`SCORE_HALF_LIFE` runs later.
+- **People**: with ``learn_from_people``, the note of a person that made a failed
+  node succeed, and an output a person provided for it, are proposed as lessons.
+  They may hold business data, so a person must approve them first.
 - **Effect**: a lesson knows how many executions had it in their prompt
   (``injected``) and how many of those made the mistake again (``recurred``).
   A random share of the executions runs without its lessons, so analytics can
@@ -33,6 +36,7 @@ Example:
 """
 
 import json
+import uuid
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -50,6 +54,10 @@ DEFAULT_RETIRE_AFTER = 30
 #: Runs after which a mistake counts half as much for the ranking
 SCORE_HALF_LIFE = 10
 MAX_LESSON_LENGTH = 300
+#: The same for what people write or provide
+MAX_NOTE_LENGTH = 1000
+#: A lesson in use; one from a person that waits for approval; one that did not get it
+ACTIVE, PROPOSED, REJECTED = "active", "proposed", "rejected"
 #: Lessons of another format are not used: the first ones quoted output values
 LESSON_FORMAT = 2
 
@@ -175,9 +183,20 @@ def _requirement(rule: str, value: Any) -> str:
     return f"must meet the rule {rule}: {json.dumps(value, ensure_ascii=False)}"
 
 
-def _truncate(text: str) -> str:
+def _truncate(text: str, length: int = MAX_LESSON_LENGTH) -> str:
     text = " ".join(str(text).split())
-    return text if len(text) <= MAX_LESSON_LENGTH else text[: MAX_LESSON_LENGTH - 1] + "…"
+    return text if len(text) <= length else text[: length - 1] + "…"
+
+
+def lesson_from_output(output: Any) -> str:
+    """The lesson proposed when a person provided the output of a failed node: an example."""
+    example = json.dumps(output, ensure_ascii=False)
+    return f"Example of a correct output, provided by a person: {example}"
+
+
+def lesson_text(lesson: Dict[str, Any]) -> str:
+    """A lesson's text in prompts: as edited by a person, or as learned."""
+    return str(lesson.get("text") or lesson["lesson"])
 
 
 def _now() -> str:
@@ -192,18 +211,26 @@ def format_prompt(lessons: List[Dict[str, Any]], node_id: str) -> str:
     if not lessons:
         return ""
     lines = [
-        f"- {m['lesson']}" if m["node_id"] == node_id else f"- [{m['node_id']}] {m['lesson']}"
+        f"- {lesson_text(m)}" if m["node_id"] == node_id else f"- [{m['node_id']}] {lesson_text(m)}"
         for m in lessons
     ]
     return (
         "\n\n## Lessons from previous runs\n"
-        "Avoid these problems seen in earlier runs:\n" + "\n".join(lines)
+        "Take these lessons and problems of earlier runs into account:\n" + "\n".join(lines)
     )
 
 
 def fingerprint(system_prompt: str, output_schema: Dict[str, Any]) -> str:
     """Identifies what a node asks its LLM for: lessons hold until this changes."""
     return content_hash(json.dumps([system_prompt, output_schema], sort_keys=True))
+
+
+def _checked(text: str) -> str:
+    """A lesson's text on one line."""
+    text = " ".join(text.split())
+    if not text or len(text) > MAX_NOTE_LENGTH:
+        raise ValueError(f"A lesson has 1 to {MAX_NOTE_LENGTH} characters, not {len(text)}")
+    return text
 
 
 def in_control_group(node_run_id: str, share: float) -> bool:
@@ -217,6 +244,23 @@ def _score(lesson: Dict[str, Any], runs: int) -> float:
     ``runs``-th run."""
     age: int = runs - lesson["seen_at"]
     return float(lesson["score"] * 0.5 ** (age / SCORE_HALF_LIFE))
+
+
+def _new_lesson(status: str, now: str) -> Dict[str, Any]:
+    return {
+        "lesson_id": uuid.uuid4().hex,
+        "status": status,
+        "pinned": False,
+        "count": 1,
+        "score": 1.0,
+        "injected": 0,
+        "recurred": 0,
+        "first_seen": now,
+    }
+
+
+class LessonConflict(ValueError):
+    """The lesson's state doesn't allow this (already approved or rejected)."""
 
 
 class NodeMemory:
@@ -302,6 +346,137 @@ class NodeMemory:
             self._learn(node, lesson, state["runs"], run_id, node_run_id, _now())
         return True
 
+    def propose(
+        self,
+        workflow_id: str,
+        node_id: str,
+        lesson: str,
+        run_id: str,
+        node_run_id: Optional[str] = None,
+        proposed_by: Optional[str] = None,
+    ) -> None:
+        """Store what a person told or gave a node as a lesson that waits for approval
+        (:meth:`review`). It may hold business data, so it is not used before. The same
+        lesson is not proposed again once it was approved or rejected."""
+        lesson = _truncate(lesson, MAX_NOTE_LENGTH)
+        now = _now()
+        key = {
+            "workflow_id": workflow_id,
+            "node_id": node_id,
+            "fingerprint": "",  # holds for any prompt: it is pinned once approved
+            "lesson": lesson,
+            "format": LESSON_FORMAT,
+        }
+        seen = {"last_seen": now, "last_run_id": run_id, "node_run_id": node_run_id, "seen_at": 0}
+        with self.store.transaction():
+            existing = self.store.find_one(self.collection, key)
+            if existing is None:
+                document = {**key, **_new_lesson(PROPOSED, now), **seen, "proposed_by": proposed_by}
+                self.store.insert(self.collection, document)
+            elif existing["last_run_id"] != run_id:
+                self.store.update_one(
+                    self.collection, key, {**seen, "count": existing["count"] + 1}
+                )
+
+    def lessons(
+        self, workflow_id: Optional[str] = None, status: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """The stored lessons, newest first, of all workflows or one, with any status or one.
+
+        Each has ``current`` (it holds for its node's latest prompt and schema) and
+        ``clean_runs`` (runs in a row without the mistake) added.
+        """
+        query: Dict[str, Any] = {} if workflow_id is None else {"workflow_id": workflow_id}
+        latest: Dict[Tuple[str, str], str] = {}
+        runs: Dict[Tuple[str, str, str], int] = {}
+        for state in sorted(
+            self.store.find(self.nodes_collection, query), key=lambda s: str(s["last_run_at"])
+        ):
+            node = (state["workflow_id"], state["node_id"])
+            latest[node] = state["fingerprint"]
+            runs[(*node, state["fingerprint"])] = state["runs"]
+        if status is not None:
+            query["status"] = status
+        found = []
+        for m in self.store.find(self.collection, {**query, "format": LESSON_FORMAT}):
+            node = (m["workflow_id"], m["node_id"])
+            total = runs.get((*node, m["fingerprint"]), m["seen_at"])
+            found.append(
+                {
+                    **{k: v for k, v in m.items() if not k.startswith("_")},
+                    "current": m["pinned"] or m["fingerprint"] == latest.get(node),
+                    "clean_runs": total - m["seen_at"],
+                }
+            )
+        return sorted(found, key=lambda m: str(m["last_seen"]), reverse=True)
+
+    def get(self, lesson_id: str) -> Dict[str, Any]:
+        """The lesson with this ID.
+
+        Raises:
+            KeyError: There is none
+        """
+        lesson = self.store.find_one(self.collection, {"lesson_id": lesson_id})
+        if lesson is None:
+            raise KeyError(lesson_id)
+        return {k: v for k, v in lesson.items() if not k.startswith("_")}
+
+    def review(
+        self,
+        lesson_id: str,
+        approve: bool,
+        responder: Optional[str] = None,
+        text: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Approve a proposed lesson, which pins it, or reject it; the lesson.
+
+        ``text``: what the prompt gets instead of the proposal as it is.
+
+        Raises:
+            KeyError: No such lesson
+            LessonConflict: It was approved or rejected before
+            ValueError: The text is empty or too long
+        """
+        changes: Dict[str, Any] = {
+            "status": ACTIVE if approve else REJECTED,
+            "pinned": approve,
+            "reviewed_by": responder,
+            "reviewed_at": _now(),
+        }
+        if approve and text is not None:
+            changes["text"] = _checked(text)
+        with self.store.transaction():
+            status = self.get(lesson_id)["status"]
+            if status != PROPOSED:
+                raise LessonConflict(f"The lesson is {status}, it does not wait for approval")
+            self.store.update_one(self.collection, {"lesson_id": lesson_id}, changes)
+            return self.get(lesson_id)
+
+    def change(
+        self, lesson_id: str, text: Optional[str] = None, pinned: Optional[bool] = None
+    ) -> Dict[str, Any]:
+        """Change a lesson's text in prompts or (un)pin it; the lesson.
+
+        Raises:
+            KeyError: No such lesson
+            LessonConflict: It is not in use (proposed or rejected)
+            ValueError: The text is empty or too long
+        """
+        changes: Dict[str, Any] = {} if text is None else {"text": _checked(text)}
+        if pinned is not None:
+            changes["pinned"] = pinned
+        with self.store.transaction():
+            status = self.get(lesson_id)["status"]
+            if status != ACTIVE:
+                raise LessonConflict(f"The lesson is {status}, not in use")
+            if changes:
+                self.store.update_one(self.collection, {"lesson_id": lesson_id}, changes)
+            return self.get(lesson_id)
+
+    def delete(self, lesson_id: str) -> bool:
+        """Delete a lesson; whether there was one."""
+        return self.store.delete_one(self.collection, {"lesson_id": lesson_id})
+
     def _learn(
         self,
         node: Dict[str, Any],
@@ -321,9 +496,7 @@ class NodeMemory:
             "seen_at": runs,
         }
         if existing is None:
-            document = {**key, "count": 1, "score": 1.0, "injected": 0, "recurred": 0}
-            document.update(pinned=False, first_seen=now, **update)
-            self.store.insert(self.collection, document)
+            self.store.insert(self.collection, {**key, **_new_lesson(ACTIVE, now), **update})
             return
         if existing["last_run_id"] != run_id:
             update["count"] = existing["count"] + 1
@@ -386,7 +559,9 @@ class NodeMemory:
         if fingerprint is not None:
             current[node_id] = fingerprint
         found = []
-        for m in self.store.find(self.collection, {**query, "format": LESSON_FORMAT}):
+        for m in self.store.find(
+            self.collection, {**query, "format": LESSON_FORMAT, "status": ACTIVE}
+        ):
             now = runs.get((m["node_id"], m["fingerprint"]), m["seen_at"])
             fresh = not retire_after or now - m["seen_at"] < retire_after
             if m["pinned"] or (fresh and m["fingerprint"] == current.get(m["node_id"])):

@@ -12,6 +12,8 @@ from agent_framework.core import WorkflowValidator
 from agent_framework.core.agent_component import CUT_OFF_ERROR, ExecutionMetadata
 from agent_framework.core.agent_memory import (
     MAX_LESSON_LENGTH,
+    MAX_NOTE_LENGTH,
+    LessonConflict,
     NodeMemory,
     extract_lessons,
     format_prompt,
@@ -353,6 +355,81 @@ class TestNodeMemory:
         assert memory.clear("wf") == 1
 
 
+class TestLessonsFromPeople:
+    @staticmethod
+    def _proposed(memory, run_id="r1", lesson="Prefer  short\nanswers"):
+        memory.propose("wf", "a", lesson, run_id=run_id, proposed_by="ana")
+        return memory.lessons("wf")[0]
+
+    def test_waits_for_approval_then_is_pinned(self):
+        memory = NodeMemory()
+        proposed = self._proposed(memory)
+        assert (proposed["lesson"], proposed["status"]) == ("Prefer short answers", "proposed")
+        assert proposed["proposed_by"] == "ana"
+        assert memory.recall("wf", "a", "1") == []
+
+        lesson = memory.review(proposed["lesson_id"], True, "ben", text="Answer briefly.")
+        assert (lesson["status"], lesson["pinned"], lesson["reviewed_by"]) == (
+            "active",
+            True,
+            "ben",
+        )
+        assert "- Answer briefly." in format_prompt(memory.recall("wf", "a", "any"), "a")
+        with pytest.raises(LessonConflict, match="is active"):
+            memory.review(proposed["lesson_id"], False)
+
+    def test_rejected_is_never_used_nor_proposed_again(self):
+        memory = NodeMemory()
+        memory.review(self._proposed(memory)["lesson_id"], False, "ben")
+        again = self._proposed(memory, "r2")
+        assert (again["status"], again["count"]) == ("rejected", 2)
+        assert memory.recall("wf", "a") == [] == memory.lessons(status="proposed")
+        with pytest.raises(LessonConflict, match="is rejected"):
+            memory.change(again["lesson_id"], pinned=True)
+
+    def test_long_notes_are_truncated_and_edits_checked(self):
+        memory = NodeMemory()
+        proposed = self._proposed(memory, lesson="x" * 5000)
+        assert len(proposed["lesson"]) == MAX_NOTE_LENGTH
+        for text in ("  ", "x" * (MAX_NOTE_LENGTH + 1)):
+            with pytest.raises(ValueError, match="1 to 1000 characters"):
+                memory.review(proposed["lesson_id"], True, text=text)
+        assert memory.get(proposed["lesson_id"])["status"] == "proposed"
+
+
+class TestManageLessons:
+    def test_list_tells_whether_a_lesson_is_current_and_its_clean_runs(self):
+        memory = NodeMemory()
+        memory.record("wf", "a", "old", ["L1"], run_id="r1")
+        _runs(memory, 1, ["L2"])
+        _runs(memory, 3, [])
+        memory.record("other", "a", "1", ["L3"], run_id="r2")
+        found = {m["lesson"]: (m["current"], m["clean_runs"]) for m in memory.lessons("wf")}
+        assert found == {"L1": (False, 0), "L2": (True, 3)}
+        assert len(memory.lessons()) == 3
+
+    def test_an_edited_lesson_still_stands_for_its_mistake(self):
+        memory = NodeMemory()
+        _runs(memory, 1, ["L"])
+        lesson_id = memory.recall("wf", "a")[0]["lesson_id"]
+        memory.change(lesson_id, text="Better words")
+        used = memory.recall("wf", "a")
+        assert format_prompt(used, "a").endswith("- Better words")
+        memory.record("wf", "a", "1", ["L"], run_id="next", used=used)
+        (lesson,) = memory.recall("wf", "a")
+        assert (lesson["text"], lesson["count"], lesson["recurred"]) == ("Better words", 2, 1)
+
+    def test_pin_and_delete(self):
+        memory = NodeMemory()
+        _runs(memory, 1, ["L"])
+        lesson_id = memory.lessons()[0]["lesson_id"]
+        assert memory.change(lesson_id, pinned=True)["pinned"]
+        assert len(memory.recall("wf", "a", "new prompt")) == 1
+        assert memory.delete(lesson_id) and not memory.delete(lesson_id)
+        with pytest.raises(KeyError):
+            memory.get(lesson_id)
+
+
 class TestMemorySchema:
     @staticmethod
     def _workflow():
@@ -370,6 +447,7 @@ class TestMemorySchema:
                 "workflow_scope": True,
                 "retire_after": 9,
                 "control_share": 0.2,
+                "learn_from_people": True,
             }
         }
         workflow["nodes"][0]["agent_component"]["memory"] = False

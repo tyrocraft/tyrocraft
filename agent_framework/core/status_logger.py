@@ -48,6 +48,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
+from .agent_memory import lesson_text
 from .events import record_event
 from .nosql_engine import NoSQLEngine, open_store
 from .records import NodeMemory, Payload, RunNode, RunRecord, RunSummary, ToolCall
@@ -589,13 +590,13 @@ class WorkflowStatusLogger:
                 changes["group"] = group
             changes["used"] = document["used"] + [
                 {
-                    "lesson": m["lesson"],
+                    "lesson": lesson_text(m),
                     "node_id": m["node_id"],
                     "count": m.get("count"),
                     "attempt": attempt,
                 }
                 for m in used
-                if (m["node_id"], m["lesson"]) not in seen
+                if (m["node_id"], lesson_text(m)) not in seen
             ]
         if learned is not None:
             changes["learned"] = list(dict.fromkeys([*document["learned"], *learned]))

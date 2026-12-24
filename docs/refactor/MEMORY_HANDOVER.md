@@ -27,7 +27,7 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 | 3 | Lessons follow the node's prompt and schema; ranking, effect, retirement | done | #413 |
 | 4 | Control group; analytics and recommendations based on it | done | #414 |
 | 5 | Lessons for the upstream node that caused invalid input | done | #415 |
-| 6 | Lessons from people, with approval | open | |
+| 6 | Lessons from people, with approval | done | #416 |
 | 7 | Studio: view, edit, pin, approve and delete lessons | open | |
 
 ## Tasks
@@ -49,3 +49,4 @@ The living handover between the tasks of the agent memory umbrella: scope, decis
 - The Studio's memory card has no `retire_after` yet: task 7 adds all new settings (`memoryForm` in `app.js`, `MEMORY_DEFAULTS` in `edit.js`).
 - **#4.** Runs with a status logger draw a control group: tests that expect a lesson in a prompt wrap the workflow in `without_control_group` (`test_agent_memory_engine`). The `lessons` rule, simulated over 400 runs and checked every 10: fires in 0–3% of nodes when lessons have no effect (4–33% before), in 91–99% when they add 30–40 points of failures. `memory.group` on the node record says which group an execution was in.
 - **#5.** `NodeMemory.teach` stores a lesson for a node that ran before (`used` counts `recurred`); `record` stays for the node's own execution. The executor keeps each node's fingerprint and lessons of the run in `_recalled`. A lesson for another node shows as `[node_id] ...` under *learned* of the execution that found it.
+- **#6.** `NodeMemory` has `propose`, `lessons`, `get`, `review`, `change` and `delete` by `lesson_id`. A person's words go to `text` (`lesson_text`); `lesson` stays what identifies the mistake. A proposal has the status `proposed` and an empty fingerprint. Only lessons of the first format have no `lesson_id`; `clear` deletes them with the others, so task 7 needs a way to delete only them.

@@ -668,6 +668,11 @@
               "maximum": 0.5,
               "default": 0.1,
               "description": "Share of the node executions with lessons that run without them, picked at random, to measure whether lessons help (needs a status logger; 0: none). Pinned lessons are always used."
+            },
+            "learn_from_people": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether the note of a person that made a failed task node succeed on a retry, and an output a person provided for one, are proposed as lessons. They may hold business data: a person must approve each before it is used."
             }
           },
           "additionalProperties": false

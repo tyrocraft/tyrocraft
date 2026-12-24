@@ -52,6 +52,7 @@ from .agent_memory import (
     format_prompt,
     in_control_group,
     lesson_for_upstream,
+    lesson_from_output,
 )
 from .assets import content_hash
 from .data_router import DataRouter
@@ -968,6 +969,8 @@ class NodeExecutor:
                 finally:
                     _reviewer_note.reset(token)
                 result.metadata.update({**metadata, "human_retries": human_retries})
+                if note and result.success:
+                    await asyncio.to_thread(self._propose, node, note, resolution.responder)
                 await self._complete(node, result, start_time)
                 return result
             if outcome == "continue":
@@ -979,6 +982,9 @@ class NodeExecutor:
                     attempts=attempts + human_retries,
                     metadata={**metadata, "output_provided_by": resolution.responder},
                 )
+                if resolution.response:
+                    lesson = lesson_from_output(resolution.response)
+                    await asyncio.to_thread(self._propose, node, lesson, resolution.responder)
                 await self._complete(node, result, start_time)
                 return result
             if outcome == "skip":
@@ -1453,6 +1459,27 @@ class NodeExecutor:
             return
         if lessons:
             self._log_memory(node_id, learned=lessons)
+
+    def _propose(self, node: Dict[str, Any], lesson: str, responder: Optional[str]) -> None:
+        """Propose what a person told or gave a failed task node as a lesson, if the
+        workflow learns from people."""
+        settings = self._memory_settings(node.get("agent_component") or {})
+        if self._memory is None or not (settings or {}).get("learn_from_people"):
+            return
+        node_id = node.get("node_id", "unknown")
+        if node.get("node_type", "task") != "task":
+            return
+        try:
+            self._memory.propose(
+                self._workflow_id or "unknown",
+                node_id,
+                lesson,
+                run_id=self._run_id,
+                node_run_id=current_node_run_id.get(),
+                proposed_by=responder,
+            )
+        except Exception:
+            logger.warning(f"Node {node_id}: recording agent memory failed", exc_info=True)
 
     def _teach_upstream(
         self, node_id: str, component: AgentComponent, input_mapping: Dict[str, Any]
