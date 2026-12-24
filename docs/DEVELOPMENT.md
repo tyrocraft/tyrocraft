@@ -18,6 +18,15 @@ CI (`.github/workflows/ci.yml`) runs the lint job, the documentation check and t
 
 Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip them in `git blame`.
 
+## Writing code
+
+- **Blocking and async versions side by side.** The engine is async; the blocking API (`execute`, `wait`, `call`) stays for library users. Write logic that both need once, as a step function of [`core/effects.py`](../agent_framework/core/effects.py). It must not catch `BaseException`, or a cancellation gets lost.
+- **No blocking calls in `async def`.** Ruff's `ASYNC` rules don't see store or file access inside our own functions: run those with `asyncio.to_thread`.
+- **Stores.** Users have their own `NoSQLEngine`s: give it no new abstract methods or arguments. Add a method with a default built on `find`, and override it in `SQLiteEngine` where SQL is faster. After a change to queries or indexes, measure all frequent queries, not only the one to fix.
+- **Models.** Responses are validated, so a field typed too narrowly turns a correct answer into a 500: use `Optional[...] = None` for what may be missing and `Number` for what may be whole.
+- **JSON Schemas.** Check them with `schema_validator.check_schema`, which remembers valid ones, not with `Draft7Validator.check_schema`.
+- **Lessons from errors** ([agent memory](guide/running-workflows.md#agent-memory)) must not quote output values, which may be personal data: build their text with `agent_memory.lesson_from_error`.
+
 ## Writing tests
 
 Add tests for new behavior in `agent_framework/tests/test_<module>.py`. `AgentComponent` accepts any object with a callable `chat.completions.create`, so a test double only needs that method:
@@ -50,6 +59,13 @@ def test_component_execution():
 ```
 
 [`examples/fake_llm.py`](../examples/fake_llm.py) has reusable stand-ins (`scripted_llm`, `schema_llm`) for whole workflows.
+
+- **Order, not time.** Control the order of parallel work with events or `GatedClient` (`test_workflow_engine_async.py`), not with sleeps, and count work instead of asserting durations.
+- **Threads.** A blocking test double must be released inside its coroutine: `asyncio.run` waits for its threads. A helper thread that raises while a run waits for its answer makes the test hang, not fail.
+- **Several processes** need a SQLite store; TinyDB works in one process only. A finished run doesn't mean that its job is finished: wait for the job (`_finished_job` in `test_worker.py`).
+- **Agent memory.** The control group withholds lessons from some executions: set `control_share: 0` where a test expects a lesson in a prompt.
+- **A new [operation](ARCHITECTURE.md#layers)** needs a call in `client_contract.py`, its module in `MODULES` of `test_client_local.py` and its route in the count of `test_api.py`.
+- **Side by side.** Don't use `pytest-xdist`: some tests share state within a file or across files. Only fixed parts of the suite may run at the same time, for example `test_studio.py`, `test_studio_*.py`, the files before them and those after.
 
 ## Adding a bundled component
 

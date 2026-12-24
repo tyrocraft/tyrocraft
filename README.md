@@ -192,12 +192,8 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | Document | About |
 |---|---|
 | [Development](docs/DEVELOPMENT.md) | How to set up a development environment, run the checks, add a component and keep the documentation current. |
-| [Roadmap](docs/ROADMAP.md) | Planned work, each item with its GitHub issue; what is implemented is documented in the guides, not here. |
+| [Roadmap](docs/ROADMAP.md) | Planned work, each item with its GitHub issue, and smaller ideas without one; what is implemented is documented in the guides, not here. |
 | [Cleanup handover](docs/refactor/CLEANUP_HANDOVER.md) | The living handover between the tasks of the cleanup umbrella (#434 to #444): scope, decisions, status and lessons learned. |
-| [Refactoring handover (#221)](docs/refactor/HANDOVER.md) | The living handover between the agents carrying out the refactoring tracked in #221 (ADR 0001). |
-| [Improvement handover](docs/refactor/IMPROVEMENT_HANDOVER.md) | The living handover between the tasks of the improvement umbrella (scheduled workflows that improve the agent memory): scope, decisions, status and lessons learned. |
-| [Memory handover](docs/refactor/MEMORY_HANDOVER.md) | The living handover between the tasks of the agent memory umbrella: scope, decisions, status and lessons learned. |
-| [Performance handover](docs/refactor/PERFORMANCE_HANDOVER.md) | The living handover between the tasks of the performance umbrella: scope, status and lessons learned. |
 
 **Design**
 

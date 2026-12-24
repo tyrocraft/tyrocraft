@@ -27,7 +27,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 
 | # | Task | Issue | Status | PR |
 |---|---|---|---|---|
-| 1 | Remove the four old handovers | #441 step 7 | open | |
+| 1 | Remove the four old handovers | #441 step 7 | done | #445 |
 | 2 | `validate()` refuses nodes without their config | #438 | open | |
 | 3 | Curated models: tools and temperature | #442 | open | |
 | 4 | Packaging: declare `pydantic` and `anyio`, no tests in the wheel | #439, #440 | open | |
@@ -46,7 +46,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 
 ## Tasks
 
-1. Move only what still holds and is written nowhere else: rules for writing code and tests to `docs/DEVELOPMENT.md`, open ends worth doing to `docs/ROADMAP.md`, both short. Leave out history, finished tasks and anything the code or a guide already says. Then delete `HANDOVER.md`, `IMPROVEMENT_HANDOVER.md`, `MEMORY_HANDOVER.md` and `PERFORMANCE_HANDOVER.md` and fix the links (ADR 0001, the README through `generate_docs`, comments in the code). They contradict each other on `pytest-xdist`: the warning is right (tests share state within a file, such as `test_the_contract_reached_every_json_route`, and across files, such as `test_application_logs`); only fixed parts of the suite may run side by side.
+1. Done. Rules for code and tests are in `docs/DEVELOPMENT.md`, open ends in `docs/ROADMAP.md` (*Smaller ideas*).
 2. See the issue. Extend the idea of `_config_errors`; remove `validate_task_nodes`.
 3. See the issue and decision 4.
 4. See the issues. Run the tests with the lowest declared `pydantic` in an environment outside the repo.
@@ -55,9 +55,9 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 7. As listed in #441 step 4, with decision 2. Tests of the removed methods go too; where a test only used one as a helper, keep the test.
 8. As listed in #441 step 5, except constructors and test helpers. Also the `WorkflowEngine` constructor: about 100 lines of repeated type checks become one small helper; the error messages stay the same.
 9. The 15 bundled components differ only in `component_name`: a class attribute, signatures unchanged. Shared test builders for `_workflow` (11 files) and `_task` (8) only where they are really the same.
-10. Move only, no behaviour change, `NodeExecutor` stays importable from `core.node_executor`. A PR that can be reviewed as a move.
+10. Move only, no behaviour change, `NodeExecutor` stays importable from `core.node_executor`. A PR that can be reviewed as a move. Tests patch names in `core.node_executor` (`AgentComponent`, `RETRY_BACKOFF_SECONDS`, `importlib`): patch them where they are used after the move.
 11. See the issue.
-12. See the issue and decision 5. The builder's limit is set in the generator script.
+12. See the issue and decision 5. The builder's limit is set in the generator script. The checkpoint path and iteration are in the context variable `current_path`. For cancel and resume see `_lose_worker` and `KeptCheckpoints` in `test_checkpoints.py`: a checkpoint is written after the answer, so wait for it before cancelling.
 13. See decision 1. Suggested: a package that doesn't pull the Studio extra into the use cases; check what `runtime` and `application` may import (ADR 0001). `core` must not import the moved modules. Settle where #444 goes.
 14. See decision 6. Documented imports from submodules (e.g. `EscalationStore`) are exported. A test holds the list, and the docs and examples use only it.
 15. See the issue. Recommendations live where task 13 put them.
@@ -67,3 +67,5 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 
 ## Lessons learned
 
+- **#1.** Read *Writing code* and *Writing tests* in `docs/DEVELOPMENT.md` first. The README's index takes each page's title and first sentence: after a new, renamed or removed page run `generate_docs`.
+- A test that patches a name in a module breaks when the logic moves: patch the module that uses it now (tasks 8, 10, 13).

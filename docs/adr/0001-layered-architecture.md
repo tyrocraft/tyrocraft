@@ -1,6 +1,6 @@
 # ADR 0001: One application core behind CLI, API and MCP
 
-- **Status:** Accepted; implemented (#221). Decisions 1, 4, 5 and 6 revised on 2026-12-20 after implementation, see [Revisions](#revisions). Open work: [the refactoring handover](../refactor/HANDOVER.md#open-ends)
+- **Status:** Accepted; implemented (#221). Decisions 1, 4, 5 and 6 revised on 2026-12-20 after implementation, see [Revisions](#revisions). Open work: the [Roadmap](../ROADMAP.md)
 - **Date:** 2026-12-16
 - **Issue:** #214
 

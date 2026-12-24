@@ -1,6 +1,6 @@
 # Roadmap
 
-Planned work, each item with its GitHub issue; what is implemented is documented in the guides, not here. Close the issue and remove the item when it is done.
+Planned work, each item with its GitHub issue, and [smaller ideas](#smaller-ideas) without one; what is implemented is documented in the guides, not here. Close the issue and remove the item when it is done.
 
 ## Workflow Studio: Next Steps
 
@@ -67,3 +67,13 @@ Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by 
 - Resource limits (CPU, memory, disk)
 - Allowlisted packages only
 - No access to host filesystem
+
+## Smaller ideas
+
+- **Tool calls side by side.** Those of one model message run one after another. Only for tools without side effects.
+- **Compact input.** Models get their input as indented JSON, 6–25% more characters than compact JSON in the bundled examples. Measure the effect on the answers first.
+- **Fewer store writes.** SQLite's single writer limits how many short runs the workers of a store can do. Fewer, larger transactions would help, but weaken crash recovery.
+- **Analytics of long histories.** The overview loads every stored run.
+- **`agent-framework worker --max-jobs`.** `Worker` has the limit, the command doesn't.
+- **Lessons from human nodes.** People teach the [agent memory](guide/running-workflows.md#agent-memory) only at failed nodes, not by what they edit or reject at human nodes.
+- **Similar nodes.** Nodes with the same prompt but another output schema don't count as shared when [improving nodes](guide/improvement.md).
