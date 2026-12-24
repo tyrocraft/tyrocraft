@@ -51,9 +51,9 @@ from .dependency_graph import (
     get_child_node_ids,
     upstream_node_ids,
 )
-from .effects import call as call_maybe_async
 from .escalations import EscalationStore
 from .functions import BUILTIN_FUNCTIONS, FunctionError, NodeFunction
+from .limits import RunLimits
 from .llm_client import as_sync_client, request_scope
 from .mcp_tools import (
     ApprovalHandler,
@@ -66,7 +66,7 @@ from .node_executor import (
     HookFunction,
     NodeExecutionResult,
     NodeExecutor,
-    resolve_function,
+    call_hook,
     timeout_to_seconds,
 )
 from .prompt_loader import PromptLoader
@@ -133,6 +133,20 @@ class WorkflowExecutionResult:
     nodes_failed: int = 0
     metadata: Dict[str, Any] = field(default_factory=dict)
     tags: List[str] = field(default_factory=list)
+
+
+def _check_argument(valid: bool, name: str, got: Any, expected: str) -> None:
+    """Refuse an invalid argument of the engine's constructor."""
+    if not valid:
+        raise AssertionError(f"Invalid {name}: {got}. Must be {expected}.")
+
+
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and value > 0
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 class WorkflowEngine:
@@ -287,82 +301,46 @@ class WorkflowEngine:
         """
         llm_client = as_sync_client(llm_client)
         validate_llm_client(llm_client)
-        if schema_loader is not None and not isinstance(schema_loader, SchemaLoader):
-            raise AssertionError(
-                f"Invalid schema_loader: {type(schema_loader)}. Must be SchemaLoader-instance."
-            )
-        if prompt_loader is not None and not isinstance(prompt_loader, PromptLoader):
-            raise AssertionError(
-                f"Invalid prompt_loader: {type(prompt_loader)}. Must be PromptLoader-instance."
-            )
-        if not isinstance(max_parallel, int) or (
-            isinstance(max_parallel, int) and max_parallel <= 0
+        for name, value, cls in (
+            ("schema_loader", schema_loader, SchemaLoader),
+            ("prompt_loader", prompt_loader, PromptLoader),
+            ("memory", memory, NodeMemory),
+            ("status_logger", status_logger, WorkflowStatusLogger),
+            ("escalations", escalations, EscalationStore),
         ):
-            raise AssertionError(
-                f"Invalid max_parallel: {type(max_parallel)}. Must be positive int-type."
-            )
-        if not isinstance(default_timeout_seconds, int) or (
-            isinstance(default_timeout_seconds, int) and default_timeout_seconds <= 0
+            valid = value is None or isinstance(value, cls)
+            _check_argument(valid, name, type(value), f"{cls.__name__}-instance")
+        for name, number in (
+            ("max_parallel", max_parallel),
+            ("default_timeout_seconds", default_timeout_seconds),
         ):
-            raise AssertionError(
-                f"Invalid default_timeout_seconds: {type(default_timeout_seconds)}. Must be positive int-type."
-            )
-        for name, seconds in (
-            ("default_node_timeout_seconds", default_node_timeout_seconds),
-            ("timeout_override_seconds", timeout_override_seconds),
-            ("node_timeout_override_seconds", node_timeout_override_seconds),
+            _check_argument(_is_positive_int(number), name, type(number), "positive int-type")
+        limits = RunLimits(
+            default_node_timeout_seconds=default_node_timeout_seconds,
+            timeout_override_seconds=timeout_override_seconds,
+            node_timeout_override_seconds=node_timeout_override_seconds,
+            default_max_tokens=default_max_tokens,
+            max_tokens_override=max_tokens_override,
+            default_token_budget=default_token_budget,
+            token_budget_override=token_budget_override,
+        )
+        for name, limit in vars(limits).items():
+            valid = limit is None or _is_positive_int(limit)
+            _check_argument(valid, name, repr(limit), "positive int-type")
+        for name, text in (
+            ("model_registry_path", model_registry_path),
+            ("default_model", default_model),
         ):
-            if seconds is not None and (not isinstance(seconds, int) or seconds <= 0):
-                raise AssertionError(f"Invalid {name}: {seconds!r}. Must be positive int-type.")
-        for name, tokens in (
-            ("default_max_tokens", default_max_tokens),
-            ("max_tokens_override", max_tokens_override),
-            ("default_token_budget", default_token_budget),
-            ("token_budget_override", token_budget_override),
-        ):
-            if tokens is not None and (not isinstance(tokens, int) or tokens <= 0):
-                raise AssertionError(f"Invalid {name}: {tokens!r}. Must be positive int-type.")
-        if model_registry_path is not None and (
-            not isinstance(model_registry_path, str)
-            or (isinstance(model_registry_path, str) and len(model_registry_path.strip()) == 0)
-        ):
-            raise AssertionError(
-                f"Invalid model_registry_path: {type(model_registry_path)}. Must be non-empty str-type."
-            )
-
-        if default_model is not None and (
-            not isinstance(default_model, str) or not default_model.strip()
-        ):
-            raise AssertionError(
-                f"Invalid default_model: {type(default_model)}. Must be non-empty str-type."
-            )
-
-        if not isinstance(allow_import_hooks, bool):
-            raise AssertionError(
-                f"Invalid allow_import_hooks: {type(allow_import_hooks)}. Must be bool-type."
-            )
-
-        if model_endpoints is not None and not isinstance(model_endpoints, Mapping):
-            raise AssertionError(
-                f"Invalid model_endpoints: {type(model_endpoints)}. Must be Mapping-type."
-            )
+            valid = text is None or _is_text(text)
+            _check_argument(valid, name, type(text), "non-empty str-type")
+        valid = isinstance(allow_import_hooks, bool)
+        _check_argument(valid, "allow_import_hooks", type(allow_import_hooks), "bool-type")
+        valid = model_endpoints is None or isinstance(model_endpoints, Mapping)
+        _check_argument(valid, "model_endpoints", type(model_endpoints), "Mapping-type")
         for model_id, client in (model_endpoints or {}).items():
-            if not isinstance(model_id, str) or not model_id.strip():
-                raise AssertionError(
-                    f"Invalid model_endpoints key: {model_id!r}. Must be non-empty str-type."
-                )
+            valid = _is_text(model_id)
+            _check_argument(valid, "model_endpoints key", repr(model_id), "non-empty str-type")
             validate_llm_client(as_sync_client(client))
-
-        if memory is not None and not isinstance(memory, NodeMemory):
-            raise AssertionError(f"Invalid memory: {type(memory)}. Must be NodeMemory-instance.")
-        if status_logger is not None and not isinstance(status_logger, WorkflowStatusLogger):
-            raise AssertionError(
-                f"Invalid status_logger: {type(status_logger)}. Must be WorkflowStatusLogger-instance."
-            )
-        if escalations is not None and not isinstance(escalations, EscalationStore):
-            raise AssertionError(
-                f"Invalid escalations: {type(escalations)}. Must be EscalationStore-instance."
-            )
         if escalations is not None and status_logger is None:
             # Suspended runs, heartbeats and cancel requests live on the run records
             status_logger = WorkflowStatusLogger(store=escalations.store)
@@ -398,13 +376,7 @@ class WorkflowEngine:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._scope_token: Optional[contextvars.Token[Any]] = None
         self._default_timeout_seconds = default_timeout_seconds
-        self._default_node_timeout_seconds = default_node_timeout_seconds
-        self._timeout_override_seconds = timeout_override_seconds
-        self._node_timeout_override_seconds = node_timeout_override_seconds
-        self._default_max_tokens = default_max_tokens
-        self._max_tokens_override = max_tokens_override
-        self._default_token_budget = default_token_budget
-        self._token_budget_override = token_budget_override
+        self._limits = limits
         self._model_registry_path = model_registry_path
         self._default_model = default_model
         self._model_endpoints = {
@@ -878,7 +850,11 @@ class WorkflowEngine:
         workflow_id = workflow_definition.get("workflow_id", "unknown")
 
         # Determine timeout: parameter > override > global_config > default
-        timeout = timeout_seconds if timeout_seconds is not None else self._timeout_override_seconds
+        timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else self._limits.timeout_override_seconds
+        )
         if timeout is None:
             global_config = workflow_definition.get("global_config", {})
             workflow_timeout_config = global_config.get("workflow_timeout", {})
@@ -1211,25 +1187,10 @@ class WorkflowEngine:
         return workflow_input
 
     async def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
-        """Call a lifecycle hook if it exists (awaited if it is a coroutine function,
-        else in a thread).
-
-        Args:
-            hook_name: Name of the hook (e.g., "on_start", "on_complete")
-            context: Context data to pass to the hook function
-        """
-        hook_ref = self._hooks.get(hook_name)
-        if not hook_ref:
-            return
-
-        try:
-            hook_func = resolve_function(hook_ref, self._hook_functions, self._allow_import_hooks)
-            await call_maybe_async(hook_func, context)
-        except Exception as e:
-            # Log hook errors but don't fail the workflow
-            logger.warning(
-                "Hook '%s' failed: %s", hook_name, e, exc_info=logger.isEnabledFor(logging.DEBUG)
-            )
+        """Call a lifecycle hook if the workflow has it (see call_hook)."""
+        if ref := self._hooks.get(hook_name):
+            functions, allow_import = self._hook_functions, self._allow_import_hooks
+            await call_hook(hook_name, ref, functions, allow_import, context, logger)
 
     def _initialize_execution(
         self, workflow_definition: Dict[str, Any], workflow_input: Dict[str, Any]
@@ -1297,12 +1258,7 @@ class WorkflowEngine:
             escalations=self._escalations,
             functions=self._functions,
             ancestors=self._ancestors,
-            default_node_timeout=self._default_node_timeout_seconds,
-            node_timeout_override=self._node_timeout_override_seconds,
-            default_max_tokens=self._default_max_tokens,
-            max_tokens_override=self._max_tokens_override,
-            default_token_budget=self._default_token_budget,
-            token_budget_override=self._token_budget_override,
+            limits=self._limits,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)

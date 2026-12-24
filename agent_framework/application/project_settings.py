@@ -106,25 +106,19 @@ class StudioSettings:
         level = self.log_level or DEFAULT_LOG_LEVEL
         return None if level == LOG_OFF else level
 
-    def timeouts(self) -> Dict[str, Any]:
-        """The time limits that are set, as ``WorkflowEngine`` arguments."""
+    def run_limits(self) -> Dict[str, Any]:
+        """The time and token limits that are set, as ``WorkflowEngine`` arguments."""
         limits = {
             "default_timeout_seconds": self.workflow_timeout_seconds,
             "default_node_timeout_seconds": self.node_timeout_seconds,
             "timeout_override_seconds": self.workflow_timeout_override_seconds,
             "node_timeout_override_seconds": self.node_timeout_override_seconds,
-        }
-        return {name: seconds for name, seconds in limits.items() if seconds is not None}
-
-    def token_limits(self) -> Dict[str, Any]:
-        """The token limits that are set, as ``WorkflowEngine`` arguments."""
-        limits = {
             "default_max_tokens": self.default_max_tokens,
             "max_tokens_override": self.max_tokens_override,
             "default_token_budget": self.default_token_budget,
             "token_budget_override": self.token_budget_override,
         }
-        return {name: tokens for name, tokens in limits.items() if tokens is not None}
+        return {name: limit for name, limit in limits.items() if limit is not None}
 
     @classmethod
     def from_dict(cls, document: Any) -> "StudioSettings":

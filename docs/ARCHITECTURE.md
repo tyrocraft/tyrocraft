@@ -78,6 +78,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `functions.py`: Deterministic workflow steps: the functions `function` nodes call.
   - `improvement.py`: What could be improved: targets, the evidence for one, and when it was last reviewed.
   - `leases.py`: Leases in a store: one holder at a time, passed on when it stops or dies.
+  - `limits.py`: RunLimits: the time and token limits the engine passes to each run's executor.
   - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
   - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.
   - `mcp_tools.py`: MCP tool support: server configuration, per-run connections and tool calls.
@@ -96,7 +97,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `schema_guidance.py`: SchemaGuidance: a schema as text guidance for LLM prompts, at three levels of detail.
   - `schema_loader.py`: SchemaLoader: cached schema files, with `$ref` resolved and object `allOf` merged.
   - `schema_resolver.py`: SchemaResolver: turns a workflow's schema and prompt sources into schemas and prompt text.
-  - `schema_utils.py`: Schema utilities shared by the schema classes: field paths, types and traversal.
+  - `schema_utils.py`: Shared helpers for field paths in schemas and data, schema types and traversal.
   - `schema_validator.py`: SchemaValidator: validation, and extraction of constraints, required fields and types.
   - `status_logger.py`: Workflow status logging.
   - `subworkflows.py`: Workflow nodes: a node that runs another workflow (#256).

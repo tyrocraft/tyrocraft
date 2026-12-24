@@ -428,9 +428,9 @@ def test_runs_use_the_timeout_settings(client: TestClient) -> None:
         e = engine(client.app.state.ctx, True)  # type: ignore[attr-defined]
         return [
             e._default_timeout_seconds,
-            e._default_node_timeout_seconds,
-            e._timeout_override_seconds,
-            e._node_timeout_override_seconds,
+            e._limits.default_node_timeout_seconds,
+            e._limits.timeout_override_seconds,
+            e._limits.node_timeout_override_seconds,
         ]
 
     assert limits() == [1800, None, None, None]
@@ -454,7 +454,7 @@ def test_runs_use_the_token_limit_settings(client: TestClient) -> None:
 
     def limits() -> dict[str, Any]:
         e = engine(client.app.state.ctx, True)  # type: ignore[attr-defined]
-        return {name: getattr(e, f"_{name}") for name in TOKEN_LIMITS}
+        return {name: getattr(e._limits, name) for name in TOKEN_LIMITS}
 
     assert limits() == dict.fromkeys(TOKEN_LIMITS)
     body = {"workflows": "flows", **TOKEN_LIMITS}

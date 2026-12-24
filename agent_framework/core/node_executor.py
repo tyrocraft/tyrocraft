@@ -59,6 +59,7 @@ from .data_router import DataRouter
 from .effects import call as call_maybe_async
 from .escalations import ACTIVE, EscalationStore
 from .functions import BUILTIN_FUNCTIONS, FunctionContext, NodeFunction
+from .limits import RunLimits
 from .llm_client import RequestScope, SyncLLMClient
 from .mcp_tools import (
     DEFAULT_MAX_TOOL_CALLS,
@@ -73,6 +74,7 @@ from .model_registry import ModelRegistry
 from .records import Escalation, Resolution
 from .result_aggregator import ResultAggregator
 from .schema_resolver import SchemaResolver
+from .schema_utils import get_value_by_path
 from .schema_validator import SchemaValidator
 from .status_logger import (
     SUSPENDED,
@@ -243,6 +245,25 @@ def resolve_function(
     return cast(HookFunction, getattr(importlib.import_module(module_path), func_name))
 
 
+async def call_hook(
+    name: str,
+    ref: str,
+    registered: Dict[str, HookFunction],
+    allow_import: bool,
+    context: Dict[str, Any],
+    log: logging.Logger,
+) -> None:
+    """Call the lifecycle hook ``name`` with ``context`` (awaited if it is a coroutine
+    function, else in a thread). Its errors are logged to ``log`` and don't fail the run.
+
+    ``ref`` names the function, as in :func:`resolve_function`.
+    """
+    try:
+        await call_maybe_async(resolve_function(ref, registered, allow_import), context)
+    except Exception as e:
+        log.warning("Hook '%s' failed: %s", name, e, exc_info=log.isEnabledFor(logging.DEBUG))
+
+
 async def _awaited(result: Any) -> Any:
     """``result``, awaited if it is awaitable (callbacks may be sync or async)."""
     return await result if inspect.isawaitable(result) else result
@@ -395,12 +416,7 @@ class NodeExecutor:
         escalations: Optional[EscalationStore] = None,
         functions: Optional[Dict[str, NodeFunction]] = None,
         ancestors: Tuple[str, ...] = (),
-        default_node_timeout: Optional[float] = None,
-        node_timeout_override: Optional[float] = None,
-        default_max_tokens: Optional[int] = None,
-        max_tokens_override: Optional[int] = None,
-        default_token_budget: Optional[int] = None,
-        token_budget_override: Optional[int] = None,
+        limits: Optional[RunLimits] = None,
     ):
         """Initialize the NodeExecutor.
 
@@ -437,19 +453,9 @@ class NodeExecutor:
                 win over the built-ins, see :mod:`~agent_framework.core.functions`)
             ancestors: The runs whose workflow nodes run this one, nearest
                 first; suspended while it waits for a person
-            default_node_timeout: Seconds per attempt of task nodes with no limit
-            node_timeout_override: Seconds per attempt of every task node,
-                whatever limit it has
-            default_max_tokens: ``max_tokens`` of task nodes that end up with none
-            max_tokens_override: ``max_tokens`` of every task node, whatever it
-                sets (at most the model's known output limit)
-            default_token_budget: Token budget if the workflow sets no integer one
-            token_budget_override: Token budget, whatever the workflow sets
+            limits: The engine's time and token limits (default: none)
         """
-        self._default_max_tokens = default_max_tokens
-        self._max_tokens_override = max_tokens_override
-        self._default_node_timeout = default_node_timeout
-        self._node_timeout_override = node_timeout_override
+        self._limits = limits or RunLimits()
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
         self._run_id = run_id or ""
@@ -465,8 +471,8 @@ class NodeExecutor:
         # its default applies without one
         budget = self._inherited_constraints.get("token_budget")
         if not isinstance(budget, int) or isinstance(budget, bool):
-            budget = default_token_budget
-        self._token_budget: Optional[int] = token_budget_override or budget
+            budget = self._limits.default_token_budget
+        self._token_budget: Optional[int] = self._limits.token_budget_override or budget
         self._tokens_used = 0
         self._token_lock = threading.Lock()
         # Set when a node was not started because the token budget was used up
@@ -628,25 +634,10 @@ class NodeExecutor:
         self._upstream_resolver = resolver
 
     async def _call_hook(self, hook_name: str, context: Dict[str, Any]) -> None:
-        """Call a lifecycle hook if it exists (awaited if it is a coroutine function,
-        else in a thread).
-
-        Args:
-            hook_name: Name of the hook (e.g., "on_node_start", "on_node_complete")
-            context: Context data to pass to the hook function
-        """
-        hook_ref = self._hooks.get(hook_name)
-        if not hook_ref:
-            return
-
-        try:
-            hook_func = resolve_function(hook_ref, self._hook_functions, self._allow_import_hooks)
-            await call_maybe_async(hook_func, context)
-        except Exception as e:
-            # Log hook errors but don't fail the node execution
-            logger.warning(
-                "Hook '%s' failed: %s", hook_name, e, exc_info=logger.isEnabledFor(logging.DEBUG)
-            )
+        """Call a lifecycle hook if the workflow has it (see call_hook)."""
+        if ref := self._hooks.get(hook_name):
+            functions, allow_import = self._hook_functions, self._allow_import_hooks
+            await call_hook(hook_name, ref, functions, allow_import, context, logger)
 
     def execute_node(self, node: Dict[str, Any]) -> NodeExecutionResult:
         """:meth:`execute_node_async`, blocking (``asyncio.run``; in a thread of its own
@@ -1026,11 +1017,12 @@ class NodeExecutor:
         replaces both, and its default applies where neither is set.
         """
         is_task = node.get("node_type", "task") == "task"
-        if is_task and self._node_timeout_override:
-            return self._node_timeout_override
+        if is_task and self._limits.node_timeout_override_seconds:
+            return self._limits.node_timeout_override_seconds
         own = (timeout_to_seconds(node.get("timeout")), self._constraint_timeout)
         limit = min((t for t in own if t), default=None)
-        return self._default_node_timeout if limit is None and is_task else limit
+        default = self._limits.default_node_timeout_seconds
+        return default if limit is None and is_task else limit
 
     async def _execute_with_retries(
         self, node: Dict[str, Any], max_retries: int
@@ -2060,18 +2052,17 @@ class NodeExecutor:
     def _apply_max_tokens_settings(self, llm_parameters: Dict[str, Any], node_id: str) -> None:
         """Set ``max_tokens`` to the engine's override, at most the model's output
         limit where one is known, or to its default if there is none (blocking)."""
-        if self._max_tokens_override:
+        override, default = self._limits.max_tokens_override, self._limits.default_max_tokens
+        if override:
             limit = self._output_limit(llm_parameters.get("model"), node_id)
-            if limit and limit < self._max_tokens_override:
+            if limit and limit < override:
                 logger.info(
-                    f"Node {node_id}: max_tokens override {self._max_tokens_override} lowered "
+                    f"Node {node_id}: max_tokens override {override} lowered "
                     f"to the output limit of {llm_parameters['model']}, {limit}"
                 )
-            llm_parameters["max_tokens"] = min(
-                self._max_tokens_override, limit or self._max_tokens_override
-            )
-        elif self._default_max_tokens and llm_parameters.get("max_tokens") is None:
-            llm_parameters["max_tokens"] = self._default_max_tokens
+            llm_parameters["max_tokens"] = min(override, limit or override)
+        elif default and llm_parameters.get("max_tokens") is None:
+            llm_parameters["max_tokens"] = default
 
     def _output_limit(self, model_id: Optional[str], node_id: str) -> Optional[int]:
         """The most output tokens of a model: the model registry's
@@ -2231,42 +2222,16 @@ class NodeExecutor:
                 # Pattern: JSONPath operator value
                 # Note: >= and <= must come before > and < in the regex alternation
                 match = re.match(r"^(\$\S+)\s*(>=|<=|==|!=|>|<)\s*(.+)$", condition.strip())
-                if match:
-                    path_expr, operator, value_str = match.groups()
-                    try:
-                        # Parse and evaluate JSONPath expression
-                        jsonpath_expr = jsonpath_parse(path_expr)
-                        matches = jsonpath_expr.find(context)
-                        if matches:
-                            left_value = matches[0].value
-                            right_value = self._parse_condition_value(value_str, context)
-                            return self._compare_values(left_value, operator, right_value)
-                        else:
-                            # No matches found - treat as None/False
-                            return False
-                    except JsonPathParserError as e:
-                        raise ConditionEvaluationError(
-                            condition=condition,
-                            node_id=node_id,
-                            reason=f"Invalid JSONPath expression: {e}",
-                            workflow_id=self._workflow_id,
-                        ) from e
-                else:
+                path = match.group(1) if match else condition.strip()
+                values = self._jsonpath_values(path, context, condition, node_id)
+                if not values:
+                    return False
+                if not match:
                     # Pattern: just a JSONPath (truthy check)
-                    try:
-                        jsonpath_expr = jsonpath_parse(condition.strip())
-                        matches = jsonpath_expr.find(context)
-                        if matches:
-                            return bool(matches[0].value)
-                        else:
-                            return False
-                    except JsonPathParserError as e:
-                        raise ConditionEvaluationError(
-                            condition=condition,
-                            node_id=node_id,
-                            reason=f"Invalid JSONPath expression: {e}",
-                            workflow_id=self._workflow_id,
-                        ) from e
+                    return bool(values[0])
+                _, operator, value_str = match.groups()
+                right_value = self._parse_condition_value(value_str, context)
+                return self._compare_values(values[0], operator, right_value)
 
             # Fall back to simple path resolution for backward compatibility
             # Simple pattern matching for common conditions
@@ -2275,11 +2240,11 @@ class NodeExecutor:
             match = re.match(r"^\s*(\S+)\s*(>=|<=|==|!=|>|<)\s*(.+?)\s*$", condition)
             if match:
                 path, operator, value_str = match.groups()
-                left_value = self._resolve_condition_path(path, context)
+                left_value = get_value_by_path(context, path)
                 right_value = self._parse_condition_value(value_str, context)
                 return self._compare_values(left_value, operator, right_value)
             # Pattern: just a path (truthy check)
-            left_value = self._resolve_condition_path(condition.strip(), context)
+            left_value = get_value_by_path(context, condition.strip())
             return bool(left_value)
         except ConditionEvaluationError:
             raise
@@ -2305,23 +2270,23 @@ class NodeExecutor:
             context[node_id] = {"output": output}
         return context
 
-    def _resolve_condition_path(self, path: str, context: Dict[str, Any]) -> Any:
-        """Resolve a path in the condition context.
+    def _jsonpath_values(
+        self, path: str, context: Dict[str, Any], condition: str, node_id: str
+    ) -> List[Any]:
+        """The values a JSONPath finds in the condition context.
 
-        Args:
-            path: Dot-separated path
-            context: Evaluation context
-        Returns:
-            Value at the path
+        Raises:
+            ConditionEvaluationError: If the JSONPath is invalid (names ``condition``)
         """
-        parts = path.split(".")
-        current = context
-        for part in parts:
-            if isinstance(current, dict) and part in current:
-                current = current[part]
-            else:
-                return None
-        return current
+        try:
+            return [match.value for match in jsonpath_parse(path).find(context)]
+        except JsonPathParserError as e:
+            raise ConditionEvaluationError(
+                condition=condition,
+                node_id=node_id,
+                reason=f"Invalid JSONPath expression: {e}",
+                workflow_id=self._workflow_id,
+            ) from e
 
     def _parse_condition_value(self, value_str: str, context: Dict[str, Any]) -> Any:
         """Parse a condition value string.
@@ -2354,7 +2319,7 @@ class NodeExecutor:
         except ValueError:
             pass
         # Path reference
-        return self._resolve_condition_path(value_str, context)
+        return get_value_by_path(context, value_str)
 
     def _compare_values(self, left: Any, operator: str, right: Any) -> bool:
         """Compare two values using an operator.
@@ -2407,7 +2372,7 @@ class NodeExecutor:
             # Handle for_each separately to properly inject current item
             if condition_type == "for_each":
                 iterate_over = loop_config.get("iterate_over", "")
-                items = self._resolve_condition_path(iterate_over, self._build_condition_context())
+                items = get_value_by_path(self._build_condition_context(), iterate_over)
                 if not items:
                     items = []
                 filter_condition = loop_config.get("filter_condition")
@@ -2984,22 +2949,11 @@ class NodeExecutor:
 
             # Try JSONPath first if it starts with $
             if switch_field.strip().startswith("$"):
-                try:
-                    jsonpath_expr = jsonpath_parse(switch_field.strip())
-                    matches = jsonpath_expr.find(context)
-                    if matches:
-                        return matches[0].value
-                    return None
-                except JsonPathParserError as e:
-                    raise ConditionEvaluationError(
-                        condition=switch_field,
-                        node_id=node_id,
-                        reason=f"Invalid JSONPath expression: {e}",
-                        workflow_id=self._workflow_id,
-                    ) from e
+                values = self._jsonpath_values(switch_field.strip(), context, switch_field, node_id)
+                return values[0] if values else None
 
             # Fall back to simple path resolution
-            return self._resolve_condition_path(switch_field, context)
+            return get_value_by_path(context, switch_field)
 
         except ConditionEvaluationError:
             raise

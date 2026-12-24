@@ -34,7 +34,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 | 5 | Workflow builder generator: `--check`, tests, CI | | done | #449 |
 | 6 | Drop `strict` and `retry_failed_workflow`; implement `coerce_types` | #435, #437, #434 | done | #450 |
 | 7 | Remove unused code | #441 step 4 | done | #451 |
-| 8 | Share duplicated code, `RunLimits`, simpler type checks | #441 step 5 | open | |
+| 8 | Share duplicated code, `RunLimits`, simpler type checks | #441 step 5 | done | #452 |
 | 9 | Component constructors and test helpers | #441 step 5 | open | |
 | 10 | Split `node_executor.py` by node type | #441 step 6 | open | |
 | 11 | `accumulate_results` | #436 | open | |
@@ -53,7 +53,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 5. Done: *Changing the workflow builder* in `docs/DEVELOPMENT.md`.
 6. Done: `SchemaValidator.coerce_types`, `_REMOVED_SETTINGS` in `core/workflow_validator.py`.
 7. Done: nothing to look up, only removals.
-8. As listed in #441 step 5, except constructors and test helpers. Also the `WorkflowEngine` constructor: about 100 lines of repeated type checks become one small helper; the error messages stay the same.
+8. Done: `get_value_by_path` (`core/schema_utils.py`), `call_hook` and `_jsonpath_values` (`core/node_executor.py`), `RunLimits` (`core/limits.py`), `_check_argument` (`core/workflow_engine.py`).
 9. The 15 bundled components differ only in `component_name`: a class attribute, signatures unchanged. Shared test builders for `_workflow` (11 files) and `_task` (8) only where they are really the same.
 10. Move only, no behaviour change, `NodeExecutor` stays importable from `core.node_executor`. A PR that can be reviewed as a move. Tests patch names in `core.node_executor` (`AgentComponent`, `RETRY_BACKOFF_SECONDS`, `importlib`): patch them where they are used after the move.
 11. See the issue. Also refuse a loop whose `loop_config` has no `loop_body` (left over from #438): it validates, runs empty iterations and reports success. Check the Studio's template for a new loop first; an empty list may have to stay valid, as `group_nodes: []` does.
@@ -74,6 +74,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **Removed schemas** (#441): `common/confidence.json` and `transformer_input_schema.json`. A schema of your own that refers to the first can use `confidence_level` and `confidence_score` of `common/enums.json`.
 - **Old field names** (#441): `group_execution_strategy`, `condition` in `loop_config` and `component_name` in a prompt source, which the workflow schema already refused, no longer work in `NodeExecutor` and `SchemaResolver` either. Use `group_execution`, `success_condition` and `component`.
 - **Deprecated** (#441): `WORKFLOW_BUILDER_DEFINITION`; use `get_workflow_builder_definition()`. It is no longer in `__all__`, so `from agent_framework.core import *` doesn't bring it along.
+- **`NodeExecutor`** (#441), internal to the engine: its six arguments for time and token limits are one, `limits=RunLimits(...)`. The arguments of `WorkflowEngine` are unchanged.
 
 ## Lessons learned
 
@@ -85,3 +86,4 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **#5.** Change `workflow_builder.json` only in `scripts/rebuild_workflow_builder.py`, then run it; `test_rebuild_workflow_builder.py` fails otherwise. The script validates the definition with the bundled schemas, so change a schema first (task 12: the new limit in `loop_config`).
 - **#6.** To remove a setting that users may have saved, add it to `_REMOVED_SETTINGS`: the schema's own error doesn't say what to do. In `_execute`, `workflow_input` is the input as given (status, checkpoints) and `typed_input` the one the nodes get; a resumed parent finds its child run by the input as given. `test_workflow_input.py` has a small workflow of one function node that needs no model.
 - **#7.** `core/__init__.py` has a module `__getattr__` for the deprecated constant, hidden from mypy by `TYPE_CHECKING`: otherwise mypy accepts any name imported from `agent_framework.core`. Add another deprecated name there (task 14).
+- **#8.** `call_hook` gets the caller's logger, because a test holds that workflow hooks are logged by `core.workflow_engine` and node hooks by `core.node_executor` (task 10: keep the logger names, or say why they change). `DataRouter._navigate_path` stays apart from `get_value_by_path`: it also follows list indices. `ruff` and `pytest` don't see a missing annotation: run `mypy` before each commit.

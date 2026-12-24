@@ -7,7 +7,7 @@ Provides different levels of schema guidance for LLM consumption:
 - Full: Enhanced + JSON paths + descriptions
 """
 
-from typing import Dict
+from typing import Dict, List
 
 from agent_framework.core.schema_utils import extract_field_paths, get_field_schema_by_path
 from agent_framework.core.schema_validator import SchemaValidator
@@ -86,60 +86,7 @@ class SchemaGuidance:
         Returns:
             Formatted string with type and requirement information
         """
-        constraints = self.validator.extract_constraints(self.schema)
-        data_types = self.validator.extract_data_types(self.schema)
-        required_fields = self.validator.extract_required_fields(self.schema)
-        field_paths = extract_field_paths(self.schema)
-
-        # Sort field paths
-        sorted_paths = sorted(field_paths)
-
-        mandatory_lines = []
-        optional_lines = []
-
-        for path in sorted_paths:
-            # Skip the root path
-            if path == "_root":
-                continue
-
-            # Get the simple field name (last part of path)
-            field_name = path.split(".")[-1]
-
-            # Get type information
-            field_type = data_types.get(path, "unknown")
-
-            # Build the field description
-            type_info = f"{field_name} (type: {field_type})"
-
-            # Add constraints if any
-            constraint_text = ""
-            if path in constraints:
-                constraint_text = self._format_constraints(constraints[path])
-
-            # Combine type and constraints
-            if constraint_text:
-                field_desc = f"- {type_info}: {constraint_text}"
-            else:
-                field_desc = f"- {type_info}"
-
-            # Categorize as mandatory or optional
-            if path in required_fields:
-                mandatory_lines.append(field_desc)
-            else:
-                optional_lines.append(field_desc)
-
-        # Build output
-        result = []
-        if mandatory_lines:
-            result.append("Mandatory elements:")
-            result.extend(mandatory_lines)
-        if optional_lines:
-            if result:
-                result.append("")
-            result.append("Optional elements:")
-            result.extend(optional_lines)
-
-        return "\n".join(result) if result else "No schema elements defined"
+        return self._elements_guide(full=False)
 
     def generate_full_guide(self) -> str:
         """
@@ -158,57 +105,32 @@ class SchemaGuidance:
         Returns:
             Formatted string with complete schema information including paths and descriptions
         """
+        return self._elements_guide(full=True)
+
+    def _elements_guide(self, full: bool) -> str:
+        """The enhanced guide, or with ``full`` paths and descriptions the full one."""
         constraints = self.validator.extract_constraints(self.schema)
         data_types = self.validator.extract_data_types(self.schema)
         required_fields = self.validator.extract_required_fields(self.schema)
-        field_paths = extract_field_paths(self.schema)
 
-        # Sort field paths
-        sorted_paths = sorted(field_paths)
+        mandatory_lines: List[str] = []
+        optional_lines: List[str] = []
 
-        mandatory_lines = []
-        optional_lines = []
-
-        for path in sorted_paths:
+        for path in sorted(extract_field_paths(self.schema)):
             # Skip the root path
             if path == "_root":
                 continue
 
-            # Use full path
-            field_path = path
+            name = path if full else path.split(".")[-1]
+            line = f"- {name} (type: {data_types.get(path, 'unknown')})"
+            if constraint_text := self._format_constraints(constraints.get(path, {})):
+                line += f": {constraint_text}"
+            if full:
+                field_schema = get_field_schema_by_path(self.schema, path)
+                if isinstance(field_schema, dict) and field_schema.get("description"):
+                    line += f" // {field_schema['description']}"
 
-            # Get type information
-            field_type = data_types.get(path, "unknown")
-
-            # Get field schema for description
-            field_schema = get_field_schema_by_path(self.schema, path)
-            description = ""
-            if field_schema and isinstance(field_schema, dict):
-                description = field_schema.get("description", "")
-
-            # Build the field description
-            type_info = f"{field_path} (type: {field_type})"
-
-            # Add constraints if any
-            constraint_text = ""
-            if path in constraints:
-                constraint_text = self._format_constraints(constraints[path])
-
-            # Combine type, constraints, and description
-            if constraint_text and description:
-                field_desc = f"- {type_info}: {constraint_text} // {description}"
-            elif constraint_text:
-                field_desc = f"- {type_info}: {constraint_text}"
-            elif description:
-                field_desc = f"- {type_info} // {description}"
-            else:
-                field_desc = f"- {type_info}"
-
-            # Categorize as mandatory or optional
-            if path in required_fields:
-                mandatory_lines.append(field_desc)
-            else:
-                optional_lines.append(field_desc)
+            (mandatory_lines if path in required_fields else optional_lines).append(line)
 
         # Build output
         result = []

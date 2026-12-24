@@ -6,6 +6,7 @@ This module provides result aggregation functionality for workflow nodes.
 import copy
 from typing import Any, Callable, Dict, List, Optional
 
+from .schema_utils import get_value_by_path
 from .workflow_exceptions import AggregationError
 
 
@@ -267,7 +268,7 @@ class ResultAggregator:
         best_result = None
         best_score = float("-inf")
         for result in results:
-            score = self._get_nested_value(result, score_field)
+            score = get_value_by_path(result, score_field)
             if score is not None and score > best_score:
                 best_score = score
                 best_result = result
@@ -319,21 +320,3 @@ class ResultAggregator:
             if key not in concatenated:
                 concatenated[key] = copy.deepcopy(value)
         return concatenated
-
-    def _get_nested_value(self, data: Dict[str, Any], path: str) -> Any:
-        """Get a nested value from a dictionary using dot notation.
-
-        Args:
-            data: The dictionary to search
-            path: Dot-separated path (e.g., "metadata.confidence")
-        Returns:
-            The value at the path, or None if not found
-        """
-        parts = path.split(".")
-        current = data
-        for part in parts:
-            if isinstance(current, dict) and part in current:
-                current = current[part]
-            else:
-                return None
-        return current

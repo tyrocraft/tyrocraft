@@ -57,6 +57,30 @@ class TestWorkflowEngineSetup:
 
             yield str(schema_dir), str(prompt_dir)
 
+    @pytest.mark.parametrize(
+        "argument, value, message",
+        [
+            ("schema_loader", 1, "<class 'int'>. Must be SchemaLoader-instance."),
+            ("prompt_loader", 1, "<class 'int'>. Must be PromptLoader-instance."),
+            ("memory", 1, "<class 'int'>. Must be NodeMemory-instance."),
+            ("status_logger", 1, "<class 'int'>. Must be WorkflowStatusLogger-instance."),
+            ("escalations", 1, "<class 'int'>. Must be EscalationStore-instance."),
+            ("max_parallel", 0, "<class 'int'>. Must be positive int-type."),
+            ("max_parallel", None, "<class 'NoneType'>. Must be positive int-type."),
+            ("default_timeout_seconds", 1.5, "<class 'float'>. Must be positive int-type."),
+            ("timeout_override_seconds", 0, "0. Must be positive int-type."),
+            ("default_max_tokens", "5", "'5'. Must be positive int-type."),
+            ("model_registry_path", " ", "<class 'str'>. Must be non-empty str-type."),
+            ("default_model", 1, "<class 'int'>. Must be non-empty str-type."),
+            ("allow_import_hooks", None, "<class 'NoneType'>. Must be bool-type."),
+            ("model_endpoints", [], "<class 'list'>. Must be Mapping-type."),
+        ],
+    )
+    def test_invalid_argument(self, argument, value, message):
+        with pytest.raises(AssertionError) as error:
+            WorkflowEngine(llm_client=Mock(spec=OpenAI), **{argument: value})
+        assert str(error.value) == f"Invalid {argument}: {message}"
+
     def test_initialization_defaults(self, temp_dirs):
         """Test initialization with default parameters."""
 
@@ -4891,7 +4915,9 @@ class TestModelEndpointRouting:
             WorkflowEngine(
                 llm_client=Mock(spec=OpenAI), default_model="gpt-4", model_endpoints={"m": object()}
             )
-        with pytest.raises(AssertionError, match="model_endpoints"):
+        with pytest.raises(
+            AssertionError, match="Invalid model_endpoints key: ''. Must be non-empty str-type."
+        ):
             WorkflowEngine(
                 llm_client=Mock(spec=OpenAI),
                 default_model="gpt-4",
