@@ -1,0 +1,47 @@
+# Improvement handover
+
+The living handover between the tasks of the improvement umbrella (scheduled workflows that improve the agent memory): scope, decisions, status and lessons learned. **Read this whole file first. Update it in your PR before you finish.**
+
+## Rules
+
+- **Branches.** The integration branch is `claude/improvement-integration`. Each task has its own branch `claude/improvement-<n>-<topic>`, created from the latest integration branch, and a PR **into the integration branch**, never into `main`. The user merges the umbrella PR into `main`.
+- **Strictly sequential**, in the order of the status table. Before a task, check its instructions below against the code as it is now; after it, correct those of the next tasks.
+- **Gate.** The checks of `scripts/ci_local.sh` must pass for the current commit (five ✅); post the summary as a PR comment, then squash-merge.
+- **Never lose work.** Commit and push after every step.
+- See also the lessons learned of the [memory handover](MEMORY_HANDOVER.md).
+
+## Decisions of the user
+
+1. **Two workflows, shared core**: workflow level and node level, both call one sub-workflow per target.
+2. **Participation**: every workflow with memory on; a memory setting opts out.
+3. **Node level**: only nodes with the same prompt and output schema in two or more workflows. Lessons cross over only as suggestions a person approves.
+4. **Approved lessons are measured** (control group); pinning is a separate choice. Lessons approved before stay pinned.
+5. **Prompt and schema fixes** go to the Inbox as recommendations, through a new MCP tool.
+6. **Real MCP**: the improvement workflows call the Studio's `/mcp` through a default `mcp.json`, never the use cases directly. The Studio serves it by default; a setting switches it off, which pauses improvement. Its tools are not offered to the workflow builder.
+7. **Schedules are shipped**: nothing to set up; the user only changes or turns them off. A deleted one stays deleted.
+8. **Tool node**: a node that calls one MCP tool without an LLM, with the approval rules of task nodes.
+
+## Status
+
+| # | Task | Status | PR |
+|---|---|---|---|
+| 1 | Decision log and acceptance rates | open | |
+| 2 | Approved lessons are measured | open | |
+| 3 | Prompt and schema fixes as recommendations, with an MCP tool | open | |
+| 4 | MCP server on by default, default `mcp.json`, setting | open | |
+| 5 | Tool node | open | |
+| 6 | Shared core and workflow-level improvement, with its schedule | open | |
+| 7 | Node-level improvement, with its schedule | open | |
+
+## Tasks
+
+1. One collection for decisions on lessons, suggestions and recommendations: kind, source, workflow, node, decision, person, time and what was decided on. It survives a deleted lesson and a returned recommendation. Acceptance rates per kind and source: shown only, nothing is tuned by them. `get_lessons` or a new MCP tool gives the declined ones, so that nobody suggests them again in other words. The Studio records when a recommendation is applied.
+2. `review(approve=True)` no longer pins. An approved lesson has no error to count, so it never retires by itself, holds for any fingerprint and takes part in the control group.
+3. A recommendation with `source`, suggested wording and evidence, next to the rules' ones: it survives `refresh_recommendations`, can be dismissed and counts in the acceptance rate.
+4. `/mcp` on the Studio's port. Default `mcp.json` with `${AGENT_FRAMEWORK_MCP_URL}` (new: `${...}` in `url`), merged with the user's file, whose entries win. `mcp` joins the `studio` extra.
+5. See decision 8.
+6. An MCP tool lists the targets (weakest first, without those that have no new runs since their last review), a loop runs the shared core on each; 20 targets, 3 suggestions per target. The improvement workflows never improve themselves. Schedule: Mondays 10:07 local time, made once per project, runs once at the next start if it was missed, and waits without failing while there is no model or the MCP server is off.
+7. The same per fingerprint. Schedule: Tuesdays 10:07.
+
+## Lessons learned
+
