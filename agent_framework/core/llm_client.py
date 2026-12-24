@@ -21,7 +21,8 @@ import asyncio
 import concurrent.futures
 import inspect
 import threading
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Coroutine, Optional, Protocol, Set, TypeVar
 
@@ -170,12 +171,20 @@ def as_sync_client(client: Any) -> Any:
     return SyncLLMClient(client) if is_async_client(client) else client
 
 
+#: The threads requests of synchronous clients wait in, started as needed. Not asyncio's
+#: own: it has CPU count + 4 (at most 32), whatever ``max_parallel`` allows, and store
+#: writes would wait for a free one behind the requests.
+_REQUEST_THREADS = concurrent.futures.ThreadPoolExecutor(
+    max_workers=256, thread_name_prefix="llm-request"
+)
+
+
 async def create_async(client: Any, **params: Any) -> Any:
     """Await ``client.chat.completions.create(**params)`` without blocking the loop.
 
     A :class:`SyncLLMClient`'s request runs on :data:`LLM_LOOP` (where its async
     client's connections live), an async client's on this loop, a synchronous
-    client's in a thread (``asyncio.to_thread``; not abortable: the thread runs on
+    client's in a thread (one of up to 256; not abortable: the thread runs on
     when the awaiting task is cancelled). Cancelling the awaiting task cancels the
     request of an async client.
     """
@@ -187,7 +196,8 @@ async def create_async(client: Any, **params: Any) -> Any:
         return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(request, loop))
     if is_async_client(client):
         return await client.chat.completions.create(**params)
-    return await asyncio.to_thread(client.chat.completions.create, **params)
+    create = partial(copy_context().run, client.chat.completions.create, **params)
+    return await asyncio.get_running_loop().run_in_executor(_REQUEST_THREADS, create)
 
 
 def openai_client(base_url: Optional[str], api_key: str, **options: Any) -> SyncLLMClient:

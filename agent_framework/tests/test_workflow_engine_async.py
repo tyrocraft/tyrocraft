@@ -158,6 +158,22 @@ def test_max_parallel_bounds_the_running_nodes(make_engine):
     assert client.max_active == 2
 
 
+def test_requests_of_a_synchronous_client_run_at_the_same_time(make_engine):
+    # More than asyncio's own threads (at most 32); each request waits for all the others
+    together = threading.Barrier(40, timeout=10)
+
+    def create(**params: Any) -> Any:
+        together.wait()
+        return _response('{"result": "ok"}')
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    nodes = [_task(f"n{i}") for i in range(40)]
+
+    result = make_engine(client, max_parallel=40).execute(_workflow("parallel", nodes), {})
+
+    assert result.success, result.error
+
+
 class GatedClient(SlowAsyncClient):
     """Answers a node's request (its prompt names it) once the node it is gated by was asked."""
 

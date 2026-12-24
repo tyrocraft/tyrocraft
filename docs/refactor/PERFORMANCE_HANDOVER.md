@@ -20,7 +20,7 @@ The living handover between the tasks of the performance umbrella: scope, status
 | 2 | Share resolved schemas between engines | done | #399 |
 | 3 | Check each JSON Schema once | done | #400 |
 | 4 | DAG scheduler: start a node once its dependencies are done | done | #401 |
-| 5 | Synchronous LLM clients: threads follow `max_parallel` | open | |
+| 5 | Synchronous LLM clients: threads follow `max_parallel` | done | #402 |
 | 6 | Studio reads don't take SQLite's write lock | open | |
 | 7 | Run lists: apply the limit in the store query | open | |
 | 8 | Run page: don't load the nodes' payload data | open | |
@@ -46,3 +46,4 @@ Numbers: 4 cores, Python 3.11, simulated LLM.
 - Don't spread the test files over processes with `pytest-xdist`: tests rely on the order (`test_application_logs` on log handlers) and on timing (`test_page_layouts` runs a browser). Fixed alphabetical parts work: up to `test_status_logger`, `test_studio`, the rest. If a part fails, the serial `ci_local.sh` decides. Merge only if `.ci_local.md` shows five ✅ for the current commit: PR #398 was merged too early by a script that did not stop on ❌ (checked and green afterwards).
 - **#3.** `schema_validator.check_schema` replaces `Draft7Validator.check_schema`; use it for new code too.
 - **#4.** Conditions, switches and loops may read outputs of nodes they do not depend on (validation does not check them); only the waves had ordered those. `_undeclared_reads` keeps that order. Tests control the order with `GatedClient` (a request is answered once another node asked), not with sleeps.
+- **#5.** Requests of synchronous clients wait in `llm_client._REQUEST_THREADS` (up to 256 threads, started on demand). Hooks, node functions and store work still use asyncio's default threads (CPU count + 4): many long blocking node functions at once would queue there.
