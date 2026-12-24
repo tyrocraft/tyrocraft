@@ -56,7 +56,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 8. As listed in #441 step 5, except constructors and test helpers. Also the `WorkflowEngine` constructor: about 100 lines of repeated type checks become one small helper; the error messages stay the same.
 9. The 15 bundled components differ only in `component_name`: a class attribute, signatures unchanged. Shared test builders for `_workflow` (11 files) and `_task` (8) only where they are really the same.
 10. Move only, no behaviour change, `NodeExecutor` stays importable from `core.node_executor`. A PR that can be reviewed as a move. Tests patch names in `core.node_executor` (`AgentComponent`, `RETRY_BACKOFF_SECONDS`, `importlib`): patch them where they are used after the move.
-11. See the issue.
+11. See the issue. Also refuse a loop whose `loop_config` has no `loop_body` (left over from #438): it validates, runs empty iterations and reports success. Check the Studio's template for a new loop first; an empty list may have to stay valid, as `group_nodes: []` does.
 12. See the issue and decision 5. The builder's limit is set in the generator script. The checkpoint path and iteration are in the context variable `current_path`. For cancel and resume see `_lose_worker` and `KeptCheckpoints` in `test_checkpoints.py`: a checkpoint is written after the answer, so wait for it before cancelling.
 13. See decision 1. Suggested: a package that doesn't pull the Studio extra into the use cases; check what `runtime` and `application` may import (ADR 0001). `core` must not import the moved modules. Settle where #444 goes.
 14. See decision 6. Documented imports from submodules (e.g. `EscalationStore`) are exported. A test holds the list, and the docs and examples use only it.
