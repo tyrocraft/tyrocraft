@@ -816,7 +816,7 @@ class TestSQLiteStore:
             engine.insert("runs", {"run_id": "r1"})
             sql = "SELECT id FROM documents WHERE collection = ? AND json_extract(doc, '$.\"run_id\"') = ?"
             plan = engine._conn.execute(f"EXPLAIN QUERY PLAN {sql}", ("runs", "r1")).fetchall()
-            assert "USING INDEX documents_" in plan[0][-1]
+            assert "INDEX documents_" in plan[0][-1]
             indexes = engine._conn.execute(
                 "SELECT count(*) FROM sqlite_master WHERE name LIKE 'documents_%'"
             ).fetchone()[0]
