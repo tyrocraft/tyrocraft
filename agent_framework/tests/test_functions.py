@@ -119,6 +119,22 @@ def test_a_function_error_keeps_its_output() -> None:
     assert result.node_results["add"].attempts in (0, 1)
 
 
+def test_a_function_that_raises_stop_iteration_fails_its_node() -> None:
+    """#462: the run used to hang on Python 3.11 and 3.12."""
+
+    def first_match(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        return next(match for match in [] if match)
+
+    engine = _engine()
+    engine.register_function("first_match", first_match)
+    run = engine.execute_async(_workflow("first_match"), {"a": 1, "b": 2})
+    result = asyncio.run(asyncio.wait_for(run, 10))
+
+    assert not result.success
+    assert "Node 'add'" in str(result.error)
+    assert "first_match raised StopIteration" in str(result.error)
+
+
 def test_export_inlines_the_output_schema() -> None:
     workflow = _workflow(
         "add", output_schema={"source_type": "file", "file_path": "common/tools.json"}

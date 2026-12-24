@@ -21,7 +21,7 @@ Bulk-formatting commits are listed in `.git-blame-ignore-revs`; run `git config 
 ## Writing code
 
 - **Blocking and async versions side by side.** The engine is async; the blocking API (`execute`, `wait`, `call`) stays for library users. Write logic that both need once, as a step function of [`core/effects.py`](../agent_framework/core/effects.py). It must not catch `BaseException`, or a cancellation gets lost.
-- **No blocking calls in `async def`.** Ruff's `ASYNC` rules don't see store or file access inside our own functions: run those with `asyncio.to_thread`.
+- **No blocking calls in `async def`.** Ruff's `ASYNC` rules don't see store or file access inside our own functions: run those with `asyncio.to_thread`, and code that users provide with `effects.in_thread`.
 - **Stores.** Users have their own `NoSQLEngine`s: give it no new abstract methods or arguments. Add a method with a default built on `find`, and override it in `SQLiteEngine` where SQL is faster. After a change to queries or indexes, measure all frequent queries, not only the one to fix.
 - **Models.** Responses are validated, so a field typed too narrowly turns a correct answer into a 500: use `Optional[...] = None` for what may be missing and `Number` for what may be whole.
 - **Dependencies.** Declare every package the code imports in `pyproject.toml`, also one that another dependency brings along (`test_packaging.py`).

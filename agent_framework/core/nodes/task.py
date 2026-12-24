@@ -26,6 +26,7 @@ from ..agent_memory import (
 )
 from ..assets import content_hash
 from ..data_router import DataRouter
+from ..effects import in_thread
 from ..llm_client import SyncLLMClient
 from ..mcp_tools import NodeToolbox
 from ..model_discovery import client_endpoint, reported_max_tokens
@@ -96,7 +97,7 @@ async def _execute_component(component: AgentComponent, input_data: Dict[str, An
     """Await the component's ``execute_async``; one without it executes in a thread."""
     if inspect.iscoroutinefunction(getattr(component, "execute_async", None)):
         return await component.execute_async(input_data)
-    return await asyncio.to_thread(component.execute, input_data)
+    return await in_thread(component.execute, input_data)
 
 
 def _reviewer_note_prompt() -> str:

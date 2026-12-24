@@ -11,6 +11,8 @@ An effect's error is thrown into the generator at its ``yield``, which may handl
 
 import asyncio
 import inspect
+from concurrent.futures import Executor
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Generator, Optional, TypeVar
 
@@ -60,15 +62,34 @@ async def drive_async(steps: "Steps[T]") -> T:
             if effect.arun is not None:
                 result = await effect.arun()
             else:
-                result = await asyncio.to_thread(effect.run)
+                result = await in_thread(effect.run)
             value, send = result, steps.send
         except BaseException as e:  # noqa: BLE001 - handed to the step function
             value, send = e, steps.throw
+
+
+async def in_thread(
+    function: Callable[..., T], *args: Any, executor: Optional[Executor] = None, **kwargs: Any
+) -> T:
+    """``asyncio.to_thread`` for code of users, optionally in the threads of ``executor``.
+
+    A ``StopIteration`` is raised as a RuntimeError, as Python does for coroutines:
+    before 3.13 a future can't take it, and the awaiting task would never go on.
+    """
+
+    def run() -> T:
+        try:
+            return function(*args, **kwargs)
+        except StopIteration as e:
+            name = getattr(function, "__qualname__", repr(function))
+            raise RuntimeError(f"{name} raised StopIteration") from e
+
+    return await asyncio.get_running_loop().run_in_executor(executor, copy_context().run, run)
 
 
 async def call(function: Callable[..., Any], *args: Any) -> Any:
     """Await ``function(*args)``: a coroutine function on this loop, any other in a thread."""
     if inspect.iscoroutinefunction(inspect.unwrap(function)):
         return await function(*args)
-    result = await asyncio.to_thread(function, *args)
+    result = await in_thread(function, *args)
     return await result if inspect.isawaitable(result) else result
