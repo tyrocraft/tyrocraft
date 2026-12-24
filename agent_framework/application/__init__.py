@@ -3,7 +3,8 @@
 One module per area (``application/<area>.py``) holds plain functions
 ``op(ctx: AppContext, ...) -> dict``. They raise
 :class:`~agent_framework.application.errors.ApplicationError` and never return
-HTTP responses; each adapter maps the errors itself (see ADR 0001).
+HTTP responses; each adapter maps the errors itself (see ADR 0001). What only the use
+cases need is beside them: :mod:`.improvement_targets` and :mod:`.workflow_export`.
 """
 
 from .context import AppContext

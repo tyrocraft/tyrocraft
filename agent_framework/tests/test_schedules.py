@@ -1,4 +1,4 @@
-"""Tests for scheduled workflow runs (agent_framework.core.schedules)."""
+"""Tests for scheduled workflow runs (agent_framework.runtime.scheduler)."""
 
 import threading
 import time
@@ -9,10 +9,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from agent_framework.core.leases import Lease, LeaseLost
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from agent_framework.core.records import Schedule
-from agent_framework.core.schedules import (
+from agent_framework.runtime.leases import Lease, LeaseLost
+from agent_framework.runtime.scheduler import (
     Cron,
     CronError,
     ScheduleError,

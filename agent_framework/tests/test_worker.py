@@ -15,10 +15,12 @@ from agent_framework.application import runs as runs_uc
 from agent_framework.application import workflows as workflows_uc
 from agent_framework.application.context import AppContext
 from agent_framework.application.models import Escalation
+from agent_framework.core import recommendations
 from agent_framework.core.nosql_engine import SQLiteEngine, TinyDBEngine
 from agent_framework.core.status_logger import WorkflowStatusLogger
 from agent_framework.runtime.worker import CLAIMED, DONE, QUEUED, JobQueue, Worker
 from agent_framework.tests.records import plain
+from agent_framework.tests.test_example_workflows import schema_driven_llm
 
 EXAMPLES = Path(__file__).parents[1] / "workflows" / "templates"
 SUMMARY, APPROVAL = "single_task_summary.json", "approval.json"
@@ -214,6 +216,26 @@ def test_a_run_started_in_one_process_finishes_in_a_worker_in_another(
 
     _wait_for(lambda: _status(ctx, run_id) == "succeeded")
     assert _finished_job(ctx, run_id)["attempts"] == 1
+
+
+def test_runs_of_a_worker_refresh_the_recommendations(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run of a worker without a Studio, as CLI, MCP server, schedules and builds queue it."""
+    refreshed: List[str] = []
+    monkeypatch.setattr(
+        recommendations, "refresh_recommendations", lambda status, flow: refreshed.append(flow)
+    )
+    workflow = json.loads((EXAMPLES / SUMMARY).read_text())
+    ctx.llm_client = schema_driven_llm(workflow)
+    run_id = runs_uc.start_run(ctx, SUMMARY, _example(ctx, SUMMARY))
+    assert refreshed == []
+
+    ctx.worker(poll_seconds=0.05)
+
+    _wait_for(lambda: refreshed)
+    assert _status(ctx, run_id) == "succeeded"
+    assert refreshed == [workflow["workflow_id"]]
 
 
 def test_cancelling_from_another_process(

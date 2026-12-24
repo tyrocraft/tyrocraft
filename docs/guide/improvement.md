@@ -43,4 +43,4 @@ Three prebuilt workflows use the framework's own [MCP server](mcp.md#mcp-server)
 
 Only the `analyse` node uses a model; the others are [tool nodes](../../agent_framework/docs/workflow_definition_schema.md#tool-node), so the model needs no tool calling. They have agent memory of their own, but are never reviewed themselves.
 
-An AI assistant connected to the MCP server can do the same with these tools. `agent-framework improvement targets`, `evidence` and `review` and `/api/improvement/targets` give the same data. In Python, `agent_framework.application.improvement` has the use cases and `agent_framework.core.improvement` what counts as a reason for a review.
+An AI assistant connected to the MCP server can do the same with these tools. `agent-framework improvement targets`, `evidence` and `review` and `/api/improvement/targets` give the same data. In Python, `agent_framework.application.improvement` has the use cases and `agent_framework.application.improvement_targets` what counts as a reason for a review.

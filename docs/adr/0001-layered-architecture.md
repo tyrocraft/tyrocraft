@@ -1,6 +1,6 @@
 # ADR 0001: One application core behind CLI, API and MCP
 
-- **Status:** Accepted; implemented (#221). Decisions 1, 4, 5 and 6 revised on 2026-12-20 after implementation, see [Revisions](#revisions). Open work: the [Roadmap](../ROADMAP.md)
+- **Status:** Accepted; implemented (#221). Decisions 1, 4, 5 and 6 revised on 2026-12-20 after implementation, the layout on 2026-12-24, see [Revisions](#revisions). Open work: the [Roadmap](../ROADMAP.md)
 - **Date:** 2026-12-16
 - **Issue:** #214
 
@@ -254,3 +254,12 @@ maintainer):
   outbox written in the change's transaction, but run status and analytics
   are read from the records, never built from events, and old events are
   deleted by retention.
+
+**2026-12-24, Studio extras out of `core`** (#441):
+
+- **7 (target layout):** `core/` stays one package, the library: the domain,
+  ports and adapters are its modules. It imports no other layer. What only the
+  Studio, CLI and MCP server need is outside: the scheduler and the leases in
+  `runtime/` with the worker, the review of improvement targets and the export
+  of self-contained workflows in `application/`. `runtime/` gets the use cases
+  it runs as callbacks and doesn't import `application/`.

@@ -23,7 +23,7 @@ stays due, says what it waits for and starts its run as soon as it can.
 
 Several schedulers (Studio processes, API workers) may share one store: before
 it starts runs, a scheduler takes the store's ``scheduler``
-:class:`~agent_framework.core.leases.Lease`, and only its holder (the leader)
+:class:`~agent_framework.runtime.leases.Lease`, and only its holder (the leader)
 fires schedules. The leader renews the lease on every tick and releases it on
 :meth:`Scheduler.stop`; if it dies, the lease expires after ``lease_seconds``.
 Each launch (writing the run's job) and its schedule update happen in one store
@@ -50,9 +50,9 @@ from time import monotonic
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
+from ..core.nosql_engine import NoSQLEngine
+from ..core.records import Schedule
 from .leases import Lease, LeaseLost, default_holder
-from .nosql_engine import NoSQLEngine
-from .records import Schedule
 
 __all__ = [
     "OVERLAP_POLICIES",

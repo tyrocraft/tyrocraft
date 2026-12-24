@@ -70,7 +70,6 @@ from .node_executor import (
     timeout_to_seconds,
 )
 from .prompt_loader import PromptLoader
-from .recommendations import refresh_recommendations
 from .result_aggregator import ResultAggregator
 from .resume import Resumption
 from .schema_loader import SchemaLoader
@@ -203,7 +202,7 @@ class WorkflowEngine:
         prompt_dirs: Optional[Sequence[Union[str, Path]]] = None,
         escalations: Optional[EscalationStore] = None,
         assets: Optional[AssetCatalog] = None,
-        recommendations: Union[bool, Mapping[str, Any]] = True,
+        recommendations: Union[bool, Mapping[str, Any]] = False,
         checkpoints: Optional[CheckpointStore] = None,
         workflows_dir: Optional[Union[str, Path]] = None,
         default_node_timeout_seconds: Optional[int] = None,
@@ -280,11 +279,11 @@ class WorkflowEngine:
             memory: Optional NodeMemory: task nodes record lessons about their
                 runs and get the most relevant ones in their system prompt,
                 per workflow_id and node (see ``global_config.memory``)
-            recommendations: With a status logger and ``escalations``, refresh
-                the workflow's recommendations Inbox item after each run but
-                dry runs (see ``agent_framework.core.recommendations``); a
-                mapping gives the options (``last``, ``delta``,
-                ``min_executions``, ``error_share``); False: never
+            recommendations: True, with a status logger and ``escalations``:
+                refresh the workflow's recommendations Inbox item after each run
+                but dry runs (see ``agent_framework.core.recommendations``); a
+                mapping, even an empty one, does too and gives the options
+                (``last``, ``delta``, ``min_executions``, ``error_share``)
             checkpoints: Save a checkpoint after each finished top-level node and
                 group or loop body member; a run executed again under its run ID
                 (re-claimed by a worker) restores them and skips those nodes (see
@@ -816,6 +815,8 @@ class WorkflowEngine:
                 and self._escalations is not None
                 and not isinstance(self._llm_client, DryRunClient)
             ):
+                from .recommendations import refresh_recommendations  # only if switched on
+
                 options = (
                     dict(self._recommendations)
                     if isinstance(self._recommendations, Mapping)

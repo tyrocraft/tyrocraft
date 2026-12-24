@@ -3,7 +3,7 @@
 A job is a document in the store's ``jobs`` collection, written in the same
 transaction as the queued run it executes (see
 :func:`agent_framework.application.runs.start_run`). A :class:`Worker` claims
-queued jobs with a lease (:class:`~agent_framework.core.leases.Lease` on the
+queued jobs with a lease (:class:`~agent_framework.runtime.leases.Lease` on the
 job document's ``holder``/``expires_at``/``token``), renews the lease while it
 works, and marks the job done at the end. A job whose lease expired (its worker died) is claimed again
 by any worker. On SQLite (WAL) several processes can share the queue: a claim
@@ -20,8 +20,8 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any, Awaitable, Callable, Dict, Optional, Set
 
-from ..core.leases import EXPIRES_AT, HOLDER, TOKEN, Lease, expired
 from ..core.nosql_engine import NoSQLEngine
+from .leases import EXPIRES_AT, HOLDER, TOKEN, Lease, expired
 
 #: Where jobs live, in the store runs write to
 JOBS_COLLECTION = "jobs"

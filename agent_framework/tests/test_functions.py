@@ -5,6 +5,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from agent_framework.application.workflow_export import inline_references
 from agent_framework.core.functions import (
     BUILTIN_FUNCTIONS,
     FunctionContext,
@@ -12,7 +13,6 @@ from agent_framework.core.functions import (
     assemble_workflow_function,
 )
 from agent_framework.core.workflow_engine import WorkflowEngine
-from agent_framework.core.workflow_export import inline_references
 from agent_framework.core.workflow_validator import WorkflowValidator
 from agent_framework.dry_run import DryRunClient
 

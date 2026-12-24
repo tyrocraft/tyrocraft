@@ -6,7 +6,7 @@ a model of :mod:`.models`; failures raise :mod:`~agent_framework.application.err
 
 A schedule is saved only if its workflow passes the run preflight and, unless it
 allows overlapping runs, it doesn't run more often than its runs take (p95). The
-app's :class:`~agent_framework.core.schedules.Scheduler` starts due schedules'
+app's :class:`~agent_framework.runtime.scheduler.Scheduler` starts due schedules'
 runs through :func:`launch_scheduled` and asks :func:`run_active` about them.
 
 The framework ships the schedules in :data:`BUNDLED`; :func:`ship_schedules` adds each to
@@ -20,7 +20,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.analytics import workflow_analytics
 from ..core.model_discovery import client_endpoint
-from ..core.schedules import (
+from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
+from ..runtime.scheduler import (
     Cron,
     CronError,
     ScheduleError,
@@ -29,7 +30,6 @@ from ..core.schedules import (
     local_timezone,
     min_interval_seconds,
 )
-from ..core.status_logger import QUEUED, RUNNING, SUSPENDED, WorkflowStatusLogger
 from . import runs
 from .errors import BadRequest, Invalid, NotFound
 from .models import Deleted, SavedSchedule, Schedule, ScheduleCheck, ScheduleList, dump

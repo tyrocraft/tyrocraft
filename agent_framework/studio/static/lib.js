@@ -315,7 +315,8 @@
   // The part of the process that wrote a record outside a run, by its logger
   function logOrigin(logger) {
     if (/^agent_framework\.runtime\.worker/.test(logger)) return "Worker";
-    if (/^agent_framework\.core\.schedules/.test(logger)) return "Scheduler";
+    // core.schedules: the scheduler's logger in records of older versions
+    if (/^agent_framework\.(runtime\.scheduler|core\.schedules)/.test(logger)) return "Scheduler";
     if (/^agent_framework(\.|$)/.test(logger)) return "Studio";
     return /^uvicorn/.test(logger) ? "Server" : String(logger || "").split(".")[0];
   }

@@ -13,9 +13,9 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
-from .prompt_loader import DEFAULT_PROMPT_DIRECTORY, PromptLoader
-from .schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
-from .schema_resolver import SchemaResolver
+from ..core.prompt_loader import DEFAULT_PROMPT_DIRECTORY, PromptLoader
+from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
+from ..core.schema_resolver import SchemaResolver
 
 __all__ = ["UnresolvedReferences", "inline_references"]
 

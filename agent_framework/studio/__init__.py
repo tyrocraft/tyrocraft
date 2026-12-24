@@ -53,7 +53,7 @@ JSON API (``GET`` unless noted):
   with ``$ref`` resolved
 - ``/api/workflows/{file}/export?mode=stored|self_contained``: one of those
   files as an attachment, as saved or with its schema and prompt references
-  inlined (:func:`~agent_framework.core.workflow_export.inline_references`);
+  inlined (:func:`~agent_framework.application.workflow_export.inline_references`);
   422 with the ``errors`` if some resolve to nothing
 - ``/api/schemas``: every schema the schema loader can load (your schema
   directories first, then the bundled ones; the first with a name wins), each
@@ -131,7 +131,7 @@ JSON API (``GET`` unless noted):
 - ``POST /api/escalations/{id}/claim``, ``/release``, ``/resolve``:
   ``{"responder", "action", "response", "idempotency_key"}`` (404 unknown,
   409 conflict, 422 with the ``errors`` of an invalid response)
-- ``/api/schedules``: the schedules (:mod:`agent_framework.core.schedules`)
+- ``/api/schedules``: the schedules (:mod:`agent_framework.runtime.scheduler`)
   and the ``timezone`` new ones default to; ``POST /api/schedules``
   ``{"workflow_file", "cron", "timezone", "input", "overlap", "enabled"}``
   creates one (201), ``GET``/``PUT``/``DELETE /api/schedules/{id}`` reads,
@@ -177,10 +177,10 @@ from ..application import schedules as schedules_uc
 from ..application.context import AppContext
 from ..application.workflows import load_workflows, scan_workflows
 from ..core.agent_component import ChatCompletionsClient
-from ..core.schedules import Scheduler, ScheduleStore
 from ..interfaces.api import create_api
 from ..interfaces.api.base import MAX_BODY_BYTES as MAX_VALIDATE_BYTES
 from ..interfaces.api.base import error_response
+from ..runtime.scheduler import Scheduler, ScheduleStore
 from .mcp import McpEndpoint
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"

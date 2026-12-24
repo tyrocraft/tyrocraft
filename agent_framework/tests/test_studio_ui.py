@@ -648,7 +648,8 @@ def test_log_helpers() -> None:
         ("errorLine", [traceback]),
         ("errorLine", ["just text"]),
         ("logOrigin", ["agent_framework.runtime.worker"]),
-        ("logOrigin", ["agent_framework.core.schedules"]),
+        ("logOrigin", ["agent_framework.runtime.scheduler"]),
+        ("logOrigin", ["agent_framework.core.schedules"]),  # a record of an older version
         ("logOrigin", ["agent_framework.application.settings"]),
         ("logOrigin", ["uvicorn.error"]),
         ("logOrigin", ["httpx"]),
@@ -656,7 +657,7 @@ def test_log_helpers() -> None:
     assert re.fullmatch(r"\d\d:\d5:09\.042", today)
     assert re.fullmatch(r"\d+ Dec \d\d:\d5:09\.000", yesterday)
     assert (error, plain) == ("ValueError: two problems", "just text")
-    assert origins == ["Worker", "Scheduler", "Studio", "Server", "httpx"]
+    assert origins == ["Worker", "Scheduler", "Scheduler", "Studio", "Server", "httpx"]
 
 
 def _function(source: str, name: str) -> str:

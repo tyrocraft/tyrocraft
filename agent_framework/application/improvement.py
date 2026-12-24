@@ -3,7 +3,7 @@
 The prebuilt improvement workflows call them over MCP. Every use case takes the
 :class:`~agent_framework.application.context.AppContext` first and returns a model of
 :mod:`.models`; failures raise :mod:`~agent_framework.application.errors`. What is a
-target, and what is known about it: :mod:`agent_framework.core.improvement`.
+target, and what is known about it: :mod:`agent_framework.application.improvement_targets`.
 """
 
 from contextlib import contextmanager
@@ -11,17 +11,17 @@ from typing import Any, Dict, Iterator
 
 from ..core.agent_memory import checked_lesson
 from ..core.analytics import DRY_RUN_TAG
-from ..core.improvement import SCOPES, WORKFLOWS, Improvement, takes_part
 from ..core.status_logger import WorkflowStatusLogger
-from ..core.workflow_export import UnresolvedReferences, inline_references
 from .context import AppContext
 from .errors import BadRequest, Invalid, NotFound
+from .improvement_targets import SCOPES, WORKFLOWS, Improvement, takes_part
 from .models import (
     ImprovementEvidence,
     ImprovementReview,
     ImprovementTarget,
     ImprovementTargetList,
 )
+from .workflow_export import UnresolvedReferences, inline_references
 from .workflows import by_id_and_version
 
 

@@ -39,7 +39,7 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 | 10 | Split `node_executor.py` by node type | #441 step 6 | done | #454 |
 | 11 | `accumulate_results` | #436 | done | #455 |
 | 12 | Parallel `for_each` iterations | #443 | done | #456 |
-| 13 | Studio extras out of `core`, recommendations opt-in | #441 steps 2, 3 | open | |
+| 13 | Studio extras out of `core`, recommendations opt-in | #441 steps 2, 3 | done | #457 |
 | 14 | Public API of `agent_framework.core` | #441 step 1 | open | |
 | 15 | Recommend how to make a workflow faster | #444 | open | |
 | 16 | Final check, remove this handover | | open | |
@@ -58,9 +58,14 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 10. Done: `core/nodes/`, one module for each node type; its `__init__.py` says how to add one.
 11. Done: `_loop_output` in `core/nodes/loop.py`; `loop_body` is required in `common/workflow.json`.
 12. Done: `_execute_for_each` and `_run_side_by_side` in `core/nodes/loop.py`, `DataRouter.own_layer`, `_loop` in `core/resume.py`; tests in `test_parallel_loops.py`.
-13. See decision 1. Suggested: a package that doesn't pull the Studio extra into the use cases; check what `runtime` and `application` may import (ADR 0001). `core` must not import the moved modules. Settle where #444 goes.
-14. See decision 6. Documented imports from submodules (e.g. `EscalationStore`) are exported. A test holds the list, and the docs and examples use only it. The deprecated `WORKFLOW_BUILDER_DEFINITION` stays out of `__all__`.
-15. See the issue. Recommendations live where task 13 put them.
+13. Done: `runtime/scheduler.py`, `runtime/leases.py`, `application/workflow_export.py`, `application/improvement_targets.py`; `test_layers.py` holds what `core` and `runtime` may import.
+14. See decision 6. Documented imports from submodules (e.g. `EscalationStore`) are exported. A test holds the list, and the docs and examples use only it. The deprecated `WORKFLOW_BUILDER_DEFINITION` stays out of `__all__`. `workflow_analytics` stays exported and lazy (`__getattr__` in `core/__init__.py`): a new export must not load `analytics` or `recommendations` with the engine (`test_layers.py`).
+15. See the issue. All of it belongs in `core`, in three places:
+    - **Critical path by time**: `DependencyGraph.get_critical_path` (`core/dependency_graph.py`) gets optional durations per node and stays pure; without them it counts nodes as today. The medians come from the recorded executions (`_node_executions` in `core/analytics.py`).
+    - **The `speed` rule**: a function beside the other rules in `core/recommendations.py`, called by `recommendations()`. The rules see only recorded runs, not the workflow definition, which this one needs: pass it as an optional argument, without it there is no `speed` rule. The callers have it: the engine at its `refresh_recommendations` call (`workflow_definition`), the use cases in `application/analytics.py` through `ctx.workflow_files()`. `without_dismissed` calls `recommendations()` again and needs it too.
+    - **What a node reads**: `WorkflowEngine._undeclared_reads` is a method of the engine. Move the shared part to `core/dependency_graph.py`; `recommendations` must not import the engine.
+
+    The refresh after a run is off for library users, so test the rule through `recommendations()`.
 16. Check the docs against the code, fold the release notes into the umbrella PR, delete this file.
 
 ## Release notes
@@ -78,6 +83,8 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **Loops** (#436): `loop_config.accumulate_results: false` works now: the output's `results` holds only the last iteration's entry, `iterations` is still the full count. A loop without `loop_body`, which did nothing and reported success, is refused; an empty list stays valid.
 - **Loops that wait for a condition** (#443): an `until_condition` loop that ends because its condition is met no longer counts that check as an iteration: `iterations` and `actual_iterations` were one too high.
 - **Parallel iterations** (#443): `loop_config.max_parallel_iterations` (default 1) lets a `for_each` loop run several iterations at the same time, each with its own data. The bundled `workflow_builder` handles three subtasks at a time, and the template `support_ticket_triage` summarizes three messages at a time.
+- **Studio extras** (#441): `core.schedules` is `agent_framework.runtime.scheduler` now, `core.leases` is `runtime.leases`, `core.workflow_export` is `application.workflow_export` and `core.improvement` is `application.improvement_targets`. The old import paths are gone. The scheduler's log records have the new module name too.
+- **Recommendations after a run are opt-in** (#441): `WorkflowEngine` refreshes the workflow's recommendations Inbox item only with `recommendations=True` or a mapping of options; it used to by default, given a status logger and an escalation store. Nothing changes for runs of the Studio, worker, CLI and MCP server. `agent_framework.core.recommendations` can still be called directly.
 
 ## Lessons learned
 
@@ -94,3 +101,4 @@ The living handover between the tasks of the cleanup umbrella (#434 to #444): sc
 - **#10.** `NodeExecutor` inherits one class per node type; what more than one type needs is in `NodeBase` (`core/nodes/base.py`: the run's state, limits, tools, questions to people) and `ConditionBase` (`core/nodes/conditions.py`). Retries, `error_handling`, hooks and cancelling stay in `core/node_executor.py`. Modules in `core/nodes/` must not import `core.node_executor` (a cycle). They log as `agent_framework.core.node_executor`, through `logger` of `nodes/base.py`. Tests patch `AgentComponent` and `in_control_group` in `core.nodes.task`, but `RETRY_BACKOFF_SECONDS` and `importlib` still in `core.node_executor`. `generate_docs` lists a subpackage of `core` with one line (task 13).
 - **#11.** A new setting of a node also needs a look at `core/resume.py`: whatever isn't in `_IGNORED` or `_LOOP_END` makes an unfinished loop start over.
 - **#12.** What a run keeps by node ID belongs in `DataLayer` (`core/data_router.py`), not in a dictionary of the executor: iterations of a parallel loop run the same nodes at the same time. A finished loop iteration may come after an unfinished one, in checkpoints too. `ItemClient` in `test_parallel_loops.py` orders answers by node and item. For task 15: a loop is a candidate for `max_parallel_iterations` only if no body node reads an output of the iteration before and none has side effects.
+- **#13.** The package constructs a `WorkflowEngine` only in `application/runs.engine`; its `recommendations` may be an empty mapping, which means on: compare with `is not False`, never by truth value. The engine imports `refresh_recommendations` when it needs it, so tests patch it in `core.recommendations`. A module's logger name is stored in log records: after a move, `logOrigin` (`studio/static/lib.js`) has to know both names.

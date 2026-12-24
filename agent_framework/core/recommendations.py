@@ -30,7 +30,7 @@ until a person applies or dismisses it.
 
 The recommendations of a workflow are kept as one Inbox item in the status
 store (:func:`refresh_recommendations`, which the engine calls after each run
-with an escalation store): ``open`` while it holds recommendations not yet
+if its ``recommendations`` argument says so): ``open`` while it holds recommendations not yet
 acknowledged, ``acknowledged`` once a person has seen them, ``closed`` when
 none are left. A dismissed recommendation stays hidden until its ``value``
 moves by ``delta`` from the dismissed one, an applied one (:func:`accept_recommendation`)

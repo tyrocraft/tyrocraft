@@ -209,7 +209,7 @@ class TestInboxItem:
 
 
 class TestEngineRefresh:
-    """The engine refreshes a workflow's item after each run with an escalation store."""
+    """An engine that is asked to refreshes a workflow's item after each run."""
 
     def _engine(self, **options: Any) -> Any:
         from agent_framework.core import WorkflowEngine
@@ -226,46 +226,63 @@ class TestEngineRefresh:
         )
 
     def _calls(self, monkeypatch: pytest.MonkeyPatch) -> List[Any]:
-        import agent_framework.core.workflow_engine as engine_module
+        import agent_framework.core.recommendations as module
 
         calls: List[Any] = []
         monkeypatch.setattr(
-            engine_module,
+            module,
             "refresh_recommendations",
             lambda status, workflow_id, **options: calls.append((workflow_id, options)),
         )
         return calls
 
-    def test_after_each_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        "given, options", [(True, {}), ({}, {}), ({"delta": 0.2}, {"delta": 0.2})]
+    )
+    def test_after_each_run(
+        self, monkeypatch: pytest.MonkeyPatch, given: Any, options: Any
+    ) -> None:
         from agent_framework.tests.test_status_logger import _two_step_workflow
 
         calls = self._calls(monkeypatch)
-        engine = self._engine(recommendations={"delta": 0.2})
+        engine = self._engine(recommendations=given)
         engine.execute(_two_step_workflow(), {})
-        assert calls == [("two_steps", {"delta": 0.2})]
+        assert calls == [("two_steps", options)]
 
-    def test_off_dry_runs_and_without_escalations(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_not_by_default_nor_for_dry_runs_and_without_escalations(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from agent_framework.core import WorkflowEngine
         from agent_framework.dry_run import DryRunClient
         from agent_framework.tests.test_status_logger import _client, _two_step_workflow
 
         calls = self._calls(monkeypatch)
+        self._engine().execute(_two_step_workflow(), {})
         self._engine(recommendations=False).execute(_two_step_workflow(), {})
-        self._engine(llm_client=DryRunClient()).execute(_two_step_workflow(), {})
+        self._engine(recommendations=True, llm_client=DryRunClient()).execute(
+            _two_step_workflow(), {}
+        )
         WorkflowEngine(
-            default_model="gpt-4", llm_client=_client(), status_logger=WorkflowStatusLogger()
+            default_model="gpt-4",
+            llm_client=_client(),
+            status_logger=WorkflowStatusLogger(),
+            recommendations=True,
         ).execute(_two_step_workflow(), {})
         assert calls == []
 
     def test_a_failing_refresh_never_fails_the_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import agent_framework.core.workflow_engine as engine_module
+        import agent_framework.core.recommendations as module
         from agent_framework.tests.test_status_logger import _two_step_workflow
 
+        calls: List[Any] = []
+
         def broken(*args: Any, **kwargs: Any) -> None:
+            calls.append(args)
             raise RuntimeError("store down")
 
-        monkeypatch.setattr(engine_module, "refresh_recommendations", broken)
-        assert self._engine().execute(_two_step_workflow(), {}).success
+        monkeypatch.setattr(module, "refresh_recommendations", broken)
+        assert self._engine(recommendations=True).execute(_two_step_workflow(), {}).success
+        assert calls
 
 
 class TestProposed:

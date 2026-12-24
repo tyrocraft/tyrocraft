@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, List, Optional
 from ..core import events as event_log
 from ..core.checkpoints import CheckpointStore
 from ..core.events import Event, events_after, last_seq
-from ..core.leases import Lease, default_holder
 from ..core.status_logger import ABANDONED, CANCELLED, FAILED, SUCCEEDED
+from ..runtime.leases import Lease, default_holder
 from . import logs, models
 from .errors import NotFound
 
