@@ -22,6 +22,7 @@ from ..core.agent_component import ChatCompletionsClient
 from ..core.assets import AssetCatalog, StoreAssets, bundled_assets
 from ..core.escalations import EscalationStore
 from ..core.llm_client import openai_client
+from ..core.mcp_tools import MCPServerConfig, load_mcp_config
 from ..core.nosql_engine import NoSQLEngine, open_store
 from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
@@ -33,6 +34,11 @@ from .project_settings import SettingsError, StudioSettings, load_settings
 
 if TYPE_CHECKING:
     from ..runtime.worker import Worker
+
+#: The ``mcp.json`` every project has: the framework's own MCP server
+BUNDLED_MCP_CONFIG = Path(__file__).resolve().parent.parent / "mcp.json"
+#: The variable in it with the server's URL (default: a Studio at its default address)
+MCP_URL_VARIABLE = "AGENT_FRAMEWORK_MCP_URL"
 
 
 def _openai_client(settings: StudioSettings) -> ChatCompletionsClient:
@@ -174,6 +180,17 @@ class AppContext:
         self.settings = settings
         if self._logs is not None:
             self._logs.set_level(settings.stored_log_level())
+
+    def mcp_config(self) -> Dict[str, MCPServerConfig]:
+        """The MCP servers runs may use: the framework's own, which the Studio serves (the
+        bundled ``mcp.json``, unless the setting ``mcp_server`` is off), and those configured,
+        which replace one of the same name.
+
+        Raises:
+            MCPConfigError: The configuration can't be read or is not valid
+        """
+        bundled = load_mcp_config(BUNDLED_MCP_CONFIG) if self.settings.serves_mcp else {}
+        return {**bundled, **(load_mcp_config(self.mcp_servers) if self.mcp_servers else {})}
 
     def run_store(self) -> NoSQLEngine:
         """The store runs write to, opened on first use."""

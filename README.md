@@ -164,7 +164,7 @@ Each topic has one page; this index is generated from the pages' titles and firs
 | [Building Workflows](docs/guide/building-workflows.md) | From a vague request to a validated workflow definition: the task clarifier pins the task down, then `engine.build()` turns it into a workflow. |
 | [Command Line](docs/guide/cli.md) | Every operation of the Studio API and the MCP server is an `agent-framework` command. |
 | [Human-in-the-Loop](docs/guide/human-in-the-loop.md) | A `human` node asks a person and the run waits, `suspended`, until they answer. |
-| [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and `agent-framework mcp` serves the framework to MCP clients. |
+| [MCP](docs/guide/mcp.md) | The framework uses the Model Context Protocol both ways: task nodes call tools of MCP servers, and the Studio (or `agent-framework mcp`) serves the framework to MCP clients. |
 | [Model Registry](docs/guide/model-registry.md) | The model registry stores metadata about available models, enabling intelligent model selection based on task requirements. |
 | [Orchestrating Workflows with Prefect](docs/guide/prefect.md) | Prefect adds scheduling, monitoring and distributed execution around workflow runs: run `engine.execute()` inside a Prefect task. |
 | [Project assets](docs/guide/project-assets.md) | Your workflows, schemas, prompts and MCP configurations are *assets*: `(kind, path)` with text content, kept byte for byte. |

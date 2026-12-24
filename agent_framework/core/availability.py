@@ -94,17 +94,19 @@ def available_models(
 
 
 def available_tools(mcp_servers: Optional[Mapping[str, MCPServerConfig]]) -> List[Dict[str, Any]]:
-    """Every tool of the MCP servers, as tool selector candidates (none without servers).
+    """Every tool of the MCP servers, as tool selector candidates (none without servers);
+    not those of servers configured with ``builder: false``.
 
     Raises:
         WorkflowError: If a server cannot be reached or there are more than MAX_TOOLS
     """
-    if not mcp_servers:
+    offered = {name: c for name, c in (mcp_servers or {}).items() if c.builder}
+    if not offered:
         return []
     tools: List[Dict[str, Any]] = []
     try:
-        with MCPToolManager(dict(mcp_servers)) as manager:
-            for server in sorted(mcp_servers):
+        with MCPToolManager(offered) as manager:
+            for server in sorted(offered):
                 for spec in manager.list_tools(server):
                     properties = (spec.input_schema or {}).get("properties") or {}
                     tools.append(

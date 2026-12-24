@@ -23,9 +23,12 @@ works too)::
 - ``side_effects``: ``true`` for all of the server's tools, or a list of tool names;
   calls to these tools need the engine's approval handler
 - ``timeout_seconds``: per tool call (default 60)
+- ``builder``: ``false`` keeps the server's tools from the workflow builder, and from
+  the lists of available tools; workflows that name them can still call them
 
-``${NAME}`` in ``env`` and ``headers`` values is replaced with the environment
-variable, so secrets stay out of the file. In Python, an entry can also be an
+``${NAME}`` in ``env``, ``headers`` and ``url`` values is replaced with the environment
+variable (``${NAME:-default}``: or the default, if it is not set), so secrets stay out
+of the file. In Python, an entry can also be an
 in-process ``mcp.server.mcpserver.MCPServer``, alone or as ``{"server": obj, ...}``
 with the options above.
 
@@ -72,7 +75,7 @@ CONNECT_TIMEOUT_SECONDS = 60.0
 MAX_TOOL_RESULT_CHARS = 20_000
 
 _SERVER_NAME = re.compile(r"^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$")
-_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _FUNCTION_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 _MAX_FUNCTION_NAME = 64
 
@@ -116,6 +119,7 @@ class MCPServerConfig:
     server: Any = None
     side_effect_tools: FrozenSet[str] = frozenset()
     all_side_effects: bool = False
+    builder: bool = True
     timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS
 
     def has_side_effects(self, tool: str) -> bool:
@@ -146,6 +150,8 @@ def load_mcp_config(
 
 
 def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
+    if isinstance(entry, MCPServerConfig):
+        return entry
     if not isinstance(name, str) or not _SERVER_NAME.match(name):
         raise MCPConfigError(
             f"Invalid MCP server name {name!r}: use letters, digits, '-' and single '_'"
@@ -162,6 +168,7 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
         "url",
         "headers",
         "side_effects",
+        "builder",
         "timeout_seconds",
         "type",
         "server",
@@ -186,6 +193,10 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
             f"MCP server '{name}': 'side_effects' must be true/false or a list of tool names"
         )
 
+    builder = entry.get("builder", True)
+    if not isinstance(builder, bool):
+        raise MCPConfigError(f"MCP server '{name}': 'builder' must be true or false")
+
     timeout = entry.get("timeout_seconds", DEFAULT_TOOL_TIMEOUT_SECONDS)
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
         raise MCPConfigError(f"MCP server '{name}': 'timeout_seconds' must be a positive number")
@@ -205,6 +216,7 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
         server=server,
         side_effect_tools=side_effect_tools,
         all_side_effects=all_side_effects,
+        builder=builder,
         timeout_seconds=float(timeout),
     )
 
@@ -220,17 +232,18 @@ def _string_mapping(server: str, key: str, value: Any) -> Optional[Dict[str, str
 
 
 def _expand_env(server: str, values: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    """Replace ${NAME} with environment variables (at connection time)."""
+    """Replace ${NAME} and ${NAME:-default} with environment variables (at connection time)."""
     if values is None:
         return None
 
     def replace(match: "re.Match[str]") -> str:
-        variable = match.group(1)
-        if variable not in os.environ:
+        variable, default = match.groups()
+        value = os.environ.get(variable, default)
+        if value is None:
             raise MCPConfigError(
                 f"MCP server '{server}' refers to environment variable {variable}, which is not set"
             )
-        return os.environ[variable]
+        return str(value)
 
     return {key: _ENV_REFERENCE.sub(replace, value) for key, value in values.items()}
 
@@ -363,8 +376,9 @@ class _Connection:
                 env=_merged_env(_expand_env(config.name, config.env)),
                 cwd=config.cwd,
             )
+        url = (_expand_env(config.name, {"url": config.url or ""}) or {})["url"]
         if not config.headers:
-            return config.url
+            return url
         httpx2 = importlib.import_module("httpx2")
         streamable_http = importlib.import_module("mcp.client.streamable_http")
         http_client = await stack.enter_async_context(
@@ -373,7 +387,7 @@ class _Connection:
                 timeout=httpx2.Timeout(30.0, read=300.0),
             )
         )
-        return streamable_http.streamable_http_client(config.url, http_client=http_client)
+        return streamable_http.streamable_http_client(url, http_client=http_client)
 
     async def _run(self) -> None:
         try:

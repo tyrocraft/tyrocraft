@@ -25,10 +25,10 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 
 | # | Task | Status | PR |
 |---|---|---|---|
-| 1 | Decision log and acceptance rates | done | #PR1 |
-| 2 | Approved lessons are measured | done | #PR2 |
+| 1 | Decision log and acceptance rates | done | #424 |
+| 2 | Approved lessons are measured | done | #425 |
 | 3 | Prompt and schema fixes as recommendations, with an MCP tool | done | #PR3 |
-| 4 | MCP server on by default, default `mcp.json`, setting | open | |
+| 4 | MCP server on by default, default `mcp.json`, setting | done | #PR4 |
 | 5 | Tool node | open | |
 | 6 | Shared core and workflow-level improvement, with its schedule | open | |
 | 7 | Node-level improvement, with its schedule | open | |
@@ -49,3 +49,4 @@ The living handover between the tasks of the improvement umbrella (scheduled wor
 - `uv pip install -p .venv pytest-xdist`, then `PYTEST_ADDOPTS="-n 4"` runs the whole suite in a fraction of the time, also in `scripts/ci_local.sh`.
 - **#2.** `approved: true` on a lesson: used with any fingerprint, never retires, in the control group. Lessons approved before have `pinned` and no `approved`; one with neither and an empty fingerprint is switched off. `recurred` says nothing about an approved lesson: only the node's comparison of `lessons` and `control` does.
 - **#3.** Proposed recommendations are in the item's `proposed` as well as in `recommendations`; `refresh_recommendations` adds them to what the rules found. Their ID is `<kind>:<node>:<hash of the words>`, so the same one is not made twice. The MCP tools and their number are checked in `test_mcp_server` and `test_generate_docs`.
+- **#4.** `studio/mcp.py` serves `/mcp` (stateless; the setting is read per request), `AppContext.mcp_config()` is the bundled `agent_framework/mcp.json` plus the project's servers. Tests that call it need the app's lifespan on uvicorn's loop: `serving` in `test_studio_mcp`. `builder: false` also keeps `available_tools` from connecting to a server that isn't there.

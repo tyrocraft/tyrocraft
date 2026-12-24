@@ -142,6 +142,8 @@ JSON API (``GET`` unless noted):
   with the ``check``). ``/api/schedules/check?file=&cron=&timezone=``: that
   ``check`` (``interval_seconds``, ``p95_seconds``, ``too_often``). While the
   app runs, a scheduler starts due schedules' runs (tagged ``scheduled``)
+- ``/mcp``: the framework's MCP server (:mod:`.mcp`), unless the setting
+  ``mcp_server`` is ``off``
 - ``POST /api/workflows/{file}``: saves a workflow definition sent as the
   request body into the workflows directory, as sent: only a valid one
   (else 422), only as a new file (an existing one gives 409; nothing is ever
@@ -167,6 +169,7 @@ from typing import Any, AsyncIterator, Dict, Optional, Sequence, Union
 
 from fastapi import FastAPI
 from starlette.concurrency import run_in_threadpool
+from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
 from ..application import events as events_uc
@@ -178,6 +181,7 @@ from ..core.schedules import Scheduler, ScheduleStore
 from ..interfaces.api import create_api
 from ..interfaces.api.base import MAX_BODY_BYTES as MAX_VALIDATE_BYTES
 from ..interfaces.api.base import error_response
+from .mcp import McpEndpoint
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -226,8 +230,8 @@ def create_app(
         llm_client: The client for runs started in the studio (``POST
             /api/runs``); without one only dry runs can be started
         default_model: The engine's ``default_model`` for those runs
-        mcp_servers: MCP servers whose tools those runs may call (the engine's
-            ``mcp_servers``); a person approves side-effecting calls in the Inbox
+        mcp_servers: MCP servers whose tools those runs may call, beside the
+            framework's own (the engine's ``mcp_servers``); a person approves side-effecting calls in the Inbox
         model_registry_path: Model registry the workflow builder (e.g. in
             *Clarify and build a workflow*) chooses models from, with those
             ``base_url`` serves; without either, only ``default_model``, assumed
@@ -268,6 +272,7 @@ def create_app(
         assets,
     )
     ctx.run_worker = run_worker
+    mcp = McpEndpoint(ctx)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -285,10 +290,12 @@ def create_app(
             scheduler.start()
         if run_worker:  # also picks up runs queued while no worker ran
             await run_in_threadpool(ctx.worker)
-        yield
+        async with mcp.running():
+            yield
         await run_in_threadpool(scheduler.stop)
         await run_in_threadpool(ctx.close)  # the app may start again
 
     app = create_api(ctx, lifespan)
+    app.router.routes.append(Route("/mcp", mcp))
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True))
     return app

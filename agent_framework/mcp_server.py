@@ -1,6 +1,7 @@
 """The agent framework as an MCP server: build, store, run and follow workflows.
 
-``agent-framework mcp`` serves it over stdio (or ``--http``: streamable HTTP on
+The Workflow Studio serves it at ``/mcp`` (:mod:`agent_framework.studio.mcp`), and
+``agent-framework mcp`` without a Studio, over stdio (or ``--http``: streamable HTTP on
 localhost), with the Workflow Studio's settings and flags: the same workflows
 (the workflows directory or the store, plus the prebuilt ones), LLM, model
 registry and MCP servers. Runs are recorded in the store like runs started in the
@@ -172,7 +173,8 @@ def build_server(client: AsyncClient) -> MCPServer:
         except ApplicationError as e:
             raise tool_error(e) from e
 
-    # MCPServer configures the root logger; at INFO it would log every engine event
+    # MCPServer configures the root logger, unless it has handlers (as in the Studio); at INFO
+    # it would log every engine event
     server = MCPServer("agent-framework", log_level="WARNING")
 
     @server.tool()

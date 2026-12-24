@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..core.availability import available_tools
-from ..core.mcp_tools import load_mcp_config
 from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
 from ..core.model_registry import ModelRegistry
 from . import project_settings
@@ -81,13 +80,11 @@ def list_models(ctx: "AppContext", refresh: bool = False) -> ModelList:
 
 
 def list_tools(ctx: "AppContext") -> ToolList:
-    """The tools of the MCP servers (``--mcp``), as a run that uses them finds them
+    """The tools of the MCP servers (``--mcp``; not the framework's own), as a run that uses them finds them
     (see :func:`agent_framework.core.availability.available_tools`); none without
     servers, and why when the servers can't be asked."""
-    if not ctx.mcp_servers:
-        return ToolList(tools=[], error=None)
     try:
-        tools = available_tools(load_mcp_config(ctx.mcp_servers))
+        tools = available_tools(ctx.mcp_config())
     except Exception as e:  # unreachable or misconfigured servers, too many tools
         return ToolList(tools=[], error=str(e))
     return ToolList(tools=[ListedTool.model_validate(tool) for tool in tools], error=None)

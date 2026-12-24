@@ -26,6 +26,7 @@ agent-framework worker --store status.db                          # execute queu
 """
 
 import argparse
+import os
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, List, Optional
@@ -150,6 +151,12 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "worker":
         _serve_worker(parser, args)
         return
+    from .application.context import MCP_URL_VARIABLE
+
+    # Where this studio's runs find its own MCP server (the bundled mcp.json)
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(args.host, args.host)
+    address = f"[{host}]" if ":" in host else host
+    os.environ.setdefault(MCP_URL_VARIABLE, f"http://{address}:{args.port}/mcp")
     app = _studio_app(parser, args)
     import uvicorn
 
@@ -201,7 +208,8 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
         "--mcp",
         type=Path,
         metavar="FILE",
-        help="mcp.json with the MCP servers runs started in the studio may use; calls to "
+        help="mcp.json with the MCP servers runs started in the studio may use, beside the "
+        "framework's own; calls to "
         "side-effecting tools wait for approval in the Inbox",
     )
     parser.add_argument(

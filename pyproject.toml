@@ -49,6 +49,8 @@ studio = [
     "fastapi>=0.115.0",
     "starlette>=0.37.0,<2.0.0",
     "uvicorn>=0.29.0",
+    # Serves the framework's MCP server at /mcp
+    "mcp>=2.3.0,<3.0.0",
 ]
 dev = [
     "mcp>=2.3.0,<3.0.0",

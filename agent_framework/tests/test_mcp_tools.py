@@ -36,6 +36,7 @@ from agent_framework.core.mcp_tools import (
     ToolSpec,
     _Connection,
     _describe_error,
+    _expand_env,
     resolve_approval_handler,
 )
 from agent_framework.core.nosql_engine import TinyDBEngine
@@ -299,6 +300,21 @@ class TestConfig:
         with MCPToolManager(servers) as manager:
             with pytest.raises(MCPConfigError, match="AF_MISSING_TOKEN"):
                 manager.list_tools("remote")
+
+    @pytest.mark.parametrize(
+        "value, url", [(None, "http://a:1/mcp"), ("http://b/mcp", "http://b/mcp")]
+    )
+    def test_url_with_a_variable_and_its_default(
+        self, monkeypatch: pytest.MonkeyPatch, value: Optional[str], url: str
+    ) -> None:
+        monkeypatch.delenv("AF_URL", raising=False)
+        if value:
+            monkeypatch.setenv("AF_URL", value)
+        assert _expand_env("s", {"url": "${AF_URL:-http://a:1/mcp}"}) == {"url": url}
+
+    def test_builder_must_be_a_boolean(self) -> None:
+        with pytest.raises(MCPConfigError, match="'builder' must be true or false"):
+            load_mcp_config({"s": {"url": "http://a/mcp", "builder": "no"}})
 
 
 # ------------------------------------------------------------------ connections

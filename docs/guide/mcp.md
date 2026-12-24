@@ -1,6 +1,6 @@
 # MCP
 
-The framework uses the [Model Context Protocol](https://modelcontextprotocol.io) both ways: task nodes call tools of MCP servers, and `agent-framework mcp` serves the framework to MCP clients.
+The framework uses the [Model Context Protocol](https://modelcontextprotocol.io) both ways: task nodes call tools of MCP servers, and the Studio (or `agent-framework mcp`) serves the framework to MCP clients.
 
 ## MCP Tools
 
@@ -24,8 +24,9 @@ engine = WorkflowEngine(
 ```
 
 - **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
-- **Secrets.** `${NAME}` in `env` and `headers` is replaced with the environment variable when the server is connected, so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
+- **Secrets.** `${NAME}` in `env`, `headers` and `url` is replaced with the environment variable when the server is connected (`${NAME:-default}`: with the default, if it isn't set), so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
 - **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
+- **Workflow builder.** `"builder": false` keeps a server's tools from the workflow builder and from the Studio's lists of available tools. Workflows that name them can call them all the same.
 - **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run, or `(approved, reason)` to tell the model why a call was rejected. Without a handler, an engine with an escalation store asks a person ([Human-in-the-Loop](human-in-the-loop.md)). A node with such tools fails if the engine has neither.
 
 **2. List the tools a node may call** in its `agent_component`, or let `build()` choose them (see [Using the Workflow Builder](building-workflows.md#using-the-workflow-builder)). Workflows name servers only, never commands or URLs:
@@ -73,7 +74,17 @@ A REST API with an OpenAPI spec becomes an MCP server without writing one: [`exa
 
 ## MCP Server
 
-`agent-framework mcp` serves the framework itself to MCP clients (`pip install agent-framework[mcp]`). It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
+The [Workflow Studio](studio.md) serves the framework itself to MCP clients, as streamable HTTP at `/mcp` on its own port:
+
+```bash
+claude mcp add --transport http agent-framework http://127.0.0.1:8765/mcp
+```
+
+- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once. Like the Studio's API, it has no authentication; requests from web pages of other hosts are refused.
+- **For workflows too.** Every project has the bundled [`mcp.json`](../../agent_framework/mcp.json), which names this server `agent-framework`, so a workflow's nodes can list its tools (`{"server": "agent-framework", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
+- **Its address** in runs is `AGENT_FRAMEWORK_MCP_URL`. `agent-framework studio` sets it from `--host` and `--port` for its own runs; set it for an `agent-framework worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
+
+`agent-framework mcp` serves the same tools without a Studio (`pip install agent-framework[mcp]`). It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
 
 ```bash
 agent-framework mcp --settings ./studio.json                    # stdio

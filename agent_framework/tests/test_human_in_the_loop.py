@@ -453,7 +453,10 @@ def test_retry_with_a_note_adds_it_to_the_prompt() -> None:
 @pytest.mark.parametrize("learns", [True, False])
 def test_what_a_person_did_for_a_failed_node_is_proposed_as_a_lesson(learns: bool) -> None:
     workflow = _failing_workflow()
-    workflow.setdefault("global_config", {})["memory"] = {"learn_from_people": learns}
+    workflow.setdefault("global_config", {})["memory"] = {
+        "learn_from_people": learns,
+        "control_share": 0,  # always told its lessons
+    }
     memory = NodeMemory()
     note = {"note": "Use the backup plan"}
     for answer in (("retry", note), ("provide_output", {"result": "good"})):
