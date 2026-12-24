@@ -75,7 +75,7 @@ A new bundled component needs:
 1. Input/output schemas `schemas/{name}_input_schema.json` and `schemas/{name}_output_schema.json`
 2. A system prompt `prompts/{name}/system.md` (optionally `correction.md`)
 3. The name added to `AvailablePrebuiltComponents` in `core/prebuilt_agent_component.py`
-4. A `PrebuiltAgentComponent` subclass in `components/{name}.py`, exported from `components/__init__.py`
+4. A `BundledComponent` subclass in `components/{name}.py` that sets `component_name`, exported from `components/__init__.py`
 5. Tests in `tests/`
 
 For a component that only your application uses, `PrebuiltAgentComponent` with your own `SchemaLoader` and `PromptLoader` (or `AgentComponent` with your own schemas and prompt) is enough; see the [LLM Components Guide](../agent_framework/docs/README_LLM_COMPONENTS.md).

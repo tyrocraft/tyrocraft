@@ -157,3 +157,39 @@ class PrebuiltAgentComponent(AgentComponent):
             return prompt_loader.load_prompt(self.component_name, prompt_type=prompt_type)
         except FileNotFoundError:
             return None
+
+
+class BundledComponent(PrebuiltAgentComponent):
+    """Base of the components in ``agent_framework.components``.
+
+    A subclass sets ``component_name``; the constructor is the same for all of them.
+    """
+
+    component_name: str
+
+    def __init__(
+        self,
+        llm_client: ChatCompletionsClient,
+        schema_loader: Optional[SchemaLoader] = None,
+        prompt_loader: Optional[PromptLoader] = None,
+        max_retries: int = 3,
+        llm_parameters: Optional[Dict[str, Any]] = None,
+    ):
+        """Initialize the component.
+
+        Args:
+            llm_client: LLM client (OpenAI-compatible interface)
+            schema_loader: SchemaLoader instance for loading pre-built schemas
+            prompt_loader: PromptLoader instance for loading pre-built prompts
+            max_retries: Maximum retry attempts (default: 3)
+            llm_parameters: LLM parameters for each request, including the
+                ``"model"`` to call (required to execute)
+        """
+        super().__init__(
+            component_name=self.component_name,
+            schema_loader=schema_loader,
+            prompt_loader=prompt_loader,
+            llm_client=llm_client,
+            max_retries=max_retries,
+            llm_parameters=llm_parameters,
+        )

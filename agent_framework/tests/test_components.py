@@ -4,7 +4,7 @@ import importlib
 import inspect
 import json
 import pkgutil
-from typing import List, Type
+from typing import List, Type, get_args
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +12,7 @@ from openai import OpenAI
 
 import agent_framework.components as components_package
 from agent_framework.core import PrebuiltAgentComponent
+from agent_framework.core.prebuilt_agent_component import AvailablePrebuiltComponents
 
 
 def _component_classes() -> List[Type[PrebuiltAgentComponent]]:
@@ -30,6 +31,24 @@ COMPONENT_CLASSES = _component_classes()
 
 def test_all_bundled_components_are_covered() -> None:
     assert len(COMPONENT_CLASSES) == 15
+
+
+def test_every_component_has_its_own_bundled_name() -> None:
+    names = [cls(Mock(spec=OpenAI)).component_name for cls in COMPONENT_CLASSES]
+    assert sorted(names) == sorted(get_args(AvailablePrebuiltComponents))
+
+
+@pytest.mark.parametrize("component_class", COMPONENT_CLASSES, ids=lambda cls: cls.__name__)
+def test_constructor_arguments(component_class: Type[PrebuiltAgentComponent]) -> None:
+    """Library users pass these by position too."""
+    parameters = inspect.signature(component_class).parameters.values()
+    assert [(p.name, p.default) for p in parameters] == [
+        ("llm_client", inspect.Parameter.empty),
+        ("schema_loader", None),
+        ("prompt_loader", None),
+        ("max_retries", 3),
+        ("llm_parameters", None),
+    ]
 
 
 @pytest.mark.parametrize("component_class", COMPONENT_CLASSES, ids=lambda cls: cls.__name__)
