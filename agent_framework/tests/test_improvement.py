@@ -209,35 +209,8 @@ class TestSamePrompt:
         [use] = related["uses"]
         assert (use["workflow_id"], use["run_id"]) == ("extra", extra_run)
         assert [m["text"] for m in use["lessons"]] == ["Be brief"]
-        assert {n["workflow_id"]: n["prompt_file"] for n in asked["used_in"]} == {
-            "flow": None,
-            "extra": None,
-        }
         # Still reviewed on their own
         assert set(_targets(ctx)) == {"workflow:flow", "workflow:extra"}
-
-    def test_names_the_file_and_is_the_same_node_inline(self, tmp_path: Path) -> None:
-        project = Project(tmp_path)
-        text = _node("a", [])["agent_component"]["system_prompt"]["inline"]
-        prompts = tmp_path / "prompts"
-        (prompts / "shared").mkdir(parents=True)
-        (prompts / "shared" / "system.md").write_text(text)
-        project.workflow("inline")
-        project.ran("inline", 5, "f", **BROKEN)
-        in_file = {"source_type": "file", "file_path": "shared/system.md"}
-        project.workflow("filed", component={"system_prompt": in_file})
-        project.ran("filed", 5, "f")
-        ctx = AppContext.from_settings(project.store_path, tmp_path, prompt_dirs=[prompts])
-        try:
-            [asked] = uc.improvement_evidence(ctx, "node:f").nodes
-        finally:
-            ctx.close()
-        assert asked["system_prompt"] == text
-        assert {n["workflow_id"]: n["prompt_file"] for n in asked["used_in"]} == {
-            "inline": None,
-            "filed": "shared/system.md",
-        }
-        assert asked["related"] == []
 
     def test_a_broken_reference_matters_only_in_the_target(
         self, project: Project, ctx: AppContext
@@ -247,7 +220,7 @@ class TestSamePrompt:
         project.workflow("broken", component=self._component("missing/system.md"))
         project.ran("broken", 5, **BROKEN)
         [asked] = uc.improvement_evidence(ctx, "workflow:flow").nodes
-        assert [n["workflow_id"] for n in asked["used_in"]] == ["flow"]
+        assert asked["related"] == []
         with pytest.raises(Invalid):
             uc.improvement_evidence(ctx, "workflow:broken")
 

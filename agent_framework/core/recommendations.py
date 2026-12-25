@@ -905,6 +905,7 @@ def propose_recommendation(
     reason: str,
     proposed_by: Optional[str] = None,
     system_prompt: Optional[str] = None,
+    replaces: Optional[str] = None,
 ) -> RecommendationItem:
     """Recommend to change a task node's system prompt or output schema; the workflow's
     Inbox item. It stays until a person applies or dismisses it; the same proposal is not
@@ -917,6 +918,7 @@ def propose_recommendation(
         proposed_by: Who proposes it (``mcp`` or ``mcp:<name>``: an MCP client)
         system_prompt: With ``prompt``, the whole new prompt, to open a copy of the
             workflow with
+        replaces: With ``prompt``, the hash of the present prompt, to find its uses by
 
     Raises:
         KeyError: No task node of that ID ran in the workflow
@@ -955,6 +957,7 @@ def propose_recommendation(
         "source": source_of(proposed_by),
         "proposed_at": now,
         **({} if system_prompt is None else {"system_prompt": system_prompt}),
+        **({} if replaces is None else {"replaces": replaces}),
     }
     with status.store.transaction():
         item = _item(status, workflow_id) or _new_item(status, workflow_id)

@@ -29,6 +29,7 @@ from .models import (
     WorkflowRecommendations,
     dump,
 )
+from .prompt_uses import PromptUses
 from .workflows import by_id_and_version
 
 
@@ -105,11 +106,14 @@ def workflow_recommendations(
             logger, workflow_id, found, item.dismissed if item else {}, last=last, **options
         )
         held = log.held_back(logger.store, workflow_id, **ctx.hold_back_options())
+    listed = [Recommendation.model_validate(r) for r in shown]
+    listed += (item.proposed if item else None) or []
+    if any(r.replaces for r in listed):
+        PromptUses(ctx).add_to(workflow_id, listed)
     return WorkflowRecommendations(
         workflow_id=workflow_id,
         last=last,
-        recommendations=[Recommendation.model_validate(r) for r in shown]
-        + ((item.proposed if item else None) or []),
+        recommendations=listed,
         dismissed=len(found) - len(shown),
         item=recs.without_held_back(item, held.get(workflow_id, ())) if item else None,
     )
@@ -120,8 +124,13 @@ def list_recommendations(ctx: AppContext, status: Optional[str] = None) -> Recom
     without the recommendations of sources that are held back."""
     with ctx.status() as logger:
         items = _inbox_items(ctx, logger)
+    listed = [i for i in items if not status or i.status in status.split(",")]
+    if any(r.replaces for i in listed for r in i.recommendations):
+        uses = PromptUses(ctx)
+        for item in listed:
+            uses.add_to(item.workflow_id, item.recommendations)
     return RecommendationList(
-        items=[i for i in items if not status or i.status in status.split(",")],
+        items=listed,
         open_count=sum(i.status == recs.OPEN for i in items),
     )
 
@@ -238,9 +247,21 @@ def propose_recommendation(
     proposed_by = responder_name(proposed_by)
     with ctx.escalations() as store:
         status = WorkflowStatusLogger(store=store.store)
+        replaces = None
+        if kind == "prompt":
+            ran = _definition(ctx, status, workflow_id)
+            replaces = PromptUses(ctx).hash_of(workflow_id, node_id, ran)
         try:
             return recs.propose_recommendation(
-                status, workflow_id, node_id, kind, change, reason, proposed_by, system_prompt
+                status,
+                workflow_id,
+                node_id,
+                kind,
+                change,
+                reason,
+                proposed_by,
+                system_prompt,
+                replaces,
             )
         except KeyError:
             raise NotFound(f"No task node '{node_id}' ran in workflow '{workflow_id}'") from None

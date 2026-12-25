@@ -69,6 +69,18 @@ class Record(Model):
     model_config = ConfigDict(extra="allow")
 
 
+class PromptUse(Model):
+    """A task node that has a certain system prompt, in its workflow's newest version."""
+
+    workflow_id: str
+    node_id: str
+    file: str = Field(description="The workflow's file")
+    prompt_file: Optional[str] = Field(description="Where the prompt is from; null: inline")
+    same_schema: bool = Field(
+        description="Whether its output schema is that of the node the recommendation is for"
+    )
+
+
 class Recommendation(Record):
     """A recommended change to a node, with its evidence."""
 
@@ -83,6 +95,10 @@ class Recommendation(Record):
     source: Optional[str] = Field(None, description="Who proposed it, if not a rule: see Decision")
     reason: Optional[str] = Field(None, description="Why it was proposed")
     system_prompt: Optional[str] = Field(None, description="The system prompt proposed, if any")
+    replaces: Optional[str] = Field(None, description="The hash of the system prompt to change")
+    uses: Optional[List[PromptUse]] = Field(
+        None, description="With replaces: every node that still has that prompt"
+    )
     proposed_at: Optional[str] = None
 
 

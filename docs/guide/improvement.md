@@ -16,11 +16,11 @@ A **shared node** is reviewed on its own, with all its uses: one with the same s
 
 **Related nodes** have the same system prompt but another output schema, such as one extra field. They are reviewed separately, but the model sees them beside the node under review and can suggest lessons from one for the other. A lesson about a field is only meant for nodes that have the field.
 
-**Changing a prompt that several nodes use.** The recommendation names every node with the prompt, related ones included, among the workflows that take part. If they share a [prompt file](project-assets.md), edit that file. If the prompt is inline, save the new one as a prompt file and use it in each node named; later changes are then one edit. **Try this prompt** changes only the one workflow, with the prompt inline. Lessons learned from errors belong to the prompt they were learned with, so they no longer apply to a changed one; approved lessons from people or reviews do. Moving the same text to a file changes nothing for them.
+**Changing a prompt that several nodes use.** The recommendation lists every node that still has the old prompt, in the newest version of each of your workflows, with a link to it: also related nodes and workflows that are not reviewed. If they share a [prompt file](project-assets.md), edit that file. Otherwise, save the new prompt as a prompt file and use it in each node listed; later changes are then one edit. Nodes you changed drop off the list. The recommendation stays until a save in the Studio changes the last of them, or until you choose **Mark as applied**, for example after editing files by hand. **Try this prompt** changes only the one workflow, with the prompt inline. Lessons learned from errors belong to the prompt they were learned with, so they no longer apply to a changed one; approved lessons from people or reviews do. Moving the same text to a file changes nothing for them.
 
 The workflows (or shared nodes) whose nodes gave the fewest valid first answers come first. A run without anything to review makes no LLM request.
 
-The model gets the node's system prompt, output schema and prompt file name, its rates with and without lessons, the fields and rules of its errors, its lessons, and what people decided before. It gets no input or output of a run, and no rejected value. Proposed lessons from people are included as they are, so they may hold business data.
+The model gets the node's system prompt and output schema, its rates with and without lessons, the fields and rules of its errors, its lessons, and what people decided before. It gets no input or output of a run, and no rejected value. Proposed lessons from people are included as they are, so they may hold business data.
 
 ## What is suggested
 

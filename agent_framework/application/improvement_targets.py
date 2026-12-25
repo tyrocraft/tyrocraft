@@ -106,9 +106,8 @@ class Improvement:
         output schema with its ``uses``. Of a workflow only the nodes worth a look, if any
         is; of a shared node every use, as what helps one may help the others.
 
-        ``used_in`` names every node with that system prompt, whatever its output schema,
-        and the ``prompt_file`` it has it from (None: inline). ``related`` has the uses with
-        another output schema that are not in the evidence already, by schema.
+        ``related`` has the uses of that system prompt with another output schema that are
+        not in the evidence already, by schema.
 
         ``inlined`` gives a definition with its prompts and schemas in place, or raises
         ``Invalid``; workflows other than the target's are left out then.
@@ -140,21 +139,13 @@ class Improvement:
         found = []
         for uses in asked.values():
             prompt = self._inline(uses[0], "system_prompt")
-            same = by_prompt[prompt] if prompt else uses
+            same = by_prompt[prompt] if prompt else []
             related = self._by_fingerprint([s for s in same if s["fingerprint"] not in shown])
             shown.update(related)
             found.append(
                 {
                     "system_prompt": prompt,
                     "output_schema": self._inline(uses[0], "output_schema"),
-                    "used_in": [
-                        {
-                            "workflow_id": s["workflow_id"],
-                            "node_id": s["node_id"],
-                            "prompt_file": self._prompt_file(s),
-                        }
-                        for s in same
-                    ],
                     "uses": [self._use(s) for s in uses],
                     "related": [
                         {
@@ -181,15 +172,6 @@ class Improvement:
         """The node's system prompt or output schema, once its definition is inlined."""
         component = self._component(state["workflow_id"], state["node_id"])
         return (component.get(key) or {}).get("inline")
-
-    def _prompt_file(self, state: Record) -> Optional[str]:
-        """The file the node's system prompt was inlined from, if any."""
-        metadata = self.definitions[state["workflow_id"]].get("metadata") or {}
-        where = f"{state['node_id']}.agent_component.system_prompt"
-        for entry in (metadata.get("exported") or {}).get("inlined") or []:
-            if entry["where"] == where:
-                return str(entry["file"])
-        return None
 
     def reviewed(self, target_id: str, summary: str) -> Record:
         """Record that a target was reviewed now: it is due again once there is something new.

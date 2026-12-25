@@ -2065,7 +2065,8 @@ function storeDraft() {
 }
 
 // Puts a definition into the draft (asking before it replaces another one) and opens the Create page.
-// applies: the recommendation the draft makes the change of ({ workflow_id, id, value }), recorded once it is saved
+// applies: the recommendation the draft makes the change of ({ workflow_id, id, value, shared }), recorded once it is
+// saved, if shared (several nodes have the prompt) by acceptPromptChanges
 function openDraft(definition, name, applies) {
   const text = JSON.stringify(definition, null, 2);
   if (draft.text.trim() && draft.text !== text &&
@@ -2741,6 +2742,9 @@ function renderCreate(data) {
     name.addEventListener("input", () => { draft.name = name.value; storeDraft(); });
     const message = el("div", {});
     const save = async () => {
+      let id = null;
+      try { id = JSON.parse(draft.text).workflow_id; } catch { /* the save says so */ }
+      const changes = id ? await promptChanges(id) : [];
       const { response, body } = await post(`api/workflows/${workflowPath(name.value.trim())}`);
       if (response.status === 201) {
         fill(message, el("p", {}, "Saved as ",
@@ -2750,7 +2754,9 @@ function renderCreate(data) {
         draft.name = "";
         draft.applies = undefined;
         storeDraft();
-        if (applies && saved === applies.workflow_id) await decideOn(applies.workflow_id, applies, "accept");
+        await acceptPromptChanges(changes);
+        const decided = applies?.shared || changes.some((r) => r.id === applies?.id && r.workflow_id === applies.workflow_id);
+        if (applies && saved === applies.workflow_id && !decided) await decideOn(applies.workflow_id, applies, "accept");
       } else {
         fill(message, el("p", { class: "error" }, body.error),
           body.errors ? el("ul", { class: "errors" }, body.errors.map((e) => el("li", {}, e))) : null);

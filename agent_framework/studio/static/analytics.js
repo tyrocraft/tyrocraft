@@ -404,7 +404,7 @@ async function prepareEdit(workflowId, file, recommendation, message) {
       fill(message, el("span", { class: "error" }, `Can't prepare it: ${problems.join("; ")}. Change it on the Create page yourself.`));
       return;
     }
-    editCopy({ ...detail, definition }, { workflow_id: workflowId, id: recommendation.id, value: recommendation.value });
+    editCopy({ ...detail, definition }, { workflow_id: workflowId, id: recommendation.id, value: recommendation.value, shared: recommendation.uses?.some((u) => u.workflow_id !== workflowId || u.node_id !== recommendation.node_id) });
   } catch (error) {
     fill(message, el("span", { class: "error" }, `Can't open the workflow: ${error.message}`));
   }
@@ -413,6 +413,40 @@ async function prepareEdit(workflowId, file, recommendation, message) {
 // Records that a recommendation's change was made ("accept") or won't be ("dismiss")
 function decideOn(workflowId, { id, value }, verb) {
   return postJson(`api/recommendations/${encodeURIComponent(workflowId)}/${verb}`, { responder: responder() || "studio", id, value });
+}
+
+// The nodes that still have the prompt a recommendation replaces, each a link to its workflow
+function promptUses(workflowId, recommendation) {
+  const uses = recommendation.uses;
+  if (!uses) return null;
+  if (!uses.length) return el("p", {}, "No node has the old prompt any more. Mark this as applied if you made the change.");
+  if (uses.every((u) => u.workflow_id === workflowId && u.node_id === recommendation.node_id)) return null;
+  const files = new Set(uses.map((u) => u.prompt_file));
+  const [shared] = files;
+  return el("div", { class: "prompt-uses" },
+    el("p", {}, `${uses.length === 1 ? "1 node has" : `${uses.length} nodes have`} the old prompt. `, files.size === 1 && shared
+      ? ["Edit ", el("code", {}, shared), " to change all of them."]
+      : "To change all of them, save the new prompt as a prompt file and use it in each.",
+      recommendation.action ? ` “${recommendation.action.label}” changes only ${recommendation.node_id} in this workflow.` : null),
+    el("ul", {}, uses.map((u) => el("li", {},
+      el("a", { href: `#/workflows/${workflowPath(u.file)}?tab=nodes` }, `${u.workflow_id} / ${u.node_id}`),
+      el("span", { class: "muted" }, ` ${u.prompt_file ?? "inline"}${u.same_schema ? "" : ", other output schema"}`)))));
+}
+
+// The recommendations whose old prompt nodes of the workflow have ({ workflow_id, id, value, uses })
+async function promptChanges(workflowId) {
+  try {
+    const { items } = await fetchJson("api/recommendations");
+    return items.flatMap((item) => item.recommendations.map((r) => ({ ...r, workflow_id: item.workflow_id })))
+      .filter((r) => r.uses && (!workflowId || r.uses.some((u) => u.workflow_id === workflowId)));
+  } catch { return []; }
+}
+
+// After a save: records those of promptChanges() as applied whose old prompt no node has any more
+async function acceptPromptChanges(before) {
+  if (!before.length) return;
+  const done = new Set((await promptChanges()).filter((r) => !r.uses.length).map((r) => r.id + r.workflow_id));
+  for (const r of before) if (done.has(r.id + r.workflow_id)) await decideOn(r.workflow_id, r, "accept");
 }
 
 function recommendationCard(workflowId, file, recommendation, refresh) {
@@ -437,6 +471,7 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     el("p", {}, recommendation.detail),
     recommendation.system_prompt
       ? el("details", {}, el("summary", {}, "The whole new prompt"), el("pre", {}, recommendation.system_prompt)) : null,
+    promptUses(workflowId, recommendation),
     recommendation.reason ? el("p", {}, `Why: ${recommendation.reason}`) : null,
     recommendation.source ? el("p", { class: "muted" }, `From ${decisionSource(recommendation.source)}, ${time(recommendation.proposed_at)}`) : null,
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
