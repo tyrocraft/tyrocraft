@@ -80,6 +80,7 @@ __all__ = [
     "DecisionEffect",
     "DecisionList",
     "Deleted",
+    "ApplyPromptRequest",
     "DismissRequest",
     "ErrorGroup",
     "Escalation",
@@ -112,6 +113,8 @@ __all__ = [
     "PromptUse",
     "Recommendation",
     "RecommendationItem",
+    "PromptApplied",
+    "PromptNode",
     "RecommendationProposalRequest",
     "RecommendationList",
     "Record",
@@ -271,6 +274,25 @@ class DismissRequest(Model):
     responder: Optional[str] = None
     id: str = Field(description="The recommendation ID")
     value: Optional[Number] = Field(None, description="The evidence value it was dismissed at")
+
+
+class PromptNode(Model):
+    """A task node that gets a recommended prompt."""
+
+    workflow_id: str
+    node_id: str
+
+
+class ApplyPromptRequest(Model):
+    """``POST /api/recommendations/{workflow_id}/apply``."""
+
+    responder: Optional[str] = None
+    id: str = Field(description="The recommendation ID")
+    prompt_file: str = Field(description="Where to save the new prompt, e.g. answer/system.md")
+    nodes: Optional[List[PromptNode]] = Field(
+        None, description="Which of its uses to change; default: those with the same output schema"
+    )
+    overwrite: bool = Field(False, description="Change the prompt if there is one at that path")
 
 
 class ShowAgainRequest(Model):
@@ -683,6 +705,15 @@ class WorkflowRecommendations(Model):
     recommendations: List[Recommendation]
     dismissed: int = Field(description="How many are hidden as dismissed or applied")
     item: Optional[RecommendationItem]
+
+
+class PromptApplied(Model):
+    """``POST /api/recommendations/{workflow_id}/apply``: what was saved."""
+
+    prompt_file: str
+    revision: Optional[int] = Field(description="The prompt's revision in the store")
+    workflows: List[str] = Field(description="The workflow files that got a new revision")
+    applied: bool = Field(description="Recorded as applied: no node has the old prompt any more")
 
 
 class NodeRates(Model):

@@ -597,6 +597,35 @@ class Operations:
 
     @operation
     @staticmethod
+    def apply_prompt(
+        workflow_id: str,
+        recommendation_id: str,
+        prompt_file: str,
+        responder: Any,
+        nodes: Optional[List[Dict[str, str]]] = None,
+        overwrite: bool = False,
+    ) -> Call[models.PromptApplied]:
+        """``POST /api/recommendations/{id}/apply``: save a recommended prompt in the asset
+        store and use it in the nodes that have the old one. Raises ``Invalid``,
+        ``NotFound``, ``BadRequest``, ``Conflict``."""
+        return Call(
+            lambda ctx: analytics_uc.apply_prompt(
+                ctx, workflow_id, recommendation_id, prompt_file, responder, nodes, overwrite
+            ),
+            models.PromptApplied,
+            "POST",
+            f"/api/recommendations/{_segment(workflow_id)}/apply",
+            body={
+                "responder": responder,
+                "id": recommendation_id,
+                "prompt_file": prompt_file,
+                "nodes": nodes,
+                "overwrite": overwrite,
+            },
+        )
+
+    @operation
+    @staticmethod
     def propose_recommendation(
         workflow_id: str,
         node_id: str,

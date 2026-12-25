@@ -415,22 +415,73 @@ function decideOn(workflowId, { id, value }, verb) {
   return postJson(`api/recommendations/${encodeURIComponent(workflowId)}/${verb}`, { responder: responder() || "studio", id, value });
 }
 
-// The nodes that still have the prompt a recommendation replaces, each a link to its workflow
-function promptUses(workflowId, recommendation) {
+// Saves the recommended prompt in the store and uses it in the nodes, after asking; whether it did
+async function applyPrompt(workflowId, recommendation, promptFile, nodes, message) {
+  if (needName(message)) return false;
+  if (!nodes.length) { fill(message, el("span", { class: "error" }, "Tick at least one node.")); return false; }
+  if (!confirm(`Use the new prompt in ${nodes.length === 1 ? "1 node" : `${nodes.length} nodes`}, saved as ${promptFile}?\n\n` +
+      nodes.map((n) => `${n.workflow_id} / ${n.node_id}`).join("\n") +
+      "\n\nLessons learned from errors with the old prompt no longer apply to them.")) return false;
+  const send = (overwrite) => postJson(`api/recommendations/${encodeURIComponent(workflowId)}/apply`,
+    { responder: responder(), id: recommendation.id, prompt_file: promptFile, nodes, overwrite });
+  let { response, body } = await send(false);
+  if (response.status === 409 && body.used_by) {
+    if (!confirm(`${body.error}:\n\n${body.used_by.join("\n") || "(none)"}\n\nChange it?`)) return false;
+    ({ response, body } = await send(true));
+  }
+  if (!response.ok) {
+    fill(message, el("span", { class: "error" }, [body.error || "Not saved", ...(body.errors || [])].join("; ")));
+    return false;
+  }
+  return true;
+}
+
+// The nodes that still have the prompt a recommendation replaces, each a link to its workflow;
+// with save_as (assets in the store), a form that gives those ticked the new prompt
+function promptUses(workflowId, recommendation, refresh) {
   const uses = recommendation.uses;
   if (!uses) return null;
   if (!uses.length) return el("p", {}, "No node has the old prompt any more. Mark this as applied if you made the change.");
-  if (uses.every((u) => u.workflow_id === workflowId && u.node_id === recommendation.node_id)) return null;
+  const saveAs = recommendation.save_as;
+  if (!saveAs && uses.every((u) => u.workflow_id === workflowId && u.node_id === recommendation.node_id)) return null;
   const files = new Set(uses.map((u) => u.prompt_file));
   const [shared] = files;
+  const ticks = uses.map((u) => {
+    const box = saveAs ? el("input", { type: "checkbox", "aria-label": `Use the new prompt in ${u.workflow_id} / ${u.node_id}` }) : null;
+    if (box) box.checked = u.same_schema;
+    return box;
+  });
+  const name = el("input", { class: "mono", type: "text", size: "32", "aria-label": "Prompt name" });
+  name.value = saveAs || "";
+  const message = el("span", {});
+  const apply = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const nodes = uses.filter((_, i) => ticks[i].checked).map((u) => ({ workflow_id: u.workflow_id, node_id: u.node_id }));
+      if (await applyPrompt(workflowId, recommendation, name.value.trim(), nodes, message)) {
+        updateInboxCount();
+        refresh();
+      }
+    } catch (error) {
+      fill(message, el("span", { class: "error" }, `Not saved: ${error.message}`));
+    } finally {
+      button.disabled = false;
+    }
+  };
   return el("div", { class: "prompt-uses" },
-    el("p", {}, `${uses.length === 1 ? "1 node has" : `${uses.length} nodes have`} the old prompt. `, files.size === 1 && shared
+    el("p", {}, `${uses.length === 1 ? "1 node has" : `${uses.length} nodes have`} the old prompt. `, saveAs
+      ? "Tick those to change: they will share the new prompt, so later changes are one edit."
+      : files.size === 1 && shared
       ? ["Edit ", el("code", {}, shared), " to change all of them."]
       : "To change all of them, save the new prompt as a prompt file and use it in each.",
       recommendation.action ? ` “${recommendation.action.label}” changes only ${recommendation.node_id} in this workflow.` : null),
-    el("ul", {}, uses.map((u) => el("li", {},
+    el("ul", {}, uses.map((u, i) => el("li", {}, ticks[i],
       el("a", { href: `#/workflows/${workflowPath(u.file)}?tab=nodes` }, `${u.workflow_id} / ${u.node_id}`),
-      el("span", { class: "muted" }, ` ${u.prompt_file ?? "inline"}${u.same_schema ? "" : ", other output schema"}`)))));
+      el("span", { class: "muted" }, ` ${u.prompt_file ?? "inline"}${u.same_schema ? "" : ", other output schema"}`)))),
+    saveAs ? el("div", { class: "recommendation-actions" }, el("label", {}, "Save the prompt as ", name),
+      el("button", { title: "Save the prompt and a new revision of each workflow that doesn't refer to it yet", onclick: apply },
+        icon("save"), "Use in the ticked nodes"), message) : null);
 }
 
 // The recommendations whose old prompt nodes of the workflow have ({ workflow_id, id, value, uses })
@@ -471,7 +522,7 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     el("p", {}, recommendation.detail),
     recommendation.system_prompt
       ? el("details", {}, el("summary", {}, "The whole new prompt"), el("pre", {}, recommendation.system_prompt)) : null,
-    promptUses(workflowId, recommendation),
+    promptUses(workflowId, recommendation, refresh),
     recommendation.reason ? el("p", {}, `Why: ${recommendation.reason}`) : null,
     recommendation.source ? el("p", { class: "muted" }, `From ${decisionSource(recommendation.source)}, ${time(recommendation.proposed_at)}`) : null,
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,

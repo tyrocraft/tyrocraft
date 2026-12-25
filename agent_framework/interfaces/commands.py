@@ -60,7 +60,7 @@ EXIT_CODES: Dict[Type[ApplicationError], int] = {
 }
 
 #: Parameters that hold a JSON document (a file path, ``-`` for stdin, or JSON text).
-JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response"})
+JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response", "nodes"})
 #: Option names that differ from the parameter name.
 RENAMED = {"workflow_input": "input"}
 #: Help text of each command argument, by parameter name (one table for every command).
@@ -69,6 +69,9 @@ PARAM_HELP = {
     "node": "one node of the workflow: segments and top errors (needs workflow_id)",
     "last": "runs for the history, node analysis and recommendations: a number or all",
     "from_node": "an earlier node to resume from (one of the resume plan's from_nodes)",
+    "nodes": 'JSON or a file: [{"workflow_id": ..., "node_id": ...}]; default: all uses with '
+    "the same output schema",
+    "overwrite": "change the prompt if there is another one at that path",
     "mode": "stored (the file as saved) or self_contained (schema and prompt files inlined)",
 }
 #: Run statuses that mean the run is still going (``--wait`` polls past them).
@@ -184,6 +187,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("recommendations", "acknowledge", "acknowledge"),
     Command("recommendations", "accept", "accept"),
     Command("recommendations", "dismiss", "dismiss"),
+    Command("recommendations", "apply", "apply_prompt"),
     Command("decisions", None, "list_decisions"),
     Command("show-again", None, "show_again"),
     Command("improvement", "targets", "list_improvement_targets"),

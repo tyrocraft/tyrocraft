@@ -59,6 +59,8 @@ from agent_framework.interfaces.client.protocol import Call, Operations, operati
 from agent_framework.tests.records import plain
 from agent_framework.tests.test_analytics import Recorder, _task
 from agent_framework.tests.test_escalations import ACTIONS
+from agent_framework.tests.test_mcp_tools import _task as _node
+from agent_framework.tests.test_mcp_tools import _workflow
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "workflows" / "templates"
 FILE = "single_task_summary.json"
@@ -460,6 +462,25 @@ class ClientContract:
                 client.propose_recommendation("flow", "a", *wrong, "mcp")
         with self.raises(NotFound):
             client.propose_recommendation("flow", "nope", "prompt", "Other", "Why", "mcp")
+
+    def test_apply_prompt(self, client: Client, project: Project) -> None:
+        with open_store(str(project.root / "status.sqlite")) as store:
+            Recorder(store).run([_task(node_id="answer")], workflow_id="ask")
+        client.save_settings({**client.get_settings().settings.to_dict(), "assets": "store"})
+        old = {"source_type": "inline", "inline": "You answer the question. " * 5}
+        definition = {**_workflow(_node("answer", [], system_prompt=old)), "workflow_id": "ask"}
+        client.save_workflow("ask.json", definition)
+        item = client.propose_recommendation(
+            "ask", "answer", "prompt", "Say how", "Why", "mcp", "Answer yes or no."
+        )
+        [new] = [r.id for r in item.recommendations]
+        with self.raises(BadRequest):
+            client.apply_prompt("ask", new, "answer.md", "ann")
+        with self.raises(NotFound):
+            client.apply_prompt("flow", RECOMMENDATION, "answer/system.md", "ann")
+        nodes = [{"workflow_id": "ask", "node_id": "answer"}]
+        done = client.apply_prompt("ask", new, "answer/system.md", "ann", nodes)
+        assert (done.revision, done.workflows, done.applied) == (1, ["ask.json"], True)
 
     def test_held_back_suggestions(self, client: Client, project: Project) -> None:
         settings = client.get_settings().settings.to_dict()

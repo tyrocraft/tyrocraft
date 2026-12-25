@@ -10,9 +10,11 @@ from ...application.errors import BadRequest, Invalid, NotFound
 from ...application.models import (
     AcknowledgeRequest,
     AnalyticsOverview,
+    ApplyPromptRequest,
     DecisionList,
     DismissRequest,
     NodeAnalysis,
+    PromptApplied,
     RecommendationItem,
     RecommendationList,
     RecommendationProposalRequest,
@@ -20,6 +22,7 @@ from ...application.models import (
     WorkflowAnalytics,
     WorkflowHistory,
     WorkflowRecommendations,
+    dump,
 )
 from .base import Ctx, body, request_model, returns
 
@@ -146,6 +149,27 @@ async def show_again(request: Request, ctx: Ctx) -> DecisionList:
         new.kind,
         new.source,
         new.responder,
+    )
+
+
+@router.post(
+    "/recommendations/{workflow_id}/apply",
+    **returns(PromptApplied),
+    openapi_extra=body(ApplyPromptRequest),
+)
+async def apply_prompt(workflow_id: str, request: Request, ctx: Ctx) -> PromptApplied:
+    """Save a recommended prompt in the asset store and use it in the nodes that have the old
+    one. 409 with ``used_by`` if another prompt is at that path, unless ``overwrite``."""
+    new = await request_model(request, ApplyPromptRequest)
+    return await run_in_threadpool(
+        analytics_uc.apply_prompt,
+        ctx,
+        workflow_id,
+        new.id,
+        new.prompt_file,
+        new.responder,
+        None if new.nodes is None else [dump(n) for n in new.nodes],
+        new.overwrite,
     )
 
 

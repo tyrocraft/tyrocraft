@@ -21,6 +21,7 @@ from .models import (
     ListedDecision,
     NodeAnalysis,
     OverviewRow,
+    PromptApplied,
     Recommendation,
     RecommendationItem,
     RecommendationList,
@@ -206,6 +207,58 @@ def accept(
     later runs speak for it again (``value``: as for :func:`dismiss`, like the errors)."""
     return _decide(
         ctx, recs.accept_recommendation, workflow_id, recommendation_id, responder, value
+    )
+
+
+def apply_prompt(
+    ctx: AppContext,
+    workflow_id: str,
+    recommendation_id: str,
+    prompt_file: str,
+    responder: Any,
+    nodes: Optional[List[Dict[str, str]]] = None,
+    overwrite: bool = False,
+) -> PromptApplied:
+    """Save a recommended prompt in the asset store and use it in the nodes that have the old
+    one: ``nodes`` (each ``workflow_id`` and ``node_id``; default: those with the same output
+    schema). Records the recommendation as applied once no node has the old prompt.
+
+    Raises:
+        Invalid: No responder name, no nodes, or a workflow to change isn't valid
+        NotFound: The workflow has no such recommendation of a new prompt
+        BadRequest: The assets are files, or the prompt can't be saved at that path
+        Conflict: Another prompt is there and not ``overwrite`` (``used_by``: the workflow files
+            that refer to it), a node to change has another prompt by now, one left out would
+            change too, or a workflow pins the version of one to change
+    """
+    responder = responder_name(responder)
+    with ctx.escalations() as store:
+        item = recs.recommendation_item(WorkflowStatusLogger(store=store.store), workflow_id)
+        found = [r for r in (item.recommendations if item else []) if r.id == recommendation_id]
+        PromptUses(ctx).add_to(workflow_id, found)
+        if not found or found[0].uses is None or found[0].system_prompt is None:
+            raise NotFound(f"No such recommendation of a prompt for '{workflow_id}'")
+        [recommendation], uses = found, found[0].uses
+        if nodes is None:
+            chosen = [u for u in uses if u.same_schema]
+        else:
+            keys = {(n.get("workflow_id"), n.get("node_id")) for n in nodes}
+            chosen = [u for u in uses if (u.workflow_id, u.node_id) in keys]
+            if len(chosen) != len(keys):
+                raise Conflict("Some of these nodes don't have the old prompt any more: reload")
+        if not chosen:
+            raise Invalid("Choose at least one node")
+        if kept := [u for u in uses if u not in chosen and u.prompt_file == prompt_file]:
+            names = ", ".join(f"{u.workflow_id} / {u.node_id}" for u in kept)
+            raise Conflict(f"'{prompt_file}' is also the prompt of {names}: choose another path")
+        saved, files = PromptUses(ctx).replace(
+            recommendation.system_prompt or "", prompt_file, chosen, overwrite, responder
+        )
+        PromptUses(ctx).add_to(workflow_id, [recommendation])
+        if applied := not recommendation.uses:
+            accept(ctx, workflow_id, recommendation_id, responder)
+    return PromptApplied(
+        prompt_file=saved.path, revision=saved.revision, workflows=files, applied=applied
     )
 
 

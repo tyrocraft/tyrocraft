@@ -77,4 +77,3 @@ Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by 
 - **Analytics of long histories** ([#477](https://github.com/mn567250/agent-framework/issues/477)). The overview loads every stored run.
 - **`agent-framework worker --max-jobs`** ([#478](https://github.com/mn567250/agent-framework/issues/478)). `Worker` has the limit, the command doesn't.
 - **Lessons from human nodes** ([#479](https://github.com/mn567250/agent-framework/issues/479)). People teach the [agent memory](guide/running-workflows.md#agent-memory) only at failed nodes, not by what they edit or reject at human nodes.
-- **Shared prompts in one step** ([#490](https://github.com/mn567250/agent-framework/issues/490)). A recommended prompt has to be saved as a file, and used in each [workflow that has the old one](guide/improvement.md), by hand.

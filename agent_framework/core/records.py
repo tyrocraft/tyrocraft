@@ -99,6 +99,9 @@ class Recommendation(Record):
     uses: Optional[List[PromptUse]] = Field(
         None, description="With replaces: every node that still has that prompt"
     )
+    save_as: Optional[str] = Field(
+        None, description="With uses, if it can be applied to them: a path for the new prompt"
+    )
     proposed_at: Optional[str] = None
 
 
