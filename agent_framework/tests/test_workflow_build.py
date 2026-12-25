@@ -520,13 +520,6 @@ class TestBuilderDefinition:
         assert definition["workflow_id"] == "workflow_builder"
         assert definition["nodes"]
 
-    def test_the_constant_is_deprecated(self) -> None:
-        """``WORKFLOW_BUILDER_DEFINITION`` still works, with a warning that names the function."""
-        with pytest.warns(DeprecationWarning, match=r"get_workflow_builder_definition\(\)"):
-            from agent_framework.core import WORKFLOW_BUILDER_DEFINITION
-
-        assert WORKFLOW_BUILDER_DEFINITION == get_workflow_builder_definition()
-
     def test_workflow_builder_definition_is_valid(self) -> None:
         """build() executes this definition, so it must validate against the workflow schema."""
         engine = WorkflowEngine(default_model="gpt-4", llm_client=Mock(spec=OpenAI))

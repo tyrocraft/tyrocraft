@@ -24,7 +24,6 @@ This package provides the foundational components for building LLM-based agents:
 """
 
 import json
-import warnings
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from .agent_component import AgentComponent, ChatCompletionsClient, ExecutionMetadata
@@ -141,13 +140,10 @@ def get_workflow_builder_definition() -> dict:
 
 if TYPE_CHECKING:
     from .analytics import analytics_overview, node_analysis, workflow_analytics, workflow_history
-
-    WORKFLOW_BUILDER_DEFINITION: dict
 else:  # hidden from type checkers, which would accept any name of a module with __getattr__
 
     def __getattr__(name: str) -> Any:
-        """The analytics functions, loaded on first use, and the deprecated
-        ``WORKFLOW_BUILDER_DEFINITION``."""
+        """The analytics functions, loaded on first use."""
         if name in {
             "analytics_overview",
             "node_analysis",
@@ -157,13 +153,6 @@ else:  # hidden from type checkers, which would accept any name of a module with
             from . import analytics
 
             return getattr(analytics, name)
-        if name == "WORKFLOW_BUILDER_DEFINITION":
-            warnings.warn(
-                "WORKFLOW_BUILDER_DEFINITION is deprecated; use get_workflow_builder_definition()",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            return get_workflow_builder_definition()
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
