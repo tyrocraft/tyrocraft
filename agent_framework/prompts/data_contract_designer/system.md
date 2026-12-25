@@ -49,19 +49,39 @@ For each subtask, define output structure:
 - Define enums when output has fixed set of valid values
 - Set cardinality constraints (minItems/maxItems) for collections based on task semantics
 
-### Step 4: Map Data Flow
+**Subtasks with a `tool`** are one call of that tool, without a model. Keep `tool` as it is and take the contracts from its entry in `available_tools`:
+- The input fields are the tool's `parameters` by their names, all `required_parameters` among them, and nothing else.
+- The output schema has fields from the tool's `output_fields` only, with their types. If there are none, it is `{"type": "object"}`: other steps read the whole `<subtask_id>.output`, and no condition can read a field of it.
+
+### Step 4: Resolve Control Flow
+Only if the execution plan has `control_flow`. Give each `condition`, `switch`, `for_each` and `pick_best` step one `control_flow` entry with its `control_id` and the `expression` it reads; `approval` and `merge` need none. Enriched subtasks and data contracts are for subtasks only.
+
+**Expressions** read `workflow_input.<field>` or `<step_id>.output.<field>`, a field that the contract declares and requires:
+- **condition**: one comparison with a literal, text in single quotes (`extract_invoice.output.amount > 1000`, `classify.output.kind == 'refund'`), or a boolean field alone. No `and`, `or`, functions or arithmetic: if it needs them, add a boolean field to the output of the subtask before it.
+- **switch**: the field alone. Give it an `enum` with exactly the `when` values of the branches (and others for `default`).
+- **for_each**: the field with the list, with its `items` schema.
+- **pick_best**: only the name of the number field with the score, e.g. `score`, which every step in its `dependencies` outputs.
+
+**Sources around control flow:**
+- An approval's output is `{"action": "approve" | "reject", "responder": "<name>"}`: `manager_approval.output.action`.
+- In a loop's steps, the current item is `<loop_id>_current_item.output` (`.<field>` for a field of it). Other steps read all results from `<loop_id>.output.results`, a list with one `{"<step_id>": <its output>}` per item.
+- A `merge` outputs all fields of its steps, so give these steps different field names, except for lists to join; a `pick_best` outputs the fields of the best one. Read them as `<control_id>.output.<field>`. If nothing reads it, it is the final output, not its steps.
+- A step after a branch reads `<step_id>.output` of the branch's steps, marked `optional` and not `required` in its schema, since the branch may not have run.
+- A branch's last step is a final output if nothing after it is.
+
+### Step 5: Map Data Flow
 Trace data lineage through the workflow:
 - For each subtask input, verify source exists (upstream output or workflow input)
 - For each subtask output, identify which downstream subtasks consume it
 - Mark final outputs that represent workflow completion
 
-### Step 5: Embed Transformation Hints
+### Step 6: Embed Transformation Hints
 Where data shape changes between source and target:
 - Identify transformations needed (e.g., array to formatted string, object to summary text)
 - Embed concise transformation guidance in schema descriptions
 - Keep hints actionable and specific to the transformation needed
 
-### Step 6: Validate Data Flow Coherence
+### Step 7: Validate Data Flow Coherence
 Check for structural integrity:
 
 **Input satisfaction**: Every subtask input must trace to a valid source
@@ -70,7 +90,7 @@ Check for structural integrity:
 **Dependency cycles**: Ensure no circular dependencies exist in the data flow graph
 **Source existence**: All referenced subtasks and fields must exist in the workflow
 
-### Step 7: Generate Validation Report
+### Step 8: Generate Validation Report
 Assess workflow data integrity:
 - Confirm all inputs have sources
 - Confirm all non-final outputs are consumed

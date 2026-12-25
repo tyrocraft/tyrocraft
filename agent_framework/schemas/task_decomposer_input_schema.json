@@ -19,6 +19,9 @@
       ],
       "description": "Task to analyze for decomposition. Can be a simple string or full TaskClarifier output for enhanced context."
     },
+    "available_tools": {
+      "$ref": "common/tools.json#/$defs/available_tools"
+    },
     "user_context": {
       "type": "string",
       "description": "Optional context about the user, domain, or environment"

@@ -1,4 +1,4 @@
-"""Regenerate the generated sections of the Markdown documentation.
+"""Regenerate the generated sections of the documentation and the bundled prompts.
 
 A generated section sits between ``<!-- BEGIN GENERATED: name -->`` and
 ``<!-- END GENERATED: name -->``; everything between the two markers is
@@ -20,6 +20,9 @@ Generators:
 - ``schema-enums``: execution strategies and node types of ``schemas/common/enums.json``.
 - ``common-schemas``: the definitions of ``schemas/common/*.json``, their descriptions and
   the schemas whose ``$ref`` use them.
+- ``control-flow-clarify``, ``control-flow-plan``, ``control-flow-nodes``: the control flow the
+  workflow builder can build (:data:`agent_framework.core.control_flow.CONTROL_FLOW_TYPES`), for
+  the prompts of the task clarifier and the task decomposer and for the guide.
 - ``package-layout``: the package's modules by the first line of their docstrings.
 """
 
@@ -32,6 +35,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
+from agent_framework.core.control_flow import CONTROL_FLOW_TYPES
+
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "agent_framework"
 #: The documentation: README, docs/ and the package's docs (not tests or fixtures).
@@ -43,6 +48,8 @@ DOC_GLOBS = (
     "agent_framework/studio/static/guide/*.md",
     "agent_framework/schemas/**/README.md",
 )
+#: Prompts sent to models: they can have generated sections too, but are no documentation.
+PROMPT_GLOB = "agent_framework/prompts/**/*.md"
 
 MARKER = re.compile(
     r"(<!-- BEGIN GENERATED: (?P<name>[\w-]+) -->\n)(?P<body>.*?)(<!-- END GENERATED: (?P=name) -->)",
@@ -55,6 +62,11 @@ def doc_files(root: Path = ROOT) -> List[Path]:
     """The documentation files, sorted (README first)."""
     found = {p for pattern in DOC_GLOBS for p in root.glob(pattern)}
     return sorted(found, key=lambda p: (p.name != "README.md" or p.parent != root, str(p)))
+
+
+def generated_files(root: Path = ROOT) -> List[Path]:
+    """The files that can have generated sections: the documentation and the prompts."""
+    return [*doc_files(root), *sorted(root.glob(PROMPT_GLOB))]
 
 
 def slug(heading: str) -> str:
@@ -281,6 +293,23 @@ def schema_enums(path: Path, root: Path) -> str:
     return "\n".join(lines)
 
 
+def control_flow_clarify(path: Path, root: Path) -> str:
+    return "\n".join(f"- {t.says}: {t.clarify}" for t in CONTROL_FLOW_TYPES.values() if t.clarify)
+
+
+def control_flow_plan(path: Path, root: Path) -> str:
+    return "\n".join(f"- **{name}** ({t.says}): {t.plan}" for name, t in CONTROL_FLOW_TYPES.items())
+
+
+def control_flow_nodes(path: Path, root: Path) -> str:
+    reference = "../../agent_framework/docs/workflow_definition_schema.md"
+    rows = ["| The task says | Node | Notes |", "|---|---|---|"]
+    for t in CONTROL_FLOW_TYPES.values():
+        node = f"[`{t.node_type}`]({reference}#{t.node_type}-node)"
+        rows.append(f"| {t.says} | {node} | {t.notes} |")
+    return "\n".join(rows)
+
+
 GENERATORS: Dict[str, Callable[[Path, Path], str]] = {
     "toc": toc,
     "docs-index": docs_index,
@@ -290,6 +319,9 @@ GENERATORS: Dict[str, Callable[[Path, Path], str]] = {
     "schema-enums": schema_enums,
     "package-layout": package_layout,
     "common-schemas": common_schemas,
+    "control-flow-clarify": control_flow_clarify,
+    "control-flow-plan": control_flow_plan,
+    "control-flow-nodes": control_flow_nodes,
 }
 
 
@@ -341,7 +373,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--check", action="store_true", help="Exit 1 if a section is stale")
     args = parser.parse_args(argv)
     stale = []
-    for path in doc_files():
+    for path in generated_files():
         text = path.read_text(encoding="utf-8")
         new = render(path)
         if new != text:

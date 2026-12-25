@@ -43,6 +43,22 @@
           },
           "default": []
         },
+        "required_parameters": {
+          "type": "array",
+          "description": "Names of the parameters a call must give",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "output_fields": {
+          "type": "object",
+          "description": "The fields of the tool's output with their JSON types ('any': unknown); empty if the server doesn't declare them",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
         "side_effects": {
           "type": "boolean",
           "description": "Whether the tool changes something (calls need approval at runtime)"

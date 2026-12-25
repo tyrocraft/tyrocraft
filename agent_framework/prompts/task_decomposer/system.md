@@ -95,7 +95,41 @@ Determine execution relationships:
 
 **Sequential dependency**: Subtask B requires completed output from subtask A before starting
 **Parallel opportunity**: Subtasks operate on same input or independent inputs, no cross-dependencies
-**Conditional flow**: Subtask execution depends on results or conditions from prior steps
+**Conditional flow**: Subtask execution depends on results or conditions from prior steps (see Control Flow)
+
+### Control Flow
+
+Most tasks need none: then leave `execution_plan.control_flow` out. Add an entry only for control flow the task itself asks for, never for a judgment one subtask makes in its own output. A subtask can't skip steps, ask a person or repeat steps; only these entries can. `merge` and `pick_best` put outputs together without a model:
+
+<!-- BEGIN GENERATED: control-flow-plan -->
+- **condition** ("if the amount is over 1,000, ..."): `branches` with `when` `"true"` and, only if something happens otherwise, `"false"`. Describe the condition so that there is a `"true"` branch.
+- **switch** ("depending on the category, ..."): one branch per value, and optionally `"default"` for all other values.
+- **approval** ("ask a manager", "after sign-off"): a person approves or rejects. List in `dependencies` the steps whose output the person must see. Never make asking a person a subtask. A rejection stops the workflow, unless a condition or switch reads the decision.
+- **for_each** ("for every invoice, ..."): `steps` run once per item of a list.
+- **merge** ("put the results together"): one object with the fields of all steps in `dependencies` (two or more), lists of the same name joined. Only to put results side by side: summarizing, comparing or rewriting them is a subtask. A single step that needs several results reads them directly, without a `merge`.
+- **pick_best** ("take the best of the drafts"): the output with the highest score of the steps in `dependencies` (two or more). Each of them must output the same number as its score; if judging takes a comparison, make it a subtask.
+<!-- END GENERATED: control-flow-plan -->
+- **unsupported**: control flow none of these express (repeat until good enough, wait until a date, ...). Say in the description what the workflow will lack.
+
+The input's `end_to_end_flow.processing.rules`, if there, are the rules the user confirmed. Every one of them must be in `control_flow`, as one of the types above or as `unsupported`, or be a judgment that one subtask's description states.
+
+Rules:
+- `branches[].steps` and `steps` name subtasks or other control flow steps, e.g. an approval inside a branch. Each step belongs to at most one branch or loop; a step that runs in any case belongs to none.
+- A step in a branch or loop does not list that condition, switch or loop in its `dependencies`. A step that must wait for the whole branch or loop does.
+- What a condition or switch decides on must be a workflow input or an output of a step that always runs before it. If it takes judgment or several criteria, add a subtask that outputs the one value, and list it in the `dependencies`.
+
+**Example**: "Extract the invoice. If the amount is over 1,000, ask a manager. Then book it." has the subtasks `extract_invoice` and `book_invoice` (depends on `extract_invoice` and `check_amount`), and:
+
+```json
+"control_flow": [
+  {"control_id": "check_amount", "type": "condition", "description": "The amount is over 1,000", "dependencies": ["extract_invoice"], "branches": [{"when": "true", "steps": ["manager_approval"]}]},
+  {"control_id": "manager_approval", "type": "approval", "description": "A manager approves the invoice", "dependencies": ["extract_invoice"]}
+]
+```
+
+### Direct Tool Calls
+
+`available_tools`, if there, lists the tools the workflow can call. Set a subtask's `tool` to a `tool_id` only if the whole subtask is one call of that tool and each argument is, as it is, a value of the workflow input or another step's output ("load the customer record by its ID"). It then runs without a model, so it can't choose, write or judge anything: what a text argument needs written is a subtask before it. In all other cases leave `tool` out; which tools the other subtasks may use is decided later.
 
 ## Quality Criteria
 

@@ -3,7 +3,7 @@
   "workflow_id": "workflow_builder",
   "workflow_name": "Workflow Builder",
   "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "execution_strategy": "dag",
   "workflow_input": {
     "schema": {
@@ -58,13 +58,20 @@
             "type": "object",
             "required": [
               "is_valid",
-              "errors"
+              "errors",
+              "warnings"
             ],
             "properties": {
               "is_valid": {
                 "type": "boolean"
               },
               "errors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "warnings": {
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -90,6 +97,9 @@
       "input_mapping": {
         "task_description": {
           "from": "workflow_input.task_clarifier_output"
+        },
+        "available_tools": {
+          "from": "available.tools"
         }
       },
       "output_mapping": {
@@ -158,6 +168,9 @@
         },
         "task_context": {
           "from": "workflow_input.task_clarifier_output.task_specification"
+        },
+        "available_tools": {
+          "from": "available.tools"
         }
       },
       "output_mapping": {
@@ -1021,9 +1034,9 @@
   "metadata": {
     "workflow_id": "workflow_builder",
     "workflow_name": "Workflow Builder",
-    "version": "4.0.0",
+    "version": "4.1.0",
     "environment": "production",
-    "generated_at": "2026-12-24T17:54:54.737367+00:00",
+    "generated_at": "2026-12-25T11:32:13.407493+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

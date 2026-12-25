@@ -47,7 +47,7 @@
       "description": "The workflow builder, on the clarified task",
       "dependencies": ["clarify"],
       "input_mapping": { "task_clarifier_output": { "from": "clarify.output" } },
-      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.0.0" },
+      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.1.0" },
       "error_handling": { "strategy": "fail" },
       "output_mapping": { "is_workflow_output": true }
     }

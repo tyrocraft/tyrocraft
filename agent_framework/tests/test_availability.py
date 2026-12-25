@@ -75,6 +75,14 @@ class TestApply:
         schema = {"type": "string", "enum": ["tooled", "gone"], "x-available": "models"}
         assert apply_available(schema, AVAILABLE)["enum"] == ["tooled"]
 
+    def test_an_optional_field_without_a_choice_is_left_out(self) -> None:
+        field = {"type": "string", "x-available": "tools"}
+        schema = {"type": "object", "properties": {"tool": field, "name": {"type": "string"}}}
+        assert list(apply_available(schema, {"tools": []})["properties"]) == ["name"]
+        assert list(apply_available(schema, AVAILABLE)["properties"]) == ["tool", "name"]
+        required = apply_available({**schema, "required": ["tool"]}, {"tools": []})
+        assert required["properties"]["tool"]["enum"] == []
+
     def test_without_available_nothing_changes(self) -> None:
         schema = {"type": "string", "x-available": "models"}
         assert apply_available(schema, None) is schema

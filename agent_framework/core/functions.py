@@ -21,7 +21,8 @@ Built-in:
   (:func:`~agent_framework.core.workflow_assembly.assemble_workflow`) and validates
   it (``WorkflowValidator``, and the tools: a node with tools needs a model with the
   ``function_calling`` capability, side-effecting tools an engine that can approve
-  them). Output: ``{"workflow_definition", "validation": {"is_valid", "errors"}}``;
+  them). Output: ``{"workflow_definition", "validation": {"is_valid", "errors",
+  "warnings"}}`` (warnings: parts of the plan that the workflow doesn't have);
   an invalid workflow fails the node with that output kept.
 """
 
@@ -88,7 +89,7 @@ def tool_errors(
     errors = []
     for node in definition.get("nodes", []):
         component = node.get("agent_component") or {}
-        tools = component.get("tools") or []
+        tools = component.get("tools") or ([node["tool_config"]] if "tool_config" in node else [])
         if not tools:
             continue
         node_id = node.get("node_id")
@@ -124,8 +125,15 @@ def assemble_workflow_function(
     builder_output = {
         key: input_data.get(key) for key in ("decomposition", "contracts", "subtask_results")
     }
+    warnings: List[str] = []
     try:
-        definition = assemble_workflow(task, builder_output, context.schema_loader)
+        definition = assemble_workflow(
+            task,
+            builder_output,
+            context.schema_loader,
+            warnings,
+            context.available.get("tools") or [],
+        )
     except WorkflowAssemblyError as e:
         raise FunctionError(f"Workflow assembly failed: {e}") from e
     _, errors = WorkflowValidator(context.schema_loader).validate(definition)
@@ -137,7 +145,7 @@ def assemble_workflow_function(
     )
     output = {
         "workflow_definition": definition,
-        "validation": {"is_valid": not errors, "errors": errors},
+        "validation": {"is_valid": not errors, "errors": errors, "warnings": warnings},
     }
     if errors:
         raise FunctionError(

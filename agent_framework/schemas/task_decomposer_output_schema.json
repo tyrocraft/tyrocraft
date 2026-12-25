@@ -67,6 +67,9 @@
           "items": {
             "$ref": "common/subtask.json#/$defs/subtask_decomposition"
           }
+        },
+        "control_flow": {
+          "$ref": "common/subtask.json#/$defs/control_flow"
         }
       },
       "additionalProperties": false

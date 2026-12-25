@@ -22,6 +22,9 @@
           "items": {
             "$ref": "common/subtask.json#/$defs/subtask_designer_input"
           }
+        },
+        "control_flow": {
+          "$ref": "common/subtask.json#/$defs/control_flow"
         }
       },
       "additionalProperties": true
@@ -29,6 +32,9 @@
     "task_context": {
       "$ref": "task_clarifier_output_schema.json#/properties/task_specification",
       "description": "The clarified task specification from the task clarifier (task, end-to-end input/processing/output flow, context)"
+    },
+    "available_tools": {
+      "$ref": "common/tools.json#/$defs/available_tools"
     },
     "orchestration_context": {
       "type": "object",

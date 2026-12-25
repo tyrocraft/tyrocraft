@@ -116,6 +116,10 @@ def available_tools(mcp_servers: Optional[Mapping[str, MCPServerConfig]]) -> Lis
                             "tool": spec.name,
                             "description": spec.description or spec.name,
                             "parameters": sorted(properties),
+                            "required_parameters": sorted(
+                                (spec.input_schema or {}).get("required") or []
+                            ),
+                            "output_fields": _field_types(spec.output_schema),
                             "side_effects": spec.side_effects,
                         }
                     )
@@ -127,6 +131,15 @@ def available_tools(mcp_servers: Optional[Mapping[str, MCPServerConfig]]) -> Lis
             "Configure fewer servers."
         )
     return tools
+
+
+def _field_types(schema: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """The JSON type of each field an object schema declares ("any": not a single one)."""
+    types = {
+        name: field.get("type") if isinstance(field, dict) else None
+        for name, field in ((schema or {}).get("properties") or {}).items()
+    }
+    return {name: t if isinstance(t, str) else "any" for name, t in types.items()}
 
 
 def _spec(marker: Any) -> Dict[str, Any]:
@@ -180,7 +193,8 @@ def apply_available(schema: Dict[str, Any], available: Optional[Available]) -> D
     """The schema with each ``x-available`` marker's field restricted to its IDs.
 
     The marker stays (the studio reads it); an ``enum`` next to it is narrowed to the
-    IDs it shares with them. Without ``available`` (a run that determined nothing)
+    IDs it shares with them. An optional field with no ID to choose from is left out:
+    model servers may refuse an empty ``enum``. Without ``available`` (a run that determined nothing)
     the schema is returned as it is.
     """
     if available is None or not any(True for _ in markers(schema)):
@@ -194,6 +208,15 @@ def apply_available(schema: Dict[str, Any], available: Optional[Available]) -> D
                 if isinstance(node.get("enum"), list):
                     ids = [i for i in ids if i in node["enum"]]
                 result["enum"] = ids
+            fields = node.get("properties")
+            if isinstance(fields, dict):
+                result["properties"] = {
+                    name: field
+                    for name, field in result["properties"].items()
+                    if name in (node.get("required") or [])
+                    or not (isinstance(fields[name], dict) and MARKER in fields[name])
+                    or field["enum"]
+                }
             return result
         if isinstance(node, list):
             return [apply(item) for item in node]

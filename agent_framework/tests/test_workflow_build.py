@@ -289,7 +289,7 @@ def built() -> Any:
 class TestBuild:
     def test_build_succeeds_with_valid_definition(self, built: Any) -> None:
         assert built.success, built.error
-        assert built.output["validation"] == {"is_valid": True, "errors": []}
+        assert built.output["validation"] == {"is_valid": True, "errors": [], "warnings": []}
         steps = built.metadata["intermediate_outputs"]
         assert {"decompose_task", "design_contracts", "subtask_processing"} <= set(steps)
 

@@ -127,9 +127,13 @@ def build_workflow(engine: WorkflowEngine) -> Optional[Dict[str, Any]]:
     print("✅ Workflow built and validated")
     print(f"Workflow ID: {definition['workflow_id']}")
     for node in definition["nodes"]:
-        component = node["agent_component"]
-        model = component["model_requirements"].get("selected_model", "registry selection")
-        print(f"  - {node['node_id']} (after {node['dependencies'] or 'workflow input'}): {model}")
+        step = node["node_type"]  # e.g. a condition or an approval
+        if step == "task":
+            requirements = node["agent_component"]["model_requirements"]
+            step = requirements.get("selected_model", "registry selection")
+        print(f"  - {node['node_id']} (after {node['dependencies'] or 'workflow input'}): {step}")
+    for warning in result.output["validation"]["warnings"]:
+        print(f"⚠️  {warning}")
 
     # Save it to run it later
     with open("generated_workflow.json", "w") as f:

@@ -284,6 +284,8 @@ class ToolSpec:
     description: str
     input_schema: Dict[str, Any]
     side_effects: bool
+    #: The schema of the tool's structured output, if the server declares one
+    output_schema: Optional[Dict[str, Any]] = None
 
     @property
     def function_name(self) -> str:
@@ -437,6 +439,7 @@ class _Connection:
                     description=tool.description or "",
                     input_schema=dict(tool.input_schema or {}),
                     side_effects=self.config.has_side_effects(tool.name),
+                    output_schema=getattr(tool, "output_schema", None),
                 )
             cursor = listing.next_cursor
             if not cursor:

@@ -913,7 +913,7 @@ Provide hints for runtime optimization:
 
 ## Generating Workflows from a Task
 
-`WorkflowEngine.build()` turns task clarifier output into a workflow definition: one task node per decomposed subtask (`node_id` = `subtask_id`, with its dependencies, data contracts, generated prompt, model and tools). See [Using the Workflow Builder](../../docs/guide/building-workflows.md#using-the-workflow-builder).
+`WorkflowEngine.build()` turns task clarifier output into a workflow definition: one task node per decomposed subtask (`node_id` = `subtask_id`, with its dependencies, data contracts, generated prompt, model and tools; a tool node for one that is a [direct tool call](../../docs/guide/building-workflows.md#direct-tool-calls)), and nodes for the [control flow](../../docs/guide/building-workflows.md#control-flow) of the task. See [Using the Workflow Builder](../../docs/guide/building-workflows.md#using-the-workflow-builder).
 
 ## Runtime Execution
 

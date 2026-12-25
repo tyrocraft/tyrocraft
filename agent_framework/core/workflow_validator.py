@@ -789,34 +789,26 @@ class WorkflowValidator:
         is_valid = len(errors) == 0
         return is_valid, errors
 
-    def _get_loop_nodes(self, nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Get all loop nodes from the workflow.
-
-        Args:
-            nodes: List of node definitions
-        Returns:
-            List of loop node definitions
-        """
-        return [node for node in nodes if node.get("node_type") == "loop"]
-
-    def _get_node_loop_parent(
-        self, node_id: str, nodes: List[Dict[str, Any]]
-    ) -> Optional[Dict[str, Any]]:
-        """Get the loop node that contains the given node in its group_nodes.
+    def _get_loops_around(self, node_id: str, nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Get the loop nodes that run the given node, directly or through other containers.
 
         Args:
             node_id: ID of the node to check
             nodes: List of all node definitions
         Returns:
-            Loop node definition if found, None otherwise
+            Loop node definitions, innermost first
         """
-        loop_nodes = self._get_loop_nodes(nodes)
-        for loop_node in loop_nodes:
-            loop_config = loop_node.get("loop_config", {})
-            loop_body = loop_config.get("loop_body", [])
-            if node_id in loop_body:
-                return loop_node
-        return None
+        loops: List[Dict[str, Any]] = []
+        pending, seen = [node_id], {node_id}
+        while pending:
+            child = pending.pop(0)
+            for node in nodes:
+                if node.get("node_id") not in seen and child in get_child_node_ids(node):
+                    seen.add(node.get("node_id", ""))
+                    pending.append(node.get("node_id", ""))
+                    if node.get("node_type") == "loop":
+                        loops.append(node)
+        return loops
 
     def _is_valid_loop_context_reference(
         self, node_id: str, source_node_id: str, nodes: List[Dict[str, Any]]
@@ -834,23 +826,13 @@ class WorkflowValidator:
         Returns:
             True if this is a valid loop context reference, False otherwise
         """
-        # Check if this node is inside any loop's loop_body
-        loop_parent = self._get_node_loop_parent(node_id, nodes)
-        if not loop_parent:
-            return False
-
-        loop_id = loop_parent.get("node_id", "")
-        loop_config = loop_parent.get("loop_config", {})
-        loop_body = loop_config.get("loop_body", [])
-
-        # Allow references to {loop_id}_current_item
-        if source_node_id == f"{loop_id}_current_item":
-            return True
-
-        # Allow references to sibling nodes in the same loop body
-        if source_node_id in loop_body:
-            return True
-
+        for loop in self._get_loops_around(node_id, nodes):
+            # Allow references to {loop_id}_current_item
+            if source_node_id == f"{loop.get('node_id', '')}_current_item":
+                return True
+            # Allow references to sibling nodes in the same loop body
+            if source_node_id in loop.get("loop_config", {}).get("loop_body", []):
+                return True
         return False
 
     def _get_all_node_ids(self, nodes: List[Dict[str, Any]]) -> Set[str]:

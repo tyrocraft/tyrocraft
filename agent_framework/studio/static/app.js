@@ -3734,6 +3734,8 @@ function buildPanel(run) {
     el("p", {}, el("strong", {}, definition.workflow_name || definition.workflow_id), " ",
       validity(build.validation?.is_valid, build.validation?.errors?.length || 0),
       ` · ${(definition.nodes || []).length} nodes · built in `, buildRun),
+    build.validation?.warnings?.length
+      ? el("ul", { class: "warnings" }, build.validation.warnings.map((w) => el("li", {}, w))) : null,
     drawing,
     el("div", { class: "create-actions" },
       el("button", {

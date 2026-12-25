@@ -127,7 +127,7 @@ class TestToolSelection:
             not in (second["agent_component"]["model_requirements"]["required_capabilities"])
         )
         # The built workflow is valid, tools included
-        assert result.output["validation"] == {"is_valid": True, "errors": []}
+        assert result.output["validation"] == {"is_valid": True, "errors": [], "warnings": []}
 
     def test_selector_sees_every_discovered_tool(self, notes: List[str]) -> None:
         result, client = _engine(notes)(_responder([[], []]))
@@ -220,7 +220,7 @@ class TestWithoutTools:
         )
         assert result.success, result.error
         assert _prompts(client, SELECTOR_PROMPT) == []
-        assert result.output["validation"] == {"is_valid": True, "errors": []}
+        assert result.output["validation"] == {"is_valid": True, "errors": [], "warnings": []}
 
     def test_bundled_definition_has_the_selector(self) -> None:
         definition = get_workflow_builder_definition()
@@ -233,3 +233,105 @@ class TestWithoutTools:
             "condition": "available.tools",
             "if_true": "tool_selector",
         }
+
+
+class TestDirectToolCalls:
+    """A subtask that the plan makes one call of a tool (#496)."""
+
+    def _build(
+        self,
+        notes: List[str],
+        tool_id: str,
+        sources: Dict[str, str],
+        output: Dict[str, Any],
+        **kwargs: Any,
+    ) -> Any:
+        base = _responder([[], []])
+
+        def respond(node_id: str, generated: Any) -> Any:
+            generated = base(node_id, generated)
+            if node_id == "decompose_task":
+                first, *others = generated["execution_plan"]["subtasks"]
+                generated["execution_plan"]["subtasks"] = [{**first, "tool": tool_id}, *others]
+            elif node_id == "design_contracts":
+                first, second = generated["enriched_subtasks"]
+                first["input_contract"] = {
+                    "sources": {
+                        name: {"from": path, "description": f"The {name}"}
+                        for name, path in sources.items()
+                    },
+                    "schema": {"type": "object", "required": list(sources), "properties": {}},
+                }
+                first["output_contract"]["schema"] = {"type": "object", "properties": output}
+                source = {"from": "extract_pain_points.output", "description": "The result"}
+                second["input_contract"] = {
+                    "sources": {"data": source},
+                    "schema": {"type": "object", "properties": {"data": {"type": "object"}}},
+                }
+            return generated
+
+        result, client = _engine(notes, **kwargs)(respond)
+        return result, client
+
+    def test_becomes_a_tool_node(self, notes: List[str]) -> None:
+        sources = {"a": "workflow_input.a", "b": "workflow_input.b"}
+        result, client = self._build(notes, "calc/add", sources, {"result": {"type": "integer"}})
+        assert result.success, result.error
+        assert result.output["validation"]["warnings"] == []
+        node = _nodes(result)["extract_pain_points"]
+        assert node["node_type"] == "tool" and "agent_component" not in node
+        assert node["tool_config"]["server"] == "calc" and node["tool_config"]["tool"] == "add"
+        assert node["input_mapping"] == {n: {"from": p} for n, p in sources.items()}
+        # Its output is what the server declares, so the node runs
+        definition = result.output["workflow_definition"]
+        definition["nodes"] = [{**node, "output_mapping": {"is_workflow_output": True}}]
+        definition["workflow_output"]["source_nodes"] = ["extract_pain_points"]
+        definition["workflow_output"]["schema"]["inline"] = {"type": "object"}
+        engine = WorkflowEngine(
+            default_model="gpt-4",
+            llm_client=Mock(spec=OpenAI),
+            mcp_servers={"calc": build_server([])},
+        )
+        run = engine.execute(definition, {"a": 2, "b": 3})
+        assert run.success and run.output == {"result": 5}, run.error
+
+    def test_the_planning_steps_see_the_tools(self, notes: List[str]) -> None:
+        _, client = self._build(notes, "calc/add", {"a": "workflow_input.a"}, {})
+        for heading in ("# Task Decomposer", "# Data Contract Designer"):
+            prompt = _prompts(client, heading)[0].rsplit("```json", 1)[1]
+            assert "calc/lookup" in prompt and "required_parameters" in prompt
+
+    @pytest.mark.parametrize(
+        "sources,output,reason",
+        [
+            (["a", "b", "c"], {}, "it has no parameters ['c']"),
+            (["a"], {}, "nothing in the workflow always gives its parameters ['b']"),
+            (["a", "b"], {"sum": {}}, "doesn't declare the output field 'sum'"),
+            (["a", "b"], {"result": {"type": "string"}}, "is of type integer, not string"),
+        ],
+    )
+    def test_contracts_that_do_not_fit_leave_a_task(
+        self, notes: List[str], sources: List[str], output: Dict[str, Any], reason: str
+    ) -> None:
+        paths = {name: f"workflow_input.{name}" for name in sources}
+        result, _ = self._build(notes, "calc/add", paths, output)
+        assert result.success, result.error
+        assert _nodes(result)["extract_pain_points"]["node_type"] == "task"
+        (warning,) = result.output["validation"]["warnings"]
+        assert reason in warning
+
+    def test_a_side_effect_needs_approval_and_is_not_repeated(self, notes: List[str]) -> None:
+        text = {"text": "workflow_input.text"}
+        result, _ = self._build(notes, "calc/write_note", text, {})
+        assert not result.success and "no tool_approval_handler" in result.error
+        result, _ = self._build(
+            notes, "calc/write_note", text, {}, tool_approval_handler=f"{__name__}.approve"
+        )
+        assert result.success, result.error
+        node = _nodes(result)["extract_pain_points"]
+        assert node["node_type"] == "tool" and node["error_handling"] == {"strategy": "fail"}
+        assert notes == []
+
+    def test_an_invented_tool_is_corrected(self, notes: List[str]) -> None:
+        result, _ = self._build(notes, "calc/teleport", {"a": "workflow_input.a"}, {})
+        assert not result.success and "calc/teleport" in result.error

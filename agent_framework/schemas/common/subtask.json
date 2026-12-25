@@ -122,12 +122,85 @@
             "outputs_description": {
               "type": "string",
               "description": "What this subtask produces"
+            },
+            "tool": {
+              "allOf": [{ "$ref": "tools.json#/$defs/tool_id" }],
+              "x-available": "tools",
+              "description": "Only if the whole subtask is one call of this available tool, with values other steps output or the workflow gets as its arguments: it then runs without a model"
             }
           },
           "additionalProperties": false
         }
       ],
       "description": "Subtask as emitted by the task decomposer: core fields plus subtask_id, complexity and dependencies"
+    },
+    "control_flow": {
+      "type": "array",
+      "description": "Control flow around the subtasks: what the task says about conditions, a person's approval, repetition and combining results. Empty or absent for a plan of plain subtasks",
+      "items": {
+        "$ref": "#/$defs/control_flow_step"
+      }
+    },
+    "control_flow_step": {
+      "type": "object",
+      "description": "A step that decides, asks a person, repeats other steps or combines their outputs. A step is a subtask (subtask_id) or another control flow step (control_id)",
+      "required": ["control_id", "type", "description"],
+      "properties": {
+        "control_id": {
+          "$ref": "fields.json#/$defs/identifier",
+          "description": "Unique identifier, different from all subtask_ids; used as node_id in the generated workflow"
+        },
+        "type": {
+          "enum": ["condition", "switch", "approval", "for_each", "merge", "pick_best", "unsupported"],
+          "description": "condition: yes/no; switch: one of several values; approval: a person approves or rejects; for_each: repeat steps for each item of a list; merge: the outputs of several steps as one; pick_best: the output with the highest score; unsupported: control flow none of these can express"
+        },
+        "description": {
+          "$ref": "fields.json#/$defs/description",
+          "description": "What is decided, approved, repeated or combined, in the task's words"
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "fields.json#/$defs/identifier"
+          },
+          "uniqueItems": true,
+          "description": "IDs of the steps that must complete before this one; merge and pick_best: the steps whose outputs are combined"
+        },
+        "branches": {
+          "type": "array",
+          "minItems": 1,
+          "description": "condition and switch: the steps to run per outcome",
+          "items": {
+            "type": "object",
+            "required": ["when", "steps"],
+            "properties": {
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "condition: 'true' or 'false'; switch: the value, or 'default' for any other"
+              },
+              "steps": {
+                "$ref": "#/$defs/control_flow_members"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "steps": {
+          "$ref": "#/$defs/control_flow_members",
+          "description": "for_each: IDs of the steps to run for each item"
+        }
+      },
+      "additionalProperties": false
+    },
+    "control_flow_members": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "fields.json#/$defs/identifier"
+      },
+      "description": "IDs of the steps to run"
     },
     "subtask_designer_input": {
       "$ref": "#/$defs/subtask_decomposition",

@@ -128,10 +128,40 @@ The model recommender only chooses from real, available models: the `available_m
 
 The builder's last node, `assemble`, is a [function node](../../agent_framework/docs/workflow_definition_schema.md#function-node) calling the built-in `assemble_workflow`: it assembles the workflow deterministically (`agent_framework/core/workflow_assembly.py`) instead of with another LLM call, then validates it:
 
-- one task node per subtask, with `node_id` = `subtask_id` and the subtask's `dependencies`
+- one task node per subtask (or a tool node, see [Direct Tool Calls](#direct-tool-calls)), and nodes for the task's [control flow](#control-flow); `node_id` is the `subtask_id`, `dependencies` are the subtask's
 - `input_mapping` from the subtask's input contract sources, inline input/output schemas from its contracts
 - the system prompt rendered from the prompt builder's structured `system_message`
 - `model_requirements` from the prompt builder, with `selected_model` set to the model recommender's choice; `execution_config` from the recommender's parameters (the prompt builder's values where a parameter is missing or out of range)
 - the nodes whose output contract is final (else the unconsumed ones) as workflow output
 
-`result.output` holds `workflow_definition` and `validation` (`is_valid`, `errors`); `result.success` is false when the meta-workflow fails, the outputs cannot be assembled or the definition is invalid (the `assemble` node then fails, and `build()` still returns its definition and errors as the output). The builder's intermediate outputs (`decompose_task`, `design_contracts`, `subtask_processing`, ...) are in `result.metadata["intermediate_outputs"]`.
+`result.output` holds `workflow_definition` and `validation` (`is_valid`, `errors`, `warnings`); `result.success` is false when the meta-workflow fails, the outputs cannot be assembled or the definition is invalid (the `assemble` node then fails, and `build()` still returns its definition and errors as the output). The builder's intermediate outputs (`decompose_task`, `design_contracts`, `subtask_processing`, ...) are in `result.metadata["intermediate_outputs"]`.
+
+### Control Flow
+
+The task clarifier collects what the user says about conditions, approvals and repetition as plain sentences (`end_to_end_flow.processing.rules`) and asks for missing details. From these and the task description, the task decomposer plans control flow around the subtasks (`execution_plan.control_flow`), the data contract designer names the field each condition, switch, loop and choice of the best reads (`control_flow`), and the assembler builds the nodes (`agent_framework/core/control_flow.py`). A task without control flow gets task nodes only.
+
+<!-- BEGIN GENERATED: control-flow-nodes -->
+| The task says | Node | Notes |
+|---|---|---|
+| "if the amount is over 1,000, ..." | [`conditional`](../../agent_framework/docs/workflow_definition_schema.md#conditional-node) | one comparison, or a boolean field |
+| "depending on the category, ..." | [`switch`](../../agent_framework/docs/workflow_definition_schema.md#switch-node) | one branch per value, optionally a default |
+| "ask a manager", "after sign-off" | [`human`](../../agent_framework/docs/workflow_definition_schema.md#human-node) | *Approve* or *Reject*; shows the outputs of the steps it depends on, else the workflow input. Running it needs an [escalation store](human-in-the-loop.md) |
+| "for every invoice, ..." | [`loop`](../../agent_framework/docs/workflow_definition_schema.md#loop-node) | `for_each`; at most 100 items, three at a time |
+| "put the results together" | [`aggregator`](../../agent_framework/docs/workflow_definition_schema.md#aggregator-node) | strategy `merge`; the steps' outputs must not share a field, except lists or in branches that exclude each other |
+| "take the best of the drafts" | [`aggregator`](../../agent_framework/docs/workflow_definition_schema.md#aggregator-node) | strategy `best_score` |
+<!-- END GENERATED: control-flow-nodes -->
+
+- **Several steps in a branch** run in a sequential [`group`](../../agent_framework/docs/workflow_definition_schema.md#group-node) named `<control_id>_<value>`. Branches and loops can contain each other, and approvals.
+- **A rejection** fails the run, unless a later step, condition or switch reads the decision (`<control_id>.output.action`): then the run goes on and that step handles it.
+- **Steps after a branch** get the outputs of its steps as optional input: the field is missing if the branch didn't run. A final output in a branch is in the workflow output under its node ID, only if it ran.
+- **Steps after a loop** that read one of its steps get the results of all items (`<control_id>.output.results`); so does the workflow output.
+- **Combined results that no step reads** are the workflow output, in place of the outputs they combine. If they can't be combined, the steps that would read them read each output instead.
+- **Conditions are checked** against the data contracts: the field must be declared by a step that always runs before (or be a workflow input), have a fitting type and allow the compared value. The assembler makes it required.
+
+Control flow that can't be built (a check fails, or no node type fits, e.g. "repeat until it is good") is left out: its steps run unconditionally, or once on the whole list, and `validation.warnings` says what is missing and why. The build stays valid, so read the warnings before you run the workflow. An approval is never left out; if one can't be built, the build fails.
+
+`workflow` nodes are not generated.
+
+### Direct Tool Calls
+
+With [MCP servers](mcp.md), the task decomposer can make a subtask one call of an available tool (its `tool`), if other steps or the workflow input already have the arguments. The assembler then builds a [`tool`](../../agent_framework/docs/workflow_definition_schema.md#tool-node) node, which runs without a model, if the data contracts fit the tool: its parameters, all required ones given in any case, and only output fields that the server declares. Otherwise the subtask stays a task node, which may call the tool through a model, and `validation.warnings` says why. A tool with side effects is not called again after a failure.

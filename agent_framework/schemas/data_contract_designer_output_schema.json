@@ -22,6 +22,31 @@
         "$ref": "common/subtask.json#/$defs/enriched_subtask"
       }
     },
+    "control_flow": {
+      "type": "array",
+      "description": "What each condition, switch, for_each and pick_best step of the plan reads; absent for a plan without them",
+      "items": {
+        "type": "object",
+        "required": ["control_id", "expression"],
+        "properties": {
+          "control_id": {
+            "$ref": "common/fields.json#/$defs/identifier",
+            "description": "The step's control_id in the plan"
+          },
+          "expression": {
+            "type": "string",
+            "minLength": 1,
+            "description": "condition: one comparison (==, !=, >, >=, <, <=) or a boolean field; switch: the field with the value; for_each: the field with the list; pick_best: the name of the number field that is the score, the same in all its steps",
+            "examples": [
+              "extract_invoice.output.amount > 1000",
+              "classify_request.output.category",
+              "workflow_input.invoices"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "data_contracts": {
       "type": "array",
       "description": "Array of data contracts, one per subtask (legacy format for backwards compatibility)",

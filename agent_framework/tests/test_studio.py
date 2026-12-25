@@ -1881,7 +1881,7 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     assert 'append exactly one new entry with `"answer": ""`' in first
     build = run["build"]
     assert build["status"] == "succeeded", build["error"]
-    assert build["validation"] == {"is_valid": True, "errors": []}
+    assert build["validation"] == {"is_valid": True, "errors": [], "warnings": []}
     assert WorkflowValidator().validate(build["workflow_definition"])[0]
     assert build_run["workflow_id"] == "workflow_builder" and build_run["status"] == "succeeded"
     assert build["build_run_id"] == builder["run_id"]

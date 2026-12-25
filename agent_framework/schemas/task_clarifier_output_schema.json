@@ -82,6 +82,13 @@
                     "type": "string"
                   },
                   "description": "Key data transformations or intermediate steps"
+                },
+                "rules": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What happens only in some cases, needs a person's decision or is repeated for each item: one complete sentence per rule, in the user's words. Absent without such rules"
                 }
               },
               "additionalProperties": false

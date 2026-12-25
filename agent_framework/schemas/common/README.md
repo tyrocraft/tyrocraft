@@ -205,14 +205,17 @@ Every definition of the common schemas, with its `description`:
 | `subtask.json` | `subtask_core` | Core subtask fields: description and operation type | `common/subtask.json` |
 | `subtask.json` | `subtask_specification` | Lightweight subtask specification for planning and recommendation phase | `common/workflow.json` |
 | `subtask.json` | `subtask_decomposition` | Subtask as emitted by the task decomposer: core fields plus subtask_id, complexity and dependencies | `common/subtask.json`, `task_decomposer_output_schema.json` |
+| `subtask.json` | `control_flow` | Control flow around the subtasks: what the task says about conditions, a person's approval, repetition and combining results. Empty or absent for a plan of plain subtasks | `data_contract_designer_input_schema.json`, `task_decomposer_output_schema.json` |
+| `subtask.json` | `control_flow_step` | A step that decides, asks a person, repeats other steps or combines their outputs. A step is a subtask (subtask_id) or another control flow step (control_id) | `common/subtask.json` |
+| `subtask.json` | `control_flow_members` | IDs of the steps to run | `common/subtask.json` |
 | `subtask.json` | `subtask_designer_input` | Subtask as received by the data contract designer: exactly what the task decomposer emits | `data_contract_designer_input_schema.json` |
 | `subtask.json` | `error_condition` | Error scenario and handling specification | `common/subtask.json` |
 | `subtask.json` | `expected_duration` | Estimated time for task completion | `common/subtask.json` |
 | `subtask.json` | `subtask_package` | Detailed specification of a subtask to be executed by an agent |  |
 | `subtask.json` | `enriched_subtask` | Subtask as emitted by the data contract designer (decomposer subtask plus workflow context and data contracts); consumed per subtask by the method recommender and the prompt builders | `data_contract_designer_output_schema.json`, `method_recommender_input_schema.json`, `tool_selector_input_schema.json`, `universal_prompt_builder_input_schema.json` |
-| `tools.json` | `tool_id` | Tool identifier: '<server>/<tool>' (the engine's server name, then the tool's name on that server) | `common/tools.json` |
+| `tools.json` | `tool_id` | Tool identifier: '<server>/<tool>' (the engine's server name, then the tool's name on that server) | `common/subtask.json`, `common/tools.json` |
 | `tools.json` | `available_tool` | A tool discovered on one of the engine's MCP servers | `common/tools.json`, `tool_selector_input_schema.json` |
-| `tools.json` | `available_tools` | The tools discovered on the engine's MCP servers (empty without MCP servers) |  |
+| `tools.json` | `available_tools` | The tools discovered on the engine's MCP servers (empty without MCP servers) | `data_contract_designer_input_schema.json`, `task_decomposer_input_schema.json` |
 | `tools.json` | `selected_tool` | A tool chosen for a subtask | `common/tools.json` |
 | `tools.json` | `selected_tools` | Tools chosen for a subtask (empty when it needs none) | `model_recommender_input_schema.json`, `tool_selector_output_schema.json`, `universal_prompt_builder_input_schema.json` |
 | `workflow.json` | `execution_dependencies` | See `decomposition_context.json#/$defs/execution_dependencies` | `common/workflow.json` |

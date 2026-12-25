@@ -94,7 +94,7 @@ EXPECTED_OUTPUT = {
     "build_with_tools_offline.py": [
         "Builder steps called: Task Decomposer, Data Contract Designer, "
         "Prompt Method Recommender, Tool Selector,",
-        "(valid: {'is_valid': True, 'errors': []})",
+        "(valid: {'is_valid': True, 'errors': [], 'warnings': []})",
         "  look_up_order (after workflow input)\n    model: local-tool-caller\n"
         "    tools: ['shop/get_order'], max_tool_calls: 3\n    requires function_calling: True",
         "    model: local-small\n    tools: none, max_tool_calls: None\n"

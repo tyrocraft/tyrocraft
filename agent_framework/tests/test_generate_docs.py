@@ -18,7 +18,9 @@ def write(path: Path, text: str) -> Path:
 class TestCommittedDocs:
     """The repository's documentation as committed."""
 
-    @pytest.mark.parametrize("path", gen.doc_files(), ids=lambda p: str(p.relative_to(gen.ROOT)))
+    @pytest.mark.parametrize(
+        "path", gen.generated_files(), ids=lambda p: str(p.relative_to(gen.ROOT))
+    )
     def test_generated_sections_are_current(self, path: Path) -> None:
         assert gen.render(path) == path.read_text(encoding="utf-8"), (
             "stale generated section: run python -m agent_framework.scripts.generate_docs"

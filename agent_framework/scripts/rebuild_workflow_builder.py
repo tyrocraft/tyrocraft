@@ -7,7 +7,7 @@ is validated before it is written or compared.
 
 The workflow structure implements:
 - workflow_input: task_clarifier_output (the clarified task). The models the
-  model recommender and the tools the tool selector choose from are the run's
+  model recommender and the tools the planning steps and the tool selector choose from are the run's
   available ones (``available.models`` / ``available.tools``), and their output
   schemas allow only those IDs (``x-available``; see agent_framework.core.availability)
 - decompose_task → design_contracts
@@ -196,7 +196,10 @@ class WorkflowBuilder:
             name="Task Decomposition",
             description="Analyze the clarified task specification to identify optimal subtask boundaries, dependencies, and execution strategy.",
             dependencies=[],
-            input_mapping={"task_description": {"from": "workflow_input.task_clarifier_output"}},
+            input_mapping={
+                "task_description": {"from": "workflow_input.task_clarifier_output"},
+                "available_tools": {"from": "available.tools"},
+            },
             consumed_by=["design_contracts", "assemble"],
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
@@ -226,6 +229,7 @@ class WorkflowBuilder:
             input_mapping={
                 "execution_plan": {"from": "decompose_task.output.execution_plan"},
                 "task_context": {"from": "workflow_input.task_clarifier_output.task_specification"},
+                "available_tools": {"from": "available.tools"},
             },
             consumed_by=["subtask_processing", "assemble"],
             model_requirements={
@@ -522,7 +526,7 @@ class WorkflowBuilder:
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
             "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-            "version": "4.0.0",
+            "version": "4.1.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
@@ -538,10 +542,11 @@ class WorkflowBuilder:
                             "workflow_definition": {"type": "object"},
                             "validation": {
                                 "type": "object",
-                                "required": ["is_valid", "errors"],
+                                "required": ["is_valid", "errors", "warnings"],
                                 "properties": {
                                     "is_valid": {"type": "boolean"},
                                     "errors": {"type": "array", "items": {"type": "string"}},
+                                    "warnings": {"type": "array", "items": {"type": "string"}},
                                 },
                             },
                         },
@@ -583,7 +588,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "4.0.0",
+                "version": "4.1.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

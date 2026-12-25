@@ -567,7 +567,8 @@ class WorkflowEngine:
 
         Returns:
             WorkflowExecutionResult whose output holds ``workflow_definition`` and
-            ``validation`` (``is_valid``, ``errors``). ``success`` is False if the
+            ``validation`` (``is_valid``, ``errors`` and ``warnings``: control flow of
+            the task that could not be built). ``success`` is False if the
             meta-workflow failed, the outputs could not be assembled or the
             assembled definition is invalid (then the output still holds both).
             The builder's intermediate outputs (``decompose_task``,
