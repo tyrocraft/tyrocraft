@@ -18,7 +18,7 @@ resumes its failed child run, if that got the same input
 import json
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .assets import AssetCatalog
 from .workflow_exceptions import WorkflowError
@@ -34,6 +34,7 @@ __all__ = [
     "ChildRunError",
     "child_run_id",
     "load_workflow_file",
+    "task_node_paths",
 ]
 
 
@@ -75,6 +76,39 @@ def load_workflow_file(
     if not isinstance(definition, dict) or not isinstance(definition.get("workflow_id"), str):
         raise WorkflowError(f"Cannot load workflow '{file}': not a workflow definition")
     return definition
+
+
+def task_node_paths(
+    definition: Any,
+    load: Callable[[str, Optional[str]], Dict[str, Any]],
+    calling: Tuple[str, ...] = (),
+) -> List[str]:
+    """The task nodes of a workflow and of those its workflow nodes run: the nodes that
+    need a model, whether or not they will run. One in a child workflow is
+    ``<workflow node> > <node>``.
+
+    ``load`` gives the definition of a workflow node's file and version. The definition
+    needn't be valid: workflows that can't be loaded or call themselves are left out.
+    """
+    nodes = definition.get("nodes") if isinstance(definition, dict) else None
+    if not isinstance(nodes, list):
+        return []
+    calling = (*calling, str(definition.get("workflow_id")))
+    paths: List[str] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        node_id, config = node.get("node_id"), node.get("workflow_config")
+        if node.get("node_type", "task") == "task":
+            paths.append(str(node_id))
+        elif isinstance(config, dict) and isinstance(config.get("workflow"), str):
+            try:
+                child = load(config["workflow"], config.get("version"))
+            except WorkflowError:
+                continue
+            if child["workflow_id"] not in calling:
+                paths += [f"{node_id} > {path}" for path in task_node_paths(child, load, calling)]
+    return paths
 
 
 def _read(root: Path, file: str) -> str:

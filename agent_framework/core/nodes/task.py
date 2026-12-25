@@ -424,32 +424,35 @@ class TaskNodes(NodeBase):
            otherwise the engine's client is used.
         3. The engine's client
         """
+        engine_client = self._llm_client
+        if engine_client is None:
+            raise ValueError(f"Node {node_id} needs a model, but there is no LLM client")
         if not model_id:
-            return self._llm_client
+            return engine_client
         if model_id in self._model_endpoints:
             return self._model_endpoints[model_id]
         entry = self._model_registry.get_model(model_id) if self._model_registry else None
         deployment = (entry or {}).get("deployment_config")
         if not isinstance(deployment, dict) or not deployment.get("endpoint_url"):
-            return self._llm_client
+            return engine_client
         url = str(deployment["endpoint_url"])
         if str(deployment.get("api_type") or "openai").lower() != "openai":
             logger.info(
                 f"Node {node_id}: endpoint of model {model_id} has api_type "
                 f"{deployment['api_type']!r}; using the engine's client"
             )
-            return self._llm_client
+            return engine_client
         with self._endpoint_lock:
             client = self._endpoint_clients.get(url)
             if client is None:
-                if not isinstance(self._llm_client, (OpenAI, SyncLLMClient)):
+                if not isinstance(engine_client, (OpenAI, SyncLLMClient)):
                     logger.info(
                         f"Node {node_id}: cannot derive a client for the endpoint of model "
-                        f"{model_id} from a {type(self._llm_client).__name__}; using the "
+                        f"{model_id} from a {type(engine_client).__name__}; using the "
                         "engine's client"
                     )
-                    return self._llm_client
-                client = self._llm_client.with_options(base_url=url)
+                    return engine_client
+                client = engine_client.with_options(base_url=url)
                 self._endpoint_clients[url] = client
         return client
 

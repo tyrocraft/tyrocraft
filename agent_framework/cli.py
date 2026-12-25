@@ -213,7 +213,7 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
         metavar="URL",
         help="OpenAI-compatible endpoint for runs started in the studio (API key: the "
         "variable api_key_env names in the settings, OPENAI_API_KEY by default); without it "
-        "only dry runs can be started",
+        "only dry runs and workflows without task nodes can be started",
     )
     parser.add_argument(
         "--model", help="Model for task nodes that choose none (the engine's default_model)"

@@ -1,5 +1,6 @@
 """The run use cases: start (dry runs, refusals), read and cancel runs."""
 
+import json
 import shutil
 import time
 from pathlib import Path
@@ -32,7 +33,7 @@ def _example(ctx: AppContext) -> Dict[str, Any]:
 
 def _finished(ctx: AppContext, run_id: str, timeout: float = 10) -> Dict[str, Any]:
     deadline = time.monotonic() + timeout
-    while (run := uc.get_run(ctx, run_id)).status in ("running", "suspended"):
+    while (run := uc.get_run(ctx, run_id)).status in ("queued", "running", "suspended"):
         assert time.monotonic() < deadline, "the run did not finish"
         time.sleep(0.01)
     return run
@@ -61,10 +62,63 @@ def test_preflight_refusal_names_the_problems(ctx: AppContext) -> None:
 
 def test_no_model_available(ctx: AppContext) -> None:
     assert ctx.llm_client is None
-    with pytest.raises(Unavailable, match="No model configured"):
+    run = workflows_uc.get_workflow(ctx, FILE).run
+    assert run.needs_model and not run.available
+    with pytest.raises(Unavailable, match="No model configured, but task node '.+' needs one"):
         uc.start_run(ctx, FILE, _example(ctx))
+    with pytest.raises(Unavailable, match="No model configured"):
+        uc.start_build(ctx, uc.given_task("Task", "Do something useful with the input", []))
     with pytest.raises(Invalid, match="Not a clarified task"):
         uc.start_build(ctx, {}, dry_run=True)
+
+
+#: Runs with the built-in function ``first_given`` alone: needs no model (#519)
+MODEL_FREE: Dict[str, Any] = {
+    "workflow_id": "model_free",
+    "workflow_name": "Model Free",
+    "version": "1.0.0",
+    "execution_strategy": "sequential",
+    "workflow_input": {
+        "schema": {"source_type": "inline", "inline": {"type": "object"}},
+        "examples": [{"given": {"a": 1}}],
+    },
+    "workflow_output": {"schema": {"source_type": "inline", "inline": {"type": "object"}}},
+    "nodes": [
+        {
+            "node_id": "pick",
+            "node_type": "function",
+            "dependencies": [],
+            "input_mapping": {"given": {"from": "workflow_input.given"}},
+            "function_config": {"function": "first_given"},
+        }
+    ],
+}
+
+
+def test_a_workflow_without_task_nodes_runs_without_a_model(ctx: AppContext) -> None:
+    directory = Path(str(ctx.workflows_dir))
+    (directory / "free.json").write_text(json.dumps(MODEL_FREE))
+    form = workflows_uc.get_workflow(ctx, "free.json").run
+    assert form.available and not form.needs_model
+
+    run = _finished(ctx, uc.start_run(ctx, "free.json", {"given": {"a": 1}}))
+    assert run.status == "succeeded" and run.tags == [], run.error
+    assert run.nodes[0].node_id == "pick"
+
+    # One that runs a workflow with a task node needs a model too
+    call = {
+        "node_id": "call",
+        "node_type": "workflow",
+        "dependencies": [],
+        "input_mapping": {},
+        "workflow_config": {"workflow": FILE},
+    }
+    parent = {**MODEL_FREE, "workflow_id": "parent", "nodes": [call]}
+    (directory / "parent.json").write_text(json.dumps(parent))
+    form = workflows_uc.get_workflow(ctx, "parent.json").run
+    assert form.needs_model and not form.available
+    with pytest.raises(Unavailable, match="task node 'call > "):
+        uc.start_run(ctx, "parent.json", {})
 
 
 def test_cancelling_a_finished_run_is_a_conflict(ctx: AppContext) -> None:

@@ -617,7 +617,6 @@ class TestWorkflowEngineExecution:
     @pytest.mark.parametrize(
         "llm_client",
         [
-            None,
             object(),
             SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace())),
             SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create="x"))),

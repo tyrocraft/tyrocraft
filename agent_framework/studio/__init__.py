@@ -70,7 +70,8 @@ JSON API (``GET`` unless noted):
   dry run of an unsaved definition tagged ``draft``:
   ``{"definition": {...}, "input": {...}, "dry_run": true}`` (as
   ``/api/validate``: ``application/json``, at most 2 MiB). A real run uses the
-  ``llm_client`` and ``default_model`` the app was created with (none: 409); a
+  ``llm_client`` and ``default_model`` the app was created with (none: 409 if
+  the workflow has a task node, which needs a model); a
   dry run answers every task node with the smallest valid output for its schema
   (:class:`~agent_framework.dry_run.DryRunClient`) and is tagged ``dry-run``. Real runs
   get agent memory (:class:`~agent_framework.core.NodeMemory`) in the store's
@@ -82,7 +83,7 @@ JSON API (``GET`` unless noted):
   the Inbox). The run
   is recorded in the store with its payloads, in a background thread; the
   response (202) has its ``run_id``. ``/api/workflows/{file}`` says under
-  ``run`` whether real runs are ``available``, with which ``model``, and an
+  ``run`` whether it ``needs_model`` and real runs are ``available``, with which ``model``, and an
   ``input`` to start from (the first example input, else every property of
   the input schema with placeholder values).
 - ``POST /api/builds``: builds a workflow from a clarified task,
@@ -228,7 +229,8 @@ def create_app(
         prompt_dirs: Your prompt directories, searched before the bundled
             prompts, as your engine's ``prompt_dirs``
         llm_client: The client for runs started in the studio (``POST
-            /api/runs``); without one only dry runs can be started
+            /api/runs``); without one only dry runs and workflows
+            without task nodes can be started
         default_model: The engine's ``default_model`` for those runs
         mcp_servers: MCP servers whose tools those runs may call, beside the
             framework's own (the engine's ``mcp_servers``); a person approves side-effecting calls in the Inbox

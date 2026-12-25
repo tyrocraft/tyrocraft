@@ -29,7 +29,6 @@ from typing import (
 from jsonschema import Draft7Validator
 
 from ..core import get_workflow_builder_definition
-from ..core.agent_component import ChatCompletionsClient
 from ..core.agent_memory import NodeMemory
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
@@ -261,7 +260,7 @@ async def _execute_job(ctx: "AppContext", job: Record) -> None:
     try:
         run_logger = RunLogger(store)
         run_engine = engine(ctx, bool(spec.get("dry_run")), run_logger)
-
+        await asyncio.to_thread(check_model, run_engine, spec["definition"])
         await _execute_run(
             run_engine, run_logger, run_id, spec["definition"], spec["workflow_input"]
         )
@@ -529,19 +528,10 @@ def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
 def engine(
     ctx: "AppContext", dry_run: bool, run_logger: Optional[RunLogger] = None
 ) -> WorkflowEngine:
-    """An engine for a run (with ``run_logger``) or for its preflight.
-
-    Raises:
-        Unavailable: No model configured and not a dry run
-    """
-    client: Optional[ChatCompletionsClient] = DryRunClient() if dry_run else ctx.llm_client
-    if client is None:
-        raise Unavailable(
-            "No model configured: start the studio with --base-url "
-            "(and --model), or start a dry run"
-        )
+    """An engine for a run (with ``run_logger``) or for its preflight; without a model
+    configured it only runs workflows that need none (:func:`check_model`)."""
     return WorkflowEngine(
-        llm_client=client,
+        llm_client=DryRunClient() if dry_run else ctx.llm_client,
         default_model="dry-run" if dry_run else ctx.default_model,
         status_logger=run_logger,
         assets=(assets := ctx.catalog()),
@@ -560,6 +550,21 @@ def engine(
     )
 
 
+def check_model(run_engine: WorkflowEngine, definition: Record) -> None:
+    """Refuse a run that needs a model if the engine has none.
+
+    Raises:
+        Unavailable: A task node, also of a workflow it runs, has no model to call
+    """
+    if nodes := run_engine.nodes_without_client(definition):
+        more = f" and {len(nodes) - 1} more" if len(nodes) > 1 else ""
+        raise Unavailable(
+            f"No model configured, but task node '{nodes[0]}'{more} needs one: set the base URL "
+            "and model in the settings, start the studio with --base-url (and --model), "
+            "or start a dry run"
+        )
+
+
 def checked_workflow(
     ctx: "AppContext", file: str, workflow_input: Record, run_engine: WorkflowEngine
 ) -> Record:
@@ -567,11 +572,14 @@ def checked_workflow(
 
     Raises:
         NotFound: The file isn't listed
+        Unavailable: It needs a model and the engine has none
         Invalid: It isn't a workflow, or preflight problems (``errors``)
     """
     entry = ctx.workflow_files().get(file)  # only listed files
     if entry is None:
         raise NotFound(f"No workflow file '{file}'")
+    if entry["error"] is None:
+        check_model(run_engine, entry["definition"])
     errors = (
         [entry["error"]]
         if entry["error"] is not None
@@ -597,7 +605,7 @@ def start_run(
     the scheduler, which launches inside a store transaction).
 
     Raises:
-        Unavailable: No model (and not a dry run)
+        Unavailable: It needs a model and there is none (and not a dry run)
         NotFound: No such workflow file
         Invalid: Preflight problems
     """
@@ -744,8 +752,10 @@ def _resume(
                 f"the run is of '{definition['workflow_id']}'"
             )
         definition = changed
-    elif errors := run_engine.preflight(definition, workflow_input):
-        raise Invalid("The run can't resume", errors)
+    else:
+        check_model(run_engine, definition)
+        if errors := run_engine.preflight(definition, workflow_input):
+            raise Invalid("The run can't resume", errors)
     resumption = run_engine.resumption(CheckpointStore(store), status)
     try:
         plan = resumption.plan(run_id, definition, from_node)
@@ -796,7 +806,7 @@ def resume_run(
     Raises:
         NotFound: No such run or file
         Conflict: It didn't end that way, is a workflow node's run, or has no checkpoints
-        Unavailable: No model (and not a dry run)
+        Unavailable: It needs a model and there is none (and not a dry run)
         Invalid: The file is another workflow, preflight problems, or no such ``from_node``
     """
     _, spec, plan, warnings = _resume(ctx, run_id, file, from_node, dry_run=False)
@@ -851,14 +861,15 @@ def start_build(
     ]
     if errors:
         raise Invalid("Not a clarified task", errors)
-    engine(ctx, dry_run)  # raises Unavailable without a model
+    builder = get_workflow_builder_definition()
+    check_model(engine(ctx, dry_run), builder)
     if not (
         dry_run or ctx.default_model or ctx.model_registry_path or client_endpoint(ctx.llm_client)
     ):
         raise Unavailable("No models to build with: set a model or a model registry")
     run_id = _queue_run(
         ctx,
-        get_workflow_builder_definition(),
+        builder,
         {"task_clarifier_output": task, **(given or {})},
         dry_run,
     )

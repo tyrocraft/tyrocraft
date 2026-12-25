@@ -50,6 +50,7 @@ HELPERS = {
     "count_waiting",
     "execute_job",
     "engine",
+    "check_model",
     "checked_workflow",
     "launch_scheduled",
     "ship_schedules",

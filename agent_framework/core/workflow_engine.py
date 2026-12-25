@@ -82,7 +82,7 @@ from .status_logger import (
     current_run_id,
     report_status_async,
 )
-from .subworkflows import ChildRunError, child_run_id, load_workflow_file
+from .subworkflows import ChildRunError, child_run_id, load_workflow_file, task_node_paths
 from .workflow_exceptions import (
     TokenBudgetExhaustedError,
     WorkflowCancelledError,
@@ -181,7 +181,7 @@ class WorkflowEngine:
 
     def __init__(
         self,
-        llm_client: ChatCompletionsClient,
+        llm_client: Optional[ChatCompletionsClient] = None,
         schema_loader: Optional[SchemaLoader] = None,
         prompt_loader: Optional[PromptLoader] = None,
         max_parallel: int = 10,
@@ -222,7 +222,8 @@ class WorkflowEngine:
                 workflows' schemas and prompts are read from, e.g.
                 ``AssetCatalog(StoreAssets(store), [bundled_assets()])``
                 (shorthand for both loaders with ``assets=assets``)
-            llm_client: LLM client for task node execution
+            llm_client: LLM client for task node execution; optional for workflows
+                without task nodes (a run of one with task nodes is refused)
             max_parallel: Maximum parallel node executions
             default_timeout_seconds: Timeout of workflows that set none
                 (``global_config.workflow_timeout``)
@@ -290,12 +291,11 @@ class WorkflowEngine:
                 ``agent_framework.core.subworkflows``)
 
         Raises:
-            TypeError: If llm_client or a model_endpoints client lacks a callable
+            TypeError: If a given llm_client or a model_endpoints client lacks a callable
                 chat.completions.create
             MCPConfigError: If mcp_servers or tool_approval_handler is invalid
         """
-        llm_client = as_sync_client(llm_client)
-        validate_llm_client(llm_client)
+        self.set_llm_client(llm_client)
         for name, value, cls in (
             ("schema_loader", schema_loader, SchemaLoader),
             ("prompt_loader", prompt_loader, PromptLoader),
@@ -346,7 +346,6 @@ class WorkflowEngine:
         # Kept branch decisions of conditionals/switches by path (#306)
         self._choices: Dict[str, Dict[str, Any]] = {}
 
-        self._llm_client = llm_client
         self._status_logger = status_logger
         self._memory = memory
         self._run_id = ""
@@ -454,9 +453,10 @@ class WorkflowEngine:
 
         :meth:`validate`, then the checks :meth:`execute` makes before the first
         node runs: every MCP server the nodes' tools name is configured, the
-        engine has an escalation store if the workflow has human nodes, and
-        the input satisfies the workflow's input schema. Use it to refuse a run
-        before starting it (e.g. in a background thread).
+        engine has an LLM client if the workflow has task nodes and an
+        escalation store if it has human nodes, and the input satisfies the
+        workflow's input schema. Use it to refuse a run before starting it (e.g. in
+        a background thread).
 
         Returns:
             The error messages; empty if the run can start
@@ -467,6 +467,7 @@ class WorkflowEngine:
         try:
             self._validate_tool_servers(workflow_definition)
             self._validate_escalations(workflow_definition)
+            self._validate_llm_client(workflow_definition)
             self._validate_workflow_input(workflow_definition, workflow_input)
         except WorkflowValidationError as e:
             return list(e.errors)
@@ -586,12 +587,15 @@ class WorkflowEngine:
             >>> engine.execute(new_workflow, workflow_input)
 
         Raises:
+            WorkflowValidationError: If the engine has no ``llm_client``
             WorkflowError: If no models are available (no ``available_models``,
                 none in the registry or at the base URL, and no ``default_model``),
                 or the MCP tools cannot be discovered
         """
         from . import get_workflow_builder_definition
 
+        builder = get_workflow_builder_definition()
+        self._validate_llm_client(builder)
         if available_models is None:
             available_models = self._build_models()
         if not available_models:
@@ -601,7 +605,7 @@ class WorkflowEngine:
                 "a server that lists its models or a default_model"
             )
         result = self.execute(
-            workflow_definition=get_workflow_builder_definition(),
+            workflow_definition=builder,
             workflow_input={
                 "task_clarifier_output": task_clarifier_output,
                 **({"execution_plan": execution_plan} if execution_plan else {}),
@@ -877,6 +881,7 @@ class WorkflowEngine:
             self._validate_escalations(workflow_definition)
             if workflow_errors := self._workflow_node_errors(workflow_definition):
                 raise WorkflowValidationError(workflow_errors, workflow_id)
+            self._validate_llm_client(workflow_definition)
             # The models and tools the run chooses from, kept with it (x-available)
             self._schema_resolver.available = await self._run_available(
                 workflow_definition, available
@@ -1162,6 +1167,31 @@ class WorkflowEngine:
         if errors:
             raise WorkflowValidationError(
                 errors, workflow_definition.get("workflow_id"), workflow_definition
+            )
+
+    def nodes_without_client(self, workflow_definition: Dict[str, Any]) -> List[str]:
+        """The task nodes that can't run as the engine has no ``llm_client``, those of
+        workflows run by workflow nodes included
+        (see :func:`~agent_framework.core.subworkflows.task_node_paths`)."""
+        if self._llm_client is not None:
+            return []
+        return task_node_paths(workflow_definition, self._load_workflow)
+
+    def _validate_llm_client(self, workflow_definition: Dict[str, Any]) -> None:
+        """Check that the engine has an LLM client if the workflow has task nodes.
+
+        Raises:
+            WorkflowValidationError: If a task node would have no model to call
+        """
+        if paths := self.nodes_without_client(workflow_definition):
+            raise WorkflowValidationError(
+                [
+                    f"Task node '{path}' needs a model, but the engine has no LLM client: "
+                    "WorkflowEngine(llm_client=..., default_model=...)"
+                    for path in paths
+                ],
+                workflow_definition.get("workflow_id"),
+                workflow_definition,
             )
 
     def _validate_workflow_input(
@@ -2001,17 +2031,19 @@ class WorkflowEngine:
         """
         self._escalation_handlers[name] = handler
 
-    def set_llm_client(self, llm_client: ChatCompletionsClient) -> None:
+    def set_llm_client(self, llm_client: Optional[ChatCompletionsClient]) -> None:
         """Set or update the LLM client.
 
         Args:
-            llm_client: LLM client instance
+            llm_client: LLM client instance; None: only workflows without task
+                nodes can run
 
         Raises:
-            TypeError: If llm_client lacks a callable chat.completions.create
+            TypeError: If a given llm_client lacks a callable chat.completions.create
         """
-        llm_client = as_sync_client(llm_client)
-        validate_llm_client(llm_client)
+        if llm_client is not None:
+            llm_client = as_sync_client(llm_client)
+            validate_llm_client(llm_client)
         self._llm_client = llm_client
 
     def get_workflow_schema(self) -> Dict[str, Any]:

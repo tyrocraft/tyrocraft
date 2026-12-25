@@ -1,5 +1,6 @@
 """Resuming a failed, cancelled or abandoned run as a new one (#355), through the use cases."""
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import events as events_uc
 from agent_framework.application import runs as uc
 from agent_framework.application.context import AppContext
-from agent_framework.application.errors import Conflict, Invalid, NotFound
+from agent_framework.application.errors import Conflict, Invalid, NotFound, Unavailable
 from agent_framework.core.checkpoints import CHECKPOINTS_COLLECTION, CheckpointStore
 from agent_framework.core.status_logger import WorkflowStatusLogger, current_node_run_id
 from agent_framework.dry_run import DryRunClient
@@ -406,3 +407,42 @@ def test_an_earlier_node_and_a_changed_version_go_together(ctx: AppContext, mode
         ("run", "after first, which runs again"),
     ]
     assert plan.version == "1.1.0"
+
+
+def test_without_a_model_only_workflows_without_task_nodes_resume(
+    ctx: AppContext, model: Model
+) -> None:
+    """Like new runs (#519); also when only the human node is left to run."""
+    needs_model = _failed_run(ctx, model)
+    path = Path(str(ctx.workflows_dir)) / "w.json"
+    only_human = {**json.loads(path.read_text()), "workflow_id": "human"}
+    only_human["nodes"] = [{**ASK, "dependencies": []}]
+    (path.parent / "human.json").write_text(json.dumps(only_human))
+    ctx.llm_client = None
+
+    with pytest.raises(Unavailable, match="No model configured, but task node 'first'"):
+        uc.resume_run(ctx, needs_model)
+    with pytest.raises(Unavailable, match="No model configured"):
+        uc.resume_run(ctx, needs_model, "w.json")
+
+    run_id = uc.start_run(ctx, "human.json", {})
+    _status(ctx, run_id, "suspended")
+    uc.cancel_run(ctx, run_id, "alex")
+    _status(ctx, run_id, "cancelled")
+    resumed = uc.resume_run(ctx, run_id).run_id
+    _answer(ctx, resumed)
+    run = _status(ctx, resumed, "succeeded")
+    assert "dry-run" not in run.tags
+
+
+def test_a_queued_run_whose_model_is_gone_fails(ctx: AppContext) -> None:
+    definition = json.loads((Path(str(ctx.workflows_dir)) / "w.json").read_text())
+    spec = {"definition": definition, "workflow_input": {}, "dry_run": False}
+    WorkflowStatusLogger(store=ctx.run_store()).workflow_queued("queued", definition)
+    ctx.llm_client = None
+
+    with pytest.raises(Unavailable, match="No model configured"):
+        asyncio.run(uc.execute_job(ctx, {"run_id": "queued", "spec": spec}))
+
+    run = uc.get_run(ctx, "queued")
+    assert run.status == "failed" and "No model configured" in str(run.error)

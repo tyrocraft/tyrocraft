@@ -4,7 +4,7 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
@@ -13,11 +13,12 @@ from agent_framework.core.checkpoints import CheckpointStore
 from agent_framework.core.escalations import EscalationStore
 from agent_framework.core.functions import FunctionContext
 from agent_framework.core.nosql_engine import TinyDBEngine
-from agent_framework.core.subworkflows import child_run_id, load_workflow_file
-from agent_framework.core.workflow_exceptions import WorkflowError
+from agent_framework.core.subworkflows import child_run_id, load_workflow_file, task_node_paths
+from agent_framework.core.workflow_exceptions import WorkflowError, WorkflowValidationError
 from agent_framework.core.workflow_validator import WorkflowValidator
 from agent_framework.tests.records import plain
 from agent_framework.tests.test_human_in_the_loop import SchemaClient
+from agent_framework.tests.test_resume_runs import _task
 
 
 def _schema(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -50,11 +51,13 @@ def _double(**extra: Any) -> Dict[str, Any]:
     }
 
 
-def _call(file: str, node_id: str = "call", **config: Any) -> Dict[str, Any]:
+def _call(
+    file: str, node_id: str = "call", dependencies: Sequence[str] = (), **config: Any
+) -> Dict[str, Any]:
     return {
         "node_id": node_id,
         "node_type": "workflow",
-        "dependencies": [],
+        "dependencies": list(dependencies),
         "input_mapping": {"x": {"from": "workflow_input.n"}},
         "workflow_config": {"workflow": file, **config},
     }
@@ -514,3 +517,93 @@ def test_child_runs_of_later_iterations_start_over(tmp_path: Path) -> None:
     calls.clear()
     assert setup.run(parent, run_id="again").success
     assert calls == ["first", "second"] * 3  # neither the finished nor the failed one is reused
+
+
+# --------------------------------------------------- without an LLM client (#519)
+
+
+def _modelless(setup: Setup) -> List[int]:
+    """Take the engine's client away; the calls of its function ``double``."""
+    calls: List[int] = []
+
+    def counted(data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+        calls.append(data["x"])
+        return double(data, context)
+
+    setup.engine.set_llm_client(None)
+    setup.engine.register_function("double", counted)
+    return calls
+
+
+def test_a_workflow_without_task_nodes_runs_without_a_client(tmp_path: Path) -> None:
+    engine = WorkflowEngine()
+    engine.register_function("double", double)
+    result = engine.execute(_workflow("child", _double()), {"x": 2})
+    assert result.success and result.output == {"y": 4}
+
+    setup = Setup(tmp_path)
+    calls = _modelless(setup)
+    parent = _workflow("parent", _call("child.json"))
+    assert setup.engine.preflight(parent, {"n": 3}) == []
+    assert setup.run(parent).output == {"y": 6} and calls == [3]
+
+
+def _branch() -> List[Dict[str, Any]]:
+    """A conditional whose untaken branch is a task node."""
+    check = {
+        "node_id": "check",
+        "node_type": "conditional",
+        "dependencies": ["double"],
+        "conditional_config": {"condition": "workflow_input.n > 100", "if_true": "think"},
+    }
+    return [check, _task("think")]
+
+
+@pytest.mark.parametrize(
+    ("nodes", "path"),
+    [
+        ([_task("think", "double")], "think"),
+        (_branch(), "think"),
+        ([_call("child.json", dependencies=["double"])], "call > think"),
+        ([_call("middle.json", dependencies=["double"])], "call > inner > think"),
+    ],
+    ids=["task", "branch", "child", "grandchild"],
+)
+def test_a_task_node_without_a_client_fails_before_the_first_node(
+    tmp_path: Path, nodes: List[Dict[str, Any]], path: str
+) -> None:
+    setup = Setup(
+        tmp_path,
+        _workflow("child", _task("think")),
+        _workflow("middle", _call("child.json", "inner")),
+    )
+    calls = _modelless(setup)
+    parent = _workflow(
+        "parent", {**_double(), "input_mapping": {"x": {"from": "workflow_input.n"}}}, *nodes
+    )
+
+    [error] = setup.engine.preflight(parent, {"n": 3})
+    assert f"Task node '{path}' needs a model" in error and "llm_client=" in error
+    result = setup.run(parent)
+    assert not result.success and error in str(result.error)
+    assert calls == [] and result.node_results == {}
+
+    setup.engine.set_llm_client(SchemaClient())
+    assert setup.engine.preflight(parent, {"n": 3}) == []
+
+
+def test_build_without_a_client_says_so(tmp_path: Path) -> None:
+    for options in ({}, {"default_model": "m"}):
+        with pytest.raises(WorkflowValidationError, match="needs a model.*llm_client="):
+            WorkflowEngine(**options).build({})  # type: ignore[arg-type]
+
+
+def test_task_node_paths_of_an_invalid_definition() -> None:
+    def load(file: str, version: Optional[str]) -> Dict[str, Any]:
+        if file == "missing.json":
+            raise WorkflowError("no such workflow")
+        return _workflow("loop", _call("loop.json"), _task("think"))
+
+    assert task_node_paths(None, load) == task_node_paths({"nodes": "x"}, load) == []
+    nodes = ["x", _call("missing.json"), _call("loop.json", "again")]
+    assert task_node_paths({"workflow_id": "w", "nodes": nodes}, load) == ["again > think"]

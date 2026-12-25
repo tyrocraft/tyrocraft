@@ -1039,7 +1039,12 @@ class WorkflowDescription(Model):
 class RunForm(Model):
     """How to run a listed workflow."""
 
-    available: bool
+    available: bool = Field(
+        description="Whether a real run can start: a model is configured or none is needed"
+    )
+    needs_model: bool = Field(
+        True, description="It, or a workflow it runs, has a task node; others run without a model"
+    )
     model: Optional[str] = None
     input: Optional[Object] = Field(None, description="An example input")
     warnings: List[str] = Field(

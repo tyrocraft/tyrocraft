@@ -1106,6 +1106,7 @@ def test_real_run_uses_the_configured_client_and_model(run_store_path: Path) -> 
     with TestClient(app) as client:
         assert client.get("/api/workflows/simple_sequential_workflow.json").json()["run"] == {
             "available": True,
+            "needs_model": True,
             "model": "my-model",
             "input": workflow["workflow_input"]["examples"][0],
             "warnings": [],

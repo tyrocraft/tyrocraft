@@ -6,9 +6,9 @@ How to start a workflow with your own input, follow it, read its result, and run
 
 1. Open **Workflows**. Search by name or description, or narrow the list to **Yours**, **Prebuilt** (the workflow builders that come with the Studio) or **Examples** (small workflows to try and copy).
 2. Click **Run** beside the workflow. Its page opens, with **Run this workflow** on it.
-3. Choose **Real run**, which uses the AI model, or **Dry run**, which only [tries the steps](getting-started.md#try-a-dry-run).
+3. Choose **Real run**, which does the work, with the AI model if the workflow needs one, or **Dry run**, which only [tries the steps](getting-started.md#try-a-dry-run).
 4. Fill in the input. Fields marked * are required.
-5. Click **Run with …** (the name of the model) or **Start dry run**.
+5. Click **Run with …** (the name of the model; only **Run** if the workflow needs none) or **Start dry run**.
 
 <!-- screenshot: run-panel | The panel Run this workflow, with its input filled in -->
 
@@ -19,7 +19,7 @@ You don't have to type everything:
 - **Paste** and **Upload** above the form fill in the whole input, if someone gave you one as JSON. **JSON** instead of **Form** shows it as text.
 - The small buttons beside a field's name copy its value, paste into it, or fill a text field from a text file such as `.txt` or `.md`. A long text can be downloaded too.
 
-If the run can't start, the reasons are listed under the button. **Run (needs a model)** means that no model is set up: ask the person who looks after your Studio.
+If the run can't start, the reasons are listed under the button. **Run (needs a model)** means that the workflow has AI steps but no model is set up: ask the person who looks after your Studio.
 
 ## Follow a run
 

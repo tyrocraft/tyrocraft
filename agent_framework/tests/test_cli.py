@@ -14,6 +14,7 @@ from agent_framework.core import NodeMemory
 from agent_framework.core.nosql_engine import open_store
 from agent_framework.interfaces import commands
 from agent_framework.tests.client_contract import FILE, RECOMMENDATION, ClientContract, Project
+from agent_framework.tests.test_application_runs import MODEL_FREE
 
 
 @pytest.fixture
@@ -88,6 +89,9 @@ def test_runs_and_build(run: Cli, project: Project) -> None:
     assert run("runs", "cancel", run_id, "--responder", "alex")[0] == 4
     assert run("runs", "cancel", run_id)[0] == 2  # --responder is required (argparse)
     assert run("runs", "start", FILE, "--input", inputs)[0] == 4  # no LLM: Unavailable
+    (project.root / "workflows" / "free.json").write_text(json.dumps(MODEL_FREE))
+    free = run.json("runs", "start", "free.json", "--input", '{"given": {"a": 1}}')
+    assert free["status"] == "succeeded" and free["tags"] == []  # needs no LLM
     code, _, err = run("build", "{}", "--dry-run")
     assert code == 6 and "task_specification" in err
 

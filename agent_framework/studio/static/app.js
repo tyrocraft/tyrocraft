@@ -1647,8 +1647,8 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
     content);
 }
 
-// The Run panel of a workflow page. Real run or dry run (a real run needs a model: the
-// panel says so and links to Settings); the input as a form generated from the input schema
+// The Run panel of a workflow page. Real run or dry run (a real run of a workflow
+// with task nodes needs a model: the panel says so and links to Settings); the input as a form generated from the input schema
 // or as JSON (the same value, kept across redraws); filled from an example, a past run's
 // captured input (?from_run=<run_id>: Re-run on a run page) or a file
 const runModes = new Map(); // workflow file -> "real" | "dry"
@@ -1778,7 +1778,7 @@ function runPanel(detail, params) {
   const cta = el("button", { type: "button", class: "primary run-cta", onclick: start,
     ...(real && !run.available ? { disabled: "" } : {}) },
   icon(real ? "play" : "flask"),
-  real ? (run.available ? `Run${run.model ? ` with ${run.model}` : ""}` : "Run (needs a model)") : "Start dry run");
+  real ? (run.available ? `Run${run.needs_model && run.model ? ` with ${run.model}` : ""}` : "Run (needs a model)") : "Start dry run");
 
   const runMode = (value, label) => segment(mode === value, label, () => { runModes.set(key, value); redraw(); });
 
@@ -1787,14 +1787,18 @@ function runPanel(detail, params) {
     file
       ? el("div", { class: "segmented", role: "radiogroup", "aria-label": "Run mode" },
         runMode("real", "Real run"), runMode("dry", "Dry run"))
-      : el("p", { class: "muted small" }, "A draft runs as a dry run; save it to run it with a model."),
+      : el("p", { class: "muted small" }, "A draft runs as a dry run; save it for a real run."),
     real && !run.available
-      ? el("p", { class: "notice warning" }, "No model is set up, so only dry runs can start. ",
+      ? el("p", { class: "notice warning" }, "This workflow needs a model and none is set up, so only dry runs can start. ",
         el("a", { href: "#/settings" }, "Set up a model in Settings"))
       : real
-        ? el("p", { class: "muted small" }, `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`)
-        : el("p", { class: "muted small" }, "Each task node answers with the smallest valid output for its schema: " +
-          "check which nodes run and where data routing fails, without a model. Branches follow those placeholders."),
+        ? el("p", { class: "muted small" }, run.needs_model
+          ? `Runs with ${run.model || "the studio's model"} in the background; the run page follows it live.`
+          : "This workflow needs no model. It runs in the background; the run page follows it live.")
+        : el("p", { class: "muted small" }, (run.needs_model
+          ? "Each task node answers with the smallest valid output for its schema: check which nodes run and where data routing fails, without a model."
+          : "Tools aren't called but answer with placeholders, and questions to people take their first action: check which nodes run and where data routing fails.")
+          + " Branches follow those placeholders."),
     run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
     inputEditor({
       schema: detail.input_schema, key, text,

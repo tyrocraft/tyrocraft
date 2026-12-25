@@ -59,6 +59,17 @@ if result.success:
     print(json.dumps(result.output, indent=2))
 ```
 
+### Without a model
+
+Only `task` nodes call a model. A workflow without them (`function`, `tool`, `human` and control-flow nodes) runs on an engine without an `llm_client`:
+
+```python
+engine = WorkflowEngine()
+engine.register_function("double", lambda data, context: {"y": data["x"] * 2})
+```
+
+If the workflow has a task node, `preflight()` and `execute()` refuse it before its first node and name the node. That includes a task node in a branch that may not run and one in a workflow run by a `workflow` node (`call > classify`: node `classify` of the workflow that `call` runs), and holds even if `model_endpoints` has a client for its model. `build()` always needs a client. The Studio, its API, the CLI and schedules follow the same rule for each workflow, as do resumed runs, even if only nodes without a model are left to run.
+
 `engine.get_execution_plan(workflow)` returns the execution order, parallel groups and critical path without running anything. Like the scheduler, it covers only top-level nodes: the children of group, loop, conditional and switch nodes and fallback nodes run inside their container, so they are listed under `contained_nodes` (`{container_id: [direct child ids]}`, in definition order) instead, and a dependency on such a child counts as one on its top-level container. The plan's keys are `valid`, `workflow_id`, `execution_strategy`, `execution_order`, `parallel_groups`, `root_nodes`, `leaf_nodes`, `output_nodes`, `critical_path`, `contained_nodes` and `total_nodes` (all nodes, contained ones included); an invalid workflow returns `{"valid": false, "errors": [...]}`. Without an engine, `execution_plan(workflow)` from `agent_framework.core` returns the same plan (without `valid`) for a valid definition.
 
 ## Failure Semantics

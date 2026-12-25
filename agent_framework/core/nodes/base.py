@@ -181,7 +181,7 @@ class NodeBase:
     def __init__(
         self,
         schema_resolver: SchemaResolver,
-        llm_client: ChatCompletionsClient,
+        llm_client: Optional[ChatCompletionsClient],
         data_router: DataRouter,
         result_aggregator: Optional[ResultAggregator] = None,
         workflow_id: Optional[str] = None,
@@ -210,7 +210,7 @@ class NodeBase:
 
         Args:
             schema_resolver: SchemaResolver for loading schemas and prompts
-            llm_client: LLM client instance (OpenAI-compatible)
+            llm_client: LLM client instance (OpenAI-compatible); None: task nodes fail
             data_router: DataRouter for handling data flow
             result_aggregator: Optional ResultAggregator instance
             workflow_id: Optional workflow ID for error messages

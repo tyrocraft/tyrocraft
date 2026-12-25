@@ -1,5 +1,6 @@
 """The schedule use cases: list, read, create, change, delete and check schedules."""
 
+import json
 from pathlib import Path
 from typing import Any, Dict, Iterator
 
@@ -12,6 +13,7 @@ from agent_framework.application.models import dump
 from agent_framework.core.records import Schedule
 from agent_framework.dry_run import DryRunClient
 from agent_framework.runtime.scheduler import ScheduleWaits
+from agent_framework.tests.test_application_runs import MODEL_FREE, _finished
 from agent_framework.tests.test_studio import EXAMPLES_DIR, _triage_input
 
 FILE = "support_ticket_triage.json"
@@ -125,3 +127,18 @@ class TestShipped:
         ctx.run_worker = False
         run_id = uc.launch_scheduled(ctx, shipped)
         assert uc.run_active(ctx, run_id)
+
+
+def test_a_workflow_without_task_nodes_is_launched_without_a_model(tmp_path: Path) -> None:
+    (tmp_path / "free.json").write_text(json.dumps(MODEL_FREE))
+    ctx = AppContext.from_settings(tmp_path / "store.json", tmp_path)
+    try:
+        body = {"workflow_file": "free.json", "cron": "0 9 * * *", "input": {"given": {"a": 1}}}
+        created = uc.create_schedule(ctx, body)
+        run_id = uc.launch_scheduled(
+            ctx, Schedule(**dump(uc.get_schedule(ctx, created.schedule_id)))
+        )
+        run = _finished(ctx, run_id)
+    finally:
+        ctx.close()
+    assert run.status == "succeeded" and "scheduled" in run.tags, run.error

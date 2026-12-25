@@ -21,6 +21,7 @@ from ..core.dependency_graph import execution_plan
 from ..core.nodes.task import task_prompt_template
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
+from ..core.subworkflows import load_workflow_file, task_node_paths
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import full_instance
 from ..visualization import to_graph, to_mermaid
@@ -530,10 +531,17 @@ def validate_workflow(ctx: "AppContext", document: Any) -> WorkflowDescription:
 
 
 def _run_form(ctx: "AppContext", definition: Any, valid: bool) -> Record:
-    """How to run a definition: whether a model is configured, which, an example input
-    and the task nodes whose model nothing lists."""
+    """How to run a definition: whether it needs a model and a real run can start, with
+    which model, an example input and the task nodes whose model nothing lists."""
+    assets = ctx.catalog()
+    needs_model = bool(
+        task_node_paths(
+            definition, lambda file, _: load_workflow_file(file, ctx.workflows_dir, assets)
+        )
+    )
     return {
-        "available": ctx.llm_client is not None,
+        "available": ctx.llm_client is not None or not needs_model,
+        "needs_model": needs_model,
         "model": ctx.default_model,
         "input": example_input(ctx, definition) if valid else None,
         "warnings": _unknown_models(ctx, definition) if valid else [],
