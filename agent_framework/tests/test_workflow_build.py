@@ -540,6 +540,16 @@ class TestBuilderDefinition:
         is_valid, errors = engine.validate(get_workflow_builder_definition())
         assert is_valid, errors
 
+    def test_nodes_that_answer_for_the_whole_task_have_room_and_time(self) -> None:
+        """Their answers grow with the task; all tokens fit in the timeout at 40 tokens/s."""
+        nodes = {n["node_id"]: n for n in get_workflow_builder_definition()["nodes"]}
+        for node_id in ("decompose_task", "design_contracts"):
+            node = nodes[node_id]
+            max_tokens = node["agent_component"]["execution_config"]["max_tokens"]
+            assert max_tokens == 16000  # more is rejected by models with a 16k output limit
+            assert node["timeout"]["unit"] == "seconds"
+            assert node["timeout"]["value"] >= max_tokens / 40
+
     def test_build_returns_execution_result(self) -> None:
         """build() runs the builder workflow and reports failures as a result."""
         client = Mock(spec=OpenAI)

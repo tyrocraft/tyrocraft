@@ -3,7 +3,7 @@
   "workflow_id": "workflow_builder",
   "workflow_name": "Workflow Builder",
   "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "execution_strategy": "dag",
   "workflow_input": {
     "schema": {
@@ -140,7 +140,7 @@
         },
         "execution_config": {
           "temperature": 0.3,
-          "max_tokens": 8000
+          "max_tokens": 16000
         },
         "max_retries": 3
       },
@@ -150,7 +150,7 @@
         "parallel_candidate": false
       },
       "timeout": {
-        "value": 120,
+        "value": 420,
         "unit": "seconds"
       }
     },
@@ -218,7 +218,7 @@
         "parallel_candidate": false
       },
       "timeout": {
-        "value": 180,
+        "value": 420,
         "unit": "seconds"
       }
     },
@@ -1034,9 +1034,9 @@
   "metadata": {
     "workflow_id": "workflow_builder",
     "workflow_name": "Workflow Builder",
-    "version": "4.1.0",
+    "version": "4.1.1",
     "environment": "production",
-    "generated_at": "2026-12-25T11:32:13.407493+00:00",
+    "generated_at": "2026-12-25T12:18:12.248283+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

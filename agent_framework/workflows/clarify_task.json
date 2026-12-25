@@ -3,7 +3,7 @@
   "workflow_id": "clarify_task",
   "workflow_name": "Clarify a task",
   "description": "Describe a task in a conversation: the task clarifier asks until it is clear and you confirm with Build. Its output is the clarified task (task clarifier output), the input of the prebuilt workflow builder; the prebuilt Clarify and build a workflow runs both.",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "execution_strategy": "dag",
   "tags": [
     "builds-workflow",
@@ -160,7 +160,7 @@
         },
         "execution_config": {
           "temperature": 0.3,
-          "max_tokens": 4000
+          "max_tokens": 8000
         },
         "max_retries": 3
       }

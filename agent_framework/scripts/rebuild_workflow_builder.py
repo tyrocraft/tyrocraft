@@ -209,13 +209,13 @@ class WorkflowBuilder:
                 "structured_output": "json_schema",
                 "domain_tags": ["reasoning", "instruction"],
             },
-            execution_config={"temperature": 0.3, "max_tokens": 8000},
+            execution_config={"temperature": 0.3, "max_tokens": 16000},
             orchestration_hints={
                 "can_fail_gracefully": False,
                 "critical_for_success": True,
                 "parallel_candidate": False,
             },
-            timeout={"value": 120, "unit": "seconds"},
+            timeout={"value": 420, "unit": "seconds"},
         )
 
     def build_design_contracts_node(self) -> Dict[str, Any]:
@@ -245,7 +245,7 @@ class WorkflowBuilder:
                 "critical_for_success": True,
                 "parallel_candidate": False,
             },
-            timeout={"value": 180, "unit": "seconds"},
+            timeout={"value": 420, "unit": "seconds"},
         )
 
     def build_method_recommender_node(self) -> Dict[str, Any]:
@@ -526,7 +526,7 @@ class WorkflowBuilder:
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
             "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-            "version": "4.1.0",
+            "version": "4.1.1",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
@@ -588,7 +588,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "4.1.0",
+                "version": "4.1.1",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

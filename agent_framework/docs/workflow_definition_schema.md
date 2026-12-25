@@ -490,7 +490,7 @@ Runs another workflow, e.g. one prebuilt workflow after another:
   "node_type": "workflow",
   "dependencies": [],
   "input_mapping": { "message": { "from": "workflow_input.message" } },
-  "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.0.0" }
+  "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.0.1" }
 }
 ```
 

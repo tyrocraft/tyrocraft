@@ -36,7 +36,7 @@
       "description": "The conversation that clarifies the task",
       "dependencies": [],
       "input_mapping": {},
-      "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.0.0" },
+      "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.0.1" },
       "error_handling": { "strategy": "fail" },
       "output_mapping": { "consumed_by": ["build"], "is_workflow_output": false }
     },
@@ -47,7 +47,7 @@
       "description": "The workflow builder, on the clarified task",
       "dependencies": ["clarify"],
       "input_mapping": { "task_clarifier_output": { "from": "clarify.output" } },
-      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.1.0" },
+      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.1.1" },
       "error_handling": { "strategy": "fail" },
       "output_mapping": { "is_workflow_output": true }
     }
