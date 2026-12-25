@@ -210,12 +210,7 @@ def builder_answer(step: str, request: Dict[str, Any], generated: Any) -> Any:
     if step == "Task Decomposer":
         generated["execution_plan"] = {"type": "sequential", "subtasks": SUBTASKS}
     elif step == "Data Contract Designer":
-        enriched = [enriched_subtask(0), enriched_subtask(1)]
-        generated["enriched_subtasks"] = enriched
-        generated["data_contracts"] = [
-            {key: s[key] for key in ("subtask_id", "input_contract", "output_contract")}
-            for s in enriched
-        ]
+        generated["enriched_subtasks"] = [enriched_subtask(0), enriched_subtask(1)]
     elif step == "Prompt Method Recommender":
         generated["recommendation"]["primary_method"] = BUILDER_ANSWERS["method"][
             subtask_of(request)

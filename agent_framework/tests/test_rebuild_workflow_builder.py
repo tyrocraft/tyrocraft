@@ -38,7 +38,7 @@ def test_only_another_timestamp_is_current_and_not_rewritten(shipped: Path) -> N
 @pytest.mark.parametrize(
     "edit",
     [
-        lambda text: text.replace('"max_iterations": 20', '"max_iterations": 21'),
+        lambda text: text.replace('"max_iterations": 100', '"max_iterations": 99'),
         lambda text: json.dumps(json.loads(text)),
         lambda text: text[:-1],
         lambda text: "[]",

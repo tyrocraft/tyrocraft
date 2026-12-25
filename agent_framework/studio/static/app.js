@@ -1,6 +1,6 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
-//         #/workflows[/<file>]   #/create   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
+//         #/workflows[/<file>]   #/create[/bpmn]   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
 //         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
 "use strict";
 
@@ -135,7 +135,7 @@ function saveFile(blob, name) {
 }
 
 // Downloads of a listed workflow file (GET api/workflows/{file}/export): as stored, or
-// self-contained (schema and prompt references inlined); a refusal is shown in message
+// self-contained (schema and prompt references inlined), or as BPMN; a refusal is shown in message
 function workflowDownloads(file, message) {
   const download = async (mode) => {
     fill(message);
@@ -147,21 +147,33 @@ function workflowDownloads(file, message) {
     const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") || "")?.[1];
     saveFile(await response.blob(), name ? decodeURIComponent(name) : "workflow.json");
   };
-  return group("Download the workflow",
+  return [group("Download the workflow",
     el("button", { type: "button", title: "Download the file as saved", onclick: () => download("stored") },
       icon("download"), "Download"),
     el("button", {
       type: "button",
       title: "Download with every schema and prompt file inlined, so it validates and runs without them",
       onclick: () => download("self_contained"),
-    }, icon("package"), "Self-contained"));
+    }, icon("package"), "Self-contained")),
+  group("Download as BPMN",
+    el("button", {
+      type: "button",
+      title: "Download a diagram for BPMN tools with the whole workflow in it, prompts and schemas included, so it can be imported anywhere",
+      onclick: () => download("bpmn"),
+    }, icon("workflow"), "BPMN"),
+    el("button", {
+      type: "button",
+      title: "Download a diagram for BPMN tools with only the steps, their names and descriptions",
+      onclick: () => download("bpmn_diagram"),
+    }, icon("workflow"), "Diagram only"))];
 }
 
 // A JSON text's actions: Copy and Download (as filename, or what it returns) of text(); with
-// set(text), also Paste and Open file, which replace it, and a .json file dropped on box (its textarea)
-function jsonActions(label, { text, filename, set, box }) {
+// set(text), also Paste and Open file, which replace it, and a .json file dropped on box (its textarea).
+// format: another kind of text than JSON
+function jsonActions(label, { text, filename, set, box, format = { name: "JSON", extension: ".json", type: "application/json" } }) {
   const name = () => (typeof filename === "function" ? filename() : filename);
-  const download = () => saveFile(new Blob([text()], { type: "application/json" }), name());
+  const download = () => saveFile(new Blob([text()], { type: format.type }), name());
   const open = (file) => { if (file) file.text().then(set); };
   const pasteLabel = el("span", {}, "Paste");
   const paste = async () => {
@@ -173,7 +185,7 @@ function jsonActions(label, { text, filename, set, box }) {
     }
   };
   const pick = () => {
-    const input = el("input", { type: "file", accept: ".json,application/json" });
+    const input = el("input", { type: "file", accept: `${format.extension},${format.type}` });
     input.addEventListener("change", () => open(input.files[0]));
     input.click();
   };
@@ -188,9 +200,9 @@ function jsonActions(label, { text, filename, set, box }) {
   }
   return group(label,
     set ? el("button", { type: "button", title: "Replace with the clipboard's text", onclick: paste }, icon("paste"), pasteLabel) : null,
-    set ? el("button", { type: "button", title: "Replace with a .json file (or drop one on the box)", onclick: pick }, icon("folder"), "Open file…") : null,
-    copyButton("Copy", text, "Copy the JSON to the clipboard"),
-    el("button", { type: "button", title: "Download as a .json file", onclick: download }, icon("download"), "Download"));
+    set ? el("button", { type: "button", title: `Replace with a ${format.extension} file (or drop one on the box)`, onclick: pick }, icon("folder"), "Open file…") : null,
+    copyButton("Copy", text, `Copy the ${format.name} to the clipboard`),
+    el("button", { type: "button", title: `Download as a ${format.extension} file`, onclick: download }, icon("download"), "Download"));
 }
 
 const NODE ="g.node[data-node-id]"; // a workflow node's element in a graph drawing
@@ -2895,7 +2907,64 @@ function renderCreate(data) {
   if (draft.text.trim()) check(); else drawForms();
 }
 
-// How to start a workflow: describe it to the builder, a template, a blank canvas or JSON;
+// Import BPMN: reads a file, shows what it becomes and what can't be converted, and builds it
+function renderImportBpmn() {
+  const box = el("textarea", { class: "draft", rows: "10", spellcheck: "false", "aria-label": "Process (BPMN XML)",
+    placeholder: "Open a .bpmn file, drop it here, or paste its XML." });
+  const outcome = el("div", { role: "status" });
+  const refused = el("div", { role: "status" });
+  const list = (title, items, attrs = {}) => (items.length
+    ? [el("h4", {}, title), el("ul", attrs, items.map((item) => el("li", {}, item)))] : null);
+  const build = async (event, xml, leaveOut, clarify) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const { response, body } = await postJson("api/bpmn/builds", { xml, leave_out: leaveOut, clarify });
+    if (response.ok) location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
+    else {
+      button.disabled = false;
+      fill(refused, problems(body));
+    }
+  };
+  const read = async () => {
+    const xml = box.value;
+    const { response, body } = await postJson("api/bpmn", { xml });
+    if (!response.ok) return fill(outcome, problems(body));
+    if (body.workflow) {
+      return fill(outcome,
+        list(`${body.name}: an exported workflow`, body.steps.map((step) => [el("strong", {}, step.id), `: ${step.description}`])),
+        el("p", { class: "muted small" }, "The file has the whole workflow in it, with its instructions and models. Nothing has to be built."),
+        el("div", { class: "create-actions" },
+          el("button", { type: "button", class: "primary", onclick: () => openDraft(body.workflow, "") }, "Open in the editor")));
+    }
+    const lacking = body.unsupported.length > 0;
+    fill(refused);
+    fill(outcome,
+      list(`${body.name || "The process"}: ${body.steps.length} ${body.steps.length === 1 ? "step" : "steps"}`,
+        body.steps.map((step) => [el("strong", {}, step.id), ` (${studioLib.stepType(step.type)}): ${step.description}`])),
+      list("The workflow will not have", body.unsupported, { class: "warnings" }),
+      list("Good to know", body.warnings),
+      list("Left open", body.questions),
+      el("p", { class: "muted small" }, "The workflow builder adds the instructions, the data passed between the steps and the models."),
+      el("div", { class: "create-actions" },
+        el("button", { type: "button", class: "primary", onclick: (event) => build(event, xml, lacking, true) },
+          lacking ? "Clarify and build without them" : "Clarify and build"),
+        el("button", { type: "button", title: "What is left open is up to the workflow builder", onclick: (event) => build(event, xml, lacking, false) },
+          "Build without questions")),
+      refused);
+  };
+  box.addEventListener("input", () => fill(outcome));
+  const set = (text) => { box.value = text; read(); };
+  show(
+    crumbs(["#/create?start", "New workflow"], "Import BPMN"),
+    pageHead("Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow. Its steps, their order and its branches stay as they are."),
+    el("div", { class: "start-more" },
+      jsonActions("Process", { text: () => box.value, filename: "process.bpmn", set, box,
+        format: { name: "XML", extension: ".bpmn", type: "application/xml" } }),
+      box, el("div", { class: "create-actions" }, el("button", { type: "button", onclick: read }, "Read the process")), outcome));
+  box.focus();
+}
+
+// How to start a workflow: describe it to the builder, a template, a blank canvas, JSON or BPMN;
 // an unsaved draft can be resumed (or discarded)
 function renderCreateStart(data) {
   const workflows = data.workflows || [];
@@ -2972,7 +3041,8 @@ function renderCreateStart(data) {
         `Copy one of ${templates.length} workflows, yours and the examples, and adapt it.`),
       card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
         "One task node to build on, with its input and output schemas set up."),
-      card({ onclick: showImport }, "file", "Import JSON", "Paste a definition, open a file or drop one.")),
+      card({ onclick: showImport }, "file", "Import JSON", "Paste a definition, open a file or drop one."),
+      card({ href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")),
     more);
 }
 
@@ -3186,6 +3256,7 @@ async function renderInbox(data, filter, severity) {
 // A field with choices (an enum, or "x-available": the available models or tools)
 // is a select; a list of such values, or of objects keyed by one, is a set of
 // checkboxes (at most maxItems), each chosen object with a form for its other fields.
+// A "readOnly" property, which the Studio fills in, has no field.
 function schemaForm(schema, state) {
   const type = (s) => {
     const t = Array.isArray(s?.type) ? s.type.find((x) => x !== "null") : s?.type;
@@ -3266,7 +3337,7 @@ function schemaForm(schema, state) {
     } else if (t === "object" && s.properties) {
       const value = () => (get() && typeof get() === "object" ? get() : {});
       return el("fieldset", { class: "schema-object" }, label ? el("legend", {}, label) : null,
-        Object.entries(s.properties).map(([key, sub]) => field(sub,
+        Object.entries(s.properties).filter(([, sub]) => !sub.readOnly).map(([key, sub]) => field(sub,
           () => value()[key],
           (v) => { const next = { ...value() }; if (v === undefined) delete next[key]; else next[key] = v; set(next); },
           sub.title || key, (s.required || []).includes(key))));
@@ -3836,6 +3907,8 @@ async function route() {
     page = { url: logsUrl(), render: renderLogs, interval: () => null }; // it follows the log itself
   } else if (hash === "/settings") {
     page = { url: "api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
+  } else if (hash === "/create/bpmn") {
+    page = { url: "api/workflows", render: renderImportBpmn, interval: () => null }; // a form: rendered once
   } else if (hash === "/create" || hash === "/create?start") {
     // Rendered once (the draft is the user's); the workflows list says where saves go.
     // The start chooser first, unless there is a draft to edit

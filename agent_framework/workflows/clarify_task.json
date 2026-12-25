@@ -3,7 +3,7 @@
   "workflow_id": "clarify_task",
   "workflow_name": "Clarify a task",
   "description": "Describe a task in a conversation: the task clarifier asks until it is clear and you confirm with Build. Its output is the clarified task (task clarifier output), the input of the prebuilt workflow builder; the prebuilt Clarify and build a workflow runs both.",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "execution_strategy": "dag",
   "tags": [
     "builds-workflow",
@@ -11,12 +11,8 @@
   ],
   "workflow_input": {
     "schema": {
-      "source_type": "inline",
-      "inline": {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": false
-      }
+      "source_type": "file",
+      "file_path": "clarify_task_input_schema.json"
     },
     "examples": [
       {}
@@ -44,6 +40,7 @@
         "max_iterations": 20,
         "success_condition": "ask.output.action == 'build'",
         "loop_body": [
+          "so_far",
           "ask",
           "route_message",
           "clarifier"
@@ -51,26 +48,48 @@
       }
     },
     {
+      "node_id": "so_far",
+      "node_type": "function",
+      "name": "The task so far",
+      "description": "The clarifier's last answer; before the first one, the task of a given process.",
+      "dependencies": [],
+      "input_mapping": {
+        "clarified": {
+          "from": "clarifier.output",
+          "default": {}
+        },
+        "given": {
+          "from": "workflow_input.process.task",
+          "optional": true
+        }
+      },
+      "function_config": {
+        "function": "first_given"
+      }
+    },
+    {
       "node_id": "ask",
       "node_type": "human",
       "name": "Your message",
       "description": "Answer the clarifier's question, or choose Build once the task is clear.",
-      "dependencies": [],
+      "dependencies": [
+        "so_far"
+      ],
       "input_mapping": {
         "history": {
-          "from": "clarifier.output.task_specification.clarification_history",
+          "from": "so_far.output.task_specification.clarification_history",
           "optional": true
         },
         "progress": {
-          "from": "clarifier.output.readiness_assessment.completeness_score",
+          "from": "so_far.output.readiness_assessment.completeness_score",
           "optional": true
         },
         "ready": {
-          "from": "clarifier.output.readiness_assessment.is_complete",
+          "from": "so_far.output.readiness_assessment.is_complete",
           "optional": true
         },
         "proposal": {
-          "from": "clarifier.output.task_specification",
+          "from": "so_far.output.task_specification",
           "optional": true
         }
       },
@@ -134,8 +153,12 @@
           "from": "ask.output.response.answer"
         },
         "clarification_history": {
-          "from": "clarifier.output.task_specification.clarification_history",
+          "from": "so_far.output.task_specification.clarification_history",
           "default": []
+        },
+        "process": {
+          "from": "workflow_input.process.outline",
+          "optional": true
         }
       },
       "agent_component": {
@@ -167,18 +190,25 @@
     },
     {
       "node_id": "task_specification",
-      "node_type": "aggregator",
+      "node_type": "function",
       "name": "Clarified Task",
-      "description": "The clarifier's last output: the task specification the workflow is built from.",
+      "description": "The clarifier's last output, else the task of a given process: the task specification the workflow is built from. Fails if nothing was said.",
       "dependencies": [
         "conversation",
         "clarifier"
       ],
-      "aggregation_config": {
-        "strategy": "first_success",
-        "source_nodes": [
-          "clarifier"
-        ]
+      "input_mapping": {
+        "clarified": {
+          "from": "clarifier.output",
+          "optional": true
+        },
+        "given": {
+          "from": "workflow_input.process.task",
+          "optional": true
+        }
+      },
+      "function_config": {
+        "function": "first_given"
       }
     }
   ]

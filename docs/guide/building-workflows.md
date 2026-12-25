@@ -64,7 +64,8 @@ The framework includes a workflow builder pipeline that automatically generates 
 ```
 Workflow Builder Pipeline:
 ┌─────────────────────────────────────────────────────────────────────┐
-│ TaskClarifier output → TaskDecomposer → DataContractDesigner →      │
+│ TaskClarifier output → TaskDecomposer (unless a plan is given) →    │
+│ [Loop over batches of the plan: DataContractDesigner] →             │
 │ [Loop over subtasks: MethodRecommender → ToolSelector (with MCP) →  │
 │     PromptBuilder (switch) → ModelRecommender]                      │
 │ → assembly in Python (workflow_assembly.py) → workflow_definition   │
@@ -113,7 +114,7 @@ The builder runs one `subtask_processing` loop over the subtasks enriched by the
 3. a switch that runs only the selected prompt builder;
 4. the model recommender.
 
-The clarifier, the task decomposer and the data contract designer each answer for the whole task, so their answers grow with it and they have the highest token limits. If a build of a large task still fails with `LLM response cut off by the token limit` or `exceeded its timeout`, raise `max_tokens_override` or `node_timeout_override_seconds` (see [Failure Semantics](running-workflows.md#failure-semantics)).
+The clarifier and the task decomposer each answer for the whole task, and the data contract designer for up to 10 steps ([Large Plans](#large-plans)), so their answers grow with the task and they have the highest token limits. If a build of a large task still fails with `LLM response cut off by the token limit` or `exceeded its timeout`, raise `max_tokens_override` or `node_timeout_override_seconds` (see [Failure Semantics](running-workflows.md#failure-semantics)).
 
 Each step consumes exactly what the previous one emits. For example, the method recommender and the prompt builders receive the designer's `enriched_subtask`, and the model recommender receives the prompt builder's `orchestration` block.
 
@@ -136,11 +137,11 @@ The builder's last node, `assemble`, is a [function node](../../agent_framework/
 - `model_requirements` from the prompt builder, with `selected_model` set to the model recommender's choice; `execution_config` from the recommender's parameters (the prompt builder's values where a parameter is missing or out of range)
 - the nodes whose output contract is final (else the unconsumed ones) as workflow output
 
-`result.output` holds `workflow_definition` and `validation` (`is_valid`, `errors`, `warnings`); `result.success` is false when the meta-workflow fails, the outputs cannot be assembled or the definition is invalid (the `assemble` node then fails, and `build()` still returns its definition and errors as the output). The builder's intermediate outputs (`decompose_task`, `design_contracts`, `subtask_processing`, ...) are in `result.metadata["intermediate_outputs"]`.
+`result.output` holds `workflow_definition` and `validation` (`is_valid`, `errors`, `warnings`); `result.success` is false when the meta-workflow fails, the outputs cannot be assembled or the definition is invalid (the `assemble` node then fails, and `build()` still returns its definition and errors as the output). The builder's intermediate outputs (`plan`, `contracts` with the contracts of all steps, `subtask_processing`, ...) are in `result.metadata["intermediate_outputs"]`.
 
 ### Control Flow
 
-The task clarifier collects what the user says about conditions, approvals and repetition as plain sentences (`end_to_end_flow.processing.rules`) and asks for missing details. From these and the task description, the task decomposer plans control flow around the subtasks (`execution_plan.control_flow`), the data contract designer names the field each condition, switch, loop and choice of the best reads (`control_flow`), and the assembler builds the nodes (`agent_framework/core/control_flow.py`). A task without control flow gets task nodes only.
+The task clarifier collects what the user says about conditions, people's decisions and input, and repetition as plain sentences (`end_to_end_flow.processing.rules`) and asks for missing details. From these and the task description, the task decomposer plans control flow around the subtasks (`execution_plan.control_flow`), the data contract designer names the field each condition, switch, loop and choice of the best reads and the fields of each form (`control_flow`), and the assembler builds the nodes (`agent_framework/core/control_flow.py`). A task without control flow gets task nodes only.
 
 <!-- BEGIN GENERATED: control-flow-nodes -->
 | The task says | Node | Notes |
@@ -148,21 +149,78 @@ The task clarifier collects what the user says about conditions, approvals and r
 | "if the amount is over 1,000, ..." | [`conditional`](../../agent_framework/docs/workflow_definition_schema.md#conditional-node) | one comparison, or a boolean field |
 | "depending on the category, ..." | [`switch`](../../agent_framework/docs/workflow_definition_schema.md#switch-node) | one branch per value, optionally a default |
 | "ask a manager", "after sign-off" | [`human`](../../agent_framework/docs/workflow_definition_schema.md#human-node) | *Approve* or *Reject*; shows the outputs of the steps it depends on, else the workflow input. Running it needs an [escalation store](human-in-the-loop.md) |
+| "the clerk enters the address", "someone calls the customer" | [`human`](../../agent_framework/docs/workflow_definition_schema.md#human-node) | a form with the fields that later steps need, else only *Done*; shows the same as an approval, and needs the same store |
 | "for every invoice, ..." | [`loop`](../../agent_framework/docs/workflow_definition_schema.md#loop-node) | `for_each`; at most 100 items, three at a time |
 | "put the results together" | [`aggregator`](../../agent_framework/docs/workflow_definition_schema.md#aggregator-node) | strategy `merge`; the steps' outputs must not share a field, except lists or in branches that exclude each other |
 | "take the best of the drafts" | [`aggregator`](../../agent_framework/docs/workflow_definition_schema.md#aggregator-node) | strategy `best_score` |
 <!-- END GENERATED: control-flow-nodes -->
 
-- **Several steps in a branch** run in a sequential [`group`](../../agent_framework/docs/workflow_definition_schema.md#group-node) named `<control_id>_<value>`. Branches and loops can contain each other, and approvals.
+- **Several steps in a branch** run in a sequential [`group`](../../agent_framework/docs/workflow_definition_schema.md#group-node) named `<control_id>_<value>`. Branches and loops can contain each other, approvals and forms.
 - **A rejection** fails the run, unless a later step, condition or switch reads the decision (`<control_id>.output.action`): then the run goes on and that step handles it.
+- **Forms**: when the run gets there, the person finds the request in the [Inbox](studio.md) and fills in the form; the run waits and checks the answer. Later steps and conditions read `<control_id>.output.response.<field>`. A field that a step reads but the contract designer left out of the form is added to it.
 - **Steps after a branch** get the outputs of its steps as optional input: the field is missing if the branch didn't run. A final output in a branch is in the workflow output under its node ID, only if it ran.
 - **Steps after a loop** that read one of its steps get the results of all items (`<control_id>.output.results`); so does the workflow output.
 - **Combined results that no step reads** are the workflow output, in place of the outputs they combine. If they can't be combined, the steps that would read them read each output instead.
 - **Conditions are checked** against the data contracts: the field must be declared by a step that always runs before (or be a workflow input), have a fitting type and allow the compared value. The assembler makes it required.
 
-Control flow that can't be built (a check fails, or no node type fits, e.g. "repeat until it is good") is left out: its steps run unconditionally, or once on the whole list, and `validation.warnings` says what is missing and why. The build stays valid, so read the warnings before you run the workflow. An approval is never left out; if one can't be built, the build fails.
+Control flow that can't be built (a check fails, or no node type fits, e.g. "repeat until it is good") is left out: its steps run unconditionally, or once on the whole list, and `validation.warnings` says what is missing and why. The build stays valid, so read the warnings before you run the workflow. What a person does (an approval or a form) is never left out; if it can't be built, the build fails.
 
 `workflow` nodes are not generated.
+
+### Large Plans
+
+One answer of the data contract designer is limited to 16,000 tokens. A plan with more than 10 steps that need a contract or a form is therefore designed in batches of at most 10 steps (`agent_framework/core/contract_batches.py`), one after the other in the order of their dependencies. Every call gets the whole plan, the outputs and forms designed so far and the workflow input fields already in use, and plain code joins the answers. If a later step reads a field that an earlier one doesn't declare, the field is added there. The workflow builder stops after 120 minutes and builds at most 100 subtasks.
+
+### From a BPMN File
+
+A process drawn in [bpmn.io](https://bpmn.io) or another BPMN 2.0 tool can be built directly. `read_bpmn` (`agent_framework/core/bpmn.py`) converts it into an execution plan in plain code, and the builder skips the task decomposer, so the steps, their order and the branches are those of the file:
+
+```python
+from agent_framework.core import read_bpmn
+
+process = read_bpmn(open("invoice.bpmn", encoding="utf-8").read())
+print(process.unsupported)  # what the workflow will lack
+print(process.gaps)  # what the file leaves open
+result = engine.build(clarified_task, execution_plan=process.execution_plan)
+```
+
+From the command line: `agent-framework bpmn read invoice.bpmn`, then `agent-framework bpmn build invoice.bpmn` (also `POST /api/bpmn` and `POST /api/bpmn/builds`, or *Import BPMN* in the Studio); the clarified task is then made from the file's names and descriptions.
+
+| BPMN | Becomes |
+|---|---|
+| Task (service, script, send, business rule, ...) | a subtask |
+| User task, manual task | a [form](#control-flow) for a person |
+| Exclusive gateway | a condition (two ways) or a switch around the steps up to where the ways meet |
+| Parallel gateway, sequence flow | dependencies |
+| Multi-instance task or subprocess | a `for_each` loop |
+| Other embedded subprocess | its steps |
+| Documentation, annotations, lanes, data objects | part of the steps' descriptions |
+
+- **Not converted**: timers, messages and other events between steps, boundary events with their steps, inclusive, complex and event-based gateways (their ways are all followed; an event-based one becomes a condition), arrows back to an earlier step, repetition markers, conditions on arrows without a gateway, ad-hoc and event subprocesses, and calls of other processes. Each is listed in `unsupported` and, after the build, in `validation.warnings`. The API and the command refuse such a file unless `leave_out` is set.
+- **Converted differently**: a step that several branches lead to is built once per branch, and the triggers of start and end events are ignored (`warnings`).
+- **Refused**: a file with a document type declaration, with several processes that have steps, with more than 300 elements or 100 tasks, without any task that a model can do, or with branches that are entered from outside.
+- **Left open** (`gaps`): what goes in and comes out (unless the process has documentation), steps and gateways with a name of one word or none and no documentation, and gateways with unlabelled arrows. `bpmn build --clarify` (`"clarify": true`, *Clarify and build* in the Studio) runs `prebuilt:clarify_and_build.json` with the process: the task clarifier asks about them, and the answers are added to the steps' descriptions in plain code, so the conversation can't change the steps, their order or the branches. Gaps that stay open are in `validation.warnings`.
+- **Large files**: with more than 10 tasks and forms, the data contracts are designed [in batches](#large-plans).
+- A person's decision doesn't stop the workflow by itself: draw a gateway after the user task.
+
+### Export as BPMN
+
+`agent-framework workflows export <file> --mode bpmn > invoice.bpmn` (`GET /api/workflows/<file>/export?mode=bpmn`, *BPMN* on a workflow's page in the Studio, `to_bpmn` in `agent_framework/bpmn_export.py`) writes a workflow as a BPMN 2.0 diagram for bpmn.io and other tools.
+
+| Node | BPMN |
+|---|---|
+| `task`, `function`, `tool`, `aggregator` | service task |
+| `human` | user task |
+| `conditional`, `switch` | exclusive gateway, and a second one where the branches meet |
+| parallel `group` | parallel gateways before and after its members |
+| sequential `group`, `loop` | subprocess, a loop with its marker |
+| `workflow` | call activity |
+| `fallback_node` | error boundary event |
+
+- **With the configuration** (`bpmn`): the [self-contained](studio.md) definition is in the process's `extensionElements`, **prompts and schemas included**. Importing needs only the file, on any machine: no model, no other files and no copy of the workflow (`from_bpmn`; the API's `workflow`). Workflows that it runs as steps, functions, hooks and tools are only named, as in every self-contained file. `to_bpmn` itself writes the definition it gets, with its references.
+- **Diagram only** (`bpmn_diagram`): steps, names and descriptions, without prompts, schemas, models and conditions, to share it.
+- **After a change in a BPMN tool**: names, descriptions and positions can change. The import compares the diagram with what the file says was drawn. If steps, arrows, their labels or conditions were changed, the definition no longer fits, and the import offers to [build the process anew](#from-a-bpmn-file). Added text annotations and lanes count as a change too.
+- **What is drawn**: direct dependencies only. A fallback of a gateway or a parallel group has no element.
 
 ### Direct Tool Calls
 

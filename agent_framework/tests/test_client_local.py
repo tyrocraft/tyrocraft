@@ -12,6 +12,7 @@ from agent_framework.application import (
     AppContext,
     analytics,
     assets,
+    bpmn,
     escalations,
     events,
     improvement,
@@ -35,6 +36,7 @@ from agent_framework.tests.client_contract import ClientContract, Project, Synce
 
 # Public helpers of the use case modules that are not operations of their own
 HELPERS = {
+    "given_task",
     "latest_event",
     "list_events",
     "run_finished",
@@ -70,6 +72,7 @@ HELPERS = {
 MODULES: List[ModuleType] = [
     analytics,
     assets,
+    bpmn,
     escalations,
     events,
     improvement,

@@ -40,6 +40,7 @@ from .assets import (
     bundled_assets,
     copy_assets,
 )
+from .bpmn import BpmnError, BpmnProcess, read_bpmn
 from .checkpoints import CheckpointStore
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .dependency_graph import execution_plan
@@ -166,6 +167,9 @@ else:  # hidden from type checkers, which would accept any name of a module with
 
 
 __all__ = [
+    "BpmnError",
+    "BpmnProcess",
+    "read_bpmn",
     # Schema management
     "SchemaLoader",
     "SchemaReferenceError",

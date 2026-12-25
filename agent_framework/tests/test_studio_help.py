@@ -103,6 +103,7 @@ def test_every_place_has_its_help() -> None:
         "/runs/r1?tab=nodes": "run-workflows#read-the-result",
         "/workflows/a.json": "run-workflows#start-a-run",
         "/create?start": "create-workflows",
+        "/create/bpmn": "create-workflows#import-a-bpmn-process",
         "/inbox?filter=mine": "answer-requests",
         "/escalations/e1": "answer-requests",
         "/analytics/w": "track-quality",

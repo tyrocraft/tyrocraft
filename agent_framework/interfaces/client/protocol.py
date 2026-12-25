@@ -52,6 +52,7 @@ from pydantic import BaseModel
 
 from agent_framework.application import analytics as analytics_uc
 from agent_framework.application import assets as assets_uc
+from agent_framework.application import bpmn as bpmn_uc
 from agent_framework.application import escalations as escalations_uc
 from agent_framework.application import events as events_uc
 from agent_framework.application import improvement as improvement_uc
@@ -213,9 +214,12 @@ class Operations:
 
     @operation
     @staticmethod
-    def export_workflow(file: str, mode: str = "stored") -> Call[models.WorkflowExport]:
+    def export_workflow(
+        file: str, mode: models.ExportMode = "stored"
+    ) -> Call[models.WorkflowExport]:
         """``GET /api/workflows/{file}/export``: a workflow file to download, as stored or
-        self-contained (schema and prompt references inlined). Raises ``NotFound``,
+        self-contained (schema and prompt references inlined), or a diagram: ``bpmn``
+        (with the self-contained definition, to import anywhere) or ``bpmn_diagram``. Raises ``NotFound``,
         ``BadRequest``, ``Invalid`` (references that resolve to nothing)."""
         return Call(
             lambda ctx: workflows_uc.export_workflow(ctx, file, mode),
@@ -352,6 +356,38 @@ class Operations:
             "POST",
             "/api/builds",
             body={"task": task, "dry_run": dry_run},
+        )
+
+    @operation
+    @staticmethod
+    def read_bpmn(xml: str) -> Call[models.BpmnContent]:
+        """``POST /api/bpmn``: the steps a workflow built from a BPMN file will have, and what
+        it will lack. Raises ``Invalid``."""
+        return Call(
+            lambda ctx: bpmn_uc.read_bpmn(xml),
+            models.BpmnContent,
+            "POST",
+            "/api/bpmn",
+            body={"xml": xml},
+        )
+
+    @operation
+    @staticmethod
+    def build_bpmn(
+        xml: str, leave_out: bool = False, clarify: bool = False, dry_run: bool = False
+    ) -> Call[models.RunAccepted]:
+        """``POST /api/bpmn/builds``: ``{"run_id"}`` of a build from a BPMN file, which must
+        have no elements that can't be converted unless ``leave_out``. ``clarify`` asks for
+        what the file leaves open in a conversation first. Raises
+        ``Unavailable``, ``Invalid``."""
+        return Call(
+            lambda ctx: models.RunAccepted(
+                run_id=bpmn_uc.build_bpmn(ctx, xml, leave_out, clarify, dry_run)
+            ),
+            models.RunAccepted,
+            "POST",
+            "/api/bpmn/builds",
+            body={"xml": xml, "leave_out": leave_out, "clarify": clarify, "dry_run": dry_run},
         )
 
     @operation

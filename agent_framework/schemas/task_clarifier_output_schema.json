@@ -226,6 +226,27 @@
       },
       "additionalProperties": false
     },
+    "step_details": {
+      "type": "array",
+      "description": "Only with a given process: what the user said about its steps in the whole conversation, one entry per step",
+      "items": {
+        "type": "object",
+        "required": ["step_id", "details"],
+        "properties": {
+          "step_id": {
+            "type": "string",
+            "description": "ID of the step in the process, or whole_process"
+          },
+          "details": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "What was said, as an instruction or a criterion"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "metadata": {
       "type": "object",
       "description": "Metadata about the clarification process",

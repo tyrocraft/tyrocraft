@@ -67,7 +67,7 @@
         "data_contract_designer_output": {
           "type": "object",
           "description": "Output from data contract designer with enriched subtasks and contracts",
-          "required": ["workflow_id", "enriched_subtasks", "data_contracts"],
+          "required": ["workflow_id", "enriched_subtasks"],
           "properties": {
             "workflow_id": {"type": "string"},
             "enriched_subtasks": {
@@ -89,10 +89,6 @@
                   "output_contract": {"type": "object"}
                 }
               }
-            },
-            "data_contracts": {
-              "type": "array",
-              "description": "Data contracts for each subtask"
             },
             "validation_report": {
               "type": "object",
@@ -311,7 +307,6 @@
               "output_contract": {"schema": {}, "consumed_by": ["subtask_2"], "is_final_output": false}
             }
           ],
-          "data_contracts": [],
           "validation_report": {
             "all_inputs_satisfied": true,
             "all_outputs_consumed": true,

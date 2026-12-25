@@ -1,12 +1,12 @@
-"""Control flow of a generated workflow: branches, approvals, loops and combined results.
+"""Control flow of a generated workflow: branches, people, loops and combined results.
 
 The task decomposer plans control flow next to the subtasks
 (``execution_plan.control_flow``) and the data contract designer gives each branch and
-loop the expression it reads (``control_flow``). :class:`ControlFlow` turns both into
+loop the expression it reads, and each form its fields (``control_flow``). :class:`ControlFlow` turns both into
 ``conditional``, ``switch``, ``human``, ``loop``, ``aggregator`` and ``group`` nodes around
 the subtasks' nodes. Control flow that can't be built is left out with a warning: its
 steps then run as if it weren't there, and what would read combined results reads each of
-them. An approval is never left out.
+them. What a person does (``approval``, ``input``) is never left out.
 
 :data:`CONTROL_FLOW_TYPES` says what can be built. The prompts of the task clarifier and the
 task decomposer and the guide's table are generated from it (``scripts/generate_docs.py``).
@@ -63,6 +63,17 @@ CONTROL_FLOW_TYPES: Dict[str, ControlFlowType] = {
         notes="*Approve* or *Reject*; shows the outputs of the steps it depends on, else the "
         "workflow input. Running it needs an [escalation store](human-in-the-loop.md)",
     ),
+    "input": ControlFlowType(
+        node_type="human",
+        says='"the clerk enters the address", "someone calls the customer"',
+        clarify="who does it, and which information they enter",
+        plan="a person fills in a form, or does something outside the workflow and confirms it. "
+        "Name the information to enter in the description, and list in `dependencies` the steps "
+        "whose output the person must see. Never make it a subtask: a model can't do it. For a "
+        "yes/no decision use `approval`.",
+        notes="a form with the fields that later steps need, else only *Done*; shows the same as "
+        "an approval, and needs the same store",
+    ),
     "for_each": ControlFlowType(
         node_type="loop",
         says='"for every invoice, ..."',
@@ -94,6 +105,7 @@ CONTROL_FLOW_TYPES: Dict[str, ControlFlowType] = {
 
 _BRANCHES = ("condition", "switch")
 _COMBINERS = ("merge", "pick_best")
+_PEOPLE = ("approval", "input")
 _PATH = re.compile(r"[A-Za-z_]\w*(\.\w+)*")
 _CONDITION = re.compile(r"(?P<path>\S+?)(?:\s*(?P<op>>=|<=|==|!=|>|<)\s*(?P<value>.+))?")
 _LITERAL = re.compile(r"""(?i:-?\d+(\.\d+)?|true|false|null|none)|"[^"]*"|'[^']*'""")
@@ -131,9 +143,11 @@ class ControlFlow:
         plan: List[Dict[str, Any]],
         expressions: Dict[str, str],
         subtasks: List[Dict[str, Any]],
+        forms: Optional[Dict[str, Any]] = None,
     ):
         """Check the plan; ``subtasks`` (the enriched ones) are adapted in place:
-        sources that a branch or loop makes unavailable are mapped to what there is."""
+        sources that a branch or loop makes unavailable are mapped to what there is.
+        ``forms``: the schema of what the person enters, by the ID of the ``input``."""
         self.warnings: List[str] = []
         self.controls: Dict[str, Dict[str, Any]] = {}
         self._subtasks = {subtask["subtask_id"]: subtask for subtask in subtasks}
@@ -142,8 +156,11 @@ class ControlFlow:
                 self._warn(item, "the workflow builder has no node for it")
                 continue
             control = copy.deepcopy(item)
-            control["expression"] = str(expressions.get(item["control_id"]) or "").strip()
-            self.controls[item["control_id"]] = control
+            control_id = item["control_id"]
+            control["expression"] = str(expressions.get(control_id) or "").strip()
+            if item["type"] == "input":
+                control["form"] = self._form(control_id, (forms or {}).get(control_id))
+            self.controls[control_id] = control
         self._drop_unbuildable()
         for subtask in subtasks:
             self._adapt_sources(subtask)
@@ -153,6 +170,24 @@ class ControlFlow:
             f"Control flow '{control['control_id']}' ({control['type']}: "
             f"{control['description']}) was not built: {reason}"
         )
+
+    def _form(self, control_id: str, declared: Any) -> Dict[str, Any]:
+        """The form of an ``input``: the declared fields, and those that subtasks read
+        from it anyway (the person is asked rather than the subtask failing)."""
+        form = copy.deepcopy(declared) if isinstance(declared, dict) else {}
+        form["type"] = "object"
+        fields = form["properties"] = dict(form.get("properties") or {})
+        required = form["required"] = [n for n in form.get("required") or [] if n in fields]
+        for subtask in self._subtasks.values():
+            for name, source in _sources(subtask).items():
+                step, _, path = source["from"].partition(".output.response.")
+                field = path.split(".")[0]
+                if step == control_id and field and field not in fields:
+                    schema = _input_properties(subtask).get(name) if field == path else None
+                    fields[field] = copy.deepcopy(schema) or {"type": "string"}
+                    if not source.get("optional"):
+                        required.append(field)
+        return form
 
     # ------------------------------------------------------------ structure
 
@@ -270,7 +305,7 @@ class ControlFlow:
             dropped = False
             for check in (self._check_structure, self._check_order, self._check_expression):
                 for control in list(self.controls.values()):
-                    if control["type"] == "approval":
+                    if control["type"] in _PEOPLE:
                         continue
                     try:
                         check(control)
@@ -544,6 +579,18 @@ class ControlFlow:
             return schema if isinstance(schema, dict) and schema else {"type": "object"}
         if control["type"] == "approval":
             return copy.deepcopy(APPROVAL_SCHEMA)
+        if control["type"] == "input":
+            # Not a copy of the form: what a condition reads becomes required in it
+            form = control["form"]
+            return {
+                "type": "object",
+                "required": ["action", "responder"] + (["response"] if form["properties"] else []),
+                "properties": {
+                    "action": {"type": "string"},
+                    "response": form if form["properties"] else {},
+                    "responder": {"type": "string"},
+                },
+            }
         if control["type"] in _COMBINERS:
             return self._combined_schema(control)
         if control["type"] != "for_each":
@@ -637,8 +684,8 @@ class ControlFlow:
                 "output_mapping": {"consumed_by": [], "is_workflow_output": False},
             }
             nodes.append(node)
-            if control["type"] == "approval":
-                node["input_mapping"] = self._approval_input(control_id, node["dependencies"])
+            if control["type"] in _PEOPLE:
+                node["input_mapping"] = self._person_input(control_id, node["dependencies"])
                 shown = [s for s in node["input_mapping"] if s in taken]
                 node["dependencies"] = list(dict.fromkeys(node["dependencies"] + shown))
                 node["human_config"] = self._human_config(control_id)
@@ -685,8 +732,8 @@ class ControlFlow:
             switch["default"] = default
         return {"switch_config": switch}
 
-    def _approval_input(self, control_id: str, dependencies: List[str]) -> Dict[str, Any]:
-        """What the person sees: the item of the loop around the approval and the outputs
+    def _person_input(self, control_id: str, dependencies: List[str]) -> Dict[str, Any]:
+        """What the person sees: the item of the loop around the step and the outputs
         it depends on, else the workflow input."""
         mapping: Dict[str, Any] = {}
         for container, _ in self._places(control_id):
@@ -700,15 +747,27 @@ class ControlFlow:
         return mapping or {"request": {"from": "workflow_input"}}
 
     def _human_config(self, control_id: str) -> Dict[str, Any]:
-        """Approve or reject. A rejection fails the run unless something reads the decision."""
+        """Approve or reject, or a form. A rejection fails the run unless something reads
+        the decision."""
+        description = self.controls[control_id]["description"]
+        title = description if len(description) <= 200 else description[:199].rstrip() + "…"
+        config: Dict[str, Any] = {"title": title, "message": description}
+        if self.controls[control_id]["type"] == "input":
+            form = self.controls[control_id]["form"]
+            action: Dict[str, Any] = {"id": "done", "label": "Done", "outcome": "continue"}
+            if form["properties"]:
+                action = {
+                    "id": "send",
+                    "label": "Send",
+                    "outcome": "continue",
+                    "response_schema": {"source_type": "inline", "inline": form},
+                }
+            return {**config, "actions": [action]}
         read = [source["from"] for s in self._subtasks.values() for source in _sources(s).values()]
         read += [path for c in self.controls.values() for path in _paths(c["expression"])]
         handled = any(re.match(rf"{control_id}\.output(\.action)?$", path) for path in read)
-        description = self.controls[control_id]["description"]
-        title = description if len(description) <= 200 else description[:199].rstrip() + "…"
         return {
-            "title": title,
-            "message": description,
+            **config,
             "actions": [
                 {"id": "approve", "label": "Approve", "outcome": "continue"},
                 {

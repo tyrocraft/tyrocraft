@@ -35,6 +35,7 @@ from agent_framework.core.model_registry import ModelRegistry  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.runtime.scheduler import local_timezone  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
+from agent_framework.tests import test_bpmn
 from agent_framework.tests.test_agent_memory_engine import (  # noqa: E402
     HEADER,
     LESSON,
@@ -1898,6 +1899,44 @@ def test_a_conversation_then_build_creates_a_valid_workflow(run_store_path: Path
     assert isinstance(proposal["context"]["progress"], (int, float))
 
 
+def test_a_bpmn_file_is_clarified_then_built_with_its_steps(run_store_path: Path) -> None:
+    xml = test_bpmn.process(
+        test_bpmn.element("task", "a", "Extract pain points"),
+        test_bpmn.element("user", "b", "Check"),
+        test_bpmn.element("task", "c", "Write presentation"),
+        test_bpmn.flows("a > b > c"),
+    )
+    llm = _clarify_task_llm(["Anything else?"])
+    app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
+    with TestClient(app) as client:
+
+        def start() -> str:
+            body = {"xml": xml, "clarify": True}
+            run_id: str = client.post("/api/bpmn/builds", json=body).json()["run_id"]
+            return run_id
+
+        questions = client.post("/api/bpmn", json={"xml": xml}).json()["questions"]
+        opening = _say(client, answered := start(), "answer", "The limit is five points")
+        _say(client, answered, "build")
+        run = _built(client, answered)
+        _say(client, hurried := start(), "build")  # without an answer
+        unanswered = _built(client, hurried)
+
+    message = opening["context"]["history"][-1]["question"]
+    assert message.startswith("I read 'Imported process': 3 steps")
+    assert len(questions) == 2 and all(question in message for question in questions)
+    assert opening["context"]["ready"] is False
+    [request] = llm.clarifier_requests
+    assert "check (input): A person does this: Check." in request
+    assert "The limit is five points" in request
+    for result in (run, unanswered):
+        assert result["build"]["status"] == "succeeded", result["error"]
+        nodes = {n["node_id"] for n in result["build"]["workflow_definition"]["nodes"]}
+        assert {"extract_pain_points", "check", "write_presentation"} <= nodes
+    warnings = " ".join(unanswered["build"]["validation"]["warnings"])
+    assert all(question in warnings for question in questions)
+
+
 def test_clarify_task_works_with_a_server_that_rejects_schema_keywords(
     run_store_path: Path,
 ) -> None:
@@ -2502,7 +2541,7 @@ def test_a_copied_node_from_a_prebuilt_workflow_keeps_a_workflow_valid(
     edit_client: TestClient,
 ) -> None:
     source = _prebuilt_node("workflow_builder", "decompose_task")
-    assert source["output_mapping"]["consumed_by"] == ["design_contracts", "assemble"]
+    assert source["output_mapping"]["consumed_by"] == ["plan"]
     definition, [copied] = _edit(_new_workflow(), ["copyNode", source, "first_task"])
     assert copied == "decompose_task"
     node = definition["nodes"][-1]
@@ -3174,6 +3213,27 @@ def test_export_self_contained_runs_without_your_directories(
     engine = WorkflowEngine(llm_client=DryRunClient(), default_model="dry-run")
     result = engine.execute(exported, exported["workflow_input"]["examples"][0])
     assert result.success, result.error
+
+
+def test_a_bpmn_export_can_be_imported_in_another_project(store_path: Path, tmp_path: Path) -> None:
+    from agent_framework.tests.test_workflow_export import PROMPT
+
+    workflows, schemas, prompts = _export_project(tmp_path)
+    with TestClient(create_app(store_path, workflows, [schemas], [prompts])) as client:
+        response = client.get("/api/workflows/export.json/export?mode=bpmn")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/xml")
+    # Another project has neither the workflow nor its schemas and prompts
+    with TestClient(create_app(tmp_path / "other.sqlite", tmp_path / "none")) as client:
+        workflow = client.post("/api/bpmn", json={"xml": response.text}).json()["workflow"]
+    assert workflow["nodes"][0]["agent_component"]["system_prompt"]["inline"] == PROMPT
+    assert WorkflowValidator().validate(workflow) == (True, [])
+    # Without its files, the workflow can't be shared
+    with TestClient(create_app(store_path, workflows)) as client:
+        response = client.get("/api/workflows/export.json/export?mode=bpmn")
+        diagram = client.get("/api/workflows/export.json/export?mode=bpmn_diagram")
+    assert response.status_code == 422 and len(response.json()["errors"]) == 3
+    assert diagram.status_code == 200
 
 
 def test_export_of_unresolvable_references_is_422_with_the_names(

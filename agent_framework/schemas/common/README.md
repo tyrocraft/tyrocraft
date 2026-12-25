@@ -205,7 +205,7 @@ Every definition of the common schemas, with its `description`:
 | `subtask.json` | `subtask_core` | Core subtask fields: description and operation type | `common/subtask.json` |
 | `subtask.json` | `subtask_specification` | Lightweight subtask specification for planning and recommendation phase | `common/workflow.json` |
 | `subtask.json` | `subtask_decomposition` | Subtask as emitted by the task decomposer: core fields plus subtask_id, complexity and dependencies | `common/subtask.json`, `task_decomposer_output_schema.json` |
-| `subtask.json` | `control_flow` | Control flow around the subtasks: what the task says about conditions, a person's approval, repetition and combining results. Empty or absent for a plan of plain subtasks | `data_contract_designer_input_schema.json`, `task_decomposer_output_schema.json` |
+| `subtask.json` | `control_flow` | Control flow around the subtasks: what the task says about conditions, a person's approval or input, repetition and combining results. Empty or absent for a plan of plain subtasks | `data_contract_designer_input_schema.json`, `task_decomposer_output_schema.json` |
 | `subtask.json` | `control_flow_step` | A step that decides, asks a person, repeats other steps or combines their outputs. A step is a subtask (subtask_id) or another control flow step (control_id) | `common/subtask.json` |
 | `subtask.json` | `control_flow_members` | IDs of the steps to run | `common/subtask.json` |
 | `subtask.json` | `subtask_designer_input` | Subtask as received by the data contract designer: exactly what the task decomposer emits | `data_contract_designer_input_schema.json` |

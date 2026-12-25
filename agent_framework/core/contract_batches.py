@@ -1,0 +1,177 @@
+"""Data contracts of large plans, designed in batches (#504).
+
+One answer of the data contract designer is limited in length, so the workflow builder has
+it answer for at most :data:`MAX_BATCH` steps at a time. Every call gets the whole plan and
+what the earlier ones decided; the answers are joined in code.
+"""
+
+import copy
+from typing import Any, Dict, List, Optional, Set
+
+#: Steps with a contract or a form (subtasks and ``input`` steps) per call. An answer has
+#: 16,000 tokens and a step needs about 600 to 1,000
+MAX_BATCH = 10
+
+Record = Dict[str, Any]
+
+
+def plan_batches(plan: Record) -> List[Record]:
+    """The plan's steps in batches, ``{"steps": [IDs]}``, in an order in which each step comes
+    after those it depends on. A plan that fits into one call is one batch without ``steps``.
+    """
+    subtasks = [s["subtask_id"] for s in plan["subtasks"]]
+    controls = [c for c in plan.get("control_flow") or [] if c["type"] != "unsupported"]
+    answered = set(subtasks) | {c["control_id"] for c in controls if c["type"] == "input"}
+    if len(answered) <= MAX_BATCH:
+        return [{}]
+    count = -(-len(answered) // MAX_BATCH)
+    size = -(-len(answered) // count)
+    batches: List[List[str]] = [[]]
+    filled = 0
+    for step in _ordered(plan["subtasks"], controls):
+        # Steps that only read stay with the step before them, whose field they read
+        if step in answered:
+            if filled == size:
+                batches.append([])
+                filled = 0
+            filled += 1
+        batches[-1].append(step)
+    return [{"steps": steps} for steps in batches]
+
+
+def _ordered(subtasks: List[Record], controls: List[Record]) -> List[str]:
+    """All steps, each after what it waits for, following one way as far as possible."""
+    members = {
+        c["control_id"]: [
+            *(c.get("steps") or []),
+            *(step for branch in c.get("branches") or [] for step in branch["steps"]),
+        ]
+        for c in controls
+    }
+
+    def inside(step: str, found: Set[str]) -> Set[str]:
+        for member in members.get(step, []):
+            if member not in found:
+                found.add(member)
+                inside(member, found)
+        return found
+
+    waits: Dict[str, Set[str]] = {}
+    for entry in [*subtasks, *controls]:
+        step_id = entry.get("subtask_id") or entry["control_id"]
+        needed = set(entry.get("dependencies") or [])
+        for dependency in list(needed):
+            within = inside(dependency, set())
+            if step_id not in within:  # it reads what the branches or the loop did
+                needed |= within
+        waits[step_id] = needed
+    for control_id, steps in members.items():
+        for step_id in steps:
+            waits.get(step_id, set()).add(control_id)
+    number = {step: i for i, step in enumerate(waits)}
+    # Controls first: they belong to the step just placed
+    first = {c["control_id"] for c in controls if c["type"] != "input"}
+    ordered: List[str] = []
+    done: Set[str] = set()
+    while len(ordered) < len(waits):
+        left = [step for step in waits if step not in done]
+        ready = [step for step in left if not (waits[step] & waits.keys()) - done]
+        last = ordered[-1] if ordered else None
+        step = min(  # a plan with a cycle, which the assembler reports, has none ready
+            ready or left,
+            key=lambda s: (s not in first, last not in waits[s], number[s]),
+        )
+        ordered.append(step)
+        done.add(step)
+    return ordered
+
+
+def join_contracts(
+    so_far: Optional[Record], latest: Record, batch: Optional[List[str]], plan: Record
+) -> Record:
+    """The designer's answers so far with its answer for ``batch`` (None: the whole plan).
+
+    ``known`` has what the next batch must keep to: each step's output, the forms and the
+    fields of the workflow input. A field that the batch reads from an earlier step which
+    doesn't declare it is added to that step's output (or form): its prompt isn't written yet.
+
+    Raises:
+        ValueError: The answer lacks a subtask of the batch
+    """
+    if batch is None:
+        return latest
+    subtasks = [s for s in latest["enriched_subtasks"] if s["subtask_id"] in batch]
+    controls = [c for c in latest.get("control_flow") or [] if c["control_id"] in batch]
+    expected = {s["subtask_id"] for s in plan["subtasks"]} & set(batch)
+    missing = sorted(expected - {s["subtask_id"] for s in subtasks})
+    if missing:
+        raise ValueError(f"No data contracts were designed for {', '.join(missing)}")
+    joined = dict(latest)
+    joined["enriched_subtasks"] = subtasks
+    joined["control_flow"] = controls
+    if so_far:
+        so_far = copy.deepcopy(so_far)
+        _add_missing_fields(so_far, subtasks)
+        joined["workflow_id"] = so_far["workflow_id"]
+        joined["enriched_subtasks"] = so_far["enriched_subtasks"] + subtasks
+        joined["control_flow"] = so_far["control_flow"] + controls
+        joined["validation_report"] = _joined_report(
+            so_far["validation_report"], latest["validation_report"]
+        )
+    steps = joined["enriched_subtasks"]
+    joined["known"] = {
+        "outputs": {s["subtask_id"]: s["output_contract"]["schema"] for s in steps},
+        "forms": {c["control_id"]: c["form"] for c in joined["control_flow"] if c.get("form")},
+        "workflow_input": _input_fields(steps),
+    }
+    return joined
+
+
+def _add_missing_fields(so_far: Record, subtasks: List[Record]) -> None:
+    """Declare the fields that ``subtasks`` read from the steps designed so far."""
+    outputs = {
+        # A tool's output is as it is
+        s["subtask_id"]: s["output_contract"]["schema"]
+        for s in so_far["enriched_subtasks"]
+        if not s.get("tool")
+    }
+    forms = {c["control_id"]: c["form"] for c in so_far["control_flow"] if c.get("form")}
+    for subtask in subtasks:
+        contract = subtask["input_contract"]
+        properties = (contract.get("schema") or {}).get("properties") or {}
+        for name, source in (contract.get("sources") or {}).items():
+            step, *path = source["from"].split(".")
+            if path[:2] == ["output", "response"] and step in forms:
+                schema, path = forms[step], path[2:]
+            else:
+                schema, path = outputs.get(step, {}), path[1:]
+            declared = schema.get("properties")
+            if len(path) != 1 or not declared or path[0] in declared:
+                continue
+            declared[path[0]] = copy.deepcopy(properties.get(name) or {})
+            if not source.get("optional"):
+                schema["required"] = [*(schema.get("required") or []), path[0]]
+
+
+def _joined_report(first: Record, second: Record) -> Record:
+    joined = {**first, **second}
+    for key in first.keys() & second.keys():
+        if isinstance(first[key], bool):
+            joined[key] = first[key] and second[key]
+        elif isinstance(first[key], list):
+            joined[key] = first[key] + second[key]
+    return joined
+
+
+def _input_fields(subtasks: List[Record]) -> Record:
+    """The workflow input's fields that the subtasks read, with their schemas."""
+    fields: Record = {}
+    for subtask in subtasks:
+        contract = subtask["input_contract"]
+        properties = (contract.get("schema") or {}).get("properties") or {}
+        for name, source in (contract.get("sources") or {}).items():
+            root, _, path = source["from"].partition(".")
+            if root == "workflow_input" and path:
+                field = path.partition(".")[0]
+                fields.setdefault(field, properties.get(name, {}) if field == path else {})
+    return fields

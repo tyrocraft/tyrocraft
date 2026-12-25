@@ -57,7 +57,6 @@ schema: no LLM, placeholder results.
 """
 
 import re
-from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
 from mcp.server.mcpserver import MCPServer
@@ -66,36 +65,13 @@ from pydantic import BaseModel
 
 from agent_framework.application.errors import ApplicationError
 from agent_framework.application.models import dump
+from agent_framework.application.runs import given_task
 from agent_framework.interfaces.client.protocol import AsyncClient
 
 #: Who cancels a run or proposes a lesson through the MCP server, as the records say
 RESPONDER = "mcp"
 
 Run = Dict[str, Any]
-
-
-def _task(
-    task_name: str, task_description: str, clarifications: List[Dict[str, str]]
-) -> Dict[str, Any]:
-    """Task clarifier output for a task given outright."""
-    return {
-        "task_specification": {
-            "task_name": task_name,
-            "task_description": task_description,
-            "clarification_history": clarifications,
-        },
-        "readiness_assessment": {
-            "is_complete": True,
-            "completeness_score": 100,
-            "confidence": "high",
-        },
-        "metadata": {
-            "conversation_turns": max(1, len(clarifications)),
-            "clarification_timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
-            "clarifier_version": "1.0",
-            "total_clarification_time": {"value": 0, "unit": "seconds"},
-        },
-    }
 
 
 #: What get_runs returns of a run
@@ -255,7 +231,7 @@ def build_server(client: AsyncClient) -> MCPServer:
         ``workflow_definition`` under ``build`` once its status is
         ``succeeded``; save it with save_workflow.
         """
-        task = _task(task_name, task_description, clarifications or [])
+        task = given_task(task_name, task_description, clarifications or [])
         return await call(client.start_build, task, dry_run)
 
     @server.tool()

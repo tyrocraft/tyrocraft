@@ -1,6 +1,5 @@
 """Workflow definitions, schemas, validation and asset history."""
 
-from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request, Response
@@ -9,6 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from ...application import workflows as workflows_uc
 from ...application.models import (
     AssetHistory,
+    ExportMode,
     SavedWorkflow,
     SchemaDetail,
     SchemaList,
@@ -56,17 +56,19 @@ async def validate_workflow(request: Request, ctx: Ctx) -> WorkflowDescription:
 @router.get(
     "/workflows/{file:path}/export",
     response_class=Response,
-    responses={200: {"content": {"application/json": {}}}, 422: {"description": "Unresolvable"}},
+    responses={
+        200: {"content": {"application/json": {}, "application/xml": {}}},
+        422: {"description": "Unresolvable"},
+    },
 )
-async def export_workflow(
-    file: str, ctx: Ctx, mode: Literal["stored", "self_contained"] = "stored"
-) -> Response:
-    """Download a workflow file as stored, or self-contained with its schemas and prompts inlined."""
+async def export_workflow(file: str, ctx: Ctx, mode: ExportMode = "stored") -> Response:
+    """Download a workflow file as stored, self-contained with its schemas and prompts inlined,
+    or as a BPMN diagram with or without its configuration."""
     export = await run_in_threadpool(workflows_uc.export_workflow, ctx, file, mode)
     disposition = f"attachment; filename*=UTF-8''{quote(export.name)}"
     return Response(
         export.content.encode("utf-8"),
-        media_type="application/json",
+        media_type="application/xml" if mode.startswith("bpmn") else "application/json",
         headers={"Content-Disposition": disposition},
     )
 

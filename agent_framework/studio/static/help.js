@@ -16,6 +16,7 @@ const HELP_PAGES = [
 // The help for the page at a location hash (without #): "page" or "page#section"
 const HELP_FOR = [
   [/^\/(inbox|escalations)/, "answer-requests"],
+  [/^\/create\/bpmn/, "create-workflows#import-a-bpmn-process"],
   [/^\/create/, "create-workflows"],
   [/^\/analytics/, "track-quality"],
   [/^\/schedules/, "run-workflows#run-on-a-schedule"],

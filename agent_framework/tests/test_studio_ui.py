@@ -869,7 +869,7 @@ def test_plan_items_put_nested_nodes_under_their_own_container() -> None:
     # The loop's body also names the nodes its conditional and switch run
     path = Path(__file__).resolve().parents[1] / "workflows" / "workflow_builder.json"
     items = _plan_items(json.loads(path.read_text()))["items"]
-    assert len({item["node_id"] for item in items}) == len(items) == 16
+    assert len({item["node_id"] for item in items}) == len(items) == 21
     parents = {item["node_id"]: (item["parent"], item["depth"]) for item in items}
     assert parents["tool_selector"] == ("select_tools_if_available", 2)
     assert parents["rice_prompt_builder"] == ("route_to_prompt_builder", 2)
@@ -1253,7 +1253,7 @@ const [url, run] = process.argv.slice(1);
   // column, on an even share of it
   out.offGrid = [];
   for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h2"],
-    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
+    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
     for (const width of [1241, 1399, 1400, 1920]) {
       page = await open(width, hash, ready);
       out.offGrid.push(...await page.evaluate(({ hash, width }) => {

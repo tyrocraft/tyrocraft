@@ -304,7 +304,7 @@
           "from": "method_recommender_parallel.output"
         },
         "data_contracts": {
-          "from": "design_contracts.output.data_contracts"
+          "from": "design_contracts.output.enriched_subtasks"
         },
         "preferred_models": {
           "from": "workflow_input.preferred_models",

@@ -11,6 +11,30 @@
     "task_clarifier_output": {
       "$ref": "task_clarifier_output_schema.json",
       "description": "The clarified task to build a workflow for"
+    },
+    "execution_plan": {
+      "$ref": "data_contract_designer_input_schema.json#/properties/execution_plan",
+      "description": "A plan to build as it is, e.g. from a BPMN file; without one, the task decomposer plans the task"
+    },
+    "gaps": {
+      "type": "array",
+      "description": "Questions that the plan leaves open; those without step_details are reported as warnings",
+      "items": {
+        "type": "object",
+        "required": [
+          "step_id",
+          "question"
+        ],
+        "properties": {
+          "step_id": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
     }
   }
 }

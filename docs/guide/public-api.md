@@ -19,6 +19,7 @@ from agent_framework.core import EscalationStore, WorkflowEngine, WorkflowStatus
 | [Project assets](project-assets.md) | `AssetCatalog`, `Asset`, `StoreAssets`, `DirectoryAssets`, `bundled_assets`, `copy_assets`, `AssetError`, `AssetNotFound`, `AssetReferenceError` |
 | [Models](model-registry.md) | `ModelRegistry`, `discover_models`, `ModelDiscoveryError` |
 | [MCP tools](mcp.md) | `MCPToolManager`, `load_mcp_config`, `MCPConfigError`, `ToolConnectionError` |
+| [BPMN import](building-workflows.md#from-a-bpmn-file) | `read_bpmn`, `BpmnProcess`, `BpmnError` |
 | [LLM components](../../agent_framework/docs/README_LLM_COMPONENTS.md) | `AgentComponent`, `PrebuiltAgentComponent`, `ExecutionMetadata`, `ChatCompletionsClient`, `PromptLoader`, `InputValidationError`, `OutputValidationError`, `LLMError` |
 | [Schemas](../../agent_framework/docs/SCHEMA_MANAGEMENT.md) | `SchemaLoader`, `SchemaReferenceError`, `SchemaValidator`, `SchemaComparator`, `SchemaGuidance`, `build_field_path`, `extract_field_paths`, `get_field_schema_by_path`, `normalize_type`, `traverse_schema_properties` |
 

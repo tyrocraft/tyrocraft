@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Clarify Task Input Schema",
+  "description": "Input of the prebuilt workflows that clarify a task in a conversation: nothing, or a process whose steps are fixed",
+  "type": "object",
+  "properties": {
+    "process": {
+      "readOnly": true,
+      "type": "object",
+      "description": "A process to clarify and build with its steps as they are, e.g. from a BPMN file; Import BPMN fills it in",
+      "required": [
+        "task",
+        "outline"
+      ],
+      "properties": {
+        "task": {
+          "$ref": "task_clarifier_output_schema.json",
+          "description": "The task as far as the process says it; its history has the first question"
+        },
+        "outline": {
+          "type": "string",
+          "description": "The steps by ID and the open questions, for the clarifier"
+        },
+        "execution_plan": {
+          "$ref": "data_contract_designer_input_schema.json#/properties/execution_plan"
+        },
+        "gaps": {
+          "$ref": "workflow_builder_input_schema.json#/properties/gaps"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

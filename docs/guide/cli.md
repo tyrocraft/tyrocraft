@@ -37,7 +37,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework workflows validate` | `JSON` | all | POST /api/validate: {"valid", "errors", ...} of a workflow definition. |
 | `agent-framework workflows save` | `file` `FILE` | all | POST /api/workflows/{file}: save a valid workflow (JSON text kept verbatim, or an object). Raises BadRequest, NotFound, Invalid, Conflict. |
 | `agent-framework workflows history` | `kind` `path` | all | GET /api/assets/{kind}/history/{path}: every stored version. Raises NotFound, BadRequest. |
-| `agent-framework workflows export` | `file` `--mode MODE` | all | GET /api/workflows/{file}/export: a workflow file to download, as stored or self-contained (schema and prompt references inlined). Raises NotFound, BadRequest, Invalid (references that resolve to nothing). |
+| `agent-framework workflows export` | `file` `--mode MODE` | all | GET /api/workflows/{file}/export: a workflow file to download, as stored or self-contained (schema and prompt references inlined), or a diagram: bpmn (with the self-contained definition, to import anywhere) or bpmn_diagram. Raises NotFound, BadRequest, Invalid (references that resolve to nothing). |
 | `agent-framework schemas list` |  | all | GET /api/schemas: every schema, and where it's used. |
 | `agent-framework schemas get` | `name` | all | GET /api/schemas/{name}: one schema. Raises NotFound. |
 | `agent-framework runs list` | `--workflow-id WORKFLOW_ID` `--status STATUS` `--limit LIMIT` `--finished-after FINISHED_AFTER` | all | GET /api/runs: {"runs", "workflow_ids"}, most recent first (finished_after: only runs that ended after this UTC ISO time). |
@@ -51,6 +51,8 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework events` | `--after AFTER` `--limit LIMIT` | all | GET /api/event-log: every run's events after after, oldest first, at most limit: {"events", "next_after"} (the next page's after). |
 | `agent-framework logs` | `--before BEFORE` `--after AFTER` `--level LEVEL` `--source SOURCE` `--workflow-id WORKFLOW_ID` `--q Q` `--limit LIMIT` | all | GET /api/logs: the latest log records, or those before or after a cursor, oldest first, at most limit (up to 200): from level up, written in runs or outside them (source process), of a workflow's runs, containing q. |
 | `agent-framework build` | `JSON` `--dry-run` `--wait` | all | POST /api/builds: {"run_id"} of a build from a clarified task. Raises Unavailable, Invalid. |
+| `agent-framework bpmn read` | `FILE` | all | POST /api/bpmn: the steps a workflow built from a BPMN file will have, and what it will lack. Raises Invalid. |
+| `agent-framework bpmn build` | `FILE` `--leave-out` `--clarify` `--dry-run` `--wait` | all | POST /api/bpmn/builds: {"run_id"} of a build from a BPMN file, which must have no elements that can't be converted unless leave_out. clarify asks for what the file leaves open in a conversation first. Raises Unavailable, Invalid. |
 | `agent-framework escalations list` | `--status STATUS` `--run-id RUN_ID` `--claimed-by CLAIMED_BY` `--unclaimed` `--limit LIMIT` | all | GET /api/escalations: {"escalations", "open_count"}. |
 | `agent-framework escalations get` | `escalation_id` | all | GET /api/escalations/{id}: with events, run and graph. Raises NotFound. |
 | `agent-framework escalations claim` | `escalation_id` `--responder RESPONDER` | all | POST /api/escalations/{id}/{verb}: claim, release or resolve. Raises NotFound, Invalid, Conflict. |

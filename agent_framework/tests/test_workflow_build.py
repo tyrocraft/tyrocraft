@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Sequence
 from unittest.mock import Mock
 
 import pytest
+from jsonschema import Draft7Validator
 from openai import OpenAI
 
 from agent_framework.core import (
@@ -250,12 +251,7 @@ def builder_responder(methods: List[str]) -> Callable[[str, Any], Any]:
         if node_id == "decompose_task":
             generated["execution_plan"] = {"type": "sequential", "subtasks": SUBTASKS}
         elif node_id == "design_contracts":
-            enriched = [_enriched(0), _enriched(1)]
-            generated["enriched_subtasks"] = enriched
-            generated["data_contracts"] = [
-                {key: s[key] for key in ("subtask_id", "input_contract", "output_contract")}
-                for s in enriched
-            ]
+            generated["enriched_subtasks"] = [_enriched(0), _enriched(1)]
         elif node_id == "method_recommender":
             generated["recommendation"]["primary_method"] = method()
         elif node_id.endswith("_prompt_builder"):
@@ -519,6 +515,12 @@ class TestRenderSystemPrompt:
 
 class TestBuilderDefinition:
     """The bundled builder definition and build() error reporting."""
+
+    def test_designer_writes_each_contract_once(self):
+        schema = SchemaLoader().get_resolved_schema("data_contract_designer_output_schema")
+        assert "data_contracts" not in schema["properties"]
+        for example in schema["examples"]:
+            Draft7Validator(schema).validate(example)
 
     def test_get_workflow_builder_definition(self) -> None:
         """The builder definition is a workflow with an id and nodes."""

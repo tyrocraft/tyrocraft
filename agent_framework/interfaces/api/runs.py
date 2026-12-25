@@ -5,11 +5,15 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
+from ...application import bpmn as bpmn_uc
 from ...application import runs as runs_uc
 from ...application.errors import BadRequest, Invalid
 from ...application.models import (
+    BpmnContent,
+    BuildBpmnRequest,
     CancelRequest,
     NodeRun,
+    ReadBpmnRequest,
     ResumePlan,
     ResumeRequest,
     Run,
@@ -82,6 +86,25 @@ async def start_build(request: Request, ctx: Ctx) -> RunAccepted:
         BadRequest('Send {"task": {<task clarifier output>}, "dry_run": false}'),
     )
     run_id = await run_in_threadpool(runs_uc.start_build, ctx, build.task, build.dry_run)
+    return RunAccepted(run_id=run_id)
+
+
+@router.post("/bpmn", **returns(BpmnContent), openapi_extra=body(ReadBpmnRequest))
+async def read_bpmn(request: Request) -> BpmnContent:
+    """What a workflow built from a BPMN file will have and what it will lack."""
+    file = await request_model(request, ReadBpmnRequest)
+    return await run_in_threadpool(bpmn_uc.read_bpmn, file.xml)
+
+
+@router.post(
+    "/bpmn/builds", status_code=202, **returns(RunAccepted), openapi_extra=body(BuildBpmnRequest)
+)
+async def build_bpmn(request: Request, ctx: Ctx) -> RunAccepted:
+    """Build a workflow from a BPMN file, as a recorded run of the workflow builder."""
+    build = await request_model(request, BuildBpmnRequest)
+    run_id = await run_in_threadpool(
+        bpmn_uc.build_bpmn, ctx, build.xml, build.leave_out, build.clarify, build.dry_run
+    )
     return RunAccepted(run_id=run_id)
 
 

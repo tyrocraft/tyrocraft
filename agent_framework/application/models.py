@@ -193,6 +193,46 @@ class StartBuildRequest(Model):
     dry_run: bool = False
 
 
+class ReadBpmnRequest(Model):
+    """``POST /api/bpmn``: read a BPMN file."""
+
+    model_config = ConfigDict(strict=True)
+
+    xml: str = Field(description="The BPMN 2.0 file's text")
+
+
+class BuildBpmnRequest(ReadBpmnRequest):
+    """``POST /api/bpmn/builds``: build a workflow from a BPMN file."""
+
+    leave_out: bool = Field(False, description="Build without the elements that can't be converted")
+    clarify: bool = Field(False, description="Ask for what the file leaves open first, in a chat")
+    dry_run: bool = False
+
+
+class BpmnStep(Model):
+    """A step of a workflow to build: a task, or control flow around tasks."""
+
+    id: str
+    type: str = Field(description="task, or a control flow type of the plan")
+    description: str
+
+
+class BpmnContent(Model):
+    """What a workflow built from a BPMN file will have and what it will lack."""
+
+    name: str = Field(description="The process's name (empty without one)")
+    steps: List[BpmnStep]
+    execution_plan: Dict[str, Any] = Field(
+        description="The workflow builder's plan (empty with a workflow)"
+    )
+    workflow: Optional[Dict[str, Any]] = Field(
+        None, description="The definition in an exported file whose diagram wasn't changed"
+    )
+    unsupported: List[str] = Field(description="What the workflow will lack")
+    warnings: List[str] = Field(description="What works differently from the diagram")
+    questions: List[str] = Field(description="What the file leaves open")
+
+
 class RunAccepted(Model):
     """The 202 answer to a started run or build."""
 
@@ -1015,12 +1055,17 @@ class WorkflowDetail(WorkflowDescription):
     run: RunForm = Field(description="available, model and an example input")
 
 
+#: What :class:`WorkflowExport` has: the file as saved, with its references inlined, or as BPMN
+#: with or without the definition in it
+ExportMode = Literal["stored", "self_contained", "bpmn", "bpmn_diagram"]
+
+
 class WorkflowExport(Model):
     """``GET /api/workflows/{file}/export``: a workflow file to download (the API sends
     ``content`` as an attachment named ``name``)."""
 
     name: str = Field(description="The file name to save it as")
-    content: str = Field(description="The JSON text: the file as saved, or self-contained")
+    content: str = Field(description="The JSON text (the file as saved, or self-contained) or BPMN")
 
 
 class SavedWorkflow(WorkflowDescription):

@@ -3,7 +3,7 @@
   "title": "Data Contract Designer Output Schema",
   "description": "Output schema for the Data Contract Designer. Produces formal data contracts with JSON Schema specifications for workflow subtasks, and enriches subtasks with workflow context previously handled by task_decomposer.",
   "type": "object",
-  "required": ["workflow_id", "enriched_subtasks", "data_contracts", "validation_report"],
+  "required": ["workflow_id", "enriched_subtasks", "validation_report"],
   "properties": {
     "workflow_id": {
       "$ref": "common/fields.json#/$defs/identifier",
@@ -24,10 +24,10 @@
     },
     "control_flow": {
       "type": "array",
-      "description": "What each condition, switch, for_each and pick_best step of the plan reads; absent for a plan without them",
+      "description": "What each condition, switch, for_each and pick_best step of the plan reads (expression), and what the person enters at each input step (form); absent for a plan without them",
       "items": {
         "type": "object",
-        "required": ["control_id", "expression"],
+        "required": ["control_id"],
         "properties": {
           "control_id": {
             "$ref": "common/fields.json#/$defs/identifier",
@@ -42,151 +42,16 @@
               "classify_request.output.category",
               "workflow_input.invoices"
             ]
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "data_contracts": {
-      "type": "array",
-      "description": "Array of data contracts, one per subtask (legacy format for backwards compatibility)",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "required": ["subtask_id", "input_contract", "output_contract"],
-        "properties": {
-          "subtask_id": {
-            "$ref": "common/fields.json#/$defs/identifier",
-            "description": "Reference to the subtask this contract applies to",
-            "examples": ["subtask_1", "subtask_2"]
           },
-          "input_contract": {
+          "form": {
             "type": "object",
-            "description": "Contract defining the inputs for this subtask",
-            "required": ["sources", "schema"],
+            "description": "input: JSON Schema (draft-07) of the form, an object with a property per field: type, description, enum for a choice. Absent if the person enters nothing",
+            "required": ["type", "properties"],
             "properties": {
-              "sources": {
-                "type": "object",
-                "description": "Mapping of input field names to their sources",
-                "minProperties": 1,
-                "additionalProperties": {
-                  "type": "object",
-                  "required": ["from", "description"],
-                  "properties": {
-                    "from": {
-                      "type": "string",
-                      "description": "Source of the data: 'workflow_input', '{subtask_id}.output', or '{subtask_id}.output.{field_path}'",
-                      "pattern": "^(workflow_input(\\.\\w+)*|[a-z][a-z0-9_]*\\.output(\\.\\w+)*)$",
-                      "examples": [
-                        "workflow_input",
-                        "workflow_input.code_content",
-                        "subtask_1.output",
-                        "subtask_1.output.sentiment_score"
-                      ]
-                    },
-                    "description": {
-                      "type": "string",
-                      "description": "Human-readable description of what this source provides",
-                      "minLength": 5,
-                      "maxLength": 200
-                    },
-                    "optional": {
-                      "type": "boolean",
-                      "description": "Whether this source is optional",
-                      "default": false
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              "schema": {
-                "type": "object",
-                "description": "JSON Schema (draft-07) defining the expected input structure",
-                "required": ["type"],
-                "properties": {
-                  "$schema": {
-                    "type": "string",
-                    "const": "http://json-schema.org/draft-07/schema#"
-                  },
-                  "type": {
-                    "type": "string",
-                    "enum": ["object", "array", "string", "number", "integer", "boolean"]
-                  },
-                  "properties": {
-                    "type": "object",
-                    "description": "Property definitions for object types"
-                  },
-                  "required": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Required property names"
-                  },
-                  "items": {
-                    "description": "Schema for array items"
-                  },
-                  "additionalProperties": {
-                    "description": "Whether additional properties are allowed"
-                  }
-                },
-                "additionalProperties": true
-              }
-            },
-            "additionalProperties": false
-          },
-          "output_contract": {
-            "type": "object",
-            "description": "Contract defining the outputs from this subtask",
-            "required": ["schema", "consumed_by", "is_final_output"],
-            "properties": {
-              "schema": {
-                "type": "object",
-                "description": "JSON Schema (draft-07) defining the required output structure",
-                "required": ["type"],
-                "properties": {
-                  "$schema": {
-                    "type": "string",
-                    "const": "http://json-schema.org/draft-07/schema#"
-                  },
-                  "type": {
-                    "type": "string",
-                    "enum": ["object", "array", "string", "number", "integer", "boolean"]
-                  },
-                  "properties": {
-                    "type": "object",
-                    "description": "Property definitions for object types"
-                  },
-                  "required": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Required property names"
-                  },
-                  "items": {
-                    "description": "Schema for array items"
-                  },
-                  "additionalProperties": {
-                    "description": "Whether additional properties are allowed"
-                  }
-                },
-                "additionalProperties": true
-              },
-              "consumed_by": {
-                "type": "array",
-                "description": "IDs of downstream subtasks that consume this output",
-                "items": {
-                  "$ref": "common/fields.json#/$defs/identifier"
-                },
-                "examples": [
-                  [],
-                  ["subtask_2"],
-                  ["subtask_3", "subtask_4"]
-                ]
-              },
-              "is_final_output": {
-                "type": "boolean",
-                "description": "Whether this output is the final workflow output"
-              }
-            },
-            "additionalProperties": false
+              "type": { "const": "object" },
+              "properties": { "type": "object", "minProperties": 1 },
+              "required": { "type": "array", "items": { "type": "string" } }
+            }
           }
         },
         "additionalProperties": false
@@ -506,147 +371,6 @@
                   "items": {
                     "type": "string"
                   }
-                }
-              }
-            },
-            "consumed_by": [],
-            "is_final_output": true
-          }
-        }
-      ],
-      "data_contracts": [
-        {
-          "subtask_id": "subtask_1",
-          "input_contract": {
-            "sources": {
-              "feedback_items": {
-                "from": "workflow_input",
-                "description": "Raw customer feedback texts to analyze"
-              }
-            },
-            "schema": {
-              "$schema": "http://json-schema.org/draft-07/schema#",
-              "type": "object",
-              "required": ["feedback_items"],
-              "properties": {
-                "feedback_items": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "minItems": 1,
-                  "description": "Customer feedback texts for analysis"
-                }
-              }
-            }
-          },
-          "output_contract": {
-            "schema": {
-              "$schema": "http://json-schema.org/draft-07/schema#",
-              "type": "object",
-              "required": ["overall_sentiment", "topics", "key_quotes"],
-              "properties": {
-                "overall_sentiment": {
-                  "type": "string",
-                  "enum": ["positive", "neutral", "negative", "mixed"]
-                },
-                "sentiment_score": {
-                  "type": "number",
-                  "minimum": -1,
-                  "maximum": 1
-                },
-                "topics": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                },
-                "key_quotes": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                }
-              }
-            },
-            "consumed_by": ["subtask_2"],
-            "is_final_output": false
-          }
-        },
-        {
-          "subtask_id": "subtask_2",
-          "input_contract": {
-            "sources": {
-              "overall_sentiment": {
-                "from": "subtask_1.output.overall_sentiment",
-                "description": "Overall sentiment classification"
-              },
-              "sentiment_score": {
-                "from": "subtask_1.output.sentiment_score",
-                "description": "Numeric sentiment score"
-              },
-              "topics": {
-                "from": "subtask_1.output.topics",
-                "description": "Identified topics with frequency and sentiment"
-              },
-              "key_quotes": {
-                "from": "subtask_1.output.key_quotes",
-                "description": "Representative customer quotes"
-              }
-            },
-            "schema": {
-              "$schema": "http://json-schema.org/draft-07/schema#",
-              "type": "object",
-              "required": ["overall_sentiment", "topics", "key_quotes"],
-              "properties": {
-                "overall_sentiment": {
-                  "type": "string"
-                },
-                "sentiment_score": {
-                  "type": "number"
-                },
-                "topics": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                },
-                "key_quotes": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                }
-              }
-            }
-          },
-          "output_contract": {
-            "schema": {
-              "$schema": "http://json-schema.org/draft-07/schema#",
-              "type": "object",
-              "required": ["executive_summary", "key_insights", "recommendations"],
-              "properties": {
-                "executive_summary": {
-                  "type": "string",
-                  "minLength": 100,
-                  "maxLength": 1000
-                },
-                "key_insights": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "minItems": 1,
-                  "maxItems": 5
-                },
-                "recommendations": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "minItems": 1,
-                  "maxItems": 3
                 }
               }
             },

@@ -526,6 +526,7 @@ class WorkflowEngine:
         timeout_seconds: Optional[float] = None,
         available_models: Optional[List[Dict[str, Any]]] = None,
         run_id: Optional[str] = None,
+        execution_plan: Optional[Dict[str, Any]] = None,
     ) -> WorkflowExecutionResult:
         """Build a new workflow from task clarifier output.
 
@@ -564,6 +565,8 @@ class WorkflowEngine:
                 ``ModelRegistry.list_models_for_recommender()``). Defaults to
                 the models of the registry and the base URL, as above.
             run_id: The meta-workflow run's id (see :meth:`execute_async`)
+            execution_plan: A plan to build as it is, instead of the task
+                decomposer's, e.g. of :func:`~agent_framework.core.bpmn.read_bpmn`
 
         Returns:
             WorkflowExecutionResult whose output holds ``workflow_definition`` and
@@ -599,7 +602,10 @@ class WorkflowEngine:
             )
         result = self.execute(
             workflow_definition=get_workflow_builder_definition(),
-            workflow_input={"task_clarifier_output": task_clarifier_output},
+            workflow_input={
+                "task_clarifier_output": task_clarifier_output,
+                **({"execution_plan": execution_plan} if execution_plan else {}),
+            },
             timeout_seconds=timeout_seconds,
             run_id=run_id,
             available={"models": available_models, "tools": self._discover_tools()},

@@ -757,9 +757,35 @@ def resume_run(
     return RunResumed(run_id=new_run_id, resumed_from=run_id, warnings=warnings)
 
 
-def start_build(ctx: "AppContext", task: Record, dry_run: bool = False) -> str:
+def given_task(name: str, description: str, clarifications: List[Dict[str, str]]) -> Record:
+    """Task clarifier output for a task given outright."""
+    return {
+        "task_specification": {
+            "task_name": name,
+            "task_description": description,
+            "clarification_history": clarifications,
+        },
+        "readiness_assessment": {
+            "is_complete": True,
+            "completeness_score": 100,
+            "confidence": "high",
+        },
+        "metadata": {
+            "conversation_turns": max(1, len(clarifications)),
+            "clarification_timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "clarifier_version": "1.0",
+            "total_clarification_time": {"value": 0, "unit": "seconds"},
+        },
+    }
+
+
+def start_build(
+    ctx: "AppContext", task: Record, dry_run: bool = False, given: Optional[Record] = None
+) -> str:
     """Queue a run of the prebuilt workflow builder on a clarified task; its run ID.
 
+    With ``given`` (``execution_plan``, ``gaps``) the builder builds that plan instead of
+    planning the task.
     A build that fails before its first node (no models, MCP servers, ...) is a
     failed run; with this process's worker, that raises ``Invalid``.
 
@@ -782,7 +808,10 @@ def start_build(ctx: "AppContext", task: Record, dry_run: bool = False) -> str:
     ):
         raise Unavailable("No models to build with: set a model or a model registry")
     run_id = _queue_run(
-        ctx, get_workflow_builder_definition(), {"task_clarifier_output": task}, dry_run
+        ctx,
+        get_workflow_builder_definition(),
+        {"task_clarifier_output": task, **(given or {})},
+        dry_run,
     )
     run = WorkflowStatusLogger(store=ctx.run_store()).get_run(run_id, include_nodes=False)
     if run is not None and run.status == FAILED and not run.nodes_executed:

@@ -65,7 +65,7 @@ def test_every_example_renders_nodes_events_and_dependencies(path: Path) -> None
         defined = rf"^\s*(subgraph )?{node_id}[\[({{]"
         assert len(re.findall(defined, diagram, re.MULTILINE)) == 1, node_id
         if node.get("dependencies"):
-            assert f" --> {node_id}\n" in diagram, node_id
+            assert re.search(rf" -->(\|.*\|)? {node_id}\n", diagram), node_id
     assert "    START --> " in diagram
     assert re.search(r"^    END_\w+\(\(\(", diagram, re.MULTILINE)
     assert "classDef not_run" in diagram

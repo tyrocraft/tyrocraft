@@ -10,6 +10,7 @@ How to make a workflow of your own: describe it in a chat or start from an exist
 | **Start from a template** | One of the ready-made templates, from *Starter* to *Advanced*, or a workflow of yours is close to what you need. You get a copy; the original stays as it is |
 | **Blank canvas** | You want to build it step by step yourself |
 | **Import JSON** | Someone sent you a workflow as a file or text |
+| **Import BPMN** | You have a drawing of the process from [bpmn.io](https://bpmn.io) or another BPMN tool |
 
 ## Describe it in a chat
 
@@ -23,6 +24,23 @@ This needs an AI model: without one, only a dry run can start, which doesn't bui
 6. Click **Create as new workflow**. It opens in the editor: check it, try it and save it as described below.
 
 After 20 messages the assistant builds from what it knows so far.
+
+## Import a BPMN process
+
+This needs an AI model, which writes the instructions for each step. The steps, their order and the branches are taken from your drawing.
+
+1. Click **Import BPMN** and open the `.bpmn` file. The steps found in it are listed.
+2. Check **The workflow will not have**, if it is there: these parts of the drawing can't be built, such as a timer or an arrow back to an earlier step. Change the drawing and open it again, or go on without them.
+3. Click **Clarify and build**. A chat asks about what the drawing leaves open, such as what goes in and how a decision is made. Answer, and click **Build** when you are done. The chat can't add or remove steps: change the drawing for that, or edit the finished workflow. To skip the chat, click **Build without questions**.
+4. Wait until **Your workflow** shows the result, and click **Create as new workflow** to check, try and save it.
+
+A file downloaded with **BPMN** from a workflow's page needs neither a model nor a build, as long as its steps and arrows weren't changed: click **Open in the editor**.
+
+To get a good result:
+
+- Give every task a name that says what happens, and write details into its documentation.
+- Name every gateway as a question, such as *Amount over 1,000?*, and its arrows as the answers.
+- Use a **user task** for what a person does. They are [asked in the Inbox](answer-requests.md). All other tasks are done by the AI model.
 
 ## Edit the steps
 
@@ -61,5 +79,7 @@ Open it under **Workflows**:
 - **Duplicate** opens a copy as a separate workflow.
 
 A [schedule](run-workflows.md#run-on-a-schedule) keeps using the workflow file chosen in it, so choose the new version there if you saved it under a new name.
+
+To see a workflow in bpmn.io or another BPMN tool, use **BPMN** on its page. The file has the whole workflow in it, also the instructions to the model, so others can import it too. You can rename and move steps there and bring it back with **Import BPMN**. If you add, remove or reconnect steps, it has to be built anew. **Diagram only** downloads just the drawing, to share it.
 
 To give a workflow to someone else, use **Self-contained** on its page: the file it downloads has everything the workflow needs. They open it with **Import JSON**.

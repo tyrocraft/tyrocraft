@@ -33,6 +33,21 @@
       "$ref": "task_clarifier_output_schema.json#/properties/task_specification",
       "description": "The clarified task specification from the task clarifier (task, end-to-end input/processing/output flow, context)"
     },
+    "batch": {
+      "type": "array",
+      "description": "Only for a large plan: the IDs of the steps to answer for in this call",
+      "items": { "type": "string" }
+    },
+    "earlier_contracts": {
+      "type": "object",
+      "description": "Only for a large plan: what earlier calls decided. outputs: each step's output schema by ID; forms: each input step's form by ID; workflow_input: the fields of the workflow input used so far, with their schemas",
+      "properties": {
+        "outputs": { "type": "object" },
+        "forms": { "type": "object" },
+        "workflow_input": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
     "available_tools": {
       "$ref": "common/tools.json#/$defs/available_tools"
     },

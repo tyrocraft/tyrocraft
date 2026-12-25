@@ -10,7 +10,9 @@ The workflow structure implements:
   model recommender and the tools the planning steps and the tool selector choose from are the run's
   available ones (``available.models`` / ``available.tools``), and their output
   schemas allow only those IDs (``x-available``; see agent_framework.core.availability)
-- decompose_task → design_contracts
+- decompose_task → batches
+- design_batches (loop for_each; one iteration unless the plan is large): design_contracts →
+  contracts (joins the answers)
 - subtask_processing (loop for_each)
   - loop_body: method_recommender → tool_selector (only with tools) → switch (runs only the selected
     prompt builder) → model_recommender
@@ -200,7 +202,7 @@ class WorkflowBuilder:
                 "task_description": {"from": "workflow_input.task_clarifier_output"},
                 "available_tools": {"from": "available.tools"},
             },
-            consumed_by=["design_contracts", "assemble"],
+            consumed_by=["plan"],
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
                 "optional_capabilities": ["long_context"],
@@ -218,6 +220,96 @@ class WorkflowBuilder:
             timeout={"value": 420, "unit": "seconds"},
         )
 
+    def build_needs_plan_node(self) -> Dict[str, Any]:
+        """Build the conditional node that decomposes the task only without a given plan."""
+        return {
+            "node_id": "needs_plan",
+            "node_type": "conditional",
+            "name": "Needs a Plan",
+            "description": "Decompose the task unless the input has an execution plan already.",
+            "dependencies": [],
+            "conditional_config": {
+                "condition": "workflow_input.execution_plan == null",
+                "if_true": "decompose_task",
+            },
+            "output_mapping": {"consumed_by": [], "is_workflow_output": False},
+        }
+
+    def build_plan_node(self) -> Dict[str, Any]:
+        """Build the function node with the plan to build: the given or the decomposer's."""
+        return {
+            "node_id": "plan",
+            "node_type": "function",
+            "name": "Plan",
+            "description": "The given execution plan, else the task decomposer's.",
+            "dependencies": ["needs_plan"],
+            "input_mapping": {
+                "given": {"from": "workflow_input.execution_plan", "optional": True},
+                "decomposed": {"from": "decompose_task.output.execution_plan", "optional": True},
+                "step_details": {
+                    "from": "workflow_input.task_clarifier_output.step_details",
+                    "optional": True,
+                },
+                "gaps": {"from": "workflow_input.gaps", "optional": True},
+            },
+            "function_config": {"function": "choose_plan"},
+            "error_handling": {"strategy": "fail"},
+            "output_mapping": {
+                "consumed_by": ["batches", "design_contracts", "contracts", "assemble"],
+                "is_workflow_output": False,
+            },
+        }
+
+    def build_design_loop(self) -> List[Dict[str, Any]]:
+        """Build the nodes around design_contracts: a call per batch of a large plan's steps."""
+        return [
+            {
+                "node_id": "batches",
+                "node_type": "function",
+                "name": "Batches",
+                "description": "The steps to design at a time: all, unless the plan is large.",
+                "dependencies": ["plan"],
+                "input_mapping": {"execution_plan": {"from": "plan.output.execution_plan"}},
+                "function_config": {"function": "plan_batches"},
+                "error_handling": {"strategy": "fail"},
+                "output_mapping": {"consumed_by": ["design_batches"], "is_workflow_output": False},
+            },
+            {
+                "node_id": "design_batches",
+                "node_type": "loop",
+                "name": "Data Contract Design Loop",
+                "description": "Design the data contracts batch by batch; each batch keeps to the earlier ones.",
+                "dependencies": ["batches"],
+                "loop_config": {
+                    "condition_type": "for_each",
+                    "iterate_over": "batches.output.batches",
+                    "loop_body": ["design_contracts", "contracts"],
+                    "max_iterations": 100,
+                    "accumulate_results": False,
+                },
+                "output_mapping": {"consumed_by": [], "is_workflow_output": False},
+            },
+            {
+                "node_id": "contracts",
+                "node_type": "function",
+                "name": "Contracts",
+                "description": "The data contracts of all batches so far.",
+                "dependencies": ["plan", "design_contracts"],
+                "input_mapping": {
+                    "so_far": {"from": "contracts.output", "optional": True},
+                    "latest": {"from": "design_contracts.output"},
+                    "batch": {"from": "design_batches_current_item.output.steps", "optional": True},
+                    "execution_plan": {"from": "plan.output.execution_plan"},
+                },
+                "function_config": {"function": "join_contracts"},
+                "error_handling": {"strategy": "fail"},
+                "output_mapping": {
+                    "consumed_by": ["subtask_processing", "assemble"],
+                    "is_workflow_output": False,
+                },
+            },
+        ]
+
     def build_design_contracts_node(self) -> Dict[str, Any]:
         """Build the design_contracts node."""
         return self.build_prebuilt_component_node(
@@ -225,13 +317,15 @@ class WorkflowBuilder:
             component_name="data_contract_designer",
             name="Data Contract Design",
             description="Design formal data contracts with JSON Schema specifications for each subtask.",
-            dependencies=["decompose_task"],
+            dependencies=["plan"],
             input_mapping={
-                "execution_plan": {"from": "decompose_task.output.execution_plan"},
+                "execution_plan": {"from": "plan.output.execution_plan"},
+                "batch": {"from": "design_batches_current_item.output.steps", "optional": True},
+                "earlier_contracts": {"from": "contracts.output.known", "optional": True},
                 "task_context": {"from": "workflow_input.task_clarifier_output.task_specification"},
                 "available_tools": {"from": "available.tools"},
             },
-            consumed_by=["subtask_processing", "assemble"],
+            consumed_by=["contracts"],
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
                 "reasoning_depth": "advanced",
@@ -431,10 +525,10 @@ class WorkflowBuilder:
             "node_type": "loop",
             "name": "Subtask Processing Loop",
             "description": "Process each subtask: recommend method, build prompt, select model. Executes nodes sequentially via data flow dependencies.",
-            "dependencies": ["decompose_task", "design_contracts"],
+            "dependencies": ["design_batches", "contracts"],
             "loop_config": {
                 "condition_type": "for_each",
-                "iterate_over": "design_contracts.output.enriched_subtasks",
+                "iterate_over": "contracts.output.enriched_subtasks",
                 "loop_body": [
                     "method_recommender",
                     "select_tools_if_available",
@@ -449,7 +543,7 @@ class WorkflowBuilder:
                     "zero_shot_prompt_builder",
                     "model_recommender",
                 ],
-                "max_iterations": 20,
+                "max_iterations": 100,
                 "max_parallel_iterations": 3,
                 "accumulate_results": True,
             },
@@ -464,11 +558,11 @@ class WorkflowBuilder:
             "name": "Assemble the Workflow",
             "description": "Assemble the workflow definition from the decomposition, the data "
             "contracts and the per-subtask results, and validate it (built-in assemble_workflow).",
-            "dependencies": ["decompose_task", "design_contracts", "subtask_processing"],
+            "dependencies": ["plan", "design_batches", "contracts", "subtask_processing"],
             "input_mapping": {
                 "task_clarifier_output": {"from": "workflow_input.task_clarifier_output"},
-                "decomposition": {"from": "decompose_task.output"},
-                "contracts": {"from": "design_contracts.output"},
+                "decomposition": {"from": "plan.output"},
+                "contracts": {"from": "contracts.output"},
                 "subtask_results": {"from": "subtask_processing.output"},
             },
             "function_config": {"function": "assemble_workflow"},
@@ -488,7 +582,10 @@ class WorkflowBuilder:
         # Sequential execution is maintained via data flow (input_mapping dependencies).
         nodes = [
             # Main workflow nodes
+            self.build_needs_plan_node(),
             self.build_decompose_task_node(),
+            self.build_plan_node(),
+            *self.build_design_loop(),
             self.build_design_contracts_node(),
             # Loop structure (contains nodes directly in loop_body)
             self.build_subtask_processing_loop(),
@@ -525,8 +622,8 @@ class WorkflowBuilder:
             "$schema": "http://json-schema.org/draft-07/schema#",
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
-            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task, designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-            "version": "4.1.1",
+            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
+            "version": "4.5.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
@@ -565,7 +662,7 @@ class WorkflowBuilder:
                 "default_execution_config": {"temperature": 0.3, "max_tokens": 8000},
                 "default_error_handling": {"strategy": "retry", "max_retries": 3},
                 "max_parallel_nodes": 10,
-                "workflow_timeout": {"value": 30, "unit": "minutes"},
+                "workflow_timeout": {"value": 120, "unit": "minutes"},
                 "preserve_intermediate_outputs": True,
             },
             "inherited_constraints": {
@@ -588,7 +685,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "4.1.1",
+                "version": "4.5.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

@@ -15,6 +15,14 @@ result, for the caller to inspect.
 
 Built-in:
 
+- ``first_given``: the first of its inputs (in their order) that isn't empty, else ``{}``;
+  fails without any input
+- ``choose_plan``: the workflow builder's plan: ``given``, else ``decomposed``. To a given
+  one it adds the ``step_details`` of a conversation and reports its open ``gaps``
+- ``plan_batches``: the steps of an ``execution_plan`` that the data contract designer
+  designs at a time, ``{"batches": [{"steps": [...]}]}``, one batch without ``steps`` for
+  a plan of normal size (:mod:`~agent_framework.core.contract_batches`)
+- ``join_contracts``: its answers ``so_far`` with the ``latest`` one for a ``batch``
 - ``assemble_workflow``: the workflow builder's last step. Input:
   ``task_clarifier_output``, ``decomposition``, ``contracts`` and
   ``subtask_results``. Assembles the workflow definition
@@ -26,10 +34,13 @@ Built-in:
   an invalid workflow fails the node with that output kept.
 """
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 
 from .availability import Available
+from .bpmn import WHOLE_PROCESS
+from .contract_batches import join_contracts, plan_batches
 from .schema_loader import SchemaLoader
 from .workflow_assembly import WorkflowAssemblyError, assemble_workflow
 from .workflow_validator import WorkflowValidator
@@ -41,6 +52,10 @@ __all__ = [
     "NodeFunction",
     "assemble_workflow_function",
     "check_items_function",
+    "first_given_function",
+    "join_contracts_function",
+    "plan_batches_function",
+    "choose_plan_function",
     "tool_errors",
 ]
 
@@ -154,6 +169,75 @@ def assemble_workflow_function(
     return output
 
 
+def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+    """The built-in ``choose_plan``: the ``given`` execution plan, else the ``decomposed`` one.
+
+    ``step_details`` (``{"step_id", "details"}``) are added to the descriptions of a given
+    plan's steps, which stay as they are otherwise. ``gaps`` without details, and details of
+    unknown steps, become ``unsupported`` control flow, so that the build reports them.
+    """
+    given = input_data.get("given")
+    if not given:
+        return {"execution_plan": input_data.get("decomposed")}
+    plan = copy.deepcopy(given)
+    controls = plan.get("control_flow", [])
+    steps = {s["subtask_id"]: s for s in plan["subtasks"]}
+    steps.update({c["control_id"]: c for c in controls})
+    reports = []
+    for entry in input_data.get("step_details") or []:
+        step_id, details = entry["step_id"], entry["details"]
+        if step_id in steps:
+            step = steps[step_id]
+            step["description"] = f"{step['description']} {details}"
+        elif step_id != WHOLE_PROCESS:
+            reports.append(f"No step '{step_id}' for: {details}")
+    answered = {entry["step_id"] for entry in input_data.get("step_details") or []}
+    reports += [
+        f"Left open: {gap['question']}"
+        for gap in input_data.get("gaps") or []
+        if gap["step_id"] not in answered
+    ]
+    if reports:
+        plan["control_flow"] = controls + [
+            {"control_id": f"left_open_{i}", "type": "unsupported", "description": report}
+            for i, report in enumerate(reports, 1)
+        ]
+    return {"execution_plan": plan}
+
+
+def plan_batches_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+    """The built-in ``plan_batches`` (:func:`~agent_framework.core.contract_batches.plan_batches`)."""
+    return {"batches": plan_batches(input_data["execution_plan"])}
+
+
+def join_contracts_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+    """The built-in ``join_contracts``.
+
+    Raises:
+        FunctionError: The latest answer lacks subtasks of its batch
+    """
+    try:
+        return join_contracts(
+            input_data.get("so_far"),
+            input_data["latest"],
+            input_data.get("batch"),
+            input_data["execution_plan"],
+        )
+    except ValueError as e:
+        raise FunctionError(str(e)) from e
+
+
+def first_given_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
+    """The built-in ``first_given``: the first of its inputs that isn't empty, else ``{}``.
+
+    Raises:
+        FunctionError: No input was given at all, not even an empty one
+    """
+    if not input_data:
+        raise FunctionError("Nothing was given")
+    return next((value for value in input_data.values() if value), {})
+
+
 def check_items_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
     """The built-in ``check_items``: ``results`` of a loop whose body skips failed items
     (``error_handling`` ``skip``), which all succeeded.
@@ -176,4 +260,8 @@ def check_items_function(input_data: Dict[str, Any], context: FunctionContext) -
 BUILTIN_FUNCTIONS: Dict[str, NodeFunction] = {
     "assemble_workflow": assemble_workflow_function,
     "check_items": check_items_function,
+    "choose_plan": choose_plan_function,
+    "first_given": first_given_function,
+    "join_contracts": join_contracts_function,
+    "plan_batches": plan_batches_function,
 }

@@ -86,6 +86,7 @@ def assemble(
     control_flow: List[Dict[str, Any]],
     expressions: Dict[str, str],
     warnings: Optional[List[str]] = None,
+    forms: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The assembled definition, which must be valid; the prompts are the subtask IDs."""
     results = [
@@ -110,7 +111,8 @@ def assemble(
                 "enriched_subtasks": subtasks,
                 "control_flow": [
                     {"control_id": key, "expression": value} for key, value in expressions.items()
-                ],
+                ]
+                + [{"control_id": key, "form": form} for key, form in (forms or {}).items()],
             },
             "subtask_results": {"results": results},
         },
@@ -137,6 +139,7 @@ class Run:
         workflow_input: Dict[str, Any],
         answers: Dict[str, Any],
         decision: Optional[str] = None,
+        response: Optional[Dict[str, Any]] = None,
     ):
         self.ran: List[str] = []
         self.inputs: List[Dict[str, Any]] = []
@@ -171,7 +174,7 @@ class Run:
             for escalation in escalations.query(status="open"):
                 self.asked.append(plain(escalation))
                 assert decision, "nobody should be asked"
-                escalations.resolve(escalation.escalation_id, decision, None, responder="kim")
+                escalations.resolve(escalation.escalation_id, decision, response, responder="kim")
             time.sleep(0.01)
         assert results, "the run didn't finish"
         self.result = results[0]
@@ -269,6 +272,83 @@ def test_an_approval_without_dependencies_shows_the_workflow_input() -> None:
     run = Run(definition, {"text": "hi"}, {"send": {"id": "1"}}, "approve")
     assert run.result.success, run.result.error
     assert run.asked[0]["context"] == {"request": {"text": "hi"}}
+
+
+# ------------------------------------------------------------ forms
+
+ADDRESS = {"type": "object", "required": ["city"], "properties": {"city": STRING, "floor": NUMBER}}
+
+
+def form_workflow(forms: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    sources = {"text": "workflow_input.text", "city": "enter.output.response.city"}
+    ship = subtask("ship", sources, {"id": STRING}, True, ["enter"], {"city": STRING})
+    return assemble(
+        [EXTRACT, ship], [control("enter", "input", dependencies=["extract"])], {}, None, forms
+    )
+
+
+def test_a_person_fills_in_a_form_that_later_steps_read() -> None:
+    definition = form_workflow({"enter": ADDRESS})
+    action = by_id(definition)["enter"]["human_config"]["actions"]
+    assert [(a["id"], a["outcome"]) for a in action] == [("send", "continue")]
+    assert action[0]["response_schema"]["inline"] == ADDRESS
+    answers = {"extract": {"amount": 1}, "ship": {"id": "S1"}}
+    run = Run(definition, {"text": "x"}, answers, "send", {"city": "Bern"})
+    assert run.result.success, run.result.error
+    assert run.asked[0]["context"] == {"extract": {"amount": 1}}
+    assert run.inputs[-1] == {"text": "x", "city": "Bern"}
+
+
+def test_a_field_that_a_step_reads_is_added_to_the_form() -> None:
+    action = by_id(form_workflow(None))["enter"]["human_config"]["actions"][0]
+    form = {"type": "object", "required": ["city"], "properties": {"city": STRING}}
+    assert action["response_schema"]["inline"] == form
+
+
+def test_without_a_form_the_person_only_confirms() -> None:
+    definition = assemble(
+        [subtask("send", {"text": "workflow_input.text"}, {"id": STRING}, True, ["call"])],
+        [control("call", "input")],
+        {},
+    )
+    run = Run(definition, {"text": "hi"}, {"send": {"id": "1"}}, "done")
+    assert run.result.success, run.result.error
+
+
+def test_a_condition_makes_the_form_field_it_reads_required() -> None:
+    definition = assemble(
+        [EXTRACT, BOOK],
+        [
+            control("enter", "input", dependencies=["extract"]),
+            control("check", "condition", branches=[branch("true", "book")]),
+        ],
+        {"check": "enter.output.response.floor > 3"},
+        None,
+        {"enter": ADDRESS},
+    )
+    nodes = by_id(definition)
+    assert nodes["check"]["dependencies"] == ["extract", "enter"]
+    form = nodes["enter"]["human_config"]["actions"][0]["response_schema"]["inline"]
+    assert form["required"] == ["city", "floor"]
+
+
+def test_a_form_in_a_loop_is_asked_per_item() -> None:
+    definition = assemble(
+        [
+            subtask("read", {"all": "workflow_input.names"}, {"names": LIST}, inputs={"all": LIST}),
+            subtask("report", {"entries": "each.output.results"}, {"text": STRING}, True, ["each"]),
+        ],
+        [control("each", "for_each", steps=["enter"]), control("enter", "input")],
+        {"each": "read.output.names"},
+        None,
+        {"enter": ADDRESS},
+    )
+    answers = {"read": {"names": ["a", "b"]}, "report": {"text": "ok"}}
+    run = Run(definition, {"names": ["a", "b"]}, answers, "send", {"city": "Bern"})
+    assert run.result.success, run.result.error
+    assert sorted(asked["context"]["item"] for asked in run.asked) == ["a", "b"]
+    results = run.inputs[-1]["entries"]
+    assert [r["enter"]["response"]["city"] for r in results] == ["Bern", "Bern"]
 
 
 # ------------------------------------------------------------ branches

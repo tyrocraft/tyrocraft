@@ -136,7 +136,7 @@
     },
     "control_flow": {
       "type": "array",
-      "description": "Control flow around the subtasks: what the task says about conditions, a person's approval, repetition and combining results. Empty or absent for a plan of plain subtasks",
+      "description": "Control flow around the subtasks: what the task says about conditions, a person's approval or input, repetition and combining results. Empty or absent for a plan of plain subtasks",
       "items": {
         "$ref": "#/$defs/control_flow_step"
       }
@@ -151,8 +151,8 @@
           "description": "Unique identifier, different from all subtask_ids; used as node_id in the generated workflow"
         },
         "type": {
-          "enum": ["condition", "switch", "approval", "for_each", "merge", "pick_best", "unsupported"],
-          "description": "condition: yes/no; switch: one of several values; approval: a person approves or rejects; for_each: repeat steps for each item of a list; merge: the outputs of several steps as one; pick_best: the output with the highest score; unsupported: control flow none of these can express"
+          "enum": ["condition", "switch", "approval", "input", "for_each", "merge", "pick_best", "unsupported"],
+          "description": "condition: yes/no; switch: one of several values; approval: a person approves or rejects; input: a person enters data in a form, or does something and confirms it; for_each: repeat steps for each item of a list; merge: the outputs of several steps as one; pick_best: the output with the highest score; unsupported: control flow none of these can express"
         },
         "description": {
           "$ref": "fields.json#/$defs/description",

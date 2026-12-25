@@ -60,11 +60,14 @@ EXIT_CODES: Dict[Type[ApplicationError], int] = {
 }
 
 #: Parameters that hold a JSON document (a file path, ``-`` for stdin, or JSON text).
-JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response", "nodes"})
+JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response", "nodes", "xml"})
 #: Option names that differ from the parameter name.
 RENAMED = {"workflow_input": "input"}
 #: Help text of each command argument, by parameter name (one table for every command).
 PARAM_HELP = {
+    "xml": "a BPMN 2.0 file, - for stdin",
+    "clarify": "ask for what the file leaves open first (a conversation on the Studio's run page)",
+    "leave_out": "build without the elements that can't be converted",
     "workflow_id": "the workflow's id (where optional, left out means every workflow)",
     "node": "one node of the workflow: segments and top errors (needs workflow_id)",
     "last": "runs for the history, node analysis and recommendations: a number or all",
@@ -72,7 +75,8 @@ PARAM_HELP = {
     "nodes": 'JSON or a file: [{"workflow_id": ..., "node_id": ...}]; default: all uses with '
     "the same output schema",
     "overwrite": "change the prompt if there is another one at that path",
-    "mode": "stored (the file as saved) or self_contained (schema and prompt files inlined)",
+    "mode": "stored (the file as saved), self_contained (schema and prompt files inlined), bpmn "
+    "(a diagram with the self-contained definition in it) or bpmn_diagram (only the diagram)",
 }
 #: Run statuses that mean the run is still going (``--wait`` polls past them).
 ACTIVE = ("queued", "running")
@@ -169,6 +173,8 @@ COMMANDS: Tuple[Command, ...] = (
     Command("events", None, "events"),
     Command("logs", None, "logs"),
     Command("build", None, "start_build"),
+    Command("bpmn", "read", "read_bpmn", text=("xml",)),
+    Command("bpmn", "build", "build_bpmn", text=("xml",)),
     Command("escalations", "list", "list_escalations"),
     Command("escalations", "get", "get_escalation"),
     Command("escalations", "claim", "act_on_escalation", {"verb": "claim"}, _VERB_ONLY),
@@ -211,7 +217,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("analytics", None, "analytics", positional=("workflow_id",), call=analytics),
 )
 #: Commands that start a run: ``--wait`` prints the finished run.
-STARTS = ("start_run", "start_build", "resume_run")
+STARTS = ("start_run", "start_build", "build_bpmn", "resume_run")
 
 
 def add_commands(

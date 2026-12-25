@@ -58,6 +58,7 @@ from agent_framework.interfaces.client import AsyncClient, Client
 from agent_framework.interfaces.client.protocol import Call, Operations, operation
 from agent_framework.tests.records import plain
 from agent_framework.tests.test_analytics import Recorder, _task
+from agent_framework.tests.test_bpmn import INVOICE
 from agent_framework.tests.test_escalations import ACTIONS
 from agent_framework.tests.test_mcp_tools import _task as _node
 from agent_framework.tests.test_mcp_tools import _workflow
@@ -237,6 +238,16 @@ class ClientContract:
         assert stored.content == (project.root / "workflows" / FILE).read_text(encoding="utf-8")
         exported = client.export_workflow("prebuilt:clarify_task.json", "self_contained")
         assert exported.name == "clarify_task_self_contained.json"
+        diagram = client.export_workflow("prebuilt:clarify_task.json", "bpmn")
+        assert diagram.name == "clarify_task.bpmn"
+        workflow = client.read_bpmn(diagram.content).workflow
+        contained = json.loads(exported.content)
+        for definition in (workflow, contained):
+            definition["metadata"].pop("exported")
+        assert workflow == contained
+        diagram = client.export_workflow("prebuilt:clarify_task.json", "bpmn_diagram")
+        assert diagram.name == "clarify_task_diagram.bpmn"
+        assert client.read_bpmn(diagram.content).workflow is None
         assert json.loads(exported.content)["metadata"]["exported"]["inlined"]
         with self.raises(NotFound):
             client.export_workflow("missing.json")
@@ -294,6 +305,22 @@ class ClientContract:
         assert run.workflow_id == "workflow_builder" and run.build is not None
         cancelled = client.cancel_run(RUNNING, "alex")
         assert (cancelled.run_id, cancelled.escalations_cancelled) == (RUNNING, 0)
+
+    def test_bpmn(self, client: Client) -> None:
+        content = client.read_bpmn(INVOICE)
+        assert [(s.id, s.type) for s in content.steps][-1] == ("approve_invoice", "input")
+        assert content.unsupported == []
+        run = self._finished(client, client.build_bpmn(INVOICE, dry_run=True).run_id, timeout=30)
+        assert run.workflow_id == "workflow_builder"
+        assert "decompose_task" not in {node.node_id for node in run.nodes}
+        repeated = INVOICE.replace(
+            'sourceRef="book" targetRef="e"', 'sourceRef="book" targetRef="read"'
+        )
+        with self.raises(Invalid, match="elements that a workflow can't have"):
+            client.build_bpmn(repeated, dry_run=True)
+        assert client.build_bpmn(repeated, leave_out=True, dry_run=True).run_id
+        with self.raises(Invalid):
+            client.read_bpmn("no xml")
 
     def test_resume(self, client: Client, project: Project) -> None:
         definition = json.loads((EXAMPLES / FILE).read_text())

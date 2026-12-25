@@ -292,7 +292,7 @@ Each component in the pipeline has a strict input/output contract:
 │                      ▼                                                      │
 │  data_contract_designer                                                     │
 │  ├─ INPUT:  execution_plan (from decomposer), task_context                 │
-│  └─ OUTPUT: workflow_id, enriched_subtasks, data_contracts, validation     │
+│  └─ OUTPUT: workflow_id, enriched_subtasks, control_flow, validation       │
 │                      │                                                      │
 │           ┌─────────┴─────────────────────────────────────────┐             │
 │           │  Loop over each subtask:                          │             │

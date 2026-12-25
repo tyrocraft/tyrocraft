@@ -12,8 +12,9 @@ Saves never overwrite a file; in the store they add a revision.
 import json
 import logging
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, get_args
 
+from ..bpmn_export import to_bpmn
 from ..core import PREBUILT_WORKFLOWS_DIR
 from ..core.assets import AssetCatalog, AssetError
 from ..core.dependency_graph import execution_plan
@@ -28,6 +29,7 @@ from .errors import BadRequest, Conflict, Invalid, NotFound
 from .models import (
     AssetHistory,
     AssetVersion,
+    ExportMode,
     SavedWorkflow,
     SchemaDetail,
     SchemaList,
@@ -445,7 +447,7 @@ def get_workflow(ctx: "AppContext", file: str) -> WorkflowDetail:
     )
 
 
-def export_workflow(ctx: "AppContext", file: str, mode: str = "stored") -> WorkflowExport:
+def export_workflow(ctx: "AppContext", file: str, mode: ExportMode = "stored") -> WorkflowExport:
     """A listed workflow file to download: its ``name`` and ``content``.
 
     ``stored``: the file as saved, byte for byte. ``self_contained``: its
@@ -453,13 +455,16 @@ def export_workflow(ctx: "AppContext", file: str, mode: str = "stored") -> Workf
     (:func:`~agent_framework.application.workflow_export.inline_references`, with the
     studio's loaders), as ``<name>_self_contained.json``; ``metadata.exported``
     also lists the hook and escalation handler names left as names
-    (``unchecked_references``: they name code).
+    (``unchecked_references``: they name code). ``bpmn``: a BPMN 2.0 diagram with the
+    self-contained definition in it, which can be imported anywhere, as ``<name>.bpmn``;
+    ``bpmn_diagram``: the diagram only, without prompts, schemas and conditions, as
+    ``<name>_diagram.bpmn`` (:func:`~agent_framework.bpmn_export.to_bpmn`).
 
     Raises:
         NotFound: No such listed file
         BadRequest: An unknown mode
-        Invalid: Not a workflow definition, or references that resolve to
-            nothing (``errors``: ``where: name (why)``)
+        Invalid: Not a workflow definition, references that resolve to
+            nothing (``errors``: ``where: name (why)``), or nodes that can't be drawn
     """
     entry = ctx.workflow_files().get(file)  # only listed files: nothing outside the folders
     if entry is None:
@@ -467,10 +472,14 @@ def export_workflow(ctx: "AppContext", file: str, mode: str = "stored") -> Workf
     name = PurePosixPath(file.removeprefix(PREBUILT_PREFIX)).name
     if mode == "stored":
         return WorkflowExport(name=name, content=_stored_content(ctx, entry))
-    if mode != "self_contained":
-        raise BadRequest(f"Unknown mode '{mode}': use stored or self_contained")
+    if mode not in get_args(ExportMode):
+        raise BadRequest(f"Unknown mode '{mode}': use {', '.join(get_args(ExportMode))}")
     if entry["error"] is not None:
         raise Invalid(f"'{file}' is not a workflow definition", errors=[entry["error"]])
+    name = name.removesuffix(".json")
+    if mode == "bpmn_diagram":
+        content = _drawn(file, entry["definition"], configuration=False)
+        return WorkflowExport(name=f"{name}_diagram.bpmn", content=content)
     assets = ctx.catalog()
     try:
         exported = inline_references(
@@ -481,10 +490,20 @@ def export_workflow(ctx: "AppContext", file: str, mode: str = "stored") -> Workf
     metadata = exported.get("metadata")
     if isinstance(metadata, dict):
         metadata["exported"]["unchecked_references"] = unchecked_references(exported)
+    if mode == "bpmn":
+        content = _drawn(file, exported, configuration=True)
+        return WorkflowExport(name=f"{name}.bpmn", content=content)
     return WorkflowExport(
-        name=f"{name.removesuffix('.json')}_self_contained.json",
+        name=f"{name}_self_contained.json",
         content=json.dumps(exported, indent=2, ensure_ascii=False) + "\n",
     )
+
+
+def _drawn(file: str, definition: Record, configuration: bool) -> str:
+    try:
+        return to_bpmn(definition, configuration)
+    except ValueError as e:
+        raise Invalid(f"'{file}' can't be drawn", errors=[str(e)]) from e
 
 
 def _stored_content(ctx: "AppContext", entry: Record) -> str:

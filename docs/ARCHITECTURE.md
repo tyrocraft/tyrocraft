@@ -61,6 +61,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
 
 <!-- BEGIN GENERATED: package-layout -->
 - `application/`: Use cases shared by the Studio API, the MCP server and the CLI.
+- `bpmn_export.py`: Write workflow definitions as BPMN 2.0 files, and read them back (#506).
 - `cli.py`: The `agent-framework` command.
 - `components/`: The bundled components: PrebuiltAgentComponent subclasses the workflow builder chains.
 - `core/`: Core: the workflow engine, LLM components, schema and prompt loaders, stores and run records.
@@ -69,8 +70,10 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `analytics.py`: Workflow analytics: KPIs per workflow and node, their trends, and how a run compares.
   - `assets.py`: User assets: workflows, schemas, prompts and MCP configurations, by path.
   - `availability.py`: The models and tools a run may choose from, and the schemas and data that name them.
+  - `bpmn.py`: BPMN 2.0 processes as plans of the workflow builder.
   - `checkpoints.py`: Per-node checkpoints: a re-claimed run, or a new run that resumes a failed one,
-  - `control_flow.py`: Control flow of a generated workflow: branches, approvals, loops and combined results.
+  - `contract_batches.py`: Data contracts of large plans, designed in batches (#504).
+  - `control_flow.py`: Control flow of a generated workflow: branches, people, loops and combined results.
   - `core_exceptions.py`: Exceptions of AgentComponent: invalid input, invalid output and LLM errors.
   - `data_router.py`: DataRouter: node outputs, input mappings, `${...}` templates and model recommender injection.
   - `decisions.py`: The decision log: what people decided on proposals to improve a workflow.
