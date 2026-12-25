@@ -243,19 +243,28 @@ class Improvement:
         rate = _node_kpis(self._of(node), [], 1)["first_pass_rate"]
         return 1.0 if rate is None else float(rate)
 
-    def _worth_a_look(self, node: Node, since: str) -> bool:
+    def _has_errors(self, node: Node, since: str) -> bool:
+        """Whether enough executions since then had validation errors. They are loaded only
+        if there are that many at all."""
+        workflow_id, node_id = node
+        ran = {"workflow_id": workflow_id, "node_id": node_id, "started_at": {"$gt": since}}
+        if self.status.store.count(self.status.nodes_collection, ran) < MIN_ERRORS:
+            return False
         errors = [
             e
             for e in self._of(node)
             if (e.get("validation_errors") or e.get("correction_errors"))
             and str(e.get("started_at")) > since
         ]
+        return len(errors) >= MIN_ERRORS
+
+    def _worth_a_look(self, node: Node, since: str) -> bool:
         lessons = [m for m in self._lessons_of(node) if not _waits(m)]
         new = [m for m in lessons if m["first_seen"] > since]
         return (
-            len(errors) >= MIN_ERRORS
-            or any(m["status"] == PROPOSED for m in new)
+            any(m["status"] == PROPOSED for m in new)
             or bool(new and sum(m["status"] == ACTIVE for m in lessons) > 1)
+            or self._has_errors(node, since)
         )
 
     def _use(self, state: Record) -> Record:

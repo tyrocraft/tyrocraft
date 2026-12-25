@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
@@ -11,7 +12,7 @@ from agent_framework.application import improvement as uc
 from agent_framework.application import lessons as lessons_uc
 from agent_framework.application.context import AppContext
 from agent_framework.application.errors import BadRequest, Invalid, NotFound
-from agent_framework.core import NodeMemory, WorkflowValidator, open_store
+from agent_framework.core import NodeMemory, WorkflowValidator, nosql_engine, open_store
 from agent_framework.tests.test_analytics import Recorder, _task
 from agent_framework.tests.test_mcp_tools import ScriptedLLM, _answer, _workflow
 from agent_framework.tests.test_mcp_tools import _task as _node
@@ -137,6 +138,68 @@ class TestTargets:
             uc.record_improvement_review(ctx, "workflow:x", "Done")
         with pytest.raises(Invalid, match="A summary has"):
             uc.record_improvement_review(ctx, "workflow:x", " ")
+
+
+class TestLoaded:
+    """However long the history is, only what can matter is loaded."""
+
+    @pytest.fixture
+    def loaded(self, monkeypatch: pytest.MonkeyPatch) -> Dict[str, List[str]]:
+        """The workflow IDs of the runs and node executions loaded from now on."""
+        found: Dict[str, List[str]] = {"runs": [], "nodes": []}
+
+        def loads(text: str) -> Any:
+            document = json.JSONDecoder().decode(text)
+            if isinstance(document, dict) and "started_at" in document:
+                kind = "nodes" if "node_run_id" in document else "runs"
+                found[kind].append(document["workflow_id"])
+            return document
+
+        monkeypatch.setattr(nosql_engine, "json", SimpleNamespace(loads=loads, dumps=json.dumps))
+        return found
+
+    def test_the_latest_run_and_no_executions_without_news(
+        self, project: Project, ctx: AppContext, loaded: Dict[str, List[str]]
+    ) -> None:
+        for workflow_id in ("reviewed", "broken"):
+            project.workflow(workflow_id)
+            project.ran(workflow_id, 5, **BROKEN)
+        project.workflow("out", improve=False)
+        project.ran("out", 5, **BROKEN)
+        project.ran("unlisted", 5, **BROKEN)
+        with ctx.run_store().transaction():
+            ctx.run_store().insert(
+                "improvement_reviews",
+                {"target_id": "workflow:reviewed", "reviewed_at": "2026-01-01T00:05:30+00:00"},
+            )
+        for found in loaded.values():
+            found.clear()
+
+        assert _targets(ctx) == ["workflow:broken"]
+
+        # Its latest run for the version of each, then the runs of the one with errors
+        assert sorted(loaded["runs"]) == ["broken"] * 6 + ["reviewed"]
+        assert loaded["nodes"] == ["broken"] * 5
+
+    def test_a_dry_run_is_not_the_latest_run(self, project: Project, ctx: AppContext) -> None:
+        project.workflow("flow")
+        project.ran("flow", 5, **BROKEN)
+        with open_store(str(project.store_path)) as store:
+            recorder = Recorder(store)
+            recorder.runs = 99
+            recorder.run([], workflow_id="flow", version="2.0.0", tags=["dry-run"])
+        assert _targets(ctx) == ["workflow:flow"]
+
+    def test_errors_the_memory_did_not_count(self, project: Project, ctx: AppContext) -> None:
+        """An invalid answer, then a failed request: ``last_run_at`` stays as it was."""
+        project.workflow("flow")
+        project.ran("flow", 1)
+        with open_store(str(project.store_path)) as store:
+            recorder = Recorder(store)
+            recorder.runs = 10
+            for _ in range(3):
+                recorder.run([_task(status="failed", **BROKEN)], "failed", workflow_id="flow")
+        assert _targets(ctx) == ["workflow:flow"]
 
 
 class TestSharedNodes:

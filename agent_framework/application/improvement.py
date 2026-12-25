@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator
 
 from ..core.agent_memory import checked_lesson
-from ..core.status_logger import DRY_RUN_TAG, WorkflowStatusLogger
+from ..core.analytics import _real_runs
+from ..core.status_logger import WorkflowStatusLogger
 from .context import AppContext
 from .errors import BadRequest, Invalid, NotFound
 from .improvement_targets import SCOPES, WORKFLOWS, Improvement, takes_part
@@ -96,17 +97,17 @@ def _known(target_id: str) -> Iterator[None]:
 
 def _definitions(ctx: AppContext, status: WorkflowStatusLogger) -> Dict[str, Dict[str, Any]]:
     """The version each workflow ran last, if a listed file has it and it takes part."""
-    ran: Dict[str, Any] = {}
-    for run in status.store.find(status.runs_collection, {}):
-        latest = ran.get(run["workflow_id"])
-        if DRY_RUN_TAG in (run.get("tags") or []):
-            continue
-        if latest is None or run["started_at"] > latest["started_at"]:
-            ran[run["workflow_id"]] = run
-    files = by_id_and_version(ctx.workflow_files())
+    definitions = {
+        key: entry["definition"]
+        for key, entry in by_id_and_version(ctx.workflow_files()).items()
+        if takes_part(entry["definition"])
+    }
     found = {}
-    for workflow_id, run in ran.items():
-        entry = files.get((workflow_id, str(run.get("version"))))
-        if entry is not None and takes_part(entry["definition"]):
-            found[workflow_id] = entry["definition"]
+    for workflow_id in {workflow_id for workflow_id, _ in definitions}:
+        for run in status.store.find_latest(
+            status.runs_collection, _real_runs(workflow_id), "started_at", 1
+        ):
+            ran = (workflow_id, str(run.get("version")))
+            if ran in definitions:
+                found[workflow_id] = definitions[ran]
     return found
