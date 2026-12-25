@@ -175,6 +175,69 @@
     return found.length ? Object.fromEntries(found.map(([key]) => [key, context[key]])) : undefined;
   }
 
+  // A JSON Schema's type, the one besides null if it may be null
+  function schemaType(schema) {
+    const type = Array.isArray(schema?.type) ? schema.type.find((t) => t !== "null") : schema?.type;
+    return type ?? (schema?.properties ? "object" : undefined);
+  }
+
+  // Whether a string field is a text of several lines
+  function longText(schema) {
+    return !schema.maxLength || schema.maxLength > 120;
+  }
+
+  // A form field's value as the text Copy gives: a list of plain values one per line, else JSON
+  function fieldText(value) {
+    if (value === undefined || value === null) return "";
+    if (typeof value !== "object") return String(value);
+    const lines = Array.isArray(value) && value.length > 0
+      && value.every((v) => v !== null && typeof v !== "object" && !String(v).includes("\n"));
+    return lines ? value.join("\n") : JSON.stringify(value, null, 2);
+  }
+
+  // The value a field of this schema gets from pasted text (what fieldText gives, or JSON); throws
+  // what is wrong with it. allowed: the values to choose from, if any; key: the property of a
+  // list's objects that holds one
+  function fieldValue(schema, text, allowed = null, key = null) {
+    const type = schemaType(schema);
+    const trimmed = text.trim();
+    const choose = (value) => {
+      const found = allowed.find((v) => String(v) === String(value));
+      if (found === undefined) throw new Error(`Not one of the choices: ${fieldText(value).slice(0, 40)}`);
+      return found;
+    };
+    if (!trimmed) throw new Error("There is no text to use");
+    if (type !== "array" && allowed) return choose(trimmed);
+    if (type === "string") return longText(schema) ? text : trimmed.replace(/\s*\n\s*/g, " ");
+    if (type === "boolean") {
+      if (!/^(true|false)$/i.test(trimmed)) throw new Error("Not true or false");
+      return trimmed.toLowerCase() === "true";
+    }
+    if (type === "number" || type === "integer") {
+      const number = Number(trimmed);
+      if (!Number.isFinite(number)) throw new Error("Not a number");
+      if (type === "integer" && !Number.isInteger(number)) throw new Error("Not a whole number");
+      return number;
+    }
+    let value;
+    let problem = null;
+    try { value = JSON.parse(trimmed); } catch (error) { problem = error; }
+    if (type === "array" && ["string", "number", "integer"].includes(schemaType(schema.items))) {
+      const items = Array.isArray(value) ? value : trimmed.split("\n").map((v) => v.trim()).filter(Boolean);
+      if (items.some((v) => v === null || typeof v === "object")) throw new Error("Not a list of plain values");
+      value = items.map((v) => fieldValue(schema.items, String(v), allowed));
+    } else if (problem) {
+      throw new Error(`Not JSON: ${problem.message}`);
+    } else if (type === "array") {
+      if (!Array.isArray(value)) throw new Error("Not a JSON list");
+      if (allowed) value.forEach((item) => choose(key ? item?.[key] : item));
+    } else if (type === "object" && (value === null || typeof value !== "object" || Array.isArray(value))) {
+      throw new Error("Not a JSON object");
+    }
+    if (type === "array" && value.length > schema.maxItems) throw new Error(`More than ${schema.maxItems} items`);
+    return value;
+  }
+
   // What wrapping errors put before the one that caused them
   const ERROR_PREFIX = /^(?:[\w-]+: (?=Node '))?(?:Node '[^']*'(?: \(\w+\) execution)? failed|Group execution failed|LLM call failed): /;
 
@@ -512,7 +575,7 @@
   const stepType = (type) => STEP_TYPES[type] || type;
 
   const api = { stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile, overview,
-    nodeTree, timeline, currentExecutions, failedNode, prefill, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
+    nodeTree, timeline, currentExecutions, failedNode, prefill, schemaType, longText, fieldText, fieldValue, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);

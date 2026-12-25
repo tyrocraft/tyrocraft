@@ -127,6 +127,59 @@ function copyButton(label, text, title) {
   return button;
 }
 
+// A small icon button; act() may be async and throw what went wrong, which say(text) shows
+function iconAction(name, label, act, say) {
+  const button = el("button", { type: "button", class: "icon field-action", title: label, "aria-label": label }, icon(name));
+  button.addEventListener("click", async () => {
+    say("");
+    try {
+      await act();
+      fill(button, icon("check"));
+    } catch (error) {
+      say(error.message);
+      fill(button, icon("reject"));
+    }
+    setTimeout(() => fill(button, icon(name)), 1500);
+  });
+  return button;
+}
+
+// A form field's Copy: text() is what it copies
+function copyAction(label, text, say) {
+  return iconAction("copy", `Copy ${label}`, async () => {
+    if (!text()) throw new Error("There is nothing to copy");
+    try { await navigator.clipboard.writeText(text()); } catch { throw new Error("Copy failed"); }
+  }, say);
+}
+
+// A long text's Download, as <label>.txt
+function downloadAction(label, text, say) {
+  return iconAction("download", `Download ${label} as a text file`, () => {
+    if (!text()) throw new Error("There is nothing to download");
+    saveFile(new Blob([text()], { type: "text/plain" }), `${label.replace(/[^\p{L}\p{N}._-]+/gu, "_")}.txt`);
+  }, say);
+}
+
+// Where a form field says what went wrong with its Copy or Paste
+function fieldNote() {
+  const note = el("p", { class: "error field-note", role: "status" });
+  return [note, (text) => { note.textContent = text; }];
+}
+
+// Lets the user choose a file: use(file)
+function pickFile(accept, use) {
+  const input = el("input", { type: "file", accept });
+  input.addEventListener("change", () => { if (input.files[0]) use(input.files[0]); });
+  input.click();
+}
+
+// A choice of a segmented control
+function segment(on, label, choose) {
+  return el("button", {
+    type: "button", role: "radio", "aria-checked": String(on), class: on ? "seg on" : "seg", onclick: choose,
+  }, label);
+}
+
 // Saves a Blob as a download named name
 function saveFile(blob, name) {
   const link = el("a", { href: URL.createObjectURL(blob), download: name });
@@ -169,7 +222,7 @@ function workflowDownloads(file, message) {
 }
 
 // A JSON text's actions: Copy and Download (as filename, or what it returns) of text(); with
-// set(text), also Paste and Open file, which replace it, and a .json file dropped on box (its textarea).
+// set(text), also Paste and Upload, which replace it, and a .json file dropped on box (its textarea).
 // format: another kind of text than JSON
 function jsonActions(label, { text, filename, set, box, format = { name: "JSON", extension: ".json", type: "application/json" } }) {
   const name = () => (typeof filename === "function" ? filename() : filename);
@@ -184,11 +237,7 @@ function jsonActions(label, { text, filename, set, box, format = { name: "JSON",
       setTimeout(() => { pasteLabel.textContent = "Paste"; }, 2500);
     }
   };
-  const pick = () => {
-    const input = el("input", { type: "file", accept: `${format.extension},${format.type}` });
-    input.addEventListener("change", () => open(input.files[0]));
-    input.click();
-  };
+  const pick = () => pickFile(`${format.extension},${format.type}`, open);
   if (set && box) {
     box.addEventListener("dragover", (event) => { event.preventDefault(); box.classList.add("dragging"); });
     box.addEventListener("dragleave", () => box.classList.remove("dragging"));
@@ -198,11 +247,14 @@ function jsonActions(label, { text, filename, set, box, format = { name: "JSON",
       open(event.dataTransfer.files[0]);
     });
   }
-  return group(label,
-    set ? el("button", { type: "button", title: "Replace with the clipboard's text", onclick: paste }, icon("paste"), pasteLabel) : null,
-    set ? el("button", { type: "button", title: `Replace with a ${format.extension} file (or drop one on the box)`, onclick: pick }, icon("folder"), "Open file…") : null,
-    copyButton("Copy", text, `Copy the ${format.name} to the clipboard`),
-    el("button", { type: "button", title: `Download as a ${format.extension} file`, onclick: download }, icon("download"), "Download"));
+  const copy = copyButton("Copy", text, `Copy the ${format.name} to the clipboard`);
+  const save = el("button", { type: "button", title: `Download as a ${format.extension} file`, onclick: download }, icon("download"), "Download");
+  if (!set) return group(label, copy, save);
+  return el("div", { class: "json-actions" },
+    group(`${label}: clipboard`, copy,
+      el("button", { type: "button", title: "Replace with the clipboard's text", onclick: paste }, icon("paste"), pasteLabel)),
+    group(`${label}: file`, save,
+      el("button", { type: "button", title: `Replace with a ${format.extension} file${box ? " (or drop one on the box)" : ""}`, onclick: pick }, icon("upload"), "Upload")));
 }
 
 const NODE ="g.node[data-node-id]"; // a workflow node's element in a graph drawing
@@ -492,18 +544,42 @@ function jsonScalar(value, key) {
       el("button", { class: "link", onclick: toggle(true) }, `show all ${value.length} characters`));
 }
 
-// A JSON tree with Copy and Download (saved as <name>.json) in its corner
-function jsonBox(value, key, title, name, openLevels = null) {
+// A JSON tree (or the same value shown as content) with Copy and Download (saved as <name>.json) in its corner
+function jsonBox(value, key, title, name, openLevels = null, content = null) {
   return el("div", { class: "json-box" },
-    el("div", { class: "json" }, jsonTree(value, key, 0, null, openLevels)),
+    content ?? el("div", { class: "json" }, jsonTree(value, key, 0, null, openLevels)),
     jsonActions(title, { text: () => JSON.stringify(value, null, 2), filename: `${name}.json` }));
 }
 
-// One captured input or output: its size and its JSON (or a truncated preview)
-function payloadPanel(payload, title, key, name) {
+// Whether a value has fields to show as a form
+function hasFields(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length);
+}
+
+// A recorded value to read: a form if it has fields (named by its schema, else by their keys), else JSON
+function valueView(value, key, schema) {
+  return hasFields(value)
+    ? el("div", { class: "value-form" }, schemaForm(schema ?? {}, { value }, key))
+    : el("div", { class: "json" }, jsonTree(value, key));
+}
+
+// One captured input or output: its size and its value (or a truncated preview), with a schema
+// (of an object) as a form or JSON, else as JSON
+function payloadPanel(payload, title, key, name, schema) {
   if (!payload) return el("div", { class: "payload" }, el("h4", {}, title), el("p", { class: "muted" }, "Not recorded."));
-  return el("div", { class: "payload" },
-    el("h4", {}, title, el("span", { class: "muted" }, ` ${bytes(payload.size_bytes)}`)),
+  const data = payload.data;
+  const formable = Boolean(schema && !payload.truncated && hasFields(data));
+  const asForm = formable && treeState.get(`${key}:as-json`) !== true;
+  const panel = el("div", { class: "payload" });
+  const view = (label, json) => segment(asForm !== json, label, () => {
+    treeState.set(`${key}:as-json`, json);
+    panel.replaceWith(payloadPanel(payload, title, key, name, schema));
+  });
+  fill(panel,
+    el("div", { class: "payload-head" },
+      el("h4", {}, title, el("span", { class: "muted" }, ` ${bytes(payload.size_bytes)}`)),
+      formable ? el("div", { class: "segmented compact", role: "radiogroup", "aria-label": `${title} as` },
+        view("Form", false), view("JSON", true)) : null),
     payload.truncated
       ? [
         el("p", { class: "muted" },
@@ -511,7 +587,8 @@ function payloadPanel(payload, title, key, name) {
           "since the payload was larger than the status logger's max_payload_bytes."),
         el("pre", { class: "json" }, payload.preview),
       ]
-      : jsonBox(payload.data, key, title, name));
+      : jsonBox(data, key, title, name, null, asForm ? valueView(data, key, schema) : null));
+  return panel;
 }
 
 function memoryCounts(used, learned, group) {
@@ -543,12 +620,16 @@ function lessonsPanel(node, lessons) {
       : el("p", { class: "muted" }, "Nothing: no output was rejected."));
 }
 
-// Input on the left, output on the right; name: the downloads' file name stem
-function payloadPair(input, output, key, name, titles = ["Input", "Output"]) {
-  return el("div", { class: "payload-pair" },
-    payloadPanel(input, titles[0], `${key}:input`, `${name}_input`),
-    payloadPanel(output, titles[1], `${key}:output`, `${name}_output`));
+// Input on the left, output on the right, with their schemas; name: the downloads' file name stem
+function payloadPair(input, output, key, name, schemas, titles = ["Input", "Output"]) {
+  return el("div", { class: "payload-pair" }, payloadPanels(input, output, key, name, schemas, titles));
 }
+function payloadPanels(input, output, key, name, schemas, titles = ["Input", "Output"]) {
+  return [payloadPanel(input, titles[0], `${key}:input`, `${name}_input`, schemas[0]),
+    payloadPanel(output, titles[1], `${key}:output`, `${name}_output`, schemas[1])];
+}
+// A node execution's schemas; a node without one still has a form, its fields named by their keys
+const nodeSchemas = (detail) => [detail.input_schema ?? {}, detail.output_schema ?? {}];
 
 function bytes(n) {
   if (n === null || n === undefined) return "";
@@ -1002,8 +1083,8 @@ function nodePanel(run, nodeId) {
     const input = detail.payloads.find((p) => p.kind === "input");
     const output = detail.payloads.find((p) => p.kind === "output");
     fill(data,
-      chosen.payloads?.length ? [payloadPanel(input, "Input", `panel:${chosen.node_run_id}:input`, `${run.run_id}_${nodeId}_input`),
-        payloadPanel(output, "Output", `panel:${chosen.node_run_id}:output`, `${run.run_id}_${nodeId}_output`)]
+      chosen.payloads?.length
+        ? payloadPanels(input, output, `panel:${chosen.node_run_id}`, `${run.run_id}_${nodeId}`, nodeSchemas(detail))
         : el("p", { class: "muted" }, "Input and output weren't captured for this node execution."),
       chosen.memory ? lessonsPanel(chosen, detail.lessons) : null);
   };
@@ -1144,7 +1225,7 @@ async function renderRun(run) {
       const input = detail.payloads.find((p) => p.kind === "input");
       const output = detail.payloads.find((p) => p.kind === "output");
       fill(cell,
-        expandedNodes.has(node.node_run_id) ? payloadPair(input, output, node.node_run_id, `${run.run_id}_${node.node_id}`) : null,
+        expandedNodes.has(node.node_run_id) ? payloadPair(input, output, node.node_run_id, `${run.run_id}_${node.node_id}`, nodeSchemas(detail)) : null,
         expandedMemory.has(node.node_run_id) ? lessonsPanel(node, detail.lessons) : null);
     };
     const entry = nodeDetail(run, node);
@@ -1334,7 +1415,8 @@ async function renderRun(run) {
               tbody)))],
           ["io", "Input & output", el("div", {},
             (run.payloads || []).length
-              ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id, ["Workflow input", "Workflow output"])
+              ? payloadPair(payloads["run:input"], payloads["run:output"], "run", run.run_id,
+                [run.input_schema, run.output_schema], ["Workflow input", "Workflow output"])
               : el("p", { class: "empty" },
                 "Inputs and outputs weren't captured for this run. To record them, create the status logger " +
                 "with WorkflowStatusLogger(capture_payloads=True)."))],
@@ -1571,6 +1653,55 @@ async function renderWorkflow(detail, params = new URLSearchParams()) {
 // captured input (?from_run=<run_id>: Re-run on a run page) or a file
 const runModes = new Map(); // workflow file -> "real" | "dry"
 const inputViews = new Map(); // workflow file -> "form" | "json"
+
+// The editor of a workflow's input: a form of its schema (if it has fields) or the JSON itself, the
+// same text either way. text() is that text, set(text) keeps a change; key: whose choice of view it is
+function inputEditor({ schema, key, text, set, filename }) {
+  const formable = Boolean(schema && (schema.properties || schema.type === "object"));
+  const root = el("div", { class: "input-editor" });
+  const draw = () => {
+    const view = formable ? (inputViews.get(key) || "form") : "json";
+    const choose = (value, label) => segment(view === value, label, () => { inputViews.set(key, value); draw(); });
+    const [note, say] = fieldNote();
+    let editor;
+    let box; // the JSON's textarea
+    let replace;
+    if (view === "form") {
+      let value;
+      try { value = JSON.parse(text()); } catch { value = {}; }
+      const state = { value };
+      editor = el("div", { class: "run-input-form" }, schemaForm(schema, state));
+      const keep = () => set(JSON.stringify(state.value ?? {}, null, 2));
+      editor.addEventListener("input", keep);
+      editor.addEventListener("change", keep);
+      replace = (pasted) => {
+        try {
+          window.studioLib.fieldValue({ type: "object" }, pasted);
+        } catch (error) {
+          say(error.message);
+          return;
+        }
+        set(pasted);
+        draw();
+      };
+    } else {
+      box = el("textarea", { class: "draft run-input", rows: "10", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
+      box.value = text();
+      box.addEventListener("input", () => set(box.value));
+      editor = box;
+      replace = (pasted) => { box.value = pasted; set(pasted); };
+    }
+    fill(root,
+      el("div", { class: "run-input-head" }, el("span", {}, "Input"),
+        formable ? el("div", { class: "segmented compact", role: "radiogroup", "aria-label": "Input as" },
+          choose("form", "Form"), choose("json", "JSON")) : null),
+      jsonActions("Workflow input", { text, filename, set: replace, box }),
+      note, editor);
+  };
+  draw();
+  return root;
+}
+
 const prefilled = new Set(); // "<file>:<run_id>": a past run's input loaded once, not again on redraws
 function runPanel(detail, params) {
   const run = detail.run;
@@ -1578,10 +1709,7 @@ function runPanel(detail, params) {
   const key = file ?? "draft";
   const definition = detail.definition || {};
   const examples = Array.isArray(definition.workflow_input?.examples) ? definition.workflow_input.examples : [];
-  const schema = detail.input_schema;
-  const formable = Boolean(schema && (schema.properties || schema.type === "object"));
   const mode = !file ? "dry" : runModes.get(key) || (run.available && !prefs().dryRunFirst ? "real" : "dry");
-  const inputView = formable ? (inputViews.get(key) || "form") : "json";
   const text = () => runInputs.get(key) ?? JSON.stringify(run.input ?? {}, null, 2);
   const message = el("div", {});
   const panel = el("aside", { class: "run-panel", "aria-label": "Run this workflow" });
@@ -1596,30 +1724,6 @@ function runPanel(detail, params) {
       if (input && !input.truncated && input.data !== undefined) setText(JSON.stringify(input.data, null, 2));
       else fill(message, el("p", { class: "muted" }, "That run's input wasn't captured, so the input is the example."));
     }, () => fill(message, el("p", { class: "error" }, "Can't load the run to re-run.")));
-  }
-
-  // The input: a schema form (its value written back as JSON text) or the JSON itself
-  let editor;
-  if (inputView === "form") {
-    let value;
-    try { value = JSON.parse(text()); } catch { value = {}; }
-    const state = { value };
-    const form = schemaForm(schema, state);
-    form.addEventListener("input", () => runInputs.set(key, JSON.stringify(state.value ?? {}, null, 2)));
-    form.addEventListener("change", () => runInputs.set(key, JSON.stringify(state.value ?? {}, null, 2)));
-    editor = el("div", { class: "run-input-form" }, form);
-  } else {
-    const box = el("textarea", { class: "draft run-input", rows: "10", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
-    box.value = text();
-    box.addEventListener("input", () => runInputs.set(key, box.value));
-    editor = el("div", {},
-      jsonActions("Workflow input", {
-        text: () => box.value,
-        filename: `${definition.workflow_id || "workflow"}_input.json`,
-        set: (value) => { box.value = value; runInputs.set(key, value); },
-        box,
-      }),
-      box);
   }
 
   const recentRuns = el("select", { "aria-label": "Load the input of a past run" }, el("option", { value: "" }, "From a past run…"));
@@ -1676,17 +1780,13 @@ function runPanel(detail, params) {
   icon(real ? "play" : "flask"),
   real ? (run.available ? `Run${run.model ? ` with ${run.model}` : ""}` : "Run (needs a model)") : "Start dry run");
 
-  // Either/or choices are segmented controls; each remembers its choice per workflow (key)
-  const segment = (current, choices, value, label) => el("button", {
-    type: "button", role: "radio", "aria-checked": String(current === value), class: current === value ? "seg on" : "seg",
-    onclick: () => { choices.set(key, value); redraw(); },
-  }, label);
+  const runMode = (value, label) => segment(mode === value, label, () => { runModes.set(key, value); redraw(); });
 
   fill(panel,
     el("h3", {}, file ? "Run this workflow" : "Dry run this draft"),
     file
       ? el("div", { class: "segmented", role: "radiogroup", "aria-label": "Run mode" },
-        segment(mode, runModes, "real", "Real run"), segment(mode, runModes, "dry", "Dry run"))
+        runMode("real", "Real run"), runMode("dry", "Dry run"))
       : el("p", { class: "muted small" }, "A draft runs as a dry run; save it to run it with a model."),
     real && !run.available
       ? el("p", { class: "notice warning" }, "No model is set up, so only dry runs can start. ",
@@ -1696,10 +1796,11 @@ function runPanel(detail, params) {
         : el("p", { class: "muted small" }, "Each task node answers with the smallest valid output for its schema: " +
           "check which nodes run and where data routing fails, without a model. Branches follow those placeholders."),
     run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
-    el("div", { class: "run-input-head" }, el("span", {}, "Input"),
-      formable ? el("div", { class: "segmented compact", role: "radiogroup", "aria-label": "Input as" },
-        segment(inputView, inputViews, "form", "Form"), segment(inputView, inputViews, "json", "JSON")) : null),
-    editor,
+    inputEditor({
+      schema: detail.input_schema, key, text,
+      set: (value) => runInputs.set(key, value),
+      filename: `${definition.workflow_id || "workflow"}_input.json`,
+    }),
     el("div", { class: "run-load" },
       examples.length > 1
         ? choice("", [["", "Example…"], ...examples.map((_, i) => [String(i), `Example ${i + 1}`])], (value) => {
@@ -2482,7 +2583,7 @@ function renderCreate(data) {
     rows: "16",
     spellcheck: "false",
     "aria-label": "Workflow definition (JSON)",
-    placeholder: "Start a New workflow, paste a workflow definition (JSON) here, open a file, or drop a .json file on this box.",
+    placeholder: "Start a New workflow, paste a workflow definition (JSON) here, upload a file, or drop a .json file on this box.",
   });
   textarea.value = draft.text;
 
@@ -2910,7 +3011,7 @@ function renderCreate(data) {
 // Import BPMN: reads a file, shows what it becomes and what can't be converted, and builds it
 function renderImportBpmn() {
   const box = el("textarea", { class: "draft", rows: "10", spellcheck: "false", "aria-label": "Process (BPMN XML)",
-    placeholder: "Open a .bpmn file, drop it here, or paste its XML." });
+    placeholder: "Upload a .bpmn file, drop it here, or paste its XML." });
   const outcome = el("div", { role: "status" });
   const refused = el("div", { role: "status" });
   const list = (title, items, attrs = {}) => (items.length
@@ -2994,7 +3095,7 @@ function renderCreateStart(data) {
 
   const showImport = () => {
     const box = el("textarea", { class: "draft", rows: "10", spellcheck: "false", "aria-label": "Workflow definition (JSON)",
-      placeholder: "Paste a workflow definition (JSON), open a file, or drop a .json file here." });
+      placeholder: "Paste a workflow definition (JSON), upload a file, or drop a .json file here." });
     const message = el("p", { class: "error", role: "status" });
     const open = () => {
       try {
@@ -3041,7 +3142,7 @@ function renderCreateStart(data) {
         `Copy one of ${templates.length} workflows, yours and the examples, and adapt it.`),
       card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
         "One task node to build on, with its input and output schemas set up."),
-      card({ onclick: showImport }, "file", "Import JSON", "Paste a definition, open a file or drop one."),
+      card({ onclick: showImport }, "file", "Import JSON", "Paste a definition, upload a file or drop one."),
       card({ href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")),
     more);
 }
@@ -3251,17 +3352,23 @@ async function renderInbox(data, filter, severity) {
       : el("p", { class: "empty" }, data.escalations.length ? `Nothing here with ${severity} severity.` : empty ?? ["Set your name in ", el("a", { href: "#/settings" }, "Settings"), " to claim escalations."]));
 }
 
-// A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of
+// The Studio's one form for JSON: of a workflow's input, a run's and its nodes' inputs and outputs, and
+// the Inbox's questions and answers. A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of
 // scalars); anything else is edited as JSON. Reads and writes state.value.
 // A field with choices (an enum, or "x-available": the available models or tools)
 // is a select; a list of such values, or of objects keyed by one, is a set of
 // checkboxes (at most maxItems), each chosen object with a form for its other fields.
 // A "readOnly" property, which the Studio fills in, has no field.
-function schemaForm(schema, state) {
-  const type = (s) => {
-    const t = Array.isArray(s?.type) ? s.type.find((x) => x !== "null") : s?.type;
-    return t ?? (s?.properties ? "object" : undefined);
-  };
+// Every field has Copy and Paste, a text field also Upload and a long text Download; what they put in fires "input".
+// With readKey the form only shows the value (readKey identifies it across refreshes, as in
+// jsonTree): the fields it has, also those the schema doesn't name, each with Copy. What is
+// nested deeper than FORM_DEPTH, or longer than FORM_ITEMS, is a JSON tree.
+const FORM_DEPTH = 3;
+const FORM_ITEMS = 50;
+let schemaFields = 0; // numbers the fields, for their labels
+function schemaForm(schema, state, readKey = null) {
+  const reading = readKey !== null;
+  const { schemaType: type, longText, fieldText, fieldValue } = window.studioLib;
   // The values a field may take: its enum (now) or its available IDs (once listed)
   const choices = (s) => (s?.enum ? Promise.resolve(s.enum) : availableSpec(s) ? availableIds(availableSpec(s)) : null);
   // The property that keys a list's objects (one marked "x-available"), or undefined
@@ -3282,11 +3389,85 @@ function schemaForm(schema, state) {
     });
     return box;
   };
-  const field = (s, get, set, label, required) => {
-    const t = type(s);
-    const caption = el("span", {}, label, required ? " *" : "", s.description ? el("div", { class: "muted" }, s.description) : null);
+  // A value to read that has no fields of its own to show
+  const shown = (value, path, plain) => {
+    if (value === null || value === "" || (typeof value === "object" && !Object.keys(value).length)) {
+      return el("div", { class: "value muted" }, "—");
+    }
+    if (typeof value !== "object") return el("div", { class: "value" }, String(value));
+    return plain ? el("ul", { class: "value" }, value.map((item) => el("li", {}, String(item))))
+      : el("div", { class: "value" }, jsonTree(value, path, 0, null, 0));
+  };
+  const field = (s, get, set, label, required, path = readKey, depth = 0) => {
+    const t = reading ? undefined : type(s);
     let input;
-    const options = choices(s);
+    const options = reading ? null : choices(s);
+    const itemKey = t === "array" && !choices(s.items) ? keyOf(s.items) : undefined;
+    const [note, say] = fieldNote();
+    let node; // the field, drawn anew with a pasted value
+    const use = async (text) => {
+      const allowed = await (t === "array" ? choices(itemKey ? s.items.properties[itemKey] : s.items) : options);
+      set(fieldValue(s, text, allowed, itemKey));
+      const next = field(s, get, set, label, required);
+      node.replaceWith(next);
+      next.dispatchEvent(new Event("input", { bubbles: true }));
+      next.querySelector("input, select, textarea")?.focus();
+    };
+    const paste = async () => {
+      let text;
+      try { text = await navigator.clipboard.readText(); } catch { throw new Error("Paste failed: use Ctrl+V"); }
+      await use(text);
+    };
+    const open = () => pickFile(".txt,.md,.csv,.json,.xml,.html,.log,text/*", async (file) => {
+      try {
+        const text = await file.text();
+        if (/[\0\uFFFD]/.test(text)) throw new Error(`${file.name} is not a text file (UTF-8)`);
+        await use(text);
+      } catch (error) { say(error.message); }
+    });
+    const actions = label ? el("div", { class: "field-actions" },
+      copyAction(label, () => fieldText(get()), say),
+      reading ? null : iconAction("paste", `Paste into ${label}`, paste, say),
+      // Reading, a text is long by its value; filling in, by what its schema allows
+      (reading ? typeof get() === "string" && (get().length > LONG_STRING || get().includes("\n")) : t === "string" && !options && longText(s))
+        ? downloadAction(label, get, say) : null,
+      t === "string" && !options
+        ? el("button", { type: "button", class: "icon field-action", title: `Upload a text file into ${label}`,
+          "aria-label": `Upload a text file into ${label}`, onclick: () => { say(""); open(); } }, icon("upload")) : null) : null;
+    // The label names the control beside the buttons; a set of checkboxes has none
+    const framed = (control, id = null) => {
+      if (id) control.id = id;
+      node = el("div", { class: "field" },
+        el("div", { class: "field-head" },
+          el(id ? "label" : "div", id ? { for: id } : {}, label, required ? " *" : "",
+            s.description ? el("div", { class: "muted" }, s.description) : null),
+          actions),
+        note, control);
+      return node;
+    };
+    // An object's fields, each part of its value
+    const fieldset = (names) => {
+      const properties = s.properties || {};
+      const value = () => (get() && typeof get() === "object" ? get() : {});
+      node = el("fieldset", { class: "schema-object" },
+        label ? el("legend", { class: "field-head" }, label, actions) : null, note,
+        names.map((name) => field(properties[name] ?? {},
+          () => value()[name],
+          (v) => { const next = { ...value() }; if (v === undefined) delete next[name]; else next[name] = v; set(next); },
+          properties[name]?.title || name, !reading && (s.required || []).includes(name), `${path}/${name}`, depth + 1)));
+      return node;
+    };
+    if (reading) {
+      const value = get();
+      const small = depth < FORM_DEPTH && value !== null && typeof value === "object" && Object.keys(value).length <= FORM_ITEMS;
+      if (small && hasFields(value)) { // in the schema's order, then the others
+        return fieldset([...new Set([...Object.keys(s.properties || {}), ...Object.keys(value)])].filter((name) => Object.hasOwn(value, name)));
+      }
+      const plain = Array.isArray(value) && value.every((item) => item === null || typeof item !== "object");
+      return framed(small && Array.isArray(value) && value.length && !plain
+        ? el("div", {}, value.map((item, i) => field(s.items ?? {}, () => item, null, `${label} ${i + 1}`, false, `${path}/${i}`, depth + 1)))
+        : shown(value, path, plain));
+    }
     if (options) {
       let values = [];
       input = el("select", { onchange: () => set(values[input.selectedIndex - 1]) }, el("option", { value: "" }, "—"));
@@ -3297,7 +3478,7 @@ function schemaForm(schema, state) {
       });
     } else if (t === "array" && (choices(s.items) || keyOf(s.items))) {
       const list = () => (Array.isArray(get()) ? get() : []);
-      const key = choices(s.items) ? null : keyOf(s.items);
+      const key = itemKey ?? null;
       const idOf = (item) => (key ? item?.[key] : item);
       const box = el("div", {});
       const render = () => fill(box, checkboxes(choices(key ? s.items.properties[key] : s.items),
@@ -3314,7 +3495,7 @@ function schemaForm(schema, state) {
             (next) => set(list().map((i) => (idOf(i) === v ? { ...next, [key]: v } : i))), "", false);
         } : null));
       render();
-      return el("div", { class: "field" }, caption, box);
+      return framed(box);
     } else if (t === "boolean") {
       input = el("input", { type: "checkbox", onchange: () => set(input.checked) });
       input.checked = get() === true;
@@ -3323,7 +3504,7 @@ function schemaForm(schema, state) {
         oninput: () => set(input.value === "" ? undefined : Number(input.value)) });
       input.value = get() ?? "";
     } else if (t === "string") {
-      const long = !s.maxLength || s.maxLength > 120;
+      const long = longText(s);
       input = el(long ? "textarea" : "input", { rows: "3", class: long ? "draft" : "",
         oninput: () => set(input.value === "" ? undefined : input.value) });
       input.value = get() ?? "";
@@ -3335,18 +3516,13 @@ function schemaForm(schema, state) {
         } });
       input.value = (get() || []).join("\n");
     } else if (t === "object" && s.properties) {
-      const value = () => (get() && typeof get() === "object" ? get() : {});
-      return el("fieldset", { class: "schema-object" }, label ? el("legend", {}, label) : null,
-        Object.entries(s.properties).filter(([, sub]) => !sub.readOnly).map(([key, sub]) => field(sub,
-          () => value()[key],
-          (v) => { const next = { ...value() }; if (v === undefined) delete next[key]; else next[key] = v; set(next); },
-          sub.title || key, (s.required || []).includes(key))));
+      return fieldset(Object.keys(s.properties).filter((name) => !s.properties[name].readOnly));
     } else {
       input = el("textarea", { class: "draft", rows: "4", spellcheck: "false", placeholder: "JSON",
         oninput: () => { try { set(JSON.parse(input.value)); input.classList.remove("invalid"); } catch { input.classList.add("invalid"); } } });
       input.value = get() === undefined ? "" : JSON.stringify(get(), null, 2);
     }
-    return el("label", { class: "field" }, caption, input);
+    return framed(input, `schema-field-${++schemaFields}`);
   };
   return field(schema, () => state.value, (v) => { state.value = v; }, "", false);
 }
@@ -3425,7 +3601,7 @@ function questionCard(e, message, title, ended) {
     title,
     e.message ? el("p", { class: "escalation-message" }, e.message) : null,
     e.context !== null && e.context !== undefined
-      ? el("div", { class: "json" }, jsonTree(e.context, `escalation:${e.escalation_id}`, 0, null, 2)) : null,
+      ? valueView(e.context, `escalation:${e.escalation_id}`) : null,
     active
       ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
         el("div", { class: "answer-actions", role: "group", "aria-label": "Answer" }, buttons), area]
@@ -3455,7 +3631,8 @@ function renderEscalation(e) {
         questionCard(e, message, null, e.resolution
           ? [el("p", {}, `${e.resolution.responder} chose `, el("strong", {}, e.resolution.action), ` (${e.resolution.outcome}).`),
             e.resolution.response !== null && e.resolution.response !== undefined
-              ? el("div", { class: "json" }, jsonTree(e.resolution.response, `resolution:${e.escalation_id}`, 0, null, 2))
+              ? valueView(e.resolution.response, `resolution:${e.escalation_id}`,
+                e.actions.find((action) => action.id === e.resolution.action)?.response_schema)
               : null]
           : el("p", { class: "muted" }, `This escalation was ${e.status}.`))),
       el("div", { class: "panel-slot" }, el("aside", { class: "node-panel", "aria-label": "About this escalation" },

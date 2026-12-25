@@ -27,8 +27,9 @@ function finishedSeen() {
 }
 
 // A labelled form row; hint below the control
-function settingRow(label, control, hint) {
-  return el("label", { class: "setting" },
+// tag: "div" for a control with labels and buttons of its own
+function settingRow(label, control, hint, tag = "label") {
+  return el(tag, { class: "setting" },
     el("span", { class: "setting-label" }, label),
     control,
     hint ? el("span", { class: "muted setting-hint" }, hint) : null);

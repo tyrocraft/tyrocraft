@@ -29,8 +29,8 @@ After 20 messages the assistant builds from what it knows so far.
 
 This needs an AI model, which writes the instructions for each step. The steps, their order and the branches are taken from your drawing.
 
-1. Click **Import BPMN** and open the `.bpmn` file. The steps found in it are listed.
-2. Check **The workflow will not have**, if it is there: these parts of the drawing can't be built, such as a timer or an arrow back to an earlier step. Change the drawing and open it again, or go on without them.
+1. Click **Import BPMN** and upload the `.bpmn` file. The steps found in it are listed.
+2. Check **The workflow will not have**, if it is there: these parts of the drawing can't be built, such as a timer or an arrow back to an earlier step. Change the drawing and upload it again, or go on without them.
 3. Click **Clarify and build**. A chat asks about what the drawing leaves open, such as what goes in and how a decision is made. Answer, and click **Build** when you are done. The chat can't add or remove steps: change the drawing for that, or edit the finished workflow. To skip the chat, click **Build without questions**.
 4. Wait until **Your workflow** shows the result, and click **Create as new workflow** to check, try and save it.
 

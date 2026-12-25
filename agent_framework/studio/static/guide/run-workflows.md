@@ -16,7 +16,8 @@ You don't have to type everything:
 
 - **Example** fills in the workflow's example.
 - **From a past run…** uses the input of an earlier run.
-- **JSON** instead of **Form** lets you paste the input or open a file, if someone gave you one.
+- **Paste** and **Upload** above the form fill in the whole input, if someone gave you one as JSON. **JSON** instead of **Form** shows it as text.
+- The small buttons beside a field's name copy its value, paste into it, or fill a text field from a text file such as `.txt` or `.md`. A long text can be downloaded too.
 
 If the run can't start, the reasons are listed under the button. **Run (needs a model)** means that no model is set up: ask the person who looks after your Studio.
 
@@ -44,7 +45,7 @@ The buttons above the list show one group at a time: **Running** includes queued
 
 The box at the top of the run's page says what happened. Below it:
 
-- **Input & output** has what went in and the result. **Copy** and **Download** are in the corner of each.
+- **Input & output** has what went in and the result, as a form with a copy button for each field, or as **JSON**. **Copy** and **Download** for all of it are in the corner of each.
 - **Graph** shows the steps. Click one to see what it received and what it answered.
 - **Timeline** shows how long each step took.
 
@@ -60,7 +61,7 @@ A schedule starts a real run by itself, such as every weekday at 9:00.
 2. Choose the **Workflow**.
 3. Enter the time under **Cron**. The Studio shows in words what you typed, such as *At 09:00 on weekdays*.
 4. Enter your **Time zone**, such as `Europe/Berlin`, unless the one shown is right.
-5. Check the **Input**: every run gets the same.
+5. Check the **Input**, filled in as for a single run: every run gets the same.
 6. Click **Create schedule**.
 
 <!-- screenshot: schedule | The form of a new schedule for every weekday at 9:00 -->

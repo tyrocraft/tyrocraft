@@ -108,7 +108,8 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
   const overlap = el("select", {}, Object.entries(OVERLAP_LABELS).map(([value, text]) =>
     el("option", { value, ...((schedule?.overlap ?? "skip") === value ? { selected: "" } : {}) }, text)));
   const enabled = toggle(schedule?.enabled ?? true, "Enabled");
-  const input = el("textarea", { class: "draft run-input", rows: "6", spellcheck: "false", "aria-label": "Workflow input (JSON)" });
+  let inputText = schedule ? JSON.stringify(schedule.input, null, 2) : "{}";
+  let input = el("div", { class: "input-editor" }); // drawn once its workflow is loaded
   const hint = el("span", { class: "schedule-check" });
   const words = el("strong", { class: "cron-words", "aria-live": "polite" }); // the expression in words
   const say = () => { words.textContent = window.studioLib.cronText(cron.value) ?? ""; };
@@ -116,10 +117,18 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
   say();
   const message = el("div", {});
 
-  const fillInput = async () => { // the workflow's example input, as on its Run form
-    try {
-      input.value = JSON.stringify((await fetchJson(`api/workflows/${workflowPath(file.value)}`)).run?.input ?? {}, null, 2);
-    } catch { input.value = "{}"; }
+  // The input's editor as on the workflow's Run form; example: start from the workflow's
+  const loadInput = async (example) => {
+    const chosen = file.value;
+    const detail = await fetchJson(`api/workflows/${workflowPath(chosen)}`).catch(() => null);
+    if (file.value !== chosen) return; // another was chosen meanwhile
+    if (example) inputText = JSON.stringify(detail?.run?.input ?? {}, null, 2);
+    const editor = inputEditor({
+      schema: detail?.input_schema, key: chosen, text: () => inputText, set: (text) => { inputText = text; },
+      filename: `${detail?.definition?.workflow_id || "workflow"}_input.json`,
+    });
+    input.replaceWith(editor);
+    input = editor;
   };
   const check = async () => {
     if (!cron.value.trim()) { fill(hint); return; }
@@ -135,15 +144,15 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
       `Runs at most every ${interval(result.interval_seconds)}; ${p95}.`,
       result.too_often ? " Choose a longer interval, or allow overlapping runs." : ""));
   };
-  file.addEventListener("change", () => { fillInput(); check(); });
+  file.addEventListener("change", () => { loadInput(true); check(); });
   for (const control of [cron, timezone]) control.addEventListener("change", check);
-  if (schedule) input.value = JSON.stringify(schedule.input, null, 2); else fillInput();
+  loadInput(!schedule);
   if (schedule) check();
 
   const save = async () => {
     let workflowInput;
     try {
-      workflowInput = JSON.parse(input.value);
+      workflowInput = JSON.parse(inputText);
     } catch (error) {
       fill(message, el("p", { class: "error" }, `The input is not JSON: ${error.message}`));
       return;
@@ -164,7 +173,7 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
       words, " minute hour day-of-month month day-of-week, e.g. 0 9 * * 1-5 (weekdays at 9:00). ", hint)),
     settingRow("Time zone", timezone, `IANA name, e.g. Europe/Berlin; empty: ${defaultTimezone}`),
     settingRow("Overlap", overlap, "When a run comes due while the last one is still running or waiting"),
-    settingRow("Input", input, "The workflow input of every run (JSON)"),
+    settingRow("Input", input, "The workflow input of every run", "div"),
     settingRow("Enabled", enabled),
     el("div", { class: "create-actions setting-actions" },
       el("button", { class: "primary", onclick: save }, icon(schedule ? "save" : "plus"), schedule ? "Save" : "Create schedule"),

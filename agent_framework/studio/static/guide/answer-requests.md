@@ -47,7 +47,7 @@ Failed runs are listed unless you switch them off. For successful ones too, swit
 
 The buttons depend on the workflow. The run goes on as soon as you have answered, and an answer can't be changed afterwards.
 
-**Answers with a form.** Some answers, such as *Edit and approve*, open a form first. Fields may already be filled in, for example with the draft, and those marked * are required. Nothing is sent until you click **Submit**; if something is missing or wrong, the Studio says what.
+**Answers with a form.** Some answers, such as *Edit and approve*, open a form first. Fields may already be filled in, for example with the draft, and those marked * are required. The small buttons beside a field's name copy its value, paste into it, or fill a text field from a text file. Nothing is sent until you click **Submit**; if something is missing or wrong, the Studio says what.
 
 <!-- screenshot: edit-answer | The form of Edit and approve, filled in with the drafted reply -->
 

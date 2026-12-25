@@ -426,6 +426,57 @@ def test_answer_forms_start_from_the_context_fields_of_the_same_name_and_type() 
 
 
 @needs_node
+def test_a_form_fields_text_is_copied_and_pasted_by_its_type() -> None:
+    texts = {"type": "array", "items": {"type": "string"}}
+    listed = {"type": "array", "items": {"type": "integer"}}
+    objects = {"type": "array", "items": {"type": "object"}}
+    cases: List[Tuple[Dict[str, Any], Any, str]] = [
+        ({"type": "string"}, "two\nlines ", "two\nlines "),
+        ({"type": ["null", "integer"]}, 3, "3"),
+        ({"type": "boolean"}, False, "false"),
+        (texts, ["a", "b"], "a\nb"),
+        (texts, ["a\nb", "c"], json.dumps(["a\nb", "c"], indent=2)),
+        (listed, [1, 2], "1\n2"),
+        (objects, [{"a": 1}], json.dumps([{"a": 1}], indent=2)),
+        ({"properties": {}}, {"a": None}, json.dumps({"a": None}, indent=2)),
+    ]
+    assert _lib(*[("fieldText", [value]) for _, value, _ in cases]) == [t for *_, t in cases]
+    assert _lib(*[("fieldValue", [s, text]) for s, _, text in cases]) == [v for _, v, _ in cases]
+    short = {"type": "string", "maxLength": 50}
+    keyed = [{"id": "x"}]
+    assert _lib(
+        ("fieldText", [None]),
+        ("fieldValue", [short, " one\n line \n"]),
+        ("fieldValue", [{"enum": [1, "b"]}, "1", [1, "b"]]),
+        ("fieldValue", [objects, json.dumps(keyed), ["x"], "id"]),
+    ) == ["", "one line", 1, keyed]
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("arguments", "problem"),
+    [
+        ([{"type": "string"}, "  "], "no text"),
+        ([{"type": "integer"}, "1.5"], "Not a whole number"),
+        ([{"type": "number"}, "x"], "Not a number"),
+        ([{"type": "boolean"}, "yes"], "Not true or false"),
+        ([{"type": "string"}, "c", ["a", "b"]], "Not one of the choices: c"),
+        ([{"type": "object"}, "[1]"], "Not a JSON object"),
+        ([{"type": "object"}, "{"], "Not JSON"),
+        ([{"type": "array", "items": {"type": "object"}}, "{}"], "Not a JSON list"),
+        ([{"type": "array", "items": {"type": "integer"}}, "1\nx"], "Not a number"),
+        ([{"type": "array", "items": {"type": "string"}, "maxItems": 1}, "a\nb"], "More than 1"),
+        ([{"type": "array", "items": {"type": "object"}}, '[{"id": "y"}]', ["x"], "id"], "choices"),
+    ],
+)
+def test_pasted_text_that_does_not_fit_a_form_field_is_refused(
+    arguments: List[Any], problem: str
+) -> None:
+    with pytest.raises(AssertionError, match=problem):
+        _lib(("fieldValue", arguments))
+
+
+@needs_node
 def test_nodes_to_look_at_come_first() -> None:
     def node(node_id: str, failed: Any, first_pass: Any = None) -> Dict[str, Any]:
         older = {"failure_rate": 0.9, "first_pass_rate": 0.1}
@@ -666,12 +717,21 @@ def _function(source: str, name: str) -> str:
 
 def test_run_panel_choices_are_segmented_and_kept_per_workflow() -> None:
     app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    panel = app.split("const runModes = new Map()", 1)[1].split("\n}\n", 1)[0]
+    panel = _function(app, "inputEditor") + _function(app, "runPanel")
     # The choice is stored under the workflow's key, not under the choice itself
-    assert "choices.set(key, value)" in panel
-    assert "runModes.set(key, key)" not in panel and "inputViews.set(key, key)" not in panel
+    assert "runModes.set(key, value)" in panel and "inputViews.set(key, value)" in panel
     assert panel.count('class: "segmented') == 2
     assert '"chip on"' not in panel
+
+
+def test_one_form_component_shows_and_edits_json() -> None:
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert app.count('"schema-object"') == 1
+    assert "schemaForm(" in _function(app, "inputEditor")  # the Run panel and schedules
+    assert "schemaForm(" in _function(app, "valueView")
+    for shown in ("payloadPanel", "questionCard", "renderEscalation"):
+        assert "valueView(" in _function(app, shown), shown
+    assert "schemaForm(" in _function(app, "answerControls")
 
 
 def test_page_frame_is_shared() -> None:
@@ -1096,6 +1156,13 @@ def test_every_icon_is_defined_once_in_icons_js() -> None:
         assert not re.search("<svg|[▸▾↗\U0001f300-\U0001faff]", scripts[name]), name
 
 
+def test_every_upload_has_the_shared_icon() -> None:
+    code = "".join(p.read_text(encoding="utf-8") for p in STATIC_DIR.glob("*.js"))
+    assert code.count('{ type: "file"') == 1  # files are only chosen through pickFile
+    uploads = code.count("pickFile(") - code.count("function pickFile(")
+    assert uploads == code.count('icon("upload")') == 2  # a whole JSON or BPMN text, and a field
+
+
 _ICON_SCRIPT = r"""
 const { chromium } = require("playwright");
 const [url, definition] = process.argv.slice(1);
@@ -1489,10 +1556,15 @@ const [url, shots] = process.argv.slice(1);
   await page.locator(".empty").waitFor();
   await page.goBack();
   await cron.waitFor();
-  await page.waitForFunction(() => document.querySelector("main textarea").value); // the example input, once loaded
+  // The example input, once loaded: a form of the workflow's input schema, or its JSON
+  await page.locator(".input-editor .run-input-form textarea").first().waitFor();
+  out.inputLabels = await page.locator(".input-editor .field label").allTextContents();
+  await form.getByRole("radio", { name: "JSON" }).click();
+  out.inputJson = JSON.parse(await page.getByLabel("Workflow input (JSON)").inputValue());
+  await form.getByRole("radio", { name: "Form" }).click();
   await cron.fill("nonsense");
   await button("Create schedule").click();
-  await form.locator(".error, .problem").first().waitFor(); // a refused schedule keeps the form
+  await form.locator(".error:not(.field-note), .problem").first().waitFor(); // a refused schedule keeps the form
   await cron.fill("0 9 * * 1-5");
   await shot("schedule-new");
   await button("Create schedule").click();
@@ -1545,6 +1617,7 @@ def test_schedules_are_created_and_edited_on_their_own_page(tmp_path: Path) -> N
     assert out["atFirst"] == 0  # the list has no form
     assert out["new"] == ["#/schedules/new", "Schedules/New schedule", "Schedules"]
     assert out["edited"] == ["Edit schedule", "0 9 * * 1-5"]
+    assert out["inputLabels"] and isinstance(out["inputJson"], dict) and out["inputJson"]
     assert out["afterCreate"] == out["afterSave"] == "#/schedules"
     assert "doesn't exist" in out["gone"]
     assert out["phoneOverflow"] <= 0
@@ -1618,7 +1691,7 @@ def test_analytics_has_a_row_per_node_that_opens_its_charts(tmp_path: Path) -> N
 
 _ANSWER_SCRIPT = r"""
 const { chromium } = require("playwright");
-const [url, run] = process.argv.slice(1);
+const [url, run, shots] = process.argv.slice(1);
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
@@ -1653,6 +1726,8 @@ const [url, run] = process.argv.slice(1);
     return [Math.abs(box("section.answer").bottom - box(".node-panel").bottom) < 1,
       Math.abs(box(".graph-tools > .btn-group").left - box(".node-panel").left) < 1.6];
   });
+  out.contextForm = await page.locator(".answer > .value-form > fieldset > .field, .answer > .value-form > fieldset > fieldset").count();
+  if (shots) await page.screenshot({ path: `${shots}/inbox-form.png` });
   out.events = await page.locator("table.history tbody tr").first().locator("td").allTextContents();
   // The edit form starts from the drafted reply; what is typed survives closing the form
   const edit = page.locator(".answer-actions button", { hasText: "Edit and approve" });
@@ -1686,7 +1761,7 @@ def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) ->
         _open_escalation(client, run_id)
         with _serving(client.app) as url:
             done = subprocess.run(
-                ["node", "-e", _ANSWER_SCRIPT, url, run_id],
+                ["node", "-e", _ANSWER_SCRIPT, url, run_id, os.environ.get("STUDIO_SHOTS", "")],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -1703,6 +1778,7 @@ def test_answers_that_fail_the_node_stand_apart_and_ask_first(tmp_path: Path) ->
     assert out["aligned"] == [True, True]
     assert out["events"][1:] == ["created", "", ""]
     assert out["context"]["reply"]
+    assert out["contextForm"] == len(out["context"])  # a read-only form, a field for each
     assert out["prefilled"] == [out["context"]["reply"], ["Filled in from the context: reply"]]
     assert out["edited"] == "Better"
     assert len(out["asked"]) == 2 and "fails the node review_reply" in out["asked"][0]
@@ -2164,3 +2240,174 @@ def test_lessons_are_approved_in_the_inbox_and_managed_on_the_analytics_page(
         assert lessons == {"Answer briefly.": (False, "kim"), "Say yes or no.": (True, None)}
         assert len(memory.lessons("other")) == 1  # merged
         assert memory.count_old() == 0
+
+
+_FORM_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, run, node, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const context = await browser.newContext({ viewport: { width: 1400, height: 1000 }, permissions: ["clipboard-read", "clipboard-write"] });
+  const page = await context.newPage();
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(String(error)));
+  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  const copy = (text) => page.evaluate((t) => navigator.clipboard.writeText(t), text);
+  const shot = (name) => shots && page.screenshot({ path: `${shots}/${name}.png` });
+
+  // The input form: a field's Copy, Paste and Upload, then the whole form's Paste
+  await page.goto(`${url}/#/workflows/form.json`);
+  const panel = page.locator(".run-panel");
+  const button = (name) => panel.getByRole("button", { name, exact: true });
+  const text = panel.getByRole("textbox", { name: "Long text" });
+  await text.fill("typed");
+  await button("Copy Long text").click();
+  await page.waitForFunction(async () => await navigator.clipboard.readText() === "typed");
+  await copy("pasted\ntext");
+  await button("Paste into Long text").click();
+  await page.waitForFunction(() => document.querySelector(".run-input-form textarea").value === "pasted\ntext");
+  out.focused = await text.evaluate((e) => e === document.activeElement);
+  const open = async (file) => {
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button("Upload a text file into Long text").click()]);
+    await chooser.setFiles(file);
+  };
+  await open({ name: "a.pdf", mimeType: "application/pdf", buffer: Buffer.from([0x25, 0x00, 0xff]) });
+  const note = panel.locator(".field-note:not(:empty)");
+  await note.waitFor();
+  out.binary = [await note.textContent(), await text.inputValue()];
+  await open({ name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("from a file") });
+  await page.waitForFunction(() => document.querySelector(".run-input-form textarea").value === "from a file");
+  const download = async (scope) => {
+    const [file] = await Promise.all([page.waitForEvent("download"), scope.getByRole("button", { name: "Download Long text as a text file" }).click()]);
+    return [file.suggestedFilename(), require("fs").readFileSync(await file.path(), "utf8")];
+  };
+  out.download = await download(panel);
+  out.downloads = await panel.getByRole("button", { name: /^Download .* as a text file$/ }).count();
+  await copy("many");
+  await button("Paste into count").click();
+  await note.waitFor();
+  out.refused = await note.textContent();
+  await copy("7");
+  await button("Paste into count").click();
+  await page.waitForFunction(() => document.querySelector(".run-input-form input[type=number]").value === "7");
+  await copy("formal");
+  await button("Paste into tone").click();
+  await page.waitForFunction(() => document.querySelector(".run-input-form select").value === "formal");
+  await copy('{"city": "Bonn"}');
+  await button("Paste into place").click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".run-input-form fieldset fieldset input")].some((e) => e.value === "Bonn"));
+  await panel.getByRole("textbox", { name: "Long text" }).click(); // its label, not a button, names it
+  await shot("form-input");
+  // The panel's buttons end or start on the middle of the side column, as the page's actions do
+  out.labels = await panel.locator(".json-actions button").allTextContents();
+  out.offGrid = await page.evaluate(() => {
+    const box = (e) => e.getBoundingClientRect();
+    const column = box(document.querySelector(".run-panel"));
+    const middle = column.x + column.width / 2;
+    const pairs = [...document.querySelectorAll(".run-panel .json-actions .btn-group")].map((e) => box(e.lastElementChild).x);
+    return [...pairs, box(document.querySelector(".run-panel .run-input-head .segmented")).x]
+      .filter((x) => Math.abs(x - middle) > 1.6);
+  });
+  await button("Copy").click();
+  await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith("{"));
+  out.whole = JSON.parse(await copied());
+  await copy("[1]");
+  await button("Paste").click();
+  await note.waitFor();
+  out.notAnObject = await note.textContent();
+  await copy('{"text": "all of it"}');
+  await button("Paste").click();
+  await page.waitForFunction(() => document.querySelector(".run-input-form textarea").value === "all of it");
+
+  // A run's input and output as forms, or JSON
+  await page.goto(`${url}/#/runs/${run}?tab=io`);
+  const input = page.locator(".payload", { has: page.locator("h4", { hasText: "Workflow input" }) });
+  await input.locator(".value-form").first().waitFor();
+  out.shown = await input.locator(".value-form .field-head").allTextContents();
+  out.values = await input.locator(".value").allTextContents();
+  await input.getByRole("button", { name: "Copy Long text" }).click();
+  await page.waitForFunction(async () => await navigator.clipboard.readText() === "Hello\\nworld");
+  out.runDownload = await download(input);
+  out.runDownloads = await input.getByRole("button", { name: /^Download .* as a text file$/ }).count();
+  out.inputs = await input.locator("input, textarea").count();
+  await shot("form-run");
+  await input.getByRole("radio", { name: "JSON" }).click();
+  await input.locator(".json-node").first().waitFor();
+  out.asJson = await input.locator(".value-form").count();
+  out.outputForms = await page.locator(".payload", { has: page.locator("h4", { hasText: "Workflow output" }) }).locator(".value-form").count();
+
+  // A node's, in its panel
+  await page.getByRole("tab", { name: "Graph" }).click();
+  await page.locator(`svg.graph g.node[data-node-id="${node}"]`).first().click();
+  await page.locator(".node-panel .value-form").first().waitFor();
+  out.node = await page.locator(".node-panel .payload h4").allTextContents();
+  await shot("form-node");
+  await page.setViewportSize({ width: 390, height: 844 });
+  out.phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_inputs_and_outputs_are_forms_whose_fields_copy_and_paste(tmp_path: Path) -> None:
+    workflow = json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text(encoding="utf-8"))
+    workflow["workflow_id"] = "form"
+    fields = {
+        "text": {"type": "string", "title": "Long text", "description": "What to sum up"},
+        "count": {"type": "integer"},
+        "tone": {"enum": ["formal", "casual"]},
+        "place": {"type": "object", "properties": {"city": {"type": "string", "maxLength": 80}}},
+    }
+    schema = {"type": "object", "properties": fields, "required": ["text"]}
+    example = {"place": {"city": "Rome"}, "count": 2, "text": "Hello\nworld"}
+    workflow["workflow_input"] = {
+        "schema": {"source_type": "inline", "inline": schema},
+        "examples": [example],
+    }
+    [node] = workflow["nodes"]
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "form.json").write_text(json.dumps(workflow), encoding="utf-8")
+    app = create_app(tmp_path / "status.sqlite", workflows)
+    with TestClient(app) as client, _serving(app) as url:
+        started = _start(client, "form.json", input=example, dry_run=True)
+        assert started.status_code == 202, started.text
+        run_id = started.json()["run_id"]
+        run = _finished(client, run_id, timeout=30)
+        assert run["input_schema"]["properties"]["text"]["title"] == "Long text"
+        shots = os.environ.get("STUDIO_SHOTS", "")
+        done = subprocess.run(
+            ["node", "-e", _FORM_SCRIPT, url, run_id, node["node_id"], shots],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["errors"] == []
+    assert out["focused"]
+    assert out["binary"] == ["a.pdf is not a text file (UTF-8)", "pasted\ntext"]
+    assert out["download"] == ["Long_text.txt", "from a file"]
+    assert out["downloads"] == 1  # city is short
+    assert out["runDownload"] == ["Long_text.txt", "Hello\nworld"]
+    assert out["runDownloads"] == 1
+    assert out["refused"] == "Not a number"
+    assert out["whole"] == {
+        "text": "from a file",
+        "count": 7,
+        "tone": "formal",
+        "place": {"city": "Bonn"},
+    }
+    assert out["labels"] == ["Copy", "Paste", "Download", "Upload"]
+    assert out["offGrid"] == []
+    assert out["notAnObject"] == "Not a JSON object"
+    # In the schema's order, by its titles
+    assert out["shown"] == ["Long textWhat to sum up", "count", "place", "city"]
+    assert out["values"] == ["Hello\nworld", "2", "Rome"]
+    assert out["inputs"] == 0  # read-only
+    assert out["asJson"] == 0 and out["outputForms"] > 0
+    assert [title.split()[0] for title in out["node"]] == ["Input", "Output"]
+    assert out["phoneOverflow"] <= 0

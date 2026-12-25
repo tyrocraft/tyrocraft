@@ -41,6 +41,7 @@ from ..core.nosql_engine import NoSQLEngine
 from ..core.records import WORKER_STOPPED
 from ..core.resume import Plan
 from ..core.schema_loader import SchemaLoader
+from ..core.schema_resolver import SchemaResolver
 from ..core.status_logger import (
     ABANDONED,
     CANCELLED,
@@ -427,8 +428,33 @@ def get_run(ctx: "AppContext", run_id: str) -> Run:
             "workflow_file": entry["file"] if entry else None,
             "diagram": diagram(entry["definition"], statuses, rejected) if entry else None,
             "graph": graph(entry["definition"], statuses, rejected) if entry else None,
+            **(_payload_schemas(ctx, entry["definition"]) if entry and payloads else {}),
         }
     )
+
+
+def _payload_schemas(
+    ctx: "AppContext", definition: Record, node_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """The resolved ``input_schema`` and ``output_schema`` of a workflow, or of its task
+    node ``node_id``; without those it doesn't have or that can't be resolved."""
+    if node_id is None:
+        owner = {
+            f"{kind}_schema": definition.get(f"workflow_{kind}", {}).get("schema")
+            for kind in ("input", "output")
+        }
+    else:
+        node: Record = next((n for n in definition["nodes"] if n.get("node_id") == node_id), {})
+        owner = node.get("agent_component") or {}
+    resolver = SchemaResolver(ctx.schema_loader(ctx.catalog()))
+    schemas = {}
+    for key in ("input_schema", "output_schema"):
+        if owner.get(key):
+            try:
+                schemas[key] = resolver.resolve_schema(owner[key], node_id=node_id)
+            except Exception as e:  # the page names the fields by their keys, or shows JSON
+                logger.debug("No %s to show payloads with: %s", key, e)
+    return schemas
 
 
 def _descendants(status: WorkflowStatusLogger, run_id: str) -> List[RunSummary]:
@@ -462,6 +488,12 @@ def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
         payloads = status_logger.get_payloads(run_id, node_run_id)
         tool_calls = status_logger.get_tool_calls(run_id, node_run_id)
         memory = status_logger.get_node_memory(run_id, node_run_id)
+        run = status_logger.get_run(run_id, include_nodes=False) if payloads else None
+    entry = (
+        by_id_and_version(ctx.workflow_files()).get((run.workflow_id, str(run.version)))
+        if run
+        else None
+    )
     lessons = (
         Lessons(
             used=memory.used,
@@ -473,7 +505,13 @@ def get_node_run(ctx: "AppContext", run_id: str, node_run_id: str) -> NodeRun:
         else None
     )
     return NodeRun.model_validate(
-        {**dump(node), "payloads": payloads, "tool_call_records": tool_calls, "lessons": lessons}
+        {
+            **dump(node),
+            "payloads": payloads,
+            "tool_call_records": tool_calls,
+            "lessons": lessons,
+            **(_payload_schemas(ctx, entry["definition"], node.node_id) if entry else {}),
+        }
     )
 
 

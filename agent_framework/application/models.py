@@ -936,12 +936,20 @@ class Run(RunSummary):
     workflow_file: Optional[str] = Field(description="None when not in the catalog")
     diagram: Optional[str]
     graph: Optional[Graph]
+    input_schema: Optional[Object] = Field(
+        None, description="Of its workflow, to show the captured payloads as a form"
+    )
+    output_schema: Optional[Object] = None
 
 
 class NodeRun(RunNode):
     """``GET /api/runs/{run_id}/nodes/{node_run_id}``: one node execution."""
 
     payloads: List[Payload]
+    input_schema: Optional[Object] = Field(
+        None, description="Of a task node, to show the captured payloads as a form"
+    )
+    output_schema: Optional[Object] = None
     tool_call_records: List[ToolCall]
     lessons: Optional[Lessons] = Field(description="used, learned and attempts, if any")
 

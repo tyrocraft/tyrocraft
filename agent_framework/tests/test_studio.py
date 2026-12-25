@@ -760,6 +760,39 @@ def test_run_detail_has_captured_payloads(store_path: Path) -> None:
     assert node_payloads["input"]["size_bytes"] == next(
         p["size_bytes"] for p in node["payloads"] if p["kind"] == "input"
     )
+    # With the schemas that name their fields
+    assert "text" in run["input_schema"]["properties"]
+    assert run["output_schema"] == {"type": "object"}  # as the workflow declares it
+    assert "text" in detail["input_schema"]["properties"]
+    assert set(node_payloads["output"]["data"]) == set(detail["output_schema"]["properties"])
+
+
+def test_payloads_without_a_definition_have_no_schemas(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_framework.application import runs as runs_uc
+
+    run_id = _record(store_path, "single_task_summary", capture=True)
+    monkeypatch.setattr(runs_uc, "by_id_and_version", lambda entries: {})
+    with TestClient(create_app(store_path, EXAMPLES_DIR)) as client:
+        run = client.get(f"/api/runs/{run_id}").json()
+        node_run_id = run["nodes"][0]["node_run_id"]
+        detail = client.get(f"/api/runs/{run_id}/nodes/{node_run_id}").json()
+    for shown in (run, detail):
+        assert shown["payloads"]
+        assert "input_schema" not in shown and "output_schema" not in shown
+
+
+def test_payload_schemas_that_cannot_be_resolved_are_left_out(tmp_path: Path) -> None:
+    from agent_framework.application.context import AppContext
+    from agent_framework.application.project_settings import StudioSettings
+    from agent_framework.application.runs import _payload_schemas
+
+    definition = _load("single_task_summary")
+    definition["workflow_input"]["schema"] = {"source_type": "file", "file_path": "gone.json"}
+    ctx = AppContext(tmp_path, StudioSettings(), str(tmp_path / "s.json"))
+    assert set(_payload_schemas(ctx, definition)) == {"output_schema"}
+    assert _payload_schemas(ctx, definition, "no_such_node") == {}
 
 
 def test_a_node_execution_of_a_run(client: TestClient, runs: Dict[str, str]) -> None:
@@ -771,6 +804,7 @@ def test_a_node_execution_of_a_run(client: TestClient, runs: Dict[str, str]) -> 
     assert detail["payloads"] == [] and node["payloads"] == []  # not captured
     assert detail["tool_call_records"] == []
     assert detail["lessons"] is None  # no agent memory
+    assert "input_schema" not in detail  # nothing to show with it
 
 
 def test_unknown_node_executions_are_404(client: TestClient, runs: Dict[str, str]) -> None:
@@ -3042,7 +3076,7 @@ const [url, runId, file, definition] = process.argv.slice(1);
   out.output = await download(button(output, "Download"));
   out.outputPaste = await button(output, "Paste").count();
 
-  // A workflow's run input: Paste, Open file, drop, Download
+  // A workflow's run input: Paste, Upload, drop, Download
   await page.goto(`${url}/#/workflows/${file}`);
   const workflowDownloads = page.getByRole("group", { name: "Download the workflow" });
   out.stored = await download(button(workflowDownloads, "Download"));
@@ -3054,7 +3088,7 @@ const [url, runId, file, definition] = process.argv.slice(1);
   await page.evaluate(() => navigator.clipboard.writeText('{"text": "pasted"}'));
   await button(form, "Paste").click();
   await valueIs('{"text": "pasted"}');
-  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button(form, "Open file…").click()]);
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button(form, "Upload").click()]);
   await chooser.setFiles({ name: "in.json", mimeType: "application/json", buffer: Buffer.from('{"text": "opened"}') });
   await valueIs('{"text": "opened"}');
   const dropped = await page.evaluateHandle(() => {
@@ -3095,7 +3129,7 @@ def _has_playwright() -> bool:
 
 @pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
 def test_json_actions_copy_paste_open_and_download(store_path: Path) -> None:
-    """Run outputs copy and download; the run input and the Create draft also paste and open files.
+    """Run outputs copy and download; the run input and the Create draft also paste and upload.
 
     A workflow downloads from its page and its runs' pages, as stored and self-contained.
     """
