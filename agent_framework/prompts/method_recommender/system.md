@@ -10,7 +10,7 @@ Analyze task descriptions and recommend the most effective prompt engineering me
 
 ## Input Handling
 
-You receive `subtask_specification`: one subtask as emitted by the Data Contract Designer, with:
+You receive `subtask_specification`: one subtask with the contracts of the Data Contract Designer, with:
 - `subtask_id`, `description`, `operation_type`, `estimated_complexity`, `dependencies`
 - `inputs_description` / `outputs_description`
 - `position_in_workflow`: step number, total steps, whether it is the final step

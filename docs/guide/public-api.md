@@ -20,7 +20,7 @@ from agent_framework.core import EscalationStore, WorkflowEngine, WorkflowStatus
 | [Models](model-registry.md) | `ModelRegistry`, `discover_models`, `ModelDiscoveryError` |
 | [MCP tools](mcp.md) | `MCPToolManager`, `load_mcp_config`, `MCPConfigError`, `ToolConnectionError` |
 | [BPMN import](building-workflows.md#from-a-bpmn-file) | `read_bpmn`, `BpmnProcess`, `BpmnError` |
-| [LLM components](../../agent_framework/docs/README_LLM_COMPONENTS.md) | `AgentComponent`, `PrebuiltAgentComponent`, `ExecutionMetadata`, `ChatCompletionsClient`, `PromptLoader`, `InputValidationError`, `OutputValidationError`, `LLMError` |
+| [LLM components](../../agent_framework/docs/README_LLM_COMPONENTS.md) | `AgentComponent`, `PrebuiltAgentComponent`, `join_contracts`, `ExecutionMetadata`, `ChatCompletionsClient`, `PromptLoader`, `InputValidationError`, `OutputValidationError`, `LLMError` |
 | [Schemas](../../agent_framework/docs/SCHEMA_MANAGEMENT.md) | `SchemaLoader`, `SchemaReferenceError`, `SchemaValidator`, `SchemaComparator`, `SchemaGuidance`, `build_field_path`, `extract_field_paths`, `get_field_schema_by_path`, `normalize_type`, `traverse_schema_properties` |
 
 Three modules are public under their own path, because they contain names that `agent_framework.core` already uses otherwise. Supported in them is what the linked page describes:

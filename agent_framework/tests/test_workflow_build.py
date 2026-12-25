@@ -191,17 +191,6 @@ def _enriched(index: int) -> Dict[str, Any]:
     first = index == 0
     subtask.update(
         {
-            "position_in_workflow": {
-                "step_number": index + 1,
-                "total_steps": 2,
-                "is_final_step": not first,
-            },
-            "data_flow": {
-                "input_from": "user" if first else "extract_pain_points",
-                "expected_input_format": "JSON",
-                "output_to": "write_presentation" if first else "final",
-                "required_output_format": "JSON",
-            },
             "orchestration_hints": {
                 "can_fail_gracefully": False,
                 "critical_for_success": True,
@@ -519,6 +508,8 @@ class TestBuilderDefinition:
     def test_designer_writes_each_contract_once(self):
         schema = SchemaLoader().get_resolved_schema("data_contract_designer_output_schema")
         assert "data_contracts" not in schema["properties"]
+        subtask = json.dumps(schema["properties"]["enriched_subtasks"])
+        assert "position_in_workflow" not in subtask and "data_flow" not in subtask
         for example in schema["examples"]:
             Draft7Validator(schema).validate(example)
 

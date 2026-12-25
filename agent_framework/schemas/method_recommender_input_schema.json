@@ -7,7 +7,7 @@
   "properties": {
     "subtask_specification": {
       "$ref": "common/subtask.json#/$defs/enriched_subtask",
-      "description": "The subtask to recommend a prompt engineering method for, as emitted by the data contract designer"
+      "description": "The subtask to recommend a prompt engineering method for, as designed by the data contract designer and joined by join_contracts"
     },
     "preferences": {
       "type": "object",

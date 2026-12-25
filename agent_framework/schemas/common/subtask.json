@@ -309,7 +309,7 @@
       },
       "additionalProperties": false
     },
-    "enriched_subtask": {
+    "designed_subtask": {
       "allOf": [
         {
           "$ref": "#/$defs/subtask_decomposition"
@@ -317,21 +317,11 @@
         {
           "type": "object",
           "required": [
-            "position_in_workflow",
-            "data_flow",
             "orchestration_hints",
             "input_contract",
             "output_contract"
           ],
           "properties": {
-            "position_in_workflow": {
-              "$ref": "decomposition_context.json#/$defs/position_in_workflow",
-              "description": "Position metadata within the workflow execution order"
-            },
-            "data_flow": {
-              "$ref": "decomposition_context.json#/$defs/data_flow_dependencies",
-              "description": "Data flow dependencies and format requirements"
-            },
             "orchestration_hints": {
               "$ref": "decomposition_context.json#/$defs/orchestration_hints",
               "description": "Hints for workflow orchestration and execution"
@@ -351,7 +341,32 @@
           }
         }
       ],
-      "description": "Subtask as emitted by the data contract designer (decomposer subtask plus workflow context and data contracts); consumed per subtask by the method recommender and the prompt builders"
+      "description": "Subtask as emitted by the data contract designer: decomposer subtask plus orchestration hints and data contracts"
+    },
+    "enriched_subtask": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/designed_subtask"
+        },
+        {
+          "type": "object",
+          "required": [
+            "position_in_workflow",
+            "data_flow"
+          ],
+          "properties": {
+            "position_in_workflow": {
+              "$ref": "decomposition_context.json#/$defs/position_in_workflow",
+              "description": "Position metadata within the workflow execution order"
+            },
+            "data_flow": {
+              "$ref": "decomposition_context.json#/$defs/data_flow_dependencies",
+              "description": "Data flow dependencies and format requirements"
+            }
+          }
+        }
+      ],
+      "description": "Designed subtask with its place in the workflow, which join_contracts fills in; consumed per subtask by the method recommender and the prompt builders"
     }
   }
 }

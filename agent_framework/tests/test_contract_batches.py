@@ -128,13 +128,55 @@ def test_a_batch_without_all_its_subtasks_fails() -> None:
         )
 
 
+def test_code_fills_in_the_place_in_the_workflow() -> None:
+    first, second, third = steps(3)
+    first.update(inputs_description="Reviews", outputs_description="A score")
+    # The plan lists the steps in another order than they run in
+    plan = {"subtasks": [third, first, second]}
+    sources = {"text": "workflow_input.text", "a": "step_1.output.a", "b": "step_1.output.b"}
+    nullable = {"type": ["string", "null"]}
+    designed = answer(
+        subtask("step_3", sources, {"c": nullable, "d": {}}, final=True),
+        subtask("step_1", {}, {"a": NUMBER}),
+        subtask("step_2", {"a": "step_1.output.a"}, {"b": NUMBER}),
+    )
+    designed["enriched_subtasks"][1]["output_contract"]["consumed_by"] = ["step_2", "step_3"]
+    before = json.dumps(designed)
+    joined = join_contracts(None, designed, None, plan)
+    assert json.dumps(designed) == before
+    last, start, middle = joined["enriched_subtasks"]
+    assert last["position_in_workflow"] == {
+        "step_number": 3,
+        "total_steps": 3,
+        "is_final_step": True,
+    }
+    assert last["data_flow"] == {
+        "input_from": "user, step_1",
+        "expected_input_format": "JSON object with text, a, b",
+        "output_to": "final",
+        "required_output_format": "JSON object with c (string or null), d",
+    }
+    assert start["position_in_workflow"]["step_number"] == 1
+    assert start["data_flow"] == {
+        "input_from": "none",
+        "expected_input_format": "Reviews",
+        "output_to": "step_2, step_3",
+        "required_output_format": "A score",
+    }
+    assert middle["position_in_workflow"]["step_number"] == 2
+
+
 def test_a_large_plan_builds_a_valid_workflow() -> None:
     requests: List[Dict[str, Any]] = []
+    positions: List[Dict[str, Any]] = []
     respond = test_workflow_build.builder_responder(["RICE", "RICE"])
     plan = {"type": "dag", "subtasks": steps(25)}
 
     def answers(node_id: str, generated: Any) -> Any:
         if node_id == "method_recommender":
+            request = test_workflow_build._request.get()
+            data = json.loads(request.rsplit("## Input Data\n\n```json", 1)[1].split("```", 1)[0])
+            positions.append(data["subtask_specification"]["position_in_workflow"])
             generated["recommendation"]["primary_method"] = "RICE"
             return generated
         result = respond(node_id, generated)
@@ -163,6 +205,9 @@ def test_a_large_plan_builds_a_valid_workflow() -> None:
     assert "earlier_contracts" not in requests[0]
     assert len(requests[2]["earlier_contracts"]["outputs"]) == 18
     assert list(requests[2]["earlier_contracts"]["workflow_input"]) == ["value"]
+    assert sorted(p["step_number"] for p in positions) == list(range(1, 26))
+    assert {p["total_steps"] for p in positions} == {25}
+    assert [p["step_number"] for p in positions if p["is_final_step"]] == [25]
     definition = result.output["workflow_definition"]
     assert result.output["validation"] == {"is_valid": True, "errors": [], "warnings": []}
     nodes = by_id(definition)

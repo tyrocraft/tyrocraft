@@ -584,7 +584,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 |-----------|------------------|---------|
 | `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive: `execute_conversation()` in a terminal, or the studio's prebuilt *Clarify a task*) |
 | `TaskDecomposer` | `task_decomposer` | Decomposes complex tasks into subtasks with dependency analysis |
-| `DataContractDesigner` | `data_contract_designer` | Designs input/output contracts and enriches each subtask with its workflow context |
+| `DataContractDesigner` | `data_contract_designer` | Designs each subtask's input/output contracts and orchestration hints |
 | `MethodRecommender` | `method_recommender` | Recommends the prompt engineering method for a subtask |
 | `ToolSelector` | `tool_selector` | Chooses a subtask's MCP tools from the available tools |
 | `RicePromptBuilder` | `rice_prompt_builder` | Builds prompts using the RICE framework |
@@ -606,8 +606,8 @@ Each component's input is the output of the previous builder step, so the easies
 |---|---|---|
 | `TaskClarifier` | `user` (the request, then each reply), `clarification_history` (the previous turn's); optional `process` (fixed steps and the questions they leave open); run interactively with `execute_conversation()` | `task_specification` (its `clarification_history`'s last entry, with an empty `answer`, is the next question or the proposal), `readiness_assessment`, `metadata` |
 | `TaskDecomposer` | `task_description` (optional `available_tools`, `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks, optional control flow), `dependency_graph`, `metadata` |
-| `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) (optional `available_tools`; `batch` and `earlier_contracts` for [large plans](../../docs/guide/building-workflows.md#large-plans)) | `workflow_id`, `enriched_subtasks`, `data_contracts`, `validation_report`, for control flow also `control_flow` |
-| `MethodRecommender` | `subtask_specification`: an enriched subtask from the designer | `analysis`, `recommendation` (`primary_method`, alternatives), `implementation_guidance`, `metadata` |
+| `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) (optional `available_tools`; `batch` and `earlier_contracts` for [large plans](../../docs/guide/building-workflows.md#large-plans)) | `workflow_id`, `enriched_subtasks`, `validation_report`, for control flow also `control_flow` |
+| `MethodRecommender` | `subtask_specification`: an enriched subtask from the designer, completed by `join_contracts` ([example](#running-the-builder-components-by-hand)) | `analysis`, `recommendation` (`primary_method`, alternatives), `implementation_guidance`, `metadata` |
 | `ToolSelector` | `subtask`, `method_recommendation`, `available_tools` | `subtask_id`, `selected_tools`, `max_tool_calls`, `selection_reasoning` |
 | Prompt builders (`RicePromptBuilder`, `CreatePromptBuilder`, `ChainOfThoughtPromptBuilder`, `FewShotPromptBuilder`, `RtfPromptBuilder`, `ZeroShotPromptBuilder`, `ReactPromptBuilder`) | `subtask` (enriched subtask), `method_recommendation` (the whole method recommender output); optional `selected_tools`, `business_context`, ... | the prompt (structured `system_message`) and an `orchestration` block (model requirements, execution config, metadata) |
 | `ModelRecommender` | `subtask_id`, `orchestration_requirements` (a prompt builder's `orchestration`), `available_models` (e.g. `ModelRegistry.list_models_for_recommender()`) | `recommendation` (`selected_model`, `execution_parameters`, reasoning) |
@@ -632,7 +632,7 @@ The first steps, each output feeding the next input:
 
 ```python
 from openai import OpenAI
-from agent_framework.core import PrebuiltAgentComponent
+from agent_framework.core import PrebuiltAgentComponent, join_contracts
 
 llm_client = OpenAI(base_url="http://localhost:1234/v1", api_key="not-needed")
 params = {"model": "local-model"}
@@ -646,7 +646,7 @@ decomposition = component("task_decomposer").execute({
     "user_context": "E-commerce company"
 })
 
-# Step 2: Design data contracts; this enriches each subtask
+# Step 2: Design each subtask's data contracts
 contracts = component("data_contract_designer").execute({
     "execution_plan": decomposition["execution_plan"],
     "task_context": {
@@ -655,6 +655,8 @@ contracts = component("data_contract_designer").execute({
         "clarification_history": []
     }
 })
+# Fill in each subtask's position_in_workflow and data_flow, which the later steps read
+contracts = join_contracts(None, contracts, None, decomposition["execution_plan"])
 
 # Step 3: Per subtask, recommend a method and build the prompt
 builders = {"RICE": "rice_prompt_builder", "CREATE": "create_prompt_builder"}

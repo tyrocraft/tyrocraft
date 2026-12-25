@@ -16,10 +16,10 @@
     },
     "enriched_subtasks": {
       "type": "array",
-      "description": "Subtasks from task_decomposer enriched with workflow context, data flow information, and orchestration hints",
+      "description": "Subtasks from task_decomposer enriched with data contracts and orchestration hints",
       "minItems": 1,
       "items": {
-        "$ref": "common/subtask.json#/$defs/enriched_subtask"
+        "$ref": "common/subtask.json#/$defs/designed_subtask"
       }
     },
     "control_flow": {
@@ -224,17 +224,6 @@
           "operation_type": "analysis",
           "estimated_complexity": "moderate",
           "dependencies": [],
-          "position_in_workflow": {
-            "step_number": 1,
-            "total_steps": 2,
-            "is_final_step": false
-          },
-          "data_flow": {
-            "input_from": "user",
-            "expected_input_format": "Array of customer feedback strings",
-            "output_to": "subtask_2",
-            "required_output_format": "Structured JSON with sentiment and topics"
-          },
           "orchestration_hints": {
             "can_fail_gracefully": false,
             "critical_for_success": true,
@@ -303,17 +292,6 @@
           "operation_type": "generation",
           "estimated_complexity": "moderate",
           "dependencies": ["subtask_1"],
-          "position_in_workflow": {
-            "step_number": 2,
-            "total_steps": 2,
-            "is_final_step": true
-          },
-          "data_flow": {
-            "input_from": "subtask_1",
-            "expected_input_format": "Structured JSON with sentiment and topics",
-            "output_to": "final",
-            "required_output_format": "Executive summary document"
-          },
           "orchestration_hints": {
             "can_fail_gracefully": false,
             "critical_for_success": true,

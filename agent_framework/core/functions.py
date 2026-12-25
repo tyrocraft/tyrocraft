@@ -22,7 +22,8 @@ Built-in:
 - ``plan_batches``: the steps of an ``execution_plan`` that the data contract designer
   designs at a time, ``{"batches": [{"steps": [...]}]}``, one batch without ``steps`` for
   a plan of normal size (:mod:`~agent_framework.core.contract_batches`)
-- ``join_contracts``: its answers ``so_far`` with the ``latest`` one for a ``batch``
+- ``join_contracts``: its answers ``so_far`` with the ``latest`` one for a ``batch``,
+  each subtask with its place in the workflow
 - ``assemble_workflow``: the workflow builder's last step. Input:
   ``task_clarifier_output``, ``decomposition``, ``contracts`` and
   ``subtask_results``. Assembles the workflow definition

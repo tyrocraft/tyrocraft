@@ -453,7 +453,7 @@ The function is called as `fn(input_data, context)` (sync or async) with the nod
 Built-in functions (`agent_framework/core/functions.py`):
 
 - `assemble_workflow`: assembles a workflow definition from the [workflow builder's](../../docs/guide/building-workflows.md) outputs (`task_clarifier_output`, `decomposition`, `contracts`, `subtask_results`), validates it and checks its tools; returns `workflow_definition` and `validation` (`is_valid`, `errors`). An invalid definition fails the node with both kept.
-- `plan_batches` and `join_contracts`: the workflow builder's batches of a large plan's steps for the data contract designer, and its joined answers
+- `plan_batches` and `join_contracts`: the workflow builder's batches of a large plan's steps for the data contract designer, and its joined answers with each step's `position_in_workflow` and `data_flow` filled in
 - `first_given`: the first of its inputs, in their order, that isn't empty (else `{}`); fails without any input
 - `choose_plan`: the workflow builder's plan: `given`, else `decomposed`. To a given plan it adds `step_details` (`step_id`, `details`), and `gaps` (`step_id`, `question`) without details are reported as warnings
 - `check_items`: takes the `results` of a loop whose body nodes have the error handling `skip`, and fails if an item failed (one of its nodes has no output), e.g. `2 of 20 items failed`. The loop then still runs every item, but the workflow doesn't hide a failure.

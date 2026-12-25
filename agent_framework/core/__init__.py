@@ -42,6 +42,7 @@ from .assets import (
 )
 from .bpmn import BpmnError, BpmnProcess, read_bpmn
 from .checkpoints import CheckpointStore
+from .contract_batches import join_contracts
 from .core_exceptions import InputValidationError, LLMError, OutputValidationError
 from .dependency_graph import execution_plan
 from .escalations import (
@@ -185,6 +186,7 @@ __all__ = [
     "AgentComponent",
     "ChatCompletionsClient",
     "PrebuiltAgentComponent",
+    "join_contracts",
     "ExecutionMetadata",
     # Core exceptions
     "InputValidationError",

@@ -146,17 +146,6 @@ def enriched_subtask(index: int) -> Dict[str, Any]:
     first = index == 0
     subtask.update(
         {
-            "position_in_workflow": {
-                "step_number": index + 1,
-                "total_steps": 2,
-                "is_final_step": not first,
-            },
-            "data_flow": {
-                "input_from": "user" if first else "look_up_order",
-                "expected_input_format": "JSON",
-                "output_to": "write_reply" if first else "final",
-                "required_output_format": "JSON",
-            },
             "orchestration_hints": {
                 "can_fail_gracefully": False,
                 "critical_for_success": True,
