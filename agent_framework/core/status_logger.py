@@ -74,6 +74,9 @@ CANCELLED = "cancelled"
 QUEUED = "queued"
 ABANDONED = "abandoned"
 
+#: The tag of a dry run; its record also has ``dry_run``, which a store query can filter on
+DRY_RUN_TAG = "dry-run"
+
 # Execution context of the node being started: the container node running it
 # and the iteration of the nearest enclosing loop. Context variables keep this
 # correct when nodes run in parallel threads (see WorkflowEngine).
@@ -108,6 +111,11 @@ def _iso(value: Union[str, datetime]) -> str:
 def _public(document: Dict[str, Any]) -> Dict[str, Any]:
     """A stored document without the store's own bookkeeping fields (_created_at, ...)."""
     return {k: v for k, v in document.items() if not k.startswith("_")}
+
+
+def _flagged(run: Dict[str, Any]) -> Dict[str, Any]:
+    """A run record, with ``dry_run`` if it is tagged as one (a real run has no such field)."""
+    return {**run, "dry_run": True} if DRY_RUN_TAG in run["tags"] else run
 
 
 #: Keys whose values captured payloads never store (matched case-insensitively)
@@ -209,7 +217,7 @@ class WorkflowStatusLogger:
     ) -> None:
         """Record a run that waits for a worker to start it (``workflow_started``);
         ``resumed_from``: the run it resumes."""
-        record = {**self._run_record(run_id, workflow_definition), "status": QUEUED}
+        record = _flagged({**self._run_record(run_id, workflow_definition), "status": QUEUED})
         if resumed_from is not None:
             record["resumed_from"] = resumed_from
         with self.store.transaction():
@@ -233,6 +241,7 @@ class WorkflowStatusLogger:
             record["parent_run_id"], record["parent_node_id"] = parent
             inherited = self._run(parent[0]).get("tags") or []
             record["tags"] += [tag for tag in inherited if tag not in record["tags"]]
+        record = _flagged(record)
         with self.store.transaction():
             if not self.store.update(self.runs_collection, {"run_id": run_id}, record):
                 self.store.insert(self.runs_collection, record)

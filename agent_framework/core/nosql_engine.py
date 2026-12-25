@@ -264,12 +264,17 @@ class NoSQLEngine(ABC):
         pass
 
     def find_latest(
-        self, collection: str, query: Optional[Dict[str, Any]], field: str, limit: int
+        self,
+        collection: str,
+        query: Optional[Dict[str, Any]],
+        field: str,
+        limit: int,
+        skip: int = 0,
     ) -> List[Dict[str, Any]]:
         """The ``limit`` documents matching the query with the highest ``field`` (a string,
-        e.g. an ISO time), highest first; those without it last."""
+        e.g. an ISO time), highest first, after the first ``skip``; those without it last."""
         found = self.find(collection, query)
-        return sorted(found, key=lambda doc: doc.get(field) or "", reverse=True)[:limit]
+        return sorted(found, key=lambda doc: doc.get(field) or "", reverse=True)[skip:][:limit]
 
     def find_without(
         self, collection: str, query: Optional[Dict[str, Any]], fields: Sequence[str]
@@ -819,15 +824,21 @@ class SQLiteEngine(NoSQLEngine):
             return [json.loads(row[0]) for row in rows]
 
     def find_latest(
-        self, collection: str, query: Optional[Dict[str, Any]], field: str, limit: int
+        self,
+        collection: str,
+        query: Optional[Dict[str, Any]],
+        field: str,
+        limit: int,
+        skip: int = 0,
     ) -> List[Dict[str, Any]]:
-        """The ``limit`` documents with the highest ``field``; only those are loaded."""
+        """The ``limit`` documents with the highest ``field`` after the first ``skip``;
+        only those are loaded."""
         with self._lock:
             where, params = self._where(collection, query)
             rows = self._conn.execute(
                 f"SELECT doc FROM documents WHERE {where}"
-                f" ORDER BY {_value(field)} DESC, id LIMIT ?",
-                [*params, max(0, limit)],
+                f" ORDER BY {_value(field)} DESC, id LIMIT ? OFFSET ?",
+                [*params, max(0, limit), skip],
             )
             return [json.loads(row[0]) for row in rows]
 

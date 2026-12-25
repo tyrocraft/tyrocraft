@@ -740,3 +740,14 @@ class TestLastRequest:
         node = _first_node(status, result.metadata["run_id"])
         assert node["llm_parameters"]["max_tokens"] == 200
         assert "max_tokens_configured" not in node
+
+
+def test_dry_runs_are_flagged_also_queued_and_nested_ones() -> None:
+    status = WorkflowStatusLogger()
+    dry = {"workflow_id": "w", "tags": ["dry-run"]}
+    status.workflow_queued("queued", dry)
+    status.workflow_started("dry", dry)
+    status.workflow_started("nested", {"workflow_id": "n"}, parent=("dry", "a"))
+    status.workflow_started("real", {"workflow_id": "w", "tags": ["x"]})
+    flags = {r["run_id"]: r.get("dry_run") for r in status.store.find(status.runs_collection)}
+    assert flags == {"queued": True, "dry": True, "nested": True, "real": None}

@@ -219,7 +219,7 @@ class Improvement:
         counted runs."""
         workflow_id, node_id = node
         if workflow_id not in self._executions:
-            _, _, counted = _runs(self.status, workflow_id, EVIDENCE_RUNS)
+            counted = _runs(self.status, workflow_id, EVIDENCE_RUNS)
             self._versions[workflow_id] = {r["run_id"]: str(r.get("version")) for r in counted}
             by_node = self._executions[workflow_id] = defaultdict(list)
             executions = _node_executions(self.status, counted)

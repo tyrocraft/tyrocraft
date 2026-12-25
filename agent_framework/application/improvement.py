@@ -10,8 +10,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator
 
 from ..core.agent_memory import checked_lesson
-from ..core.analytics import DRY_RUN_TAG
-from ..core.status_logger import WorkflowStatusLogger
+from ..core.status_logger import DRY_RUN_TAG, WorkflowStatusLogger
 from .context import AppContext
 from .errors import BadRequest, Invalid, NotFound
 from .improvement_targets import SCOPES, WORKFLOWS, Improvement, takes_part

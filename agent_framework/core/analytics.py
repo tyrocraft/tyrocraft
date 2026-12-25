@@ -23,7 +23,7 @@ compared by model, system prompt, capped ``max_tokens`` and lessons used, with
 the other recorded settings held equal, and its most frequent errors; and an
 overview of all workflows (:func:`analytics_overview`).
 
-Counted are succeeded and failed runs; dry runs (tagged ``dry-run``),
+Counted are succeeded and failed runs; dry runs (``dry_run``),
 cancelled, suspended and running ones are not, and abandoned runs are counted
 apart. Below ``min_sample`` executions a rate or percentile is ``None``.
 
@@ -50,7 +50,6 @@ DEFAULT_MIN_SAMPLE = 5
 DEFAULT_RECENT_RUNS = 10
 DEFAULT_DELTA = 0.10
 DEFAULT_MIN_EXECUTIONS = 10
-DRY_RUN_TAG = "dry-run"
 
 Record = Dict[str, Any]
 # Rates whose rise is an improvement; the others (failure_rate) get worse as they rise
@@ -181,22 +180,31 @@ def _above(value: Optional[float], spread: Dict[str, Optional[float]]) -> bool:
     return value is not None and p95 is not None and value > p95
 
 
+def _real_runs(workflow_id: str) -> Dict[str, Any]:
+    """The store query for a workflow's runs that are no dry runs."""
+    return {"workflow_id": workflow_id, "dry_run": {"$exists": False}}
+
+
+def _counted_runs(workflow_id: str) -> Dict[str, Any]:
+    """The store query for a workflow's counted runs: real ones that succeeded or failed."""
+    return {**_real_runs(workflow_id), "status": {"$in": [SUCCEEDED, FAILED]}}
+
+
 def _runs(
     status: WorkflowStatusLogger,
     workflow_id: str,
     last: Optional[int],
     exclude: Optional[str] = None,
-) -> Tuple[List[Record], List[Record], List[Record]]:
-    """A workflow's runs, newest first: all, the real ones (no dry runs), and the
-    last ``last`` counted ones (succeeded or failed, without ``exclude``; None: all)."""
-    all_runs = sorted(
-        status.store.find(status.runs_collection, {"workflow_id": workflow_id}),
-        key=lambda r: r["started_at"],
-        reverse=True,
-    )
-    real = [r for r in all_runs if DRY_RUN_TAG not in (r.get("tags") or [])]
-    counted = [r for r in real if r.get("status") in (SUCCEEDED, FAILED) and r["run_id"] != exclude]
-    return all_runs, real, counted if last is None else counted[:last]
+) -> List[Record]:
+    """A workflow's last ``last`` counted runs (None: all) without ``exclude``, newest
+    first; the store loads only those."""
+    query = _counted_runs(workflow_id)
+    if exclude is not None:
+        query["run_id"] = {"$ne": exclude}
+    if last is not None:
+        return status.store.find_latest(status.runs_collection, query, "started_at", last)
+    found = status.store.find(status.runs_collection, query)
+    return sorted(found, key=lambda r: r["started_at"], reverse=True)
 
 
 def _node_records(status: WorkflowStatusLogger, runs: List[Record]) -> List[Record]:
@@ -314,12 +322,11 @@ def workflow_analytics(
         without ``run_id`` or when there is no such run
     """
     store = status.store
-    all_runs, real, counted = _runs(status, workflow_id, last, exclude=run_id)
-    oldest = counted[-1]["started_at"] if counted else None
-    abandoned = _count(
-        real,
-        lambda r: r.get("status") == ABANDONED and (oldest is None or r["started_at"] >= oldest),
-    )
+    counted = _runs(status, workflow_id, last, exclude=run_id)
+    gone = {**_real_runs(workflow_id), "status": ABANDONED}
+    if counted:
+        gone["started_at"] = {"$gte": counted[-1]["started_at"]}
+    abandoned = store.count(status.runs_collection, gone)
 
     versions: List[Dict[str, Any]] = []
     for entry in counted:
@@ -399,7 +406,11 @@ def workflow_analytics(
         kpis["trend"] = [t for t in trends if t]
         node_kpis[node_id] = kpis
 
-    viewed = next((r for r in all_runs if r["run_id"] == run_id), None) if run_id else None
+    viewed = (
+        store.find_one(status.runs_collection, {"run_id": run_id, "workflow_id": workflow_id})
+        if run_id
+        else None
+    )
     run: Optional[Dict[str, Any]] = None
     if viewed is not None:
         marks = [
@@ -454,13 +465,8 @@ def analytics_overview(
     Degrading workflows (a node or the success rate got worse) come first, then
     by the latest run. ``options`` go to :func:`workflow_analytics`.
     """
-    workflow_ids = {
-        r["workflow_id"]
-        for r in status.store.find(status.runs_collection, {})
-        if DRY_RUN_TAG not in (r.get("tags") or [])
-    }
     rows = []
-    for workflow_id in workflow_ids:
+    for workflow_id in status.store.distinct(status.runs_collection, "workflow_id"):
         kpis = workflow_analytics(status, workflow_id, last=last, **options)
         if not kpis["runs"]:
             continue
@@ -513,7 +519,7 @@ def workflow_history(
     ``mean_lessons_used``. A value needs ``min_sample`` executions, else it is
     None. ``versions`` marks where each version starts (``index`` into the runs).
     """
-    _, _, counted = _runs(status, workflow_id, last)
+    counted = _runs(status, workflow_id, last)
     runs = counted[::-1]
     versions: List[Dict[str, Any]] = []
     for index, run in enumerate(runs):
@@ -721,7 +727,7 @@ def node_analysis(
     ``share`` of the node's executions, ``with_lessons`` (executions that got it
     with lessons in their prompt), ``last_seen`` and the latest ``example``.
     """
-    _, _, counted = _runs(status, workflow_id, last)
+    counted = _runs(status, workflow_id, last)
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
     executions = [n for n in _node_executions(status, counted) if n["node_id"] == node_id]
     return {

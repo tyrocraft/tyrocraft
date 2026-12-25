@@ -1,11 +1,12 @@
 """Tests for workflow analytics: KPIs per workflow and node, trends and marks of a run."""
 
+import json
 from datetime import UTC, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 
-from agent_framework.core import WorkflowStatusLogger
+from agent_framework.core import WorkflowStatusLogger, nosql_engine
 from agent_framework.core.analytics import (
     analytics_overview,
     error_group,
@@ -14,6 +15,9 @@ from agent_framework.core.analytics import (
     workflow_analytics,
     workflow_history,
 )
+from agent_framework.core.nosql_engine import SQLiteEngine
+from agent_framework.core.recommendations import applied_effect, recommendations
+from agent_framework.core.records import Decision
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -46,6 +50,7 @@ class Recorder:
                 "workflow_id": workflow_id,
                 "version": version,
                 "tags": tags or [],
+                **({"dry_run": True} if "dry-run" in (tags or []) else {}),
                 "status": status,
                 "started_at": started,
                 "duration_ms": duration_ms,
@@ -89,6 +94,76 @@ class Recorder:
 @pytest.fixture
 def rec() -> Recorder:
     return Recorder()
+
+
+class TestRunsLoaded:
+    """However long the history is, only the runs needed are loaded."""
+
+    @pytest.fixture
+    def long(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[Tuple[Recorder, List[str]]]:
+        with SQLiteEngine() as store:
+            rec = Recorder(store)
+            for _ in range(30):
+                rec.run([{}])
+                rec.run([{}], tags=["dry-run"])
+                rec.run([{}], status="running")
+                rec.run([{}], status="abandoned")
+            loaded: List[str] = []
+
+            def loads(text: str) -> Any:
+                document = json.JSONDecoder().decode(text)
+                if "node_run_id" not in document and "run_id" in document:
+                    loaded.append(document["run_id"])
+                return document
+
+            monkeypatch.setattr(nosql_engine.json, "loads", loads)
+            yield rec, loaded
+
+    LAST_THREE = ["run116", "run112", "run108"]  # past the dry, running and abandoned ones
+
+    def test_analytics(self, long: Tuple[Recorder, List[str]]) -> None:
+        rec, loaded = long
+        result = rec.analytics(last=3)
+        assert (result["runs"], result["abandoned"]) == (3, 3)
+        assert loaded == self.LAST_THREE
+
+    def test_a_run_compared(self, long: Tuple[Recorder, List[str]]) -> None:
+        rec, loaded = long
+        result = rec.analytics(last=2, run_id="run116")
+        assert result["run"]["run_id"] == "run116"
+        assert loaded == ["run112", "run108", "run116"]
+
+    def test_overview(self, long: Tuple[Recorder, List[str]]) -> None:
+        rec, loaded = long
+        assert [row["runs"] for row in analytics_overview(rec.status, last=3)] == [3]
+        assert loaded == self.LAST_THREE
+
+    def test_history_node_and_recommendations(self, long: Tuple[Recorder, List[str]]) -> None:
+        rec, loaded = long
+        workflow_history(rec.status, "flow", last=3)
+        node_analysis(rec.status, "flow", "a", last=3)
+        recommendations(rec.status, "flow", last=3)
+        assert loaded == self.LAST_THREE * 3
+
+    def test_effect_of_a_decision(
+        self, long: Tuple[Recorder, List[str]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rec, loaded = long
+        monkeypatch.setattr("agent_framework.core.recommendations.EFFECT_RUNS", 2)
+        at = (START + timedelta(minutes=40)).isoformat()  # as run40 started
+        decision = Decision(
+            decision_id="d",
+            at=at,
+            about="recommendation",
+            kind="error",
+            source="rules",
+            accepted=True,
+            workflow_id="flow",
+            item_id="i",
+        )
+        effect = applied_effect(rec.status, decision)
+        assert effect["before"]["executions"] == effect["after"]["executions"] == 2
+        assert loaded == ["run36", "run32", "run44", "run40"]
 
 
 class TestRunsCounted:

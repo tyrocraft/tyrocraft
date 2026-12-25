@@ -215,6 +215,9 @@ class RunSummary(Record):
     version: Optional[str] = None
     execution_strategy: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
+    dry_run: Optional[bool] = Field(
+        default=None, description="True for a dry run; absent for a real one"
+    )
     status: str = Field(description="queued, running, suspended, succeeded, failed, ...")
     started_at: Optional[str] = None
     finished_at: Optional[str] = None

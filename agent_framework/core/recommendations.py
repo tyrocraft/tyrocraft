@@ -56,6 +56,7 @@ from .analytics import (
     DEFAULT_DELTA,
     DEFAULT_MIN_EXECUTIONS,
     _analyze_node,
+    _counted_runs,
     _finished,
     _node_kpis,
     _node_records,
@@ -745,7 +746,7 @@ def recommendations(
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
     or those of them started ``since`` a time. ``speed`` needs the workflow's
     ``definition``."""
-    _, _, counted = _runs(status, workflow_id, last)
+    counted = _runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
     by_node: Dict[str, List[Record]] = defaultdict(list)
@@ -1148,9 +1149,13 @@ def applied_effect(status: WorkflowStatusLogger, decision: Decision) -> Dict[str
     For ``speed`` also ``run_ms``, the median duration of the ``timed_runs`` among them:
     those that succeeded (a failed run may have stopped early), waited for no person and
     ran as a whole, not resumed after a stop."""
-    _, _, counted = _runs(status, decision.workflow_id, None)
-    after = [r for r in counted if r["started_at"] >= decision.at][-EFFECT_RUNS:]
-    before = [r for r in counted if r["started_at"] < decision.at][:EFFECT_RUNS]
+    store, collection = status.store, status.runs_collection
+    counted = _counted_runs(decision.workflow_id)
+    earlier = {**counted, "started_at": {"$lt": decision.at}}
+    later = {**counted, "started_at": {"$gte": decision.at}}
+    newer = max(0, store.count(collection, later) - EFFECT_RUNS)  # than the first ones after
+    before = store.find_latest(collection, earlier, "started_at", EFFECT_RUNS)
+    after = store.find_latest(collection, later, "started_at", EFFECT_RUNS, skip=newer)
 
     def kpis(runs: List[Record]) -> Dict[str, Any]:
         records = _node_records(status, runs)

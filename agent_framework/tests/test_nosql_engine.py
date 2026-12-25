@@ -709,6 +709,9 @@ class TestEngineParity:
         assert latest(None, 3) == [2, 4, 0]  # equal ones as inserted
         assert latest({"n": {"$ne": 4}}, 10) == [2, 0, 3, 1, 5]
         assert latest({}, 0) == []
+        skipped = engine.find_latest("t", None, "at", 2, skip=1)
+        assert [doc["n"] for doc in skipped] == [4, 0]
+        assert engine.find_latest("t", None, "at", 2, skip=9) == []
 
     def test_find_without(self, engine):
         engine.insert_many("t", [{"n": 1, "a.b": 1, "big": {"x": [1]}}, {"n": 2}])
