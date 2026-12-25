@@ -482,7 +482,9 @@ def build_server(client: AsyncClient) -> MCPServer:
         Each of ``nodes`` is a system prompt and output schema with its ``uses`` in
         workflows: the node's rates, with its lessons and without them, the fields and rules of its ``errors``, its
         ``lessons``, open ``recommendations`` and earlier ``decisions``. ``run_id``: its
-        latest run, for propose_lesson.
+        latest run, for propose_lesson. ``used_in``: every node with that prompt, and the
+        ``prompt_file`` it is from (null: inline); ``related``: the uses of the prompt with
+        another ``output_schema``.
         """
         return await call(client.improvement_evidence, target_id)
 

@@ -31,8 +31,15 @@ class Project:
         with open_store(str(self.store_path)):
             pass
 
-    def workflow(self, workflow_id: str, version: str = "1.0.0", **memory: Any) -> None:
-        definition = {**_workflow(_node("a", [])), "workflow_id": workflow_id, "version": version}
+    def workflow(
+        self,
+        workflow_id: str,
+        version: str = "1.0.0",
+        component: Optional[Dict[str, Any]] = None,
+        **memory: Any,
+    ) -> None:
+        node = _node("a", [], **(component or {}))
+        definition = {**_workflow(node), "workflow_id": workflow_id, "version": version}
         definition["global_config"] = {"memory": memory}
         (self.root / f"{workflow_id}_{version}.json").write_text(json.dumps(definition))
 
@@ -171,6 +178,78 @@ class TestSharedNodes:
         project.ran("two", 5, "f", **BROKEN)
         project.workflow("two", improve=False)
         assert _targets(ctx) == ["workflow:one"]
+
+
+class TestSamePrompt:
+    EXTRA = {"type": "object", "properties": {"note": {"type": "string"}}}
+
+    @classmethod
+    def _component(cls, file_path: str = "") -> Dict[str, Any]:
+        component: Dict[str, Any] = {
+            "output_schema": {"source_type": "inline", "inline": cls.EXTRA}
+        }
+        if file_path:
+            component["system_prompt"] = {"source_type": "file", "file_path": file_path}
+        return component
+
+    def test_with_another_schema_is_related(self, project: Project, ctx: AppContext) -> None:
+        project.workflow("flow")
+        run_id = project.ran("flow", 5, **BROKEN)
+        project.workflow("extra", component=self._component())
+        extra_run = project.ran("extra", 1)
+        other = {"system_prompt": {"source_type": "inline", "inline": "Another"}}
+        project.workflow("other", component=other)
+        project.ran("other", 1)
+        lessons_uc.propose_lesson(ctx, extra_run, "a", "Be brief", "ana")
+
+        [asked] = uc.improvement_evidence(ctx, "workflow:flow").nodes
+        assert [use["run_id"] for use in asked["uses"]] == [run_id]
+        [related] = asked["related"]
+        assert related["output_schema"] == self.EXTRA
+        [use] = related["uses"]
+        assert (use["workflow_id"], use["run_id"]) == ("extra", extra_run)
+        assert [m["text"] for m in use["lessons"]] == ["Be brief"]
+        assert {n["workflow_id"]: n["prompt_file"] for n in asked["used_in"]} == {
+            "flow": None,
+            "extra": None,
+        }
+        # Still reviewed on their own
+        assert set(_targets(ctx)) == {"workflow:flow", "workflow:extra"}
+
+    def test_names_the_file_and_is_the_same_node_inline(self, tmp_path: Path) -> None:
+        project = Project(tmp_path)
+        text = _node("a", [])["agent_component"]["system_prompt"]["inline"]
+        prompts = tmp_path / "prompts"
+        (prompts / "shared").mkdir(parents=True)
+        (prompts / "shared" / "system.md").write_text(text)
+        project.workflow("inline")
+        project.ran("inline", 5, "f", **BROKEN)
+        in_file = {"source_type": "file", "file_path": "shared/system.md"}
+        project.workflow("filed", component={"system_prompt": in_file})
+        project.ran("filed", 5, "f")
+        ctx = AppContext.from_settings(project.store_path, tmp_path, prompt_dirs=[prompts])
+        try:
+            [asked] = uc.improvement_evidence(ctx, "node:f").nodes
+        finally:
+            ctx.close()
+        assert asked["system_prompt"] == text
+        assert {n["workflow_id"]: n["prompt_file"] for n in asked["used_in"]} == {
+            "inline": None,
+            "filed": "shared/system.md",
+        }
+        assert asked["related"] == []
+
+    def test_a_broken_reference_matters_only_in_the_target(
+        self, project: Project, ctx: AppContext
+    ) -> None:
+        project.workflow("flow")
+        project.ran("flow", 5, **BROKEN)
+        project.workflow("broken", component=self._component("missing/system.md"))
+        project.ran("broken", 5, **BROKEN)
+        [asked] = uc.improvement_evidence(ctx, "workflow:flow").nodes
+        assert [n["workflow_id"] for n in asked["used_in"]] == ["flow"]
+        with pytest.raises(Invalid):
+            uc.improvement_evidence(ctx, "workflow:broken")
 
 
 def test_evidence_has_what_is_known_but_no_data_of_runs(project: Project, ctx: AppContext) -> None:

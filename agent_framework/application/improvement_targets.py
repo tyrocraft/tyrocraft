@@ -15,7 +15,9 @@ got the fewest usable first answers come first.
 
 The **evidence** (:meth:`Improvement.evidence`) is about the process only, like lessons: rates, the
 fields and rules of errors (not the rejected values), lessons and earlier decisions,
-beside the node's system prompt and output schema. No input or output of a run is in it.
+beside the node's system prompt and output schema. Nodes with the same system prompt but
+another output schema are ``related``: they stay targets of their own, but what helps one
+may help the other. No input or output of a run is in it.
 """
 
 from collections import defaultdict
@@ -36,6 +38,7 @@ from ..core.analytics import _analyze_node, _lessons_group, _node_executions, _n
 from ..core.decisions import decisions, source_of
 from ..core.recommendations import recommendation_item
 from ..core.status_logger import WorkflowStatusLogger
+from .errors import Invalid
 
 REVIEWS_COLLECTION = "improvement_reviews"
 #: What is reviewed: workflows, or nodes that several workflows use; and the prefixes of a
@@ -46,7 +49,8 @@ WORKFLOW, NODE = "workflow", "node"
 EVIDENCE_RUNS = 200
 #: Executions with validation errors that make a node worth a review
 MIN_ERRORS = 3
-#: The most nodes in a target's evidence, the weakest first, and of what each lists
+#: The most nodes in a target's evidence (and as many related ones), the weakest first, and
+#: of what each lists
 MAX_NODES, MAX_ERRORS, MAX_LESSONS, MAX_DECISIONS = 10, 10, 20, 10
 
 Record = Dict[str, Any]
@@ -102,32 +106,90 @@ class Improvement:
         output schema with its ``uses``. Of a workflow only the nodes worth a look, if any
         is; of a shared node every use, as what helps one may help the others.
 
-        ``inlined`` gives a definition with its prompts and schemas in place.
+        ``used_in`` names every node with that system prompt, whatever its output schema,
+        and the ``prompt_file`` it has it from (None: inline). ``related`` has the uses with
+        another output schema that are not in the evidence already, by schema.
+
+        ``inlined`` gives a definition with its prompts and schemas in place, or raises
+        ``Invalid``; workflows other than the target's are left out then.
 
         Raises:
             KeyError: No such target
         """
-        states = self._groups()[target_id]
+        groups = self._groups()
+        states = groups[target_id]
         since = self._reviewed_at(target_id)
         nodes = [s for s in states if self._worth_a_look((s["workflow_id"], s["node_id"]), since)]
         if target_id.startswith(f"{NODE}:") or not nodes:
             nodes = states
-        for workflow_id in {s["workflow_id"] for s in nodes}:
-            self.definitions[workflow_id] = inlined(self.definitions[workflow_id])
-        nodes.sort(key=lambda s: self._first_pass_rate((s["workflow_id"], s["node_id"])))
-        asked: Dict[str, Record] = {}
-        for state in nodes[:MAX_NODES]:
-            component = self._component(state["workflow_id"], state["node_id"])
-            what = asked.setdefault(
-                state["fingerprint"],
+        everywhere = [s for group in groups.values() for s in group]
+        own = {s["workflow_id"] for s in nodes}
+        for workflow_id in {s["workflow_id"] for s in everywhere}:
+            try:
+                self.definitions[workflow_id] = inlined(self.definitions[workflow_id])
+            except Invalid:
+                if workflow_id in own:
+                    raise
+                everywhere = [s for s in everywhere if s["workflow_id"] != workflow_id]
+        by_prompt: Dict[Any, List[Record]] = defaultdict(list)
+        for state in everywhere:
+            by_prompt[self._inline(state, "system_prompt")].append(state)
+
+        asked = self._by_fingerprint(nodes)
+        shown = set(asked)
+        found = []
+        for uses in asked.values():
+            prompt = self._inline(uses[0], "system_prompt")
+            same = by_prompt[prompt] if prompt else uses
+            related = self._by_fingerprint([s for s in same if s["fingerprint"] not in shown])
+            shown.update(related)
+            found.append(
                 {
-                    "system_prompt": (component.get("system_prompt") or {}).get("inline"),
-                    "output_schema": (component.get("output_schema") or {}).get("inline"),
-                    "uses": [],
-                },
+                    "system_prompt": prompt,
+                    "output_schema": self._inline(uses[0], "output_schema"),
+                    "used_in": [
+                        {
+                            "workflow_id": s["workflow_id"],
+                            "node_id": s["node_id"],
+                            "prompt_file": self._prompt_file(s),
+                        }
+                        for s in same
+                    ],
+                    "uses": [self._use(s) for s in uses],
+                    "related": [
+                        {
+                            "output_schema": self._inline(others[0], "output_schema"),
+                            "uses": [self._use(s) for s in others],
+                        }
+                        for others in related.values()
+                    ],
+                }
             )
-            what["uses"].append(self._use(state))
-        return list(asked.values())
+        return found
+
+    def _by_fingerprint(self, states: List[Record]) -> Dict[str, List[Record]]:
+        """The weakest :data:`MAX_NODES` of the nodes, by prompt and schema."""
+        weakest = sorted(
+            states, key=lambda s: self._first_pass_rate((s["workflow_id"], s["node_id"]))
+        )
+        found: Dict[str, List[Record]] = defaultdict(list)
+        for state in weakest[:MAX_NODES]:
+            found[state["fingerprint"]].append(state)
+        return dict(found)
+
+    def _inline(self, state: Record, key: str) -> Any:
+        """The node's system prompt or output schema, once its definition is inlined."""
+        component = self._component(state["workflow_id"], state["node_id"])
+        return (component.get(key) or {}).get("inline")
+
+    def _prompt_file(self, state: Record) -> Optional[str]:
+        """The file the node's system prompt was inlined from, if any."""
+        metadata = self.definitions[state["workflow_id"]].get("metadata") or {}
+        where = f"{state['node_id']}.agent_component.system_prompt"
+        for entry in (metadata.get("exported") or {}).get("inlined") or []:
+            if entry["where"] == where:
+                return str(entry["file"])
+        return None
 
     def reviewed(self, target_id: str, summary: str) -> Record:
         """Record that a target was reviewed now: it is due again once there is something new.

@@ -12,11 +12,15 @@ A workflow takes part if its task nodes ran with [agent memory](running-workflow
 - a proposed lesson that waits for a person, without a suggestion yet,
 - or a new lesson for a node that has others, as they may say the same.
 
-A **shared node** is reviewed on its own, with all its uses: one with the same system prompt and output schema in two or more workflows. It is left out of the reviews of its workflows. The model sees how each use does, so it can recommend a better prompt for all of them, or suggest a lesson that helps one use for the others. Lessons still belong to one workflow: nothing is shared before a person approves it. To change the prompt of every use, edit it where they share it (a [prompt file](project-assets.md)), or in each workflow.
+A **shared node** is reviewed on its own, with all its uses: one with the same system prompt and output schema in two or more workflows. It is left out of the reviews of its workflows. The model sees how each use does, so it can recommend a better prompt for all of them, or suggest a lesson that helps one use for the others. Lessons still belong to one workflow: nothing is shared before a person approves it.
+
+**Related nodes** have the same system prompt but another output schema, such as one extra field. They are reviewed separately, but the model sees them beside the node under review and can suggest lessons from one for the other. A lesson about a field is only meant for nodes that have the field.
+
+**Changing a prompt that several nodes use.** The recommendation names every node with the prompt, related ones included, among the workflows that take part. If they share a [prompt file](project-assets.md), edit that file. If the prompt is inline, save the new one as a prompt file and use it in each node named; later changes are then one edit. **Try this prompt** changes only the one workflow, with the prompt inline. Lessons learned from errors belong to the prompt they were learned with, so they no longer apply to a changed one; approved lessons from people or reviews do. Moving the same text to a file changes nothing for them.
 
 The workflows (or shared nodes) whose nodes gave the fewest valid first answers come first. A run without anything to review makes no LLM request.
 
-The model gets the node's system prompt and output schema, its rates with and without lessons, the fields and rules of its errors, its lessons, and what people decided before. It gets no input or output of a run, and no rejected value. Proposed lessons from people are included as they are, so they may hold business data.
+The model gets the node's system prompt, output schema and prompt file name, its rates with and without lessons, the fields and rules of its errors, its lessons, and what people decided before. It gets no input or output of a run, and no rejected value. Proposed lessons from people are included as they are, so they may hold business data.
 
 ## What is suggested
 

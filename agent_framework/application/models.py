@@ -768,7 +768,9 @@ class ImprovementEvidence(Model):
     target_id: str
     nodes: List[Object] = Field(
         description="Each system prompt and output schema with its uses: the node's rates, "
-        "errors, lessons, open recommendations and earlier decisions"
+        "errors, lessons, open recommendations and earlier decisions; every node the prompt "
+        "is used_in, with its prompt_file (null: inline); and the related uses of the prompt "
+        "with another output schema"
     )
 
 
