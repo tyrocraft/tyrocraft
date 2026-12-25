@@ -38,6 +38,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     _run(parser, parser.parse_args(argv))
 
 
+def _positive_int(value: str) -> int:
+    """An argument that must be a whole number from 1."""
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"must be a whole number from 1, not {value!r}")
+    return int(value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The ``agent-framework`` parser with every command (the CLI reference is generated from it)."""
     parser = argparse.ArgumentParser(prog="agent-framework")
@@ -64,6 +71,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=30.0,
         help="How long a claimed run stays this worker's without renewal; if the worker "
         "dies, another starts the run over after that (default: 30)",
+    )
+    worker.add_argument(
+        "--max-jobs",
+        type=_positive_int,
+        metavar="N",
+        help="Most runs to execute at a time; runs waiting for a person don't count "
+        "(default: the setting max_jobs, else no limit)",
     )
     mcp = commands.add_parser(
         "mcp",
@@ -306,7 +320,8 @@ def _serve_worker(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
 
     ctx = _from_studio_options(parser, args, AppContext.from_settings)
     ctx.terminal_logs = True
-    worker = ctx.worker(lease_seconds=args.lease_seconds)
+    max_jobs = args.max_jobs or ctx.settings.max_jobs
+    worker = ctx.worker(lease_seconds=args.lease_seconds, max_jobs=max_jobs)
     print(f"Worker {worker.name} on {ctx.store}", flush=True)
     try:
         while worker.is_alive():

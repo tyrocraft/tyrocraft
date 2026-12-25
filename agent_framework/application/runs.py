@@ -56,7 +56,7 @@ from ..core.status_logger import (
 from ..core.workflow_engine import WorkflowEngine
 from ..core.workflow_exceptions import WorkflowError
 from ..dry_run import DryRunClient
-from ..runtime.worker import JobQueue
+from ..runtime.worker import JOBS_COLLECTION, JobQueue
 from ..visualization import input_rejected, node_status
 from . import analytics as analytics_uc
 from .errors import Conflict, Invalid, NotFound, Unavailable
@@ -157,15 +157,20 @@ def launch(
 
 def _wait_until_started(ctx: "AppContext", run_id: str) -> Optional[RunRecord]:
     """With this process's worker, wait until a worker started the run (as starting a
-    run did before jobs); the run, or None without a worker or after the timeout."""
+    run did before jobs); the run, or None without a worker, after the timeout or if it
+    stays queued because the worker is full (``max_jobs``)."""
     if not ctx.run_worker:
         return None
-    status = WorkflowStatusLogger(store=ctx.run_store())
+    worker, status = ctx.worker(), WorkflowStatusLogger(store=ctx.run_store())
     deadline = time.monotonic() + RUN_START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         run = status.get_run(run_id, include_nodes=False)
         if run is not None and run.status != QUEUED:
             return run
+        if worker.full and status.store.find_one(
+            JOBS_COLLECTION, {"run_id": run_id, "status": QUEUED}
+        ):
+            return None
         time.sleep(0.01)
     return None
 
@@ -209,6 +214,12 @@ def _forget_lost_attempt(store: NoSQLEngine, run_id: str) -> None:
                 node_run_id=node["node_run_id"],
                 node_id=node.get("node_id"),
             )
+
+
+def count_waiting(store: NoSQLEngine, run_ids: List[str]) -> int:
+    """How many of the runs wait for a person (are suspended)."""
+    runs = WorkflowStatusLogger(store=store).runs_collection
+    return store.count(runs, {"run_id": {"$in": run_ids}, "status": SUSPENDED})
 
 
 async def execute_job(ctx: "AppContext", job: Record) -> None:

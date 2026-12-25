@@ -30,6 +30,7 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 LOG_OFF, DEFAULT_LOG_LEVEL = "OFF", "INFO"
 #: Integer settings and their largest value (unset: their defaults)
 INT_SETTINGS = {
+    "max_jobs": None,
     "analytics_last_runs": None,
     "degradation_delta": 100,  # percentage points
     "degradation_min_executions": None,
@@ -77,6 +78,9 @@ class StudioSettings:
     # The Studio and workers store their log from this level up, or "OFF" (no flag); default INFO
     log_level: Optional[str] = None
     log_retention_days: Optional[int] = None  # days log records are kept (no flag); default 30
+    # Most runs a worker process executes at a time, those waiting for a person not counted
+    # (agent-framework worker --max-jobs); default no limit
+    max_jobs: Optional[int] = None
     # Analytics on run pages (no flags): the last N finished runs, and how much a rate must
     # move between the newest 10 runs and the rest, with how many executions, to be a trend
     analytics_last_runs: Optional[int] = None  # default 50

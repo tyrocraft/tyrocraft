@@ -75,5 +75,4 @@ Code can already be run through an [MCP tool](guide/mcp.md#mcp-tools) backed by 
 - **Compact input** ([#475](https://github.com/mn567250/agent-framework/issues/475)). Models get their input as indented JSON, 6–25% more characters than compact JSON in the bundled examples. Measure the effect on the answers first.
 - **Fewer store writes** ([#476](https://github.com/mn567250/agent-framework/issues/476)). SQLite's single writer limits how many short runs the workers of a store can do. Fewer, larger transactions would help, but weaken crash recovery.
 - **Analytics of long histories** ([#477](https://github.com/mn567250/agent-framework/issues/477)). The overview loads every stored run.
-- **`agent-framework worker --max-jobs`** ([#478](https://github.com/mn567250/agent-framework/issues/478)). `Worker` has the limit, the command doesn't.
 - **Lessons from human nodes** ([#479](https://github.com/mn567250/agent-framework/issues/479)). People teach the [agent memory](guide/running-workflows.md#agent-memory) only at failed nodes, not by what they edit or reject at human nodes.

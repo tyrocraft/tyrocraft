@@ -467,6 +467,16 @@ def test_runs_use_the_token_limit_settings(client: TestClient) -> None:
         assert response.status_code >= 400 and name in response.json()["errors"]
 
 
+def test_max_jobs_applies_to_the_studios_worker_at_once(client: TestClient) -> None:
+    worker = client.app.state.ctx.worker()  # type: ignore[attr-defined]
+    assert worker.max_jobs is None
+    for limit in (2, None):
+        response = client.put("/api/settings", json={"workflows": "flows", "max_jobs": limit})
+        assert response.status_code == 200 and worker.max_jobs == limit
+    response = client.put("/api/settings", json={"workflows": "flows", "max_jobs": 0})
+    assert response.status_code >= 400 and "max_jobs" in response.json()["errors"]
+
+
 def test_settings_page_shows_every_project_setting() -> None:
     # Saving replaces the whole object, so a field the page left out would be reset
     page = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")

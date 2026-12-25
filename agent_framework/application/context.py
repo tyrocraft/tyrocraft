@@ -178,6 +178,9 @@ class AppContext:
         self.default_model = settings.model
         self.validator = WorkflowValidator(SchemaLoader(self.schema_dirs))
         self.settings = settings
+        if self._worker is not None:
+            self._worker.max_jobs = settings.max_jobs
+            self._worker.wake()
         if self._logs is not None:
             self._logs.set_level(settings.stored_log_level())
 
@@ -215,7 +218,8 @@ class AppContext:
 
     def worker(self, **options: Any) -> "Worker":
         """This process's worker on the run store, started on first use (with
-        ``options``: :class:`~agent_framework.runtime.worker.Worker` arguments). Its
+        ``options``: :class:`~agent_framework.runtime.worker.Worker` arguments; ``max_jobs``
+        is the setting's by default, and runs waiting for a person don't count). Its
         maintenance prunes the event log and the log records when due
         (``events.prune_events_due``). Starts the logs too (:meth:`start_logs`).
 
@@ -224,13 +228,15 @@ class AppContext:
         """
         from ..runtime.worker import Worker
         from .events import prune_events_due
-        from .runs import execute_job
+        from .runs import count_waiting, execute_job
 
         self.start_logs()
         store = self.run_store()
         with self._run_stores_guard:
             if self._worker is None:
                 options.setdefault("maintenance", partial(prune_events_due, self))
+                options.setdefault("max_jobs", self.settings.max_jobs)
+                options.setdefault("waiting", partial(count_waiting, store))
                 self._worker = Worker(store, partial(execute_job, self), **options)
                 self._worker.start()
             return self._worker

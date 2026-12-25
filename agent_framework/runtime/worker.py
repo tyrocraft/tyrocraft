@@ -18,7 +18,7 @@ import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from typing import Any, Awaitable, Callable, Dict, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from ..core.nosql_engine import NoSQLEngine
 from .leases import EXPIRES_AT, HOLDER, TOKEN, Lease, expired
@@ -140,7 +140,10 @@ class Worker:
         name: Identifies the worker in the jobs it claims (default: host, pid, random)
         lease_seconds: How long a claim lasts without renewal
         poll_seconds: How often an idle worker looks for jobs (:meth:`wake`: at once)
-        max_jobs: Most jobs at a time (None: no limit)
+        max_jobs: Most jobs at a time (None: no limit); may be changed while it runs
+        waiting: Called (in a thread) with the run IDs of the jobs once they reach
+            ``max_jobs``: how many of them don't count, as they wait for a person. A run
+            goes on as soon as it is answered, so more may be active for a while
         maintenance: Called (in a thread, between claims) every ``maintenance_seconds``,
             the first time one interval after the start (e.g. event log retention,
             which decides itself whether it is due); errors are logged
@@ -154,6 +157,7 @@ class Worker:
         lease_seconds: float = LEASE_SECONDS,
         poll_seconds: float = POLL_SECONDS,
         max_jobs: Optional[int] = None,
+        waiting: Optional[Callable[[List[str]], int]] = None,
         maintenance: Optional[Callable[[], Any]] = None,
         maintenance_seconds: float = MAINTENANCE_SECONDS,
     ):
@@ -161,6 +165,8 @@ class Worker:
         self.execute = execute
         self.name = name or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self.lease_seconds, self.poll_seconds, self.max_jobs = lease_seconds, poll_seconds, max_jobs
+        self.waiting = waiting
+        self.full = False  # whether max_jobs kept it from claiming when it last looked
         self.maintenance, self.maintenance_seconds = maintenance, maintenance_seconds
         self.jobs: Dict[str, asyncio.Task[None]] = {}  # job id -> its task, while it runs
         self._stopping = False
@@ -211,18 +217,21 @@ class Worker:
 
     async def _main(self) -> None:
         self._loop, self._wakeup = asyncio.get_running_loop(), asyncio.Event()
-        tasks: Set[asyncio.Task[None]] = set()
+        tasks: Dict[asyncio.Task[None], str] = {}  # with the run ID of each
         maintained = monotonic()
         while not self._stopping:
             self._wakeup.clear()
             try:
-                while not self._stopping and (self.max_jobs is None or len(tasks) < self.max_jobs):
+                while not self._stopping:
+                    self.full = await self._is_full(list(tasks.values()))
+                    if self.full:
+                        break
                     job = await asyncio.to_thread(self.queue.claim, self.name, self.lease_seconds)
                     if job is None:
                         break
                     task = asyncio.create_task(self._work(job), name=f"job-{job['job_id']}")
-                    tasks.add(task)
-                    task.add_done_callback(tasks.discard)
+                    tasks[task] = job["run_id"]
+                    task.add_done_callback(tasks.pop)
                     task.add_done_callback(self._job_done)
             except Exception:  # e.g. the store is unavailable for a moment
                 logger.exception("Worker %s could not claim a job", self.name)
@@ -242,6 +251,15 @@ class Worker:
                 pass
         if tasks and not self._released:
             await asyncio.wait(tasks)
+
+    async def _is_full(self, run_ids: List[str]) -> bool:
+        """Whether the jobs of ``run_ids``, those running, leave no room for another."""
+        limit = self.max_jobs
+        if limit is None or len(run_ids) < limit:
+            return False
+        if self.waiting is None:
+            return True
+        return len(run_ids) - await asyncio.to_thread(self.waiting, run_ids) >= limit
 
     def _job_done(self, task: "asyncio.Task[None]") -> None:
         if self._wakeup is not None:  # room for another job

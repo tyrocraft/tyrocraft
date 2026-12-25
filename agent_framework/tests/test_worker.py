@@ -1,12 +1,14 @@
 """Durable runs: the job queue, workers in other processes, crash recovery, cancel."""
 
+import asyncio
 import json
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 
 import pytest
 
@@ -99,8 +101,6 @@ def test_a_worker_executes_jobs_and_renews_their_lease(tmp_path: Path) -> None:
     done: List[Dict[str, Any]] = []
 
     async def execute(job: Dict[str, Any]) -> None:
-        import asyncio
-
         await asyncio.sleep(0.3)  # longer than the lease: renewed meanwhile
         done.append(job)
 
@@ -141,6 +141,46 @@ def test_a_worker_runs_its_maintenance_every_interval(tmp_path: Path) -> None:
         worker.join(5)
     assert calls[0] - started >= 0.1  # not at the start: short-lived workers don't prune
     assert all(b - a >= 0.09 for a, b in zip(calls, calls[1:], strict=False))
+    store.close()
+
+
+def test_a_worker_takes_at_most_max_jobs_at_a_time(tmp_path: Path) -> None:
+    store = SQLiteEngine(str(tmp_path / "jobs.db"))
+    started: List[str] = []
+    finish: Set[str] = set()
+    waiting: Set[str] = set()
+
+    async def execute(job: Dict[str, Any]) -> None:
+        started.append(job["run_id"])
+        await asyncio.to_thread(_wait_for, lambda: job["run_id"] in finish)
+
+    worker = Worker(
+        store,
+        execute,
+        poll_seconds=0.02,
+        max_jobs=2,
+        waiting=lambda run_ids: len(waiting.intersection(run_ids)),
+    )
+    for n in range(5):
+        worker.queue.enqueue(f"r{n}", "run", {})
+    worker.start()
+    try:
+        _wait_for(lambda: len(started) == 2 and worker.full)
+        time.sleep(0.1)  # several polls
+        assert len(started) == 2
+        finish.add(started[0])  # a finished job makes room for one
+        _wait_for(lambda: len(started) == 3 and worker.full)
+        waiting.add(started[1])  # so does one that waits for a person
+        _wait_for(lambda: len(started) == 4 and worker.full)
+        waiting.clear()  # answered: more than max_jobs, no other is taken
+        time.sleep(0.1)
+        assert len(started) == 4
+        worker.max_jobs = None
+        _wait_for(lambda: len(started) == 5 and not worker.full)
+    finally:
+        finish.update(f"r{n}" for n in range(5))
+        worker.stop()
+        worker.join(5)
     store.close()
 
 
@@ -388,3 +428,71 @@ def test_the_context_worker_prunes_the_event_log(ctx: AppContext) -> None:
 
     worker = ctx.worker()
     assert getattr(worker.maintenance, "func", None) is events_uc.prune_events_due
+
+
+def test_runs_waiting_for_a_person_leave_room_for_others(ctx: AppContext) -> None:
+    ctx.run_worker = True
+    ctx.settings.max_jobs = 1
+    ctx.worker(poll_seconds=0.05)
+    waiting = runs_uc.start_run(ctx, APPROVAL, _example(ctx, APPROVAL))
+    _wait_for(lambda: _status(ctx, waiting) == "suspended")
+    other = runs_uc.start_run(ctx, SUMMARY, _example(ctx, SUMMARY), dry_run=True)
+    _wait_for(lambda: _status(ctx, other) == "succeeded")
+    assert _status(ctx, waiting) == "suspended"
+
+
+def test_starting_a_run_does_not_wait_for_a_full_worker(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    async def execute(ctx: AppContext, job: Dict[str, Any]) -> None:
+        await asyncio.to_thread(release.wait, 30)
+
+    monkeypatch.setattr(runs_uc, "execute_job", execute)
+    ctx.run_worker = True
+    ctx.settings.max_jobs = 1
+    worker = ctx.worker(poll_seconds=0.05)
+    worker.queue.enqueue("busy", "run", {})
+    worker.wake()
+    try:
+        _wait_for(lambda: worker.full)
+        started = time.monotonic()
+        run_id = runs_uc.start_run(ctx, SUMMARY, _example(ctx, SUMMARY), dry_run=True)
+        assert time.monotonic() - started < 10  # not RUN_START_TIMEOUT_SECONDS
+        assert _status(ctx, run_id) == "queued"
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize(
+    "setting, flags, limit",
+    [(None, [], None), (3, [], 3), (3, ["--max-jobs", "2"], 2), (None, ["--max-jobs", "2"], 2)],
+)
+def test_the_worker_command_limits_its_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    setting: Optional[int],
+    flags: List[str],
+    limit: Optional[int],
+) -> None:
+    from agent_framework.cli import main
+
+    workers: List[Worker] = []
+    # Never alive, so the command ends
+    monkeypatch.setattr(Worker, "start", lambda worker: workers.append(worker))
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"store": "status.sqlite", "max_jobs": setting}))
+    main(["worker", "--settings", str(settings), *flags])
+    (worker,) = workers
+    worker.maintenance.args[0].close()  # type: ignore[union-attr]  # the command's context
+    assert worker.max_jobs == limit
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "many"])
+def test_max_jobs_is_a_whole_number_from_1(value: str, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_framework.cli import main
+
+    with pytest.raises(SystemExit):
+        main(["worker", f"--max-jobs={value}"])
+    assert "must be a whole number from 1" in capsys.readouterr().err

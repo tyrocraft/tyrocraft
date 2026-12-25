@@ -47,6 +47,7 @@ HELPERS = {
     "responder_name",
     "presentations",
     "launch",
+    "count_waiting",
     "execute_job",
     "engine",
     "checked_workflow",
