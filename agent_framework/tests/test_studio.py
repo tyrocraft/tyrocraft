@@ -32,6 +32,7 @@ from agent_framework.core import (  # noqa: E402
 from agent_framework.core.agent_memory import NodeMemory  # noqa: E402
 from agent_framework.core.escalations import EscalationStore  # noqa: E402
 from agent_framework.core.model_registry import ModelRegistry  # noqa: E402
+from agent_framework.core.nodes.base import RunClock  # noqa: E402
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.runtime.scheduler import local_timezone  # noqa: E402
 from agent_framework.studio import create_app, load_workflows  # noqa: E402
@@ -2002,14 +2003,18 @@ def test_clarify_task_works_with_a_server_that_rejects_schema_keywords(
     assert run["build"]["status"] == "succeeded", run["build"]["error"]
 
 
-def test_a_conversation_that_timed_out_continues_with_its_history(run_store_path: Path) -> None:
+def test_a_conversation_that_timed_out_continues_with_its_history(
+    run_store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     llm = _clarify_task_llm(["Who reads the summary?"])
     answer = llm.chat.completions.create.side_effect
     slow = [False]
+    now, late = RunClock.now, [0]
+    monkeypatch.setattr(RunClock, "now", lambda clock: now(clock) + late[0])
 
     def create(**kwargs: Any) -> Any:
         if slow[0]:
-            time.sleep(2.5)  # past the workflow's timeout, without an answer
+            late[0] = 3600  # past the workflow's timeout, without an answer
             raise RuntimeError("no answer")
         return answer(**kwargs)
 
@@ -2017,7 +2022,7 @@ def test_a_conversation_that_timed_out_continues_with_its_history(run_store_path
     app = create_app(run_store_path, llm_client=llm, default_model="gpt-4o")
     ctx = app.state.ctx
     with TestClient(app) as client:
-        ctx.settings = replace(ctx.settings, workflow_timeout_override_seconds=2)
+        ctx.settings = replace(ctx.settings, workflow_timeout_override_seconds=600)
         run_id = _start(client, BUILD).json()["run_id"]
         _say(client, run_id, "answer", "Summarize support tickets")
         question = _open_escalation(client, run_id)
@@ -2026,8 +2031,7 @@ def test_a_conversation_that_timed_out_continues_with_its_history(run_store_path
         failed = _wait_for(
             lambda: (r := client.get(f"/api/runs/{run_id}").json())["status"] == "failed" and r
         )
-        slow[0] = False
-        ctx.settings = replace(ctx.settings, workflow_timeout_override_seconds=None)
+        slow[0], late[0] = False, 0
         llm.clarifier_requests.clear()
 
         resumed = client.post(f"/api/runs/{run_id}/resume", json={}).json()

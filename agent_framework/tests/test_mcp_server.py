@@ -58,9 +58,11 @@ def session(request: pytest.FixtureRequest, tmp_path: Path, workflows: Path) -> 
     def run(scenario: Callable[[Client], Awaitable[None]], **options: Any) -> None:
         store = tmp_path / "runs.json"
         if request.param == "local":
-            client: Any = AsyncLocalClient(AppContext.from_settings(store, workflows, **options))
+            ctx = AppContext.from_settings(store, workflows, **options)
+            client: Any = AsyncLocalClient(ctx)
         else:
             app = create_app(store, workflows, schedule_interval_seconds=None, **options)
+            ctx = app.state.ctx
             transport = httpx.ASGITransport(app=app)
             client = AsyncHttpClient(
                 http=httpx.AsyncClient(transport=transport, base_url="http://t")
@@ -70,7 +72,10 @@ def session(request: pytest.FixtureRequest, tmp_path: Path, workflows: Path) -> 
             async with client, Client(build_server(client)) as mcp:
                 await scenario(mcp)
 
-        asyncio.run(main())
+        try:
+            asyncio.run(main())
+        finally:
+            ctx.close()  # the transport runs no lifespan, which would
 
     return run
 

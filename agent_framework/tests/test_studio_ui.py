@@ -2214,7 +2214,8 @@ def test_approved_calls_and_unattended_tools_in_the_studio(tmp_path: Path) -> No
         ],
     }
     (tmp_path / "expenses.json").write_text(json.dumps(workflow))
-    with _serving(create_app(tmp_path / "status.json", settings_path=settings)) as url:
+    app = create_app(tmp_path / "status.json", settings_path=settings)
+    with TestClient(app), _serving(app) as url:
         done = subprocess.run(
             ["node", "-e", _APPROVES_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
             capture_output=True,
