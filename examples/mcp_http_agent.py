@@ -13,7 +13,7 @@ It runs the workflow once with the right token, then once with a wrong one, to
 show that a server the engine cannot connect to fails the node (a failing tool
 call only goes back to the model).
 
-Run it from the repository root (needs the MCP extra: pip install -e ".[mcp]"):
+Run it from the repository root:
 
     python examples/mcp_http_agent.py
 """

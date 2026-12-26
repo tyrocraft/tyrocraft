@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_framework.basic_tools_server import build_server
 from agent_framework.core import WorkflowEngine
 from agent_framework.dry_run import DryRunClient, full_instance, minimal_instance
 from agent_framework.tests.test_example_workflows import EXAMPLES_DIR
@@ -54,7 +55,11 @@ def _with_example_input(path: Path) -> bool:
 )
 def test_dry_runs_every_bundled_example_with_an_example_input(path: Path) -> None:
     workflow = json.loads(path.read_text(encoding="utf-8"))
-    engine = WorkflowEngine(llm_client=DryRunClient(), default_model="dry-run")
+    engine = WorkflowEngine(
+        llm_client=DryRunClient(),
+        default_model="dry-run",
+        mcp_servers={"basic-tools": build_server()},
+    )
 
     result = engine.execute(workflow, workflow["workflow_input"]["examples"][0])
 

@@ -48,7 +48,7 @@ Left of it, **Live** means that the page updates by itself, so you don't need to
 
 ## Try a dry run
 
-A dry run is a safe way to see how a workflow behaves: no model is used, and every AI step gives a placeholder answer.
+A dry run is a safe way to see how a workflow behaves: no model is used, and every AI step gives a placeholder answer. Tools that change something are never called; calculations and conversions with the basic tools are real.
 
 1. Open **Workflows** and click **Run** beside a workflow.
 2. Choose **Dry run**.

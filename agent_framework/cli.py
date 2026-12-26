@@ -387,13 +387,10 @@ def _serve_mcp(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     a studio serving the same store does), or with ``--server`` an ``AsyncHttpClient``;
     it is closed on the server's event loop when the server stops.
     """
-    try:
-        import anyio
+    import anyio
 
-        from .mcp_server import build_server
-    except ImportError as e:
-        parser.exit(1, f'{e}\nThis command needs: pip install "agent-framework[mcp]"\n')
     from .interfaces.client import AsyncHttpClient, AsyncLocalClient
+    from .mcp_server import build_server
 
     client: Any
     if args.server:

@@ -86,4 +86,4 @@ The escalation's `calls` show each call (`node_id`, `server`, `tool`, `arguments
 - **Traceable.** `calls[].used_at` and the event `approval_used` say when an approval was used.
 - **Handlers come first.** An engine's `tool_approval_handler` decides on every call, whatever a person approved.
 
-The workflow builder sets `approves` on the approvals it plans ([Control Flow](building-workflows.md#control-flow)). To let a tool run without any question, e.g. in scheduled runs, see [unattended tools](mcp.md#mcp-tools).
+[`examples/expenses_without_model.py`](../../examples/expenses_without_model.py) runs this without a model. The workflow builder sets `approves` on the approvals it plans ([Control Flow](building-workflows.md#control-flow)). To let a tool run without any question, e.g. in scheduled runs, see [unattended tools](mcp.md#mcp-tools).

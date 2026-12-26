@@ -91,6 +91,13 @@ EXPECTED_OUTPUT = {
         "History: created (engine), claimed (alex), resolved (alex)",
         "Run status: succeeded",
     ],
+    "expenses_without_model.py": [
+        "Small amount:\n  asked: Approve ledger.book (tool_approval)\n  booked: [30.0], success: True",
+        "Small amount, booking unattended:\n  asked: nobody\n  booked: [30.0], success: True",
+        "Large amount, approved:\n  asked: Approve the reimbursement (human_task)\n"
+        "  booked: [300.0], success: True",
+        "  asked: Approve the reimbursement (human_task)\n  booked: [], success: False",
+    ],
     "build_with_tools_offline.py": [
         "Builder steps called: Task Decomposer, Data Contract Designer, "
         "Prompt Method Recommender, Tool Selector,",

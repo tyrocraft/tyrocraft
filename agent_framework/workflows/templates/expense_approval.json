@@ -1,0 +1,251 @@
+{
+  "workflow_id": "expense_approval",
+  "workflow_name": "Expense Approval",
+  "description": "Runs without a model: converts each trip to kilometres, adds them up, calculates the reimbursement and, if it is over 100, asks a person to approve it.",
+  "version": "1.0.0",
+  "execution_strategy": "dag",
+  "workflow_input": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object",
+        "required": [
+          "trips",
+          "rate_per_km"
+        ],
+        "properties": {
+          "trips": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "distance",
+                "unit"
+              ],
+              "properties": {
+                "distance": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "unit": {
+                  "enum": [
+                    "km",
+                    "mi"
+                  ]
+                }
+              }
+            }
+          },
+          "rate_per_km": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "examples": [
+      {
+        "trips": [
+          {
+            "distance": 120,
+            "unit": "mi"
+          },
+          {
+            "distance": 250,
+            "unit": "km"
+          }
+        ],
+        "rate_per_km": 0.3
+      }
+    ]
+  },
+  "workflow_output": {
+    "schema": {
+      "source_type": "inline",
+      "inline": {
+        "type": "object"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "each_trip",
+      "node_type": "loop",
+      "name": "Each Trip",
+      "dependencies": [],
+      "loop_config": {
+        "condition_type": "for_each",
+        "iterate_over": "workflow_input.trips",
+        "loop_body": [
+          "convert"
+        ],
+        "max_iterations": 100
+      }
+    },
+    {
+      "node_id": "convert",
+      "node_type": "tool",
+      "name": "Convert to km",
+      "dependencies": [],
+      "input_mapping": {
+        "value": {
+          "from": "each_trip_current_item.output.distance"
+        },
+        "from_unit": {
+          "from": "each_trip_current_item.output.unit"
+        },
+        "to_unit": {
+          "value": "km"
+        }
+      },
+      "tool_config": {
+        "server": "basic-tools",
+        "tool": "convert_units",
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "node_id": "total",
+      "node_type": "tool",
+      "name": "Total Distance",
+      "dependencies": [
+        "each_trip"
+      ],
+      "input_mapping": {
+        "numbers": {
+          "from": "each_trip.output.results",
+          "transform": "*.convert.value"
+        }
+      },
+      "tool_config": {
+        "server": "basic-tools",
+        "tool": "aggregate",
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "sum"
+            ],
+            "properties": {
+              "sum": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "node_id": "reimbursement",
+      "node_type": "tool",
+      "name": "Reimbursement",
+      "dependencies": [
+        "total"
+      ],
+      "input_mapping": {
+        "expressions": {
+          "value": [
+            "round((${total.output.sum}) * (${workflow_input.rate_per_km}), 2)"
+          ]
+        }
+      },
+      "tool_config": {
+        "server": "basic-tools",
+        "tool": "calculate",
+        "output_schema": {
+          "source_type": "inline",
+          "inline": {
+            "type": "object",
+            "required": [
+              "results"
+            ],
+            "properties": {
+              "results": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "value"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "number"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "output_mapping": {
+        "is_workflow_output": true,
+        "workflow_output_field": "reimbursement"
+      }
+    },
+    {
+      "node_id": "check_limit",
+      "node_type": "conditional",
+      "name": "Over the Limit?",
+      "dependencies": [
+        "reimbursement"
+      ],
+      "conditional_config": {
+        "condition": "reimbursement.output.results.0.value > 100",
+        "if_true": "approve"
+      }
+    },
+    {
+      "node_id": "approve",
+      "node_type": "human",
+      "name": "Approve",
+      "dependencies": [
+        "reimbursement"
+      ],
+      "input_mapping": {
+        "amount": {
+          "from": "reimbursement.output.results.0.value"
+        },
+        "trips": {
+          "from": "workflow_input.trips"
+        }
+      },
+      "human_config": {
+        "title": "Approve the reimbursement",
+        "message": "It is over the limit of 100.",
+        "actions": [
+          {
+            "id": "approve",
+            "label": "Approve",
+            "outcome": "continue"
+          },
+          {
+            "id": "reject",
+            "label": "Reject",
+            "outcome": "fail"
+          }
+        ]
+      },
+      "output_mapping": {
+        "is_workflow_output": true,
+        "workflow_output_field": "approval"
+      }
+    }
+  ]
+}

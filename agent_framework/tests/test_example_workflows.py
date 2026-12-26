@@ -6,6 +6,8 @@ exercises the real engine, routing and validation without network access.
 """
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 from unittest.mock import Mock
@@ -13,7 +15,14 @@ from unittest.mock import Mock
 import pytest
 from openai import OpenAI
 
-from agent_framework.core import SchemaLoader, WorkflowEngine, WorkflowValidator
+from agent_framework.basic_tools_server import build_server
+from agent_framework.core import (
+    EscalationStore,
+    SchemaLoader,
+    TinyDBEngine,
+    WorkflowEngine,
+    WorkflowValidator,
+)
 from agent_framework.core.schema_resolver import SchemaResolver
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
@@ -206,6 +215,37 @@ def test_triage_takes_only_the_selected_branches(
     assert ("standard support SLA" in prompts) == (note == "standard_sla")
     # one summary per history message
     assert prompts.count("Summarize this single customer message") == 2
+
+
+@pytest.mark.parametrize(
+    ("trips", "action", "amount", "asked"),
+    [
+        ([{"distance": 10, "unit": "mi"}, {"distance": 50, "unit": "km"}], None, 19.83, 0),
+        ([{"distance": 1000, "unit": "km"}], "approve", 300, 1),
+        ([{"distance": 1000, "unit": "km"}], "reject", 300, 1),
+    ],
+)
+def test_expense_approval_runs_without_a_model(
+    trips: List[Dict[str, Any]], action: Any, amount: float, asked: int
+) -> None:
+    workflow = _load(EXAMPLES_DIR / "expense_approval.json")
+    escalations = EscalationStore(TinyDBEngine(":memory:"), poll_seconds=0.05)
+    engine = WorkflowEngine(escalations=escalations, mcp_servers={"basic-tools": build_server()})
+    with ThreadPoolExecutor() as pool:
+        run = pool.submit(engine.execute, workflow, {"trips": trips, "rate_per_km": 0.3})
+        while action and not run.done():
+            for escalation in escalations.query(status="open"):
+                assert escalation.context == {"amount": amount, "trips": trips}
+                escalations.resolve(escalation.escalation_id, action, responder="alex")
+            time.sleep(0.02)
+        result = run.result(timeout=30)
+
+    assert len(escalations.query()) == asked
+    assert result.success is (action != "reject")
+    assert result.output["reimbursement"]["results"][0]["value"] == amount
+    assert result.output.get("approval", {}).get("action") == (
+        action if action == "approve" else None
+    )
 
 
 def test_triage_execution_plan_lists_only_top_level_nodes() -> None:

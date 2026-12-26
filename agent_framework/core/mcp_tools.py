@@ -41,7 +41,7 @@ the model as a bare ``Error executing tool <name>``, so tools should raise
 Connections are per workflow run: a server is started or connected the first time
 a node of the run uses one of its tools and closed when the run ends. The MCP SDK
 is asynchronous; the manager runs it on a private event loop thread behind a
-synchronous API. It is an optional dependency: ``pip install agent-framework[mcp]``.
+synchronous API.
 """
 
 import asyncio
@@ -155,6 +155,8 @@ class MCPServerConfig:
     side_effect_tools: FrozenSet[str] = frozenset()
     all_side_effects: bool = False
     builder: bool = True
+    #: Tool nodes call its tools without side effects in dry runs too
+    dry_run: bool = False
     timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS
     #: Switched off in the settings (:func:`switch_off`): the server, or some of its tools
     disabled: bool = False
@@ -231,6 +233,7 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
         "headers",
         "side_effects",
         "builder",
+        "dry_run",
         "timeout_seconds",
         "type",
         "server",
@@ -258,6 +261,9 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
     builder = entry.get("builder", True)
     if not isinstance(builder, bool):
         raise MCPConfigError(f"MCP server '{name}': 'builder' must be true or false")
+    dry_run = entry.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        raise MCPConfigError(f"MCP server '{name}': 'dry_run' must be true or false")
 
     timeout = entry.get("timeout_seconds", DEFAULT_TOOL_TIMEOUT_SECONDS)
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
@@ -279,6 +285,7 @@ def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
         side_effect_tools=side_effect_tools,
         all_side_effects=all_side_effects,
         builder=builder,
+        dry_run=dry_run,
         timeout_seconds=float(timeout),
     )
 
@@ -416,13 +423,9 @@ def _result_text(result: Any) -> str:
     return text
 
 
-def _require_mcp() -> Any:
-    try:
-        return importlib.import_module("mcp")
-    except ImportError as e:
-        raise MCPConfigError(
-            "Workflow nodes with tools need the MCP SDK: pip install agent-framework[mcp]"
-        ) from e
+def _mcp() -> Any:
+    """The MCP SDK, imported on first use: it takes a moment to load."""
+    return importlib.import_module("mcp")
 
 
 # ---------------------------------------------------------------- connections
@@ -444,7 +447,7 @@ class _Connection:
         self._task = asyncio.get_running_loop().create_task(self._run())
 
     async def _target(self, stack: AsyncExitStack) -> Any:
-        mcp = _require_mcp()
+        mcp = _mcp()
         config = self.config
         if config.server is not None:
             return config.server
@@ -472,9 +475,7 @@ class _Connection:
         try:
             async with AsyncExitStack() as stack:
                 target = await self._target(stack)
-                client = _require_mcp().Client(
-                    target, read_timeout_seconds=self.config.timeout_seconds
-                )
+                client = _mcp().Client(target, read_timeout_seconds=self.config.timeout_seconds)
                 self.client = await stack.enter_async_context(client)
                 self.tools = await self._list_tools()
                 self._ready.set_result(None)
@@ -682,7 +683,7 @@ class MCPToolManager:
 
     def _calling(self, spec: ToolSpec, arguments: Dict[str, Any]) -> Tuple[Any, float]:
         """The coroutine calling the tool and the server's time limit."""
-        mcp = _require_mcp()
+        mcp = _mcp()
         connection_closed = importlib.import_module("mcp_types").CONNECTION_CLOSED
         timeout = self.servers[spec.server].timeout_seconds
 

@@ -49,7 +49,7 @@ The box at the top of the run's page says what happened. Below it:
 - **Graph** shows the steps. Click one to see what it received and what it answered.
 - **Timeline** shows how long each step took.
 
-The result of a dry run is made of placeholders: don't use it as an answer.
+The result of a dry run contains placeholders: don't use it as an answer.
 
 To run the workflow again, click **Re-run**: its page opens with the same input filled in, so that you can change it first.
 

@@ -3,9 +3,7 @@
 import os
 import threading
 from contextlib import contextmanager, nullcontext
-from dataclasses import replace
 from functools import partial
-from importlib.util import find_spec
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -198,8 +196,6 @@ class AppContext:
         bundled = load_mcp_config(BUNDLED_MCP_CONFIG)
         if not self.settings.serves_mcp:
             del bundled[OWN_MCP_SERVER]
-        if find_spec("mcp") is None:  # an optional dependency: don't fail builds that need no tools
-            bundled = {name: replace(c, builder=False) for name, c in bundled.items()}
         configured = load_mcp_config(self.mcp_servers) if self.mcp_servers else {}
         return switch_off({**bundled, **configured}, self.settings.mcp_disabled)
 

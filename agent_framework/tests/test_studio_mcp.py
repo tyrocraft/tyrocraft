@@ -15,6 +15,7 @@ pytest.importorskip("fastapi")
 
 import httpx  # noqa: E402
 import uvicorn  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
 from agent_framework.application import settings as settings_uc  # noqa: E402
 from agent_framework.application.context import MCP_URL_VARIABLE, AppContext  # noqa: E402
@@ -178,6 +179,23 @@ class TestBasicTools:
             assert manager.call(spec, {}).output()["timezone"] == "Asia/Tokyo"
             assert not spec.side_effects
 
+    def test_a_dry_run_of_the_expense_template_reaches_the_approval(self, tmp_path: Path) -> None:
+        file = "prebuilt:templates/expense_approval.json"
+        settings = tmp_path / "s.json"
+        settings.write_text(json.dumps({"store": f"sqlite:///{tmp_path / 's.sqlite'}"}))
+        with TestClient(create_app(settings_path=settings)) as client:
+            workflow = client.get(f"/api/workflows/{file}").json()
+            example = workflow["definition"]["workflow_input"]["examples"][0]
+            body = {"file": file, "input": example, "dry_run": True}
+            run_id = client.post("/api/runs", json=body).json()["run_id"]
+            for _ in range(600):
+                run = client.get(f"/api/runs/{run_id}").json()
+                if run["status"] in ("succeeded", "failed"):
+                    break
+                time.sleep(0.05)
+        assert run["status"] == "succeeded", run["error"]
+        assert "approve" in {node["node_id"] for node in run["nodes"]}  # 132.94 is over 100
+
     def test_the_workflow_builder_chooses_them(self, tmp_path: Path) -> None:
         """In a project without servers of its own, and without a running Studio."""
         respond = _responder([["basic-tools/calculate"], []])
@@ -192,13 +210,6 @@ class TestBasicTools:
         assert nodes["extract_pain_points"]["agent_component"]["tools"] == [
             {"server": "basic-tools", "tool": "calculate"}
         ]
-
-    def test_they_are_not_offered_without_the_mcp_package(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr("agent_framework.application.context.find_spec", lambda name: None)
-        listed = settings_uc.list_tools(AppContext.from_settings(tmp_path / "s.json"))
-        assert (listed.tools, listed.error) == ([], None)
 
 
 class TestSwitchedOff:

@@ -488,7 +488,7 @@ Calls one tool of an [MCP server](../../docs/guide/mcp.md) without a model, for 
 - **Output.** The JSON object the tool returns, or `{"result": ...}` with any other value or text. It is validated against `output_schema` when one is set.
 - **Errors.** A failed tool call fails the node, and its `error_handling` applies.
 - **Approval.** Tools with [side effects](../../docs/guide/mcp.md#mcp-tools) wait for approval as in a task node, unless a [human node's action](../../docs/guide/human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) approved this call before, or the project lets the tool run [unattended](../../docs/guide/mcp.md#mcp-tools). A call that is not approved fails the node, without retries.
-- **Dry run.** No tool is called: the output is the smallest valid value of `output_schema`, or `{}` without one.
+- **Dry run.** The output is the smallest valid value of `output_schema`, or `{}` without one. Only the tools of servers that [allow it](../../docs/guide/mcp.md#mcp-tools), such as the basic tools, are called.
 - **Validation.** The engine must have the server; tool nodes and only they have a `tool_config`.
 
 ### Workflow Node

@@ -324,6 +324,7 @@ def test_templates_are_yours_and_the_packages_without_the_builders_simplest_firs
         ("reply_approval.json", "Starter"),
         ("simple_sequential_workflow.json", "Intermediate"),
         ("mine.json", None),
+        ("expense_approval.json", "Intermediate"),
         ("parallel_analysis_workflow.json", "Intermediate"),
         ("support_ticket_triage.json", "Advanced"),
         ("broken.json", None),

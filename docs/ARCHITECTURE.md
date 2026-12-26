@@ -170,7 +170,7 @@ flowchart TB
 | `SchemaResolver` | Turns schema/prompt sources (`inline`, `file`, `reference`, `component`) into concrete schemas and prompt text. |
 | `SchemaLoader` / `PromptLoader` | Load and cache schemas (resolving `$ref` and merging object `allOf`) and prompt files; default to the bundled directories. |
 | `AgentComponent` | One LLM call with input validation, output validation and correction retries; reports confidence and whether human review is needed. With a toolbox, lets the model call tools (native `tools` API) within a budget before it answers. |
-| `MCPToolManager` / `NodeToolbox` | Optional (`[mcp]` extra). The run's MCP server connections (opened lazily, closed when the run ends, on a background event loop); a task node's allowlisted tools, call budget and approval of side-effecting tools. |
+| `MCPToolManager` / `NodeToolbox` | The run's MCP server connections (opened lazily, closed when the run ends, on a background event loop); a task node's allowlisted tools, call budget and approval of side-effecting tools. |
 | `ModelRegistry` | Model metadata and capability scores used to pick a model that meets a node's `model_requirements`. |
 | `ResultAggregator` | Aggregation strategies for aggregator nodes (`merge`, `concat`, `best_score`, ...). |
 | `WorkflowStatusLogger` | Optional. Records each run (engine), each node execution, nested ones included (executor), and each MCP tool call, as `NoSQLEngine` documents and `agent_framework.status` log records; metadata only unless payloads are captured. Each run also records the asset versions it used, with content snapshots. `StoreLogHandler` keeps log records in the store, linked to their run. |

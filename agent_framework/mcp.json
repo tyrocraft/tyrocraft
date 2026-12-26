@@ -12,6 +12,7 @@
       ]
     },
     "basic-tools": {
+      "dry_run": true,
       "command": "${AGENT_FRAMEWORK_PYTHON:-python}",
       "args": [
         "-m",

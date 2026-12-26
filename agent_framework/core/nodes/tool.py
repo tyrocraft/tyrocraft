@@ -1,15 +1,24 @@
 """Tool nodes: an MCP tool call without a model."""
 
 import asyncio
+import logging
 from typing import Any, Dict, Optional, cast
 
 from ...dry_run import DryRunClient, minimal_instance
 from ..escalations import EscalationStore
-from ..mcp_tools import Approval, ApprovalHandler, ToolNotApprovedError
+from ..mcp_tools import (
+    Approval,
+    ApprovalHandler,
+    MCPConfigError,
+    ToolConnectionError,
+    ToolNotApprovedError,
+)
 from ..records import Escalation
 from ..schema_validator import SchemaValidator
 from ..status_logger import current_path
 from .base import NodeBase, NodeExecutionResult
+
+logger = logging.getLogger(__name__)
 
 
 class ToolNodes(NodeBase):
@@ -21,8 +30,8 @@ class ToolNodes(NodeBase):
 
         Side-effecting tools need approval as in a task node, unless a person approved this
         call before or the engine lets the tool run unattended. A failed or not approved
-        call fails the node (the latter without retries). A dry run calls no tool: it answers with a value of the output
-        schema.
+        call fails the node (the latter without retries). In a dry run see
+        :meth:`_dry_run_output`.
         """
         node_id = node.get("node_id", "unknown")
         config = node.get("tool_config") or {}
@@ -33,7 +42,7 @@ class ToolNodes(NodeBase):
         if config.get("output_schema"):
             schema = self._schema_resolver.resolve_schema(config["output_schema"], node_id)
         if isinstance(self._llm_client, DryRunClient):
-            output = minimal_instance(schema, schema) if schema else {}
+            output = await self._dry_run_output(node_id, config, input_data, schema)
         else:
             toolbox = await self._node_toolbox(
                 node_id, [config], {}, self._fixed_call_approval(name)
@@ -54,6 +63,26 @@ class ToolNodes(NodeBase):
             success=True,
             metadata={"tool": name},
         )
+
+    async def _dry_run_output(
+        self, node_id: str, config: Dict[str, Any], input_data: Dict[str, Any], schema: Any
+    ) -> Any:
+        """A tool node's output in a dry run: a placeholder of the output schema. Only servers
+        with ``dry_run`` are called, never for a tool with side effects, and if that gives no
+        valid output, e.g. as the arguments are placeholders, it is a placeholder too."""
+        server = self._mcp_tools.servers.get(config["server"]) if self._mcp_tools else None
+        if server is not None and server.dry_run and not server.has_side_effects(config["tool"]):
+            try:
+                toolbox = await self._node_toolbox(node_id, [config], {})
+                result = await toolbox.result_async(toolbox.specs[0], input_data)
+                output = result.output()
+                if not result.is_error and (
+                    schema is None or SchemaValidator.validate(output, schema)[0]
+                ):
+                    return output
+            except (MCPConfigError, ToolConnectionError) as e:
+                logger.warning("Dry run: node %s gets a placeholder: %s", node_id, e)
+        return minimal_instance(schema, schema) if schema else {}
 
     def _fixed_call_approval(self, tool: str) -> Optional[ApprovalHandler]:
         """How the calls of a tool node are approved, whose arguments no model chose (None:

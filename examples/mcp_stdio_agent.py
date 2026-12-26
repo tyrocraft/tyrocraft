@@ -13,7 +13,7 @@ it runs unchanged against another setup. Here the engine reads ``examples/mcp.js
 
 The server is started when the node first uses it and stopped when the run ends.
 
-Run it from the repository root, in the virtual environment with the MCP extra
+Run it from the repository root, in the virtual environment
 (``mcp.json`` starts the server with ``python``):
 
     SHOP_API_TOKEN=demo-token python examples/mcp_stdio_agent.py

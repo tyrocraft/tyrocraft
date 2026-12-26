@@ -130,7 +130,7 @@ def list_mcp_servers(ctx: "AppContext") -> McpServerList:
                         )
                         for spec in manager.list_tools(config.name)
                     ]
-            except Exception as e:  # unreachable, misconfigured or without the MCP SDK
+            except Exception as e:  # unreachable or misconfigured
                 error = str(e) or type(e).__name__
         return McpServer(
             server=config.name,

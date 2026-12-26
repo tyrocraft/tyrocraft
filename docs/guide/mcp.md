@@ -4,7 +4,7 @@ The framework uses the [Model Context Protocol](https://modelcontextprotocol.io)
 
 ## MCP Tools
 
-Task nodes can call tools from [MCP](https://modelcontextprotocol.io) servers before they answer. This is how a node can retrieve data or run code. It needs the optional MCP SDK (`pip install agent-framework[mcp]`).
+Task nodes can call tools from [MCP](https://modelcontextprotocol.io) servers before they answer. This is how a node can retrieve data or run code.
 
 **1. Configure the servers on the engine**, as a mapping or an `mcp.json`-style file:
 
@@ -28,6 +28,7 @@ engine = WorkflowEngine(
 - **Servers in Python.** `"command": "${AGENT_FRAMEWORK_PYTHON}"` starts the Python the framework runs in, which has its packages, whatever `python` is on the `PATH`. Set the variable to use another.
 - **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
 - **Workflow builder.** `"builder": false` keeps a server's tools from the workflow builder and from the Studio's lists of available tools. Workflows that name them can call them all the same.
+- **Dry runs.** By default a dry run calls no tools: a tool node answers with a placeholder. With `"dry_run": true`, tool nodes call the server's tools in dry runs too, except those with `side_effects`; if a call fails, e.g. on a placeholder from an earlier step, its answer is a placeholder. Set it only for tools that are safe to try, as it is for the [basic tools](#basic-tools).
 - **On and off.** In a project (the Studio, its workers and the CLI), *Settings → MCP servers* lists every server with its tools, and switches each on or off. The setting `mcp_disabled` keeps what is off, e.g. `["crm", "basic-tools/convert_units"]`; your `mcp.json` stays as it is. The workflow builder doesn't choose what is off, and a workflow that names it fails validation. A server that is off isn't started or connected to. `GET /api/mcp-servers` returns the list, with why a server can't be reached.
 - **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run, or `(approved, reason)` to tell the model why a call was rejected. Without a handler, an engine with an escalation store asks a person ([Human-in-the-Loop](human-in-the-loop.md)). A node with such tools fails if the engine has neither.
 - **Unattended tools.** `WorkflowEngine(..., unattended_tools=["ledger/book"])` lets [tool nodes](#tool-calls-without-a-model) call these tools without asking anyone, so that a scheduled run doesn't stop. In a project it is the setting `unattended_tools`, a switch per tool with side effects under *Settings → MCP servers*, off by default. A call that a model chooses (a task node) still asks, a `tool_approval_handler` still decides, and the tool stays marked as `side_effects`. A workflow can't set it, or an imported one could allow itself the call. The run page lists such calls as *not asked (setting)* (`unattended` in the record of the call).
@@ -77,9 +78,9 @@ Every project has the server `basic-tools`, through the bundled [`mcp.json`](../
 | `compare_lists(first, second, sort, ignore_case)` | Deduplicate and sort a list, or compare two: what is in both, in only one, and in either. |
 <!-- END GENERATED: basic-tools -->
 
-- **Safe to call.** They have no side effects, need no approval and use neither the network nor files. `calculate` reads arithmetic only, never code, and limits the size of expressions and results.
+- **Safe to call.** They have no side effects, need no approval and use neither the network nor files. `calculate` reads arithmetic only, never code, and limits the size of expressions and results. So [dry runs](#mcp-tools) call them too and show real results.
 - **Time zone.** Without one in the call, the tools use that of the computer they run on (the variable `TZ`, then the system's; often UTC in a container). The result names it.
-- **Where.** Runs start the server as a local process (`python -m agent_framework.basic_tools_server`), so it needs no running Studio, but the `mcp` package: without it, the workflow builder isn't offered the tools. An engine you create in Python doesn't read the bundled file; pass the server yourself: `mcp_servers={"basic-tools": build_server()}` with `build_server` from `agent_framework.basic_tools_server`.
+- **Where.** Runs start the server as a local process (`python -m agent_framework.basic_tools_server`), so it needs no running Studio. An engine you create in Python doesn't read the bundled file; pass the server yourself: `mcp_servers={"basic-tools": build_server()}` with `build_server` from `agent_framework.basic_tools_server`.
 - **Your own instead.** A server named `basic-tools` in your `--mcp` file replaces it.
 
 ### REST APIs as MCP Tools
@@ -113,7 +114,7 @@ claude mcp add --transport http agent-framework http://127.0.0.1:8765/mcp
 - **For workflows too.** Every project has the bundled [`mcp.json`](../../agent_framework/mcp.json), which names this server `agent-framework`, so a workflow's nodes can list its tools (`{"server": "agent-framework", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
 - **Its address** in runs is `AGENT_FRAMEWORK_MCP_URL`. `agent-framework studio` sets it from `--host` and `--port` for its own runs; set it for an `agent-framework worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
 
-`agent-framework mcp` serves the same tools without a Studio (`pip install agent-framework[mcp]`). It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
+`agent-framework mcp` serves the same tools without a Studio. It works on the same workflows, store, model and settings as the [Workflow Studio](studio.md) and takes the same flags (`--settings`, `--store`, `--workflows`, `--assets`, `--base-url`, `--model`, `--model-registry`, `--mcp`, ...). Runs it starts are recorded like runs started in the Studio, so the Studio shows them, and human nodes wait in the Studio's Inbox. Schedules are left to the Studio.
 
 ```bash
 agent-framework mcp --settings ./studio.json                    # stdio

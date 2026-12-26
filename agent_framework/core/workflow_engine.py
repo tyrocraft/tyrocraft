@@ -255,7 +255,6 @@ class WorkflowEngine:
                 Without a status_logger, one on the same store is created.
             mcp_servers: MCP servers whose tools nodes may call: a mapping or the
                 path of an mcp.json-style file (see agent_framework.core.mcp_tools).
-                Needs the optional MCP SDK (pip install agent-framework[mcp]).
             tool_approval_handler: Callable (or ``module.function`` path) that
                 approves each call to a side-effecting tool; receives
                 ``{workflow_id, node_id, server, tool, arguments}``, returns a bool

@@ -4,7 +4,7 @@ A production-ready framework for building, validating, and executing LLM-powered
 
 ## Overview
 
-Agent Framework provides a complete solution for orchestrating LLM-powered workflows on-premise. It emphasizes:
+Agent Framework provides a complete solution for orchestrating LLM-powered workflows on-premise. Workflows of tools, people and rules also run [without a model](docs/guide/running-workflows.md#without-a-model). It emphasizes:
 
 - **Validation-First Design**: All inputs/outputs validated against JSON schemas with automatic correction
 - **Token Efficiency**: Optimized for local LLM deployments with schema-guided generation
@@ -61,9 +61,6 @@ uv pip install -e .
 
 # Or install with development dependencies
 uv pip install -e ".[dev]"
-
-# Optional: MCP tools for workflow nodes
-uv pip install -e ".[mcp]"
 
 # Optional: REST APIs with an OpenAPI spec as MCP servers
 uv pip install -e ".[openapi]"
@@ -126,12 +123,13 @@ engine = WorkflowEngine(llm_client, schema_dirs=["./my_schemas"], prompt_dirs=["
 
 File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support/system.md"`) are looked up in your directories in order, then in the schemas and prompts bundled with the package (in `site-packages/agent_framework/` after `pip install`; don't put your files there, an upgrade replaces them). So the framework's own schemas and the bundled components keep working, and a file of yours with the same name as a bundled one (e.g. `task_decomposer/system.md`) takes its place. `SchemaLoader([...])` and `PromptLoader([...])` take the same list if you build the loaders yourself. A relative `$ref` resolves next to the file containing it. Every lookup must stay inside the directory it is made in: a path that leaves it (`..`, an absolute path or a symlink out of it), including a schema `$ref`, is refused, so a workflow cannot load other files on the machine into a prompt. The studio takes the same directories: `agent-framework studio --schemas ./my_schemas --prompts ./my_prompts`, and downloads a workflow [self-contained](docs/guide/studio.md), with these files inlined, to run it elsewhere. To keep them in the store instead, with versions, pass `assets=` (see [Project assets](docs/guide/project-assets.md)).
 
-**Example workflows**: the first five, in [`agent_framework/workflows/templates/`](./agent_framework/workflows/templates/), are also the Studio's templates for a new workflow; the others, in [`agent_framework/examples/workflows/`](./agent_framework/examples/workflows/), each show one feature:
+**Example workflows**: the first six, in [`agent_framework/workflows/templates/`](./agent_framework/workflows/templates/), are also the Studio's templates for a new workflow; the others, in [`agent_framework/examples/workflows/`](./agent_framework/examples/workflows/), each show one feature:
 
 | Example | Shows |
 |---------|-------|
 | `single_task_summary.json` | Smallest workflow (`single_task` strategy) |
 | `reply_approval.json` | A human node: a person approves, edits or rejects a drafted reply ([Human-in-the-Loop](docs/guide/human-in-the-loop.md)) |
+| `expense_approval.json` | No model: basic tools convert, add up and calculate, and a person approves larger amounts ([Without a model](docs/guide/running-workflows.md#without-a-model)) |
 | `simple_sequential_workflow.json` | Three-step `sequential` pipeline with inline schemas |
 | `parallel_analysis_workflow.json` | `dag` fan-out into four analyses plus an aggregator |
 | `support_ticket_triage.json` | Branches, groups and loops on the `dag` strategy: switch, conditional, group, loop, aggregator |
@@ -139,7 +137,7 @@ File sources in a workflow (`"file_path": "answer.json"`, `"file_path": "support
 | `model_recommender_with_template_strings.json` | The same, mapped explicitly with `${...}` templates |
 | `workflow_builder_template.json` | Example of an LLM-assembled builder layout (the `WorkflowAssembler` approach); not the real builder (that is `agent_framework/workflows/workflow_builder.json`, run by `engine.build()`) |
 
-All examples are validated in CI, and the runnable ones are executed against a mock LLM (`agent_framework/tests/test_example_workflows.py`).
+All examples are validated in CI, and the runnable ones are executed, with a mock LLM where they need a model (`agent_framework/tests/test_example_workflows.py`).
 
 **Example scripts** in [`examples/`](./examples/README.md) run end to end without an LLM server, using a scripted stand-in for the model. Start with `python examples/mcp_offline_agent.py`, a node that calls MCP tools.
 

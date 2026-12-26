@@ -312,9 +312,10 @@ class TestConfig:
             monkeypatch.setenv("AF_URL", value)
         assert _expand_env("s", {"url": "${AF_URL:-http://a:1/mcp}"}) == {"url": url}
 
-    def test_builder_must_be_a_boolean(self) -> None:
-        with pytest.raises(MCPConfigError, match="'builder' must be true or false"):
-            load_mcp_config({"s": {"url": "http://a/mcp", "builder": "no"}})
+    @pytest.mark.parametrize("key", ["builder", "dry_run"])
+    def test_switches_must_be_booleans(self, key: str) -> None:
+        with pytest.raises(MCPConfigError, match=f"'{key}' must be true or false"):
+            load_mcp_config({"s": {"url": "http://a/mcp", key: "no"}})
 
 
 # ------------------------------------------------------------------ connections

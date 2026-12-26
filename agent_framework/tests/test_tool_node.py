@@ -142,6 +142,32 @@ def test_a_dry_run_calls_no_tool() -> None:
     assert result.success and result.metadata["notes"] == []
 
 
+@pytest.mark.parametrize(
+    "tool, schema, values, output",
+    [
+        ("add", None, {"a": 2, "b": 3}, {"result": 5}),
+        ("lookup", PLAN, {"key": "nope"}, {"plan": "enterprise"}),  # the call fails: a placeholder
+        ("add", PLAN, {"a": 2, "b": 3}, {"plan": "enterprise"}),  # so does its output's check
+        ("write_note", None, {"text": "x"}, {}),  # it has side effects
+    ],
+)
+def test_a_dry_run_calls_the_tools_of_a_server_that_allows_it(
+    tool: str, schema: Any, values: Any, output: Any
+) -> None:
+    notes: List[str] = []
+    server = {"server": build_server(notes), "side_effects": ["write_note"], "dry_run": True}
+    engine = WorkflowEngine(llm_client=DryRunClient(), mcp_servers={"calc": server})
+    result = engine.execute(_workflow(_tool_node(tool, schema, **values)), values)
+    assert (result.success, result.output, notes) == (True, output, [])
+
+
+def test_a_dry_run_goes_on_without_a_server_it_cannot_reach() -> None:
+    server = {"command": "/no/such/tool", "dry_run": True}
+    engine = WorkflowEngine(llm_client=DryRunClient(), mcp_servers={"calc": server})
+    result = engine.execute(_workflow(_tool_node("lookup", PLAN, key="acme")), {"key": "acme"})
+    assert result.output == {"plan": "enterprise"}
+
+
 def test_validation() -> None:
     node = _tool_node("add")
     assert WorkflowValidator().validate(_workflow(node)) == (True, [])

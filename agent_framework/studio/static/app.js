@@ -1802,7 +1802,7 @@ function runPanel(detail, params) {
           : "This workflow needs no model. It runs in the background; the run page follows it live.")
         : el("p", { class: "muted small" }, (run.needs_model
           ? "Each task node answers with the smallest valid output for its schema: check which nodes run and where data routing fails, without a model."
-          : "Tools aren't called but answer with placeholders, and questions to people take their first action: check which nodes run and where data routing fails.")
+          : "Tools answer with placeholders, except those allowed in dry runs, such as the basic tools; questions to people take their first action: check which nodes run and where data routing fails.")
           + " Branches follow those placeholders."),
     run.warnings?.length ? el("ul", { class: "warnings" }, run.warnings.map((w) => el("li", {}, w))) : null,
     inputEditor({

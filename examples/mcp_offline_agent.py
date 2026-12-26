@@ -12,7 +12,7 @@ so you can see every step of the tool loop:
    approval handler first.
 4. It answers. The answer is validated against the node's output schema.
 
-Run it from the repository root (needs the MCP extra: pip install -e ".[mcp]"):
+Run it from the repository root:
 
     python examples/mcp_offline_agent.py
 """

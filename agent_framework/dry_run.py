@@ -10,8 +10,9 @@ those values, not by what a model would answer::
 
     engine = WorkflowEngine(llm_client=DryRunClient(), default_model="dry-run")
 
-Nodes that call tools are not supported: their requests in the tool-calling
-loop send no output schema.
+Tool nodes answer with placeholders too, unless their server allows calls in dry
+runs (``dry_run``, see docs/guide/mcp.md). Task nodes that call tools are not
+supported: their requests in the tool-calling loop send no output schema.
 """
 
 import json
