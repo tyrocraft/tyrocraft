@@ -109,6 +109,9 @@ def test_a_position_outside_the_list_is_like_a_missing_field(path: str) -> None:
 @pytest.mark.parametrize(
     "expression,reason",
     [
+        ("$.src.output.results[*].value > 1", "not an expression"),
+        ("$.src.output.results[?(@.value>1)].value", "not an expression"),
+        ("$.src.output.results[0].total > 1", "no data contract has the field"),
         ("src.output.results.0.total > 1", "no data contract has the field"),
         ("src.output.results.value > 1", "no data contract has the field"),
         ("src.output.results.0.kind > 1", "is not a number"),
@@ -122,6 +125,42 @@ def test_a_position_is_checked_against_the_items(expression: str, reason: str) -
     warnings: List[str] = []
     assemble([source, copy.deepcopy(USE)], plan("condition"), {"check": expression}, warnings)
     assert len(warnings) == 1 and reason in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "kind,when,expression,built",
+    [
+        (
+            "condition",
+            "true",
+            "$.src.output.results[0].value>100",
+            "src.output.results.0.value > 100",
+        ),
+        (
+            "condition",
+            "true",
+            "src.output.results[0]['value'] >= $.src.output.results[1].value",
+            "src.output.results.0.value >= src.output.results.1.value",
+        ),
+        (
+            "condition",
+            "true",
+            "$['src'].output.results[0].0 == '$.a[0]'",
+            "src.output.results.0.0 == '$.a[0]'",
+        ),
+        ("switch", "a", "$.src.output.results[0].kind", "src.output.results.0.kind"),
+        ("for_each", "", "$.src.output.results[0].list", "src.output.results.0.list"),
+    ],
+)
+def test_a_simple_jsonpath_becomes_a_dot_path(
+    kind: str, when: str, expression: str, built: str
+) -> None:
+    step = {**copy.deepcopy(USE), "dependencies": []}
+    definition = assemble([copy.deepcopy(SRC), step], plan(kind, when), {"check": expression})
+    node = by_id(definition)["check"]
+    config = next(node[key] for key in node if key.endswith("_config"))
+    assert built in config.values()
+    assert node["dependencies"] == ["src"]
 
 
 def test_the_list_must_have_the_position_that_is_read() -> None:

@@ -109,6 +109,9 @@ _BRANCHES = ("condition", "switch")
 _COMBINERS = ("merge", "pick_best")
 _PEOPLE = ("approval", "input")
 _PATH = re.compile(r"[A-Za-z_]\w*(\.\w+)*")
+# A JSONPath of names and positions only, which a dot path can say too
+_KEY = r"""\[(?:\d+|'\w+'|"\w+")\]"""
+_JSONPATH = re.compile(rf"(?:\$(?=[.\[])\.?)?(?:[A-Za-z_]\w*|{_KEY})(?:\.\w+|{_KEY})*")
 _CONDITION = re.compile(r"(?P<path>\S+?)(?:\s*(?P<op>>=|<=|==|!=|>|<)\s*(?P<value>.+))?")
 _LITERAL = re.compile(r"""(?i:-?\d+(\.\d+)?|true|false|null|none)|"[^"]*"|'[^']*'""")
 _ITEM = "_current_item"
@@ -162,7 +165,7 @@ class ControlFlow:
                 continue
             control = copy.deepcopy(item)
             control_id = item["control_id"]
-            control["expression"] = str(expressions.get(control_id) or "").strip()
+            control["expression"] = _dotted(str(expressions.get(control_id) or "").strip())
             if item["type"] == "input":
                 control["form"] = self._form(control_id, (forms or {}).get(control_id))
             self.controls[control_id] = control
@@ -870,6 +873,19 @@ def _read_each(subtask: Dict[str, Any], field: str, control_id: str, steps: List
 def _replaced(steps: List[str], old: str, new: List[str]) -> List[str]:
     replaced = [s for step in steps for s in (new if step == old else [step])]
     return list(dict.fromkeys(replaced))
+
+
+def _dotted(expression: str) -> str:
+    """The expression with each simple JSONPath as a dot path (``$.a.output.b[0]``:
+    ``a.output.b.0``); anything else, e.g. a wildcard or a text, stays as it is."""
+    match = _CONDITION.fullmatch(expression)
+    if not match:
+        return expression
+    path, value = (
+        ".".join(re.findall(r"\w+", part)) if part and _JSONPATH.fullmatch(part) else part
+        for part in match.group("path", "value")
+    )
+    return f"{path} {match['op']} {value}" if value else str(path)
 
 
 def _paths(expression: str) -> List[str]:
