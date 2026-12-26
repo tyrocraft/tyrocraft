@@ -1,6 +1,6 @@
 // Workflow Studio: read-only views of recorded runs, refreshed while they change.
 // Routes: #/?workflow_id=&status=  (run list)   #/runs/<run_id>  (run detail)
-//         #/workflows[/<file>]   #/create[/bpmn]   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
+//         #/workflows[/<file>]   #/create[/templates|/json|/bpmn]   #/schemas[/<name>]   #/inbox?filter=   #/escalations/<id>
 //         #/settings   #/analytics[/<workflow_id>?last=]   #/schedules[/new|/<id>]   #/logs   #/help[/<page>?section=]
 "use strict";
 
@@ -3109,7 +3109,9 @@ function renderImportBpmn() {
   const withoutModel = el("input", { type: "checkbox" });
   let calls = {}; // the workflow chosen for each call activity, by its ID (null: left out)
   const list = (title, items, attrs = {}) => (items.length
-    ? [el("h4", {}, title), el("ul", attrs, items.map((item) => el("li", {}, item)))] : null);
+    ? [el("h4", {}, title), el("ul", { class: "rows", ...attrs }, items.map((item) => el("li", {}, item)))] : null);
+  // Rows on the page's columns: each item is its cells, the last one takes the columns left
+  const rows = (title, items, attrs = {}) => list(title, items, { ...attrs, class: `rows on-columns ${attrs.class ?? ""}` });
   const build = async (event, xml, leaveOut, clarify) => {
     const button = event.currentTarget;
     button.disabled = true;
@@ -3126,8 +3128,7 @@ function renderImportBpmn() {
     const select = el("select", { "data-call": call.id, "aria-label": `Workflow for ${call.name || call.id}`,
       onchange: () => { calls[call.id] = select.value || null; read(); } },
       options.map(([value, text]) => el("option", { value, ...(value === (call.workflow ?? "") ? { selected: "" } : {}) }, text)));
-    return el("li", {}, el("strong", {}, call.name || call.id), " runs ", select,
-      call.problem ? el("div", { class: "muted small" }, `${call.problem}.`) : null);
+    return [el("strong", {}, call.name || call.id), select, el("span", { class: "muted small" }, call.problem ? `${call.problem}.` : "")];
   };
   const read = async () => {
     const xml = box.value;
@@ -3135,7 +3136,7 @@ function renderImportBpmn() {
     if (!response.ok) return fill(outcome, problems(body));
     if (body.workflow) {
       return fill(outcome,
-        list(`${body.name}: an exported workflow`, body.steps.map((step) => [el("strong", {}, step.id), `: ${step.description}`])),
+        rows(`${body.name}: an exported workflow`, body.steps.map((step) => [el("strong", {}, step.id), el("span", {}, step.type), el("span", {}, step.description)])),
         el("p", { class: "muted small" }, "The file has the whole workflow in it, with its instructions and models. Nothing has to be built."),
         el("div", { class: "create-actions" },
           el("button", { type: "button", class: "primary", onclick: () => openDraft(body.workflow, "") }, "Open in the editor")));
@@ -3143,13 +3144,12 @@ function renderImportBpmn() {
     const lacking = body.unsupported.length > 0;
     fill(refused);
     fill(outcome,
-      list(`${body.name || "The process"}: ${body.steps.length} ${body.steps.length === 1 ? "step" : "steps"}`,
-        body.steps.map((step) => [el("strong", {}, step.id), ` (${studioLib.stepType(step.type)}): ${step.description}`])),
-      body.calls.length ? [el("h4", {}, "Calls of other processes"),
-        el("ul", { class: "bpmn-calls" }, body.calls.map((call) => callRow(call, body.workflows))),
+      rows(`${body.name || "The process"}: ${body.steps.length} ${body.steps.length === 1 ? "step" : "steps"}`,
+        body.steps.map((step) => [el("strong", {}, step.id), el("span", { class: "muted" }, studioLib.stepType(step.type)), el("span", {}, step.description)])),
+      body.calls.length ? [rows("Calls of other processes", body.calls.map((call) => callRow(call, body.workflows)), { class: "bpmn-calls" }),
         el("p", { class: "muted small" }, "A call can run any workflow that is switched on under ",
           el("a", { href: "#/settings" }, "Settings → Workflow builder"), ".")] : null,
-      list("The workflow will not have", body.unsupported, { class: "warnings" }),
+      list("The workflow will not have", body.unsupported, { class: "rows warnings" }),
       list("Good to know", body.warnings),
       list("Left open", body.questions),
       el("p", { class: "muted small" }, "The workflow builder adds the instructions, the data passed between the steps and the models."),
@@ -3174,6 +3174,43 @@ function renderImportBpmn() {
   box.focus();
 }
 
+// Start from a template: a copy of one of your workflows or of an example opens in the editor
+function renderTemplates(data) {
+  const templates = studioLib.templates(data.workflows || []);
+  const use = async (file) => duplicate(await fetchJson(`api/workflows/${workflowPath(file)}`));
+  show(
+    crumbs(["#/create?start", "New workflow"], "Start from a template"),
+    pageHead("Start from a template", "A copy with a new workflow_id opens in the editor; the original stays as it is."),
+    templates.length
+      ? el("div", { class: "template-list" }, templates.map((w) => el("button", { type: "button", class: "template", title: w.description || "", onclick: () => use(w.file) },
+        el("strong", {}, w.workflow_name || w.workflow_id || w.file),
+        el("span", { class: "muted small" }, `${w.level ? `${w.level} · ` : ""}${w.node_count ?? "?"} ${w.node_count === 1 ? "node" : "nodes"}${w.prebuilt ? " · example" : ""}`),
+        w.description ? el("span", { class: "muted small template-text" }, w.description) : null)))
+      : el("p", { class: "empty" }, "No workflows to start from yet."));
+}
+
+// Import JSON: opens a definition in the editor
+function renderImportJson() {
+  const box = el("textarea", { class: "draft", rows: "10", spellcheck: "false", "aria-label": "Workflow definition (JSON)",
+    placeholder: "Paste a workflow definition (JSON), upload a file, or drop a .json file here." });
+  const message = el("div", { role: "status" });
+  const open = () => {
+    try {
+      openDraft(JSON.parse(box.value), "");
+    } catch (error) {
+      fill(message, el("p", { class: "error" }, `That is not JSON: ${error.message}`));
+    }
+  };
+  box.addEventListener("input", () => fill(message));
+  show(
+    crumbs(["#/create?start", "New workflow"], "Import JSON"),
+    pageHead("Import JSON", "Open a workflow definition in the editor, for example one that someone sent you. Nothing is saved until you save it there."),
+    el("div", { class: "start-more" },
+      jsonActions("Definition", { text: () => box.value, filename: "workflow.json", set: (text) => { box.value = text; fill(message); }, box }),
+      box, message, el("div", { class: "create-actions" }, el("button", { type: "button", class: "primary", onclick: open }, "Open in the editor"))));
+  box.focus();
+}
+
 // How to start a workflow: describe it to the builder, a template, a blank canvas, JSON or BPMN;
 // an unsaved draft can be resumed (or discarded)
 function renderCreateStart(data) {
@@ -3187,38 +3224,6 @@ function renderCreateStart(data) {
     el("span", { class: "start-icon" }, icon(iconName)),
     el("span", { class: "start-title" }, title, attrs.recommended ? badge("recommended", "Recommended") : null),
     el("span", { class: "start-text" }, text));
-  const more = el("div", { class: "start-more" });
-
-  const useTemplate = async (file) => {
-    duplicate(await fetchJson(`api/workflows/${workflowPath(file)}`));
-  };
-  const showTemplates = () => fill(more,
-    el("h3", {}, "Start from a template"),
-    el("p", { class: "muted small" }, "A copy with a new workflow_id opens in the editor; the original stays as it is."),
-    templates.length
-      ? el("div", { class: "template-list" }, templates.map((w) => el("button", { type: "button", class: "template", title: w.description || "", onclick: () => useTemplate(w.file) },
-        el("strong", {}, w.workflow_name || w.workflow_id || w.file),
-        el("span", { class: "muted small" }, `${w.level ? `${w.level} · ` : ""}${w.node_count ?? "?"} ${w.node_count === 1 ? "node" : "nodes"}${w.prebuilt ? " · example" : ""}`),
-        w.description ? el("span", { class: "muted small template-text" }, w.description) : null)))
-      : el("p", { class: "muted" }, "No workflows to start from yet."));
-
-  const showImport = () => {
-    const box = el("textarea", { class: "draft", rows: "10", spellcheck: "false", "aria-label": "Workflow definition (JSON)",
-      placeholder: "Paste a workflow definition (JSON), upload a file, or drop a .json file here." });
-    const message = el("p", { class: "error", role: "status" });
-    const open = () => {
-      try {
-        openDraft(JSON.parse(box.value), "");
-      } catch (error) {
-        message.textContent = `That is not JSON: ${error.message}`;
-      }
-    };
-    fill(more, el("h3", {}, "Import JSON"),
-      jsonActions("Definition", { text: () => box.value, filename: "workflow.json", set: (text) => { box.value = text; }, box }),
-      box, message,
-      el("button", { type: "button", class: "primary", onclick: open }, "Open in the editor"));
-    box.focus();
-  };
 
   let resume = null;
   if (draft.text.trim()) {
@@ -3247,13 +3252,12 @@ function renderCreateStart(data) {
         ? card({ href: `#/workflows/${workflowPath(builder.file)}`, recommended: true }, "sparkles", "Describe it",
           "Chat with the workflow builder: it asks what it needs, proposes the task and builds a validated workflow.")
         : null,
-      card({ onclick: showTemplates }, "template", "Start from a template",
+      card({ href: "#/create/templates" }, "template", "Start from a template",
         `Copy one of ${templates.length} workflows, yours and the examples, and adapt it.`),
       card({ onclick: async () => openDraft(await fetchJson("new_workflow.json"), "") }, "plus", "Blank canvas",
         "One task node to build on, with its input and output schemas set up."),
-      card({ onclick: showImport }, "file", "Import JSON", "Paste a definition, upload a file or drop one."),
-      card({ href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")),
-    more);
+      card({ href: "#/create/json" }, "file", "Import JSON", "Paste a definition, upload a file or drop one."),
+      card({ href: "#/create/bpmn" }, "workflow", "Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow.")));
 }
 
 // ------------------------------------------------------------ Inbox (escalations, #173)
@@ -4213,6 +4217,10 @@ async function route() {
     page = { url: logsUrl(), render: renderLogs, interval: () => null }; // it follows the log itself
   } else if (hash === "/settings") {
     page = { url: "api/settings", render: renderSettings, interval: () => null }; // a form: rendered once
+  } else if (hash === "/create/templates") {
+    page = { url: "api/workflows", render: renderTemplates, interval: () => null };
+  } else if (hash === "/create/json") {
+    page = { url: "api/workflows", render: renderImportJson, interval: () => null }; // a form: rendered once
   } else if (hash === "/create/bpmn") {
     page = { url: "api/workflows", render: renderImportBpmn, interval: () => null }; // a form: rendered once
   } else if (hash === "/create" || hash === "/create?start") {

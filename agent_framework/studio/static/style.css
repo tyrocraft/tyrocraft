@@ -1092,10 +1092,23 @@ button.run-cta:not(.link) { width: 100%; height: var(--control-h-l); font-size: 
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3) var(--space-5); margin: 0 0 var(--space-5);
   padding: var(--space-4) var(--space-5); border: var(--line) dashed var(--border-strong); border-radius: var(--radius); background: var(--surface);
 }
-.start-more:empty { display: none; }
 .start-more { display: flex; flex-direction: column; gap: var(--space-3); }
-.start-more h3 { margin: 0; }
-.start-more > button.primary { align-self: flex-start; }
+/* Imports: buttons and rows on the page's columns: two, four in a wide window, one on a phone */
+.start-more { --import-columns: repeat(2, minmax(0, 1fr)); }
+.start-more :is(.json-actions, .create-actions), .rows.on-columns > li { display: grid; grid-template-columns: var(--import-columns); gap: var(--space-3) var(--gap); }
+.rows.on-columns > li { row-gap: var(--space-2); }
+.start-more > .json-actions > .btn-group { display: grid; grid-template-columns: 1fr 1fr; }
+.start-more > .json-actions button:not(.link) { min-width: 0; justify-content: center; }
+.start-more > .json-actions button + button:not(.link) { width: calc(100% + var(--line)); } /* makes up for the joined border's -1px */
+.start-more .create-actions > button { justify-content: center; }
+.rows { margin: var(--space-3) 0 var(--space-5); padding: 0; list-style: none; }
+ul.rows.warnings { padding-inline: var(--space-5); }
+.rows > li + li { margin-top: var(--space-4); }
+.rows.on-columns > li { align-items: center; }
+.rows.on-columns > li > * { min-width: 0; overflow-wrap: anywhere; }
+.rows.on-columns > li > select { width: 100%; }
+.rows.on-columns > li > :last-child { grid-column: 1 / -1; }
+.rows.on-columns > li > :empty { display: none; }
 /* Templates: on the start cards' columns, all of one height (the full description is the tooltip) */
 .template-list { grid-auto-rows: 1fr; }
 .template-list > button.template {
@@ -1280,6 +1293,8 @@ td[data-label="Last run"] .muted { white-space: normal; } /* why it failed or wa
   main > .toolbar > .switch-label { justify-self: end; }
   main > .tiles, .start-grid, .template-list, .settings-layout { grid-template-columns: var(--columns); }
   .settings { grid-column: span 2; max-width: none; }
+  .start-more { --import-columns: var(--columns); }
+  .rows.on-columns > li > :last-child { grid-column: 3 / -1; }
   /* Lists: a column's text starts on a line of the grid; numbers too, as in the tiles above them */
   .table-scroll:has(> table > colgroup.grid) { container-type: inline-size; }
   table:has(> colgroup.grid) { table-layout: fixed; }
@@ -1338,6 +1353,7 @@ td[data-label="Last run"] .muted { white-space: normal; } /* why it failed or wa
   .page-head { margin-bottom: var(--space-4); }
   .page-actions { width: 100%; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+  .start-more { --import-columns: minmax(0, 1fr); }
   /* Filters: one row that scrolls sideways, with finger-sized (44px) targets */
   .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: calc(-1 * var(--space-5)); padding-inline: var(--space-5); flex: 1 1 100%; }
   .chips::-webkit-scrollbar { display: none; }

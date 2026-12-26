@@ -1307,21 +1307,22 @@ const [url, run] = process.argv.slice(1);
   out.templates = [];
   for (const width of [390, 800, 1110, 1241, 1440, 1920]) {
     page = await open(width, "/create?start", ".start-card");
-    await page.locator("button.start-card", { hasText: "Start from a template" }).click();
-    out.templates.push(await page.evaluate(() => {
-      const boxes = (selector) => [...document.querySelectorAll(selector)].map((e) => e.getBoundingClientRect());
-      const columns = (list) => [...new Set(list.map((b) => `${Math.round(b.x)}+${Math.round(b.width)}`))].sort();
-      const [cards, templates] = [boxes(".start-card"), boxes("button.template")];
-      return [templates.length, String(columns(templates)) === String(columns(cards)),
-        Math.max(...templates.map((b) => b.height)) - Math.min(...templates.map((b) => b.height)) < 1];
-    }));
+    const boxes = (selector) => page.evaluate((s) => [...document.querySelectorAll(s)]
+      .map((e) => e.getBoundingClientRect()).map(({ x, width, height }) => ({ x, width, height })), selector);
+    const columns = (list) => String([...new Set(list.map((b) => `${Math.round(b.x)}+${Math.round(b.width)}`))].sort());
+    const cards = await boxes(".start-card");
+    await page.locator("a.start-card", { hasText: "Start from a template" }).click();
+    await page.locator("button.template").first().waitFor();
+    const templates = await boxes("button.template");
+    out.templates.push([templates.length, columns(templates) === columns(cards) && page.url().endsWith("#/create/templates"),
+      Math.max(...templates.map((b) => b.height)) - Math.min(...templates.map((b) => b.height)) < 1]);
     await page.close();
   }
   // Wide windows: what a page shows starts on its four equal columns (or a half of one), or, in the side
   // column, on an even share of it
   out.offGrid = [];
   for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h2"],
-    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
+    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/templates", ".template"], ["/create/json", ".draft"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
     for (const width of [1241, 1399, 1400, 1920]) {
       page = await open(width, hash, ready);
       out.offGrid.push(...await page.evaluate(({ hash, width }) => {
@@ -1337,7 +1338,7 @@ const [url, run] = process.argv.slice(1);
         const starts = [
           ...[...document.querySelectorAll("table:has(> colgroup.grid) th:not(:first-child)")].map((e) => [e.textContent, text(e)]),
           ...[...document.querySelectorAll("main > .toolbar > :is(select, .chips, .list-search), main > .tiles > *, .start-card, .settings, " +
-            ".page-head > .page-actions, .side-actions, .panel-slot, .brand, .bar-side")].map((e) => [e.className || e.tagName, e.getBoundingClientRect().x]),
+            ".page-head > .page-actions, .side-actions, .panel-slot, .brand, .bar-side, .start-more :is(.btn-group, textarea, .create-actions > button), .template")].map((e) => [e.className || e.tagName, e.getBoundingClientRect().x]),
         ];
         for (const list of document.querySelectorAll(".table-scroll")) { // nothing of a list is cut off
           if (list.scrollWidth > list.clientWidth) starts.push(["list too wide", list.scrollWidth]);
@@ -2290,6 +2291,56 @@ def test_workflows_are_offered_to_the_builder_in_the_settings(tmp_path: Path) ->
     assert out["errors"] == []
 
 
+_IMPORT_JSON_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+  page.setDefaultTimeout(20000);
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(error.message));
+  await page.goto(`${url}/#/create?start`);
+  await page.locator(".start-card", { hasText: "Import JSON" }).click();
+  await page.locator(".draft").waitFor();
+  out.hash = new URL(page.url()).hash;
+  out.title = await page.locator(".page-title h2").textContent();
+  out.cards = await page.locator(".start-card").count();
+  if (shots) await page.screenshot({ path: `${shots}/import-json.png`, fullPage: true });
+  await page.locator(".draft").fill("{");
+  const open = page.getByRole("button", { name: "Open in the editor" });
+  await open.click();
+  out.refused = await page.locator(".start-more .error").textContent();
+  await page.locator(".draft").fill('{"workflow_id": "mine", "workflow_name": "Mine", "nodes": []}');
+  out.cleared = await page.locator(".start-more .error").count();
+  await open.click();
+  await page.locator(".editor-bar").waitFor();
+  out.editor = new URL(page.url()).hash;
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_import_json_has_a_page_of_its_own(tmp_path: Path) -> None:
+    app = create_app(tmp_path / "status.json")
+    with TestClient(app), _serving(app) as url:
+        done = subprocess.run(
+            ["node", "-e", _IMPORT_JSON_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert (out["hash"], out["title"], out["cards"]) == ("#/create/json", "Import JSON", 0)
+    assert out["refused"].startswith("That is not JSON: ") and out["cleared"] == 0
+    assert out["editor"] == "#/create"
+    assert out["errors"] == []
+
+
 _BPMN_CALLS_SCRIPT = r"""
 const { chromium } = require("playwright");
 const [url, xml, shots] = process.argv.slice(1);
@@ -2319,6 +2370,37 @@ const [url, xml, shots] = process.argv.slice(1);
   await Promise.all([reads(), select("c1").selectOption("fine.json")]);
   await page.getByRole("button", { name: "Clarify and build", exact: true }).waitFor();
   out.after = [await select("c0").inputValue(), await select("c1").inputValue()];
+  // Every control and cell starts and ends on the page's columns (or a half of one)
+  out.offGrid = [];
+  const offGrid = (width) => page.evaluate((width) => {
+    const main = document.querySelector("main");
+    const style = getComputedStyle(main);
+    const left = main.getBoundingClientRect().x + parseFloat(style.paddingLeft);
+    const inner = main.getBoundingClientRect().right - parseFloat(style.paddingRight) - left;
+    const columns = width > 1240 ? 4 : width > 760 ? 2 : 1;
+    const pitch = (inner + 16) / columns;
+    const near = (x, lines) => lines.some((line) => Math.abs(line - x) < 1.6);
+    const starts = [0, 1, 2, 3].slice(0, columns).map((n) => left + n * pitch);
+    const halves = starts.map((x) => x + (pitch - 16) / 2);
+    const found = [];
+    for (const e of document.querySelectorAll(".start-more :is(button, select, textarea), .rows.on-columns > li > *, ul.rows")) {
+      const { x, right, width: own } = e.getBoundingClientRect();
+      if (!own) continue;
+      const joined = e.closest(".json-actions") ? halves : [];
+      if (!near(x, [...starts, ...joined]) || !near(right, [...starts.map((s) => s + pitch - 16), ...joined])) {
+        found.push([width, e.textContent.slice(0, 30), x, right]);
+      }
+      if (e.scrollWidth > e.clientWidth + 1 && e.matches("button")) found.push([width, "cut off", e.textContent]);
+    }
+    if (document.documentElement.scrollWidth > innerWidth) found.push([width, "page too wide"]);
+    return found;
+  }, width);
+  for (const width of [390, 800, 1241, 1400, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    out.offGrid.push(...await offGrid(width));
+    if (shots) await page.screenshot({ path: `${shots}/bpmn-${width}.png`, fullPage: true });
+  }
+  await page.setViewportSize({ width: 1400, height: 900 });
   await page.getByRole("button", { name: "Build without questions" }).click();
   await page.getByText("stop here").waitFor();
   await browser.close();
@@ -2352,6 +2434,7 @@ def test_a_workflow_is_chosen_for_a_call_in_the_bpmn_import(tmp_path: Path) -> N
     assert out["options"] == ["Leave out", "Fine (fine.json)"]
     assert "No workflow has the ID 'Process_0x1'." in out["calls"]
     assert out["after"] == ["fine.json", "fine.json"]
+    assert out["offGrid"] == []
     assert out["sent"]["calls"] == {"c1": "fine.json"} and out["sent"]["leave_out"] is False
     assert out["errors"] == []
 
