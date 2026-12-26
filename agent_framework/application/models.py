@@ -1056,7 +1056,8 @@ class RunForm(Model):
     warnings: List[str] = Field(
         default_factory=list,
         description="Task nodes whose selected_model neither the model registry nor the "
-        "server lists (they may be served elsewhere)",
+        "server lists (they may be served elsewhere), and workflow nodes whose workflow can't "
+        "be loaded or isn't the version or has other schemas than they pin",
     )
 
 

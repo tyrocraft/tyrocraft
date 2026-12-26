@@ -21,7 +21,8 @@ from ..core.dependency_graph import execution_plan
 from ..core.nodes.task import task_prompt_template
 from ..core.schema_loader import DEFAULT_SCHEMA_DIRECTORY, SchemaLoader
 from ..core.schema_resolver import SchemaResolver
-from ..core.subworkflows import load_workflow_file, task_node_paths
+from ..core.subworkflows import check_pins, load_workflow_file, task_node_paths
+from ..core.workflow_exceptions import WorkflowError
 from ..core.workflow_validator import WorkflowValidator
 from ..dry_run import full_instance
 from ..visualization import to_graph, to_mermaid
@@ -536,7 +537,8 @@ def _run_form(ctx: "AppContext", definition: Any, valid: bool) -> Record:
     assets = ctx.catalog()
     needs_model = bool(
         task_node_paths(
-            definition, lambda file, _: load_workflow_file(file, ctx.workflows_dir, assets)
+            definition,
+            lambda config: load_workflow_file(config["workflow"], ctx.workflows_dir, assets),
         )
     )
     return {
@@ -544,8 +546,30 @@ def _run_form(ctx: "AppContext", definition: Any, valid: bool) -> Record:
         "needs_model": needs_model,
         "model": ctx.default_model,
         "input": example_input(ctx, definition) if valid else None,
-        "warnings": _unknown_models(ctx, definition) if valid else [],
+        "warnings": _unknown_models(ctx, definition) + _pin_warnings(ctx, definition)
+        if valid
+        else [],
     }
+
+
+def _pin_warnings(ctx: "AppContext", definition: Record) -> List[str]:
+    """The workflow nodes whose workflow can't be loaded or isn't the version or doesn't have
+    the schemas they pin."""
+    assets = ctx.catalog()
+    resolver = SchemaResolver(ctx.schema_loader(assets))
+    warnings = []
+    for node in definition.get("nodes") or []:
+        config = node.get("workflow_config")
+        if not config:
+            continue
+        try:
+            child = load_workflow_file(config["workflow"], ctx.workflows_dir, assets)
+            warning = check_pins(config, child, resolver)
+        except WorkflowError as e:
+            warning = str(e)
+        if warning:
+            warnings.append(f"Node '{node['node_id']}': {warning}")
+    return warnings
 
 
 def _unknown_models(ctx: "AppContext", definition: Record) -> List[str]:

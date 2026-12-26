@@ -8,12 +8,20 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
+from agent_framework.application.context import AppContext
+from agent_framework.application.workflows import validate_workflow
 from agent_framework.core import WorkflowEngine, WorkflowStatusLogger
 from agent_framework.core.checkpoints import CheckpointStore
 from agent_framework.core.escalations import EscalationStore
 from agent_framework.core.functions import FunctionContext
 from agent_framework.core.nosql_engine import TinyDBEngine
-from agent_framework.core.subworkflows import child_run_id, load_workflow_file, task_node_paths
+from agent_framework.core.schema_resolver import SchemaResolver
+from agent_framework.core.subworkflows import (
+    child_run_id,
+    load_workflow_file,
+    pinned_config,
+    task_node_paths,
+)
 from agent_framework.core.workflow_exceptions import WorkflowError, WorkflowValidationError
 from agent_framework.core.workflow_validator import WorkflowValidator
 from agent_framework.tests.records import plain
@@ -131,6 +139,99 @@ def test_the_pinned_version_must_match(tmp_path: Path) -> None:
     assert not result.success
     assert "not the pinned '2.0.0'" in str(result.error)
     assert child_run_id("parent", "call") not in setup.runs()
+
+
+def _typed(version: str = "1.0.0", **y: Any) -> Dict[str, Any]:
+    """The child workflow with declared input and output fields."""
+    child = _workflow("child", _double(), version=version)
+    child["workflow_input"]["schema"] = _schema(
+        {"type": "object", "required": ["x"], "properties": {"x": {"type": "number"}}}
+    )
+    child["workflow_output"]["schema"] = _schema(
+        {"type": "object", "properties": {"y": {"type": "number", **y}}}
+    )
+    return child
+
+
+def test_another_version_with_the_pinned_schemas_runs_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    setup = Setup(tmp_path, _typed())
+    config = setup.engine.pin_workflow("child.json")
+    parent = _workflow("parent", {**_call("child.json"), "workflow_config": config})
+    assert config["version"] == "1.0.0"
+    assert setup.run(parent).success
+    assert "not the pinned" not in caplog.text
+
+    setup.save(_typed("1.1.0", description="Twice x", title="Y"))
+
+    assert setup.engine.validate(parent) == (True, [])
+    result = setup.run(parent, run_id="again")
+    assert result.success and result.output == {"y": 6}
+    assert caplog.text.count("is version '1.1.0', not the pinned '1.0.0'; it runs") == 1
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "2.0.0"])
+def test_a_changed_schema_fails_before_the_first_node(tmp_path: Path, version: str) -> None:
+    setup = Setup(tmp_path, _typed())
+    config = setup.engine.pin_workflow("child.json")
+    parent = _workflow("parent", {**_call("child.json"), "workflow_config": config})
+    setup.save(_typed(version, minimum=0))
+    new_hash = setup.engine.pin_workflow("child.json")["output_schema_hash"]
+
+    result = setup.run(parent)
+
+    assert not result.success
+    assert f"(version '{version}') has another output schema" in str(result.error)
+    assert f"set output_schema_hash to '{new_hash}'" in str(result.error)
+    assert ("since the pinned version" in str(result.error)) is (version == "2.0.0")
+    assert child_run_id("parent", "call") not in setup.runs()
+
+
+def test_a_schema_hash_ignores_texts_but_not_fields_named_like_them(tmp_path: Path) -> None:
+    def hash_of(schema: Dict[str, Any]) -> str:
+        child = _typed()
+        child["workflow_input"]["schema"] = _schema(schema)
+        return str(pinned_config("child.json", child, SchemaResolver())["input_schema_hash"])
+
+    base: Dict[str, Any] = {
+        "type": "object",
+        "required": ["title", "x"],
+        "properties": {"title": {"type": "string"}, "x": {"enum": [{"title": "a"}]}},
+    }
+    texts = {
+        "required": ["x", "title"],
+        "properties": {
+            "x": {"enum": [{"title": "a"}], "examples": [1]},
+            "title": {"description": "Its name", "type": "string"},
+        },
+        "title": "Input",
+        "type": "object",
+    }
+    assert hash_of(texts) == hash_of(base)
+    renamed = {**base, "properties": {"description": {"type": "string"}, "x": {}}}
+    choice = {**base, "properties": {**base["properties"], "x": {"enum": [{"title": "b"}]}}}
+    assert len({hash_of(base), hash_of(renamed), hash_of(choice)}) == 3
+
+
+def test_the_studio_warns_about_a_pinned_workflow(tmp_path: Path) -> None:
+    setup = Setup(tmp_path, _typed())
+    context = AppContext.from_settings(tmp_path / "store.json", workflows_dir=setup.dir)
+
+    def warnings(file: str = "child.json") -> List[str]:
+        node = {**_call(file), "workflow_config": {**config, "workflow": file}}
+        described = validate_workflow(context, _workflow("parent", node))
+        assert described.valid, described.errors
+        assert described.run is not None
+        return described.run.warnings
+
+    config = setup.engine.pin_workflow("child.json")
+    assert warnings() == []
+    setup.save(_typed("1.1.0"))
+    assert "Node 'call': Workflow 'child.json' is version '1.1.0'" in warnings()[0]
+    setup.save(_typed("1.1.0", minimum=0))
+    assert "has another output schema since the pinned version '1.0.0'" in warnings()[0]
+    assert "no such workflow" in warnings("gone.json")[0]
 
 
 def test_a_workflow_must_not_call_itself(tmp_path: Path) -> None:
@@ -599,8 +700,8 @@ def test_build_without_a_client_says_so(tmp_path: Path) -> None:
 
 
 def test_task_node_paths_of_an_invalid_definition() -> None:
-    def load(file: str, version: Optional[str]) -> Dict[str, Any]:
-        if file == "missing.json":
+    def load(config: Dict[str, Any]) -> Dict[str, Any]:
+        if config["workflow"] == "missing.json":
             raise WorkflowError("no such workflow")
         return _workflow("loop", _call("loop.json"), _task("think"))
 

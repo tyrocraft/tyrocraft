@@ -84,7 +84,14 @@ from .status_logger import (
     current_run_id,
     report_status_async,
 )
-from .subworkflows import ChildRunError, child_run_id, load_workflow_file, task_node_paths
+from .subworkflows import (
+    ChildRunError,
+    check_pins,
+    child_run_id,
+    load_workflow_file,
+    pinned_config,
+    task_node_paths,
+)
 from .workflow_exceptions import (
     TokenBudgetExhaustedError,
     WorkflowCancelledError,
@@ -1082,7 +1089,7 @@ class WorkflowEngine:
         check_children: bool = False,
         calling: Tuple[str, ...] = (),
     ) -> List[str]:
-        """Workflow nodes' workflows that can't be loaded, aren't the pinned version
+        """Workflow nodes' workflows that can't be loaded, aren't what they pin
         or call the workflow (directly or through others); with ``check_children``,
         also the validation errors of the workflows they run."""
         calling = (*calling, str(workflow_definition.get("workflow_id")))
@@ -1094,7 +1101,7 @@ class WorkflowEngine:
             file = config["workflow"]
             where = f"Node '{node.get('node_id')}' workflow '{file}'"
             try:
-                child = self._load_workflow(file, config.get("version"))
+                child = self._load_workflow(config)
             except WorkflowError as e:
                 errors.append(f"Node '{node.get('node_id')}': {e}")
                 continue
@@ -1114,19 +1121,33 @@ class WorkflowEngine:
             errors.extend(f"{where}: {error}" for error in child_errors)
         return errors
 
-    def _load_workflow(self, file: str, version: Optional[str] = None) -> Dict[str, Any]:
-        """The workflow definition of a workflow node's file, of the pinned ``version``.
+    def _load_workflow(self, config: Dict[str, Any], log: bool = False) -> Dict[str, Any]:
+        """The workflow definition a ``workflow_config`` names; with ``log``, a warning about
+        its version is logged.
 
         Raises:
-            WorkflowError: It can't be loaded or has another version
+            WorkflowError: It can't be loaded or isn't what the config pins
+        """
+        file = str(config.get("workflow"))
+        definition = load_workflow_file(file, self._workflows_dir, self._assets)
+        # Without the run's available lists, which would change the schemas
+        resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
+        warning = check_pins(config, definition, resolver)
+        if warning and log:
+            logger.warning(warning)
+        return definition
+
+    def pin_workflow(self, file: str) -> Dict[str, Any]:
+        """The ``workflow_config`` of a workflow node that runs the workflow in ``file``,
+        pinned to its current version and its input and output schemas.
+
+        Raises:
+            WorkflowError: The workflow or one of its schemas can't be loaded
         """
         definition = load_workflow_file(file, self._workflows_dir, self._assets)
-        if version is not None and definition.get("version") != version:
-            raise WorkflowError(
-                f"Workflow '{file}' is version '{definition.get('version')}', "
-                f"not the pinned '{version}'"
-            )
-        return definition
+        return pinned_config(
+            file, definition, SchemaResolver(self._schema_loader, self._prompt_loader)
+        )
 
     def _validate_tool_servers(self, workflow_definition: Dict[str, Any]) -> None:
         """Check that every MCP server the nodes' tools name is configured, and none is off.
@@ -1632,7 +1653,7 @@ class WorkflowEngine:
             ChildRunError: The child run failed (or couldn't start)
         """
         file = str(config.get("workflow"))
-        definition = await asyncio.to_thread(self._load_workflow, file, config.get("version"))
+        definition = await asyncio.to_thread(self._load_workflow, config, True)
         path = path_key(current_path.get()) or node_id
         run_id = await asyncio.to_thread(self._child_run_id, path)
         await report_status_async(self._resume_child_run, run_id, path, definition, workflow_input)

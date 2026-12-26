@@ -505,7 +505,17 @@ Runs another workflow, e.g. one prebuilt workflow after another:
 }
 ```
 
-`workflow_config.workflow` names the workflow file: `prebuilt:<file>` for a prebuilt workflow, else a file of the engine's workflows (`WorkflowEngine(workflows_dir=...)`, or its asset catalog's; the studio and CLI pass their `--workflows`). `version`, if set, must be the workflow's version. The node's mapped input is the workflow's input, and the workflow's output the node's.
+`workflow_config.workflow` names the workflow file: `prebuilt:<file>` for a prebuilt workflow, else a file of the engine's workflows (`WorkflowEngine(workflows_dir=...)`, or its asset catalog's; the studio and CLI pass their `--workflows`). The node's mapped input is the workflow's input, and the workflow's output the node's.
+
+**Pinning.** A node can say which state of the workflow it was made for:
+
+| `workflow_config` | If the workflow is different |
+|---|---|
+| `version` alone | the run fails before its first node |
+| `input_schema_hash`, `output_schema_hash` | the run fails before its first node if that schema changed, whatever the version |
+| `version` with a hash | another version only gives a warning (in the log and on the workflow's page in the Studio) as long as the pinned schemas are the same |
+
+So with the hashes, a workflow can be improved without touching those that call it. `WorkflowEngine.pin_workflow(file)` returns the `workflow_config` with the workflow's current version and hashes. The hashes are of the schemas with their references resolved. Texts (`title`, `description`, `examples`) and the order of keys and of `required` don't count; every other change does, also a new optional field. The error names the new hash.
 
 The workflow runs as its own run (`agent_framework/core/subworkflows.py`):
 
@@ -514,7 +524,7 @@ The workflow runs as its own run (`agent_framework/core/subworkflows.py`):
 - While a human node of the child waits for a person, the parent run is `suspended` too; the answer resumes both.
 - A failed child run fails the node (`Workflow '<file>' (run <id>) failed: ...`), keeping the child's output; cancelling the parent run cancels the child run.
 
-Validation loads each referenced workflow and reports one that can't be loaded or isn't the pinned version, one that calls the workflow itself (directly or through others: `... calls a -> b: a workflow must not call itself`) and, from `engine.validate()`, the referenced workflow's own problems. A run with such a reference fails before its first node.
+Validation loads each referenced workflow and reports one that can't be loaded or isn't what the node pins, one that calls the workflow itself (directly or through others: `... calls a -> b: a workflow must not call itself`) and, from `engine.validate()`, the referenced workflow's own problems. A run with such a reference fails before its first node.
 
 ## Data Flow
 

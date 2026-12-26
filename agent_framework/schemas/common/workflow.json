@@ -575,7 +575,17 @@
         "version": {
           "type": "string",
           "minLength": 1,
-          "description": "The version the workflow must have; another version fails the run before it starts"
+          "description": "The version the workflow must have; another version fails the run before it starts, or only logs a warning if input_schema_hash or output_schema_hash is set"
+        },
+        "input_schema_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "The hash of the workflow's input schema that this node was made for (WorkflowEngine.pin_workflow); with another schema, the run fails before it starts"
+        },
+        "output_schema_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "The hash of the workflow's output schema that this node was made for, checked like input_schema_hash"
         }
       },
       "additionalProperties": false

@@ -62,7 +62,10 @@ _LOOP_END = tuple(
     f"loop_config.{name}"
     for name in ("max_iterations", "count", "success_condition", "accumulate_results")
 )
-_CHILD_WORKFLOW = ("workflow_config.workflow", "workflow_config.version")
+_CHILD_WORKFLOW = tuple(
+    f"workflow_config.{name}"
+    for name in ("workflow", "version", "input_schema_hash", "output_schema_hash")
+)
 # Text that may mention a node's ID without reading its output
 _TEXT = (
     "agent_component.system_prompt",
@@ -101,7 +104,7 @@ class Resumption:
     Args:
         checkpoints: The checkpoints of the runs to resume
         status: The runs' records (their asset hashes and child runs), if kept
-        load_workflow: Loads a workflow node's workflow (file, pinned version)
+        load_workflow: Loads the workflow of a ``workflow_config``
         schemas: The schemas the new run uses
         prompts: The prompts the new run uses
     """
@@ -110,7 +113,7 @@ class Resumption:
         self,
         checkpoints: CheckpointStore,
         status: Optional[WorkflowStatusLogger],
-        load_workflow: Callable[[str, Optional[str]], Definition],
+        load_workflow: Callable[[Doc], Definition],
         schemas: AssetCatalog,
         prompts: AssetCatalog,
     ):
@@ -227,7 +230,7 @@ class Resumption:
         config = new.get("workflow_config") or {}
         changed = _Change("its workflow changed", finished_only=True)
         try:
-            definition = self.load_workflow(str(config.get("workflow")), config.get("version"))
+            definition = self.load_workflow(config)
         except WorkflowError:
             return changed
         child = self._last_child(run_id, new["node_id"])
@@ -443,9 +446,7 @@ class _Walk:
         """The child run a workflow node that hadn't finished goes on from, and what it
         runs; raises :class:`WorkflowError` if that can't be loaded."""
         config = node.get("workflow_config") or {}
-        definition = self.resumption.load_workflow(
-            str(config.get("workflow")), config.get("version")
-        )
+        definition = self.resumption.load_workflow(config)
         child = self.resumption.planned_child(self.run_id, path, definition)
         return None if child is None else (child, definition)
 
