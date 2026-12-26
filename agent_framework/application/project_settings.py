@@ -58,6 +58,10 @@ class SettingsError(ValueError):
         self.errors = errors
 
 
+#: The framework's own MCP server in the bundled ``mcp.json``
+OWN_MCP_SERVER = "agent-framework"
+
+
 @dataclass
 class StudioSettings:
     """What ``studio.json`` holds; each field up to ``api_key_env`` has a matching command-line flag."""
@@ -75,6 +79,9 @@ class StudioSettings:
     # Whether the Studio serves the framework's MCP server at /mcp, for MCP clients and for
     # workflows that name the server "agent-framework": "on" (default) or "off" (no flag)
     mcp_server: Optional[str] = None
+    # MCP servers ("crm") and tools ("crm/lookup_customer") workflows can't use, bundled ones
+    # included (no flag); names of what isn't configured have no effect
+    mcp_disabled: List[str] = field(default_factory=list)
     # The Studio and workers store their log from this level up, or "OFF" (no flag); default INFO
     log_level: Optional[str] = None
     log_retention_days: Optional[int] = None  # days log records are kept (no flag); default 30
@@ -141,6 +148,9 @@ class StudioSettings:
             if name in ("schemas", "prompts"):
                 if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
                     errors[name] = "must be a list of paths"
+            elif name == "mcp_disabled":
+                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+                    errors[name] = "must be a list of <server> or <server>/<tool> names"
             elif name == "api_key_env":
                 if value not in (None, "") and not (
                     isinstance(value, str) and _ENV_NAME.match(value)

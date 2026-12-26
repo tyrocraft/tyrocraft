@@ -675,12 +675,16 @@ function forgetModels() {
   modelsRequest = null;
 }
 
-// The MCP servers' tools (GET /api/tools), asked once per page load
+// The MCP servers' tools (GET /api/tools), asked once per page load, and again once the settings change
 let toolsRequest = null;
 function listedTools() {
   toolsRequest ??= fetch("api/tools").then((response) => response.json())
     .catch((error) => ({ tools: [], error: error.message }));
   return toolsRequest;
+}
+
+function forgetTools() {
+  toolsRequest = null;
 }
 
 // A field's "x-available" marker as { source, ...filters }, or null (see core/availability.py)

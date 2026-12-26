@@ -14,7 +14,7 @@ The project options, which choose the project (or a running Studio) to work on; 
 | `--assets {files,store}` | Where your workflows, schemas and prompts live: 'files' (the directories above; default) or 'store' (in --store, every save a new version) |
 | `--base-url URL` | OpenAI-compatible endpoint for runs started in the studio (API key: the variable api_key_env names in the settings, OPENAI_API_KEY by default); without it only dry runs and workflows without task nodes can be started |
 | `--model MODEL` | Model for task nodes that choose none (the engine's default_model) |
-| `--mcp FILE` | mcp.json with the MCP servers runs started in the studio may use, beside the framework's own; calls to side-effecting tools wait for approval in the Inbox |
+| `--mcp FILE` | mcp.json with the MCP servers runs started in the studio may use, beside the bundled ones; calls to side-effecting tools wait for approval in the Inbox |
 | `--model-registry FILE` | Model registry (see populate_model_registry.py) the workflow builder chooses models from, with those --base-url serves; without either, only --model, assumed to call no tools |
 | `--settings FILE` | Settings file the Settings page edits (default: studio.json beside --store, else in the current directory, else ~/.agent-framework/studio.json, created with a SQLite store that keeps the assets too); the flags above override it until the next save there |
 | `--server URL` | Call a running studio at URL (e.g. http://127.0.0.1:8765) instead of working in-process; the studio options are then ignored |
@@ -91,6 +91,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework lessons delete-old` | `--workflow-id WORKFLOW_ID` | all | DELETE /api/lessons/old: delete the lessons of the first format, which may quote output values and are never used. |
 | `agent-framework models` | `--refresh` | all | GET /api/models: the models of the model registry and the base URL (refresh: ask the server again). |
 | `agent-framework tools` |  | all | GET /api/tools: the tools of the MCP servers. |
+| `agent-framework mcp-servers` |  | all | GET /api/mcp-servers: the MCP servers, their tools and what is switched off. |
 | `agent-framework browse` | `[path]` `--files` | all | GET /api/browse: folder (and file) names. Raises NotFound, Forbidden. |
 | `agent-framework analytics` | `[workflow_id]` `--node NODE` `--last LAST` | all | Workflow analytics as JSON: every workflow, one workflow (KPIs, history, recommendations) or one node (segments, top errors); exit code 1 when a workflow degrades or has recommendations. |
 <!-- END GENERATED: cli-commands -->

@@ -64,7 +64,8 @@ def test_browse(ctx, tmp_path):
 def test_list_tools(tmp_path):
     from agent_framework.tests.mcp_test_server import build_server
 
-    assert uc.list_tools(AppContext.from_settings(tmp_path / "status.json")).tools == []
+    bundled = uc.list_tools(AppContext.from_settings(tmp_path / "status.json"))
+    assert {tool.server for tool in bundled.tools} == {"basic-tools"}
     servers = {"calc": build_server([])}
     ctx = AppContext.from_settings(tmp_path / "status.json", mcp_servers=servers)
     listed = uc.list_tools(ctx)

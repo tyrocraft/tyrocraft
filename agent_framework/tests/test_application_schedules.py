@@ -124,6 +124,10 @@ class TestShipped:
         off = uc.update_schedule(ctx, shipped.schedule_id, {"enabled": False})
         assert not off.enabled and off.workflow_id == shipped.workflow_id
         ctx.settings.mcp_server = None
+        ctx.settings.mcp_disabled = ["agent-framework"]
+        with pytest.raises(ScheduleWaits, match="the MCP server"):
+            uc.launch_scheduled(ctx, shipped)
+        ctx.settings.mcp_disabled = []
         ctx.run_worker = False
         run_id = uc.launch_scheduled(ctx, shipped)
         assert uc.run_active(ctx, run_id)

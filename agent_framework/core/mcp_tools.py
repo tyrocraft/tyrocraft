@@ -26,9 +26,10 @@ works too)::
 - ``builder``: ``false`` keeps the server's tools from the workflow builder, and from
   the lists of available tools; workflows that name them can still call them
 
-``${NAME}`` in ``env``, ``headers`` and ``url`` values is replaced with the environment
-variable (``${NAME:-default}``: or the default, if it is not set), so secrets stay out
-of the file. In Python, an entry can also be an
+``${NAME}`` in ``command``, ``env``, ``headers`` and ``url`` values is replaced with the
+environment variable (``${NAME:-default}``: or the default, if it is not set), so secrets
+stay out of the file. ``${AGENT_FRAMEWORK_PYTHON}`` is the Python the framework runs in,
+unless the variable is set. In Python, an entry can also be an
 in-process ``mcp.server.mcpserver.MCPServer``, alone or as ``{"server": obj, ...}``
 with the options above.
 
@@ -50,11 +51,12 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union, cast
 
@@ -83,6 +85,11 @@ _MAX_FUNCTION_NAME = 64
 TOOL_SUCCEEDED = "succeeded"
 TOOL_FAILED = "failed"
 TOOL_DENIED = "denied"
+
+
+#: ``${NAME}`` without an environment variable of that name: this Python, so that a server that
+#: is a module of this environment starts wherever ``python`` points to (or doesn't exist)
+_PROVIDED = {"AGENT_FRAMEWORK_PYTHON": sys.executable or "python"}
 
 
 class MCPConfigError(ValueError):
@@ -127,10 +134,21 @@ class MCPServerConfig:
     all_side_effects: bool = False
     builder: bool = True
     timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS
+    #: Switched off in the settings (:func:`switch_off`): the server, or some of its tools
+    disabled: bool = False
+    disabled_tools: FrozenSet[str] = frozenset()
 
     def has_side_effects(self, tool: str) -> bool:
         """Whether calls to this tool need approval."""
         return self.all_side_effects or tool in self.side_effect_tools
+
+    def off(self, tool: str) -> Optional[str]:
+        """Why this tool can't be used if it or the server is switched off, else None."""
+        if self.disabled:
+            return f"MCP server '{self.name}' is switched off in the settings"
+        if tool in self.disabled_tools:
+            return f"Tool '{tool}' of MCP server '{self.name}' is switched off in the settings"
+        return None
 
 
 def load_mcp_config(
@@ -153,6 +171,22 @@ def load_mcp_config(
     if not isinstance(servers, Mapping):
         raise MCPConfigError("'mcpServers' must be a mapping of server names")
     return {name: _parse_server(name, entry) for name, entry in servers.items()}
+
+
+def switch_off(
+    servers: Mapping[str, MCPServerConfig], names: Iterable[str]
+) -> Dict[str, MCPServerConfig]:
+    """``servers`` with those ``names`` off: ``"<server>"`` or ``"<server>/<tool>"``.
+    Names of servers or tools there are not have no effect."""
+    off = set(names)
+    return {
+        name: replace(
+            config,
+            disabled=name in off,
+            disabled_tools=frozenset(n.split("/", 1)[1] for n in off if n.startswith(f"{name}/")),
+        )
+        for name, config in servers.items()
+    }
 
 
 def _parse_server(name: Any, entry: Any) -> MCPServerConfig:
@@ -244,7 +278,7 @@ def _expand_env(server: str, values: Optional[Dict[str, str]]) -> Optional[Dict[
 
     def replace(match: "re.Match[str]") -> str:
         variable, default = match.groups()
-        value = os.environ.get(variable, default)
+        value = os.environ.get(variable, _PROVIDED.get(variable, default))
         if value is None:
             raise MCPConfigError(
                 f"MCP server '{server}' refers to environment variable {variable}, which is not set"
@@ -394,7 +428,7 @@ class _Connection:
             return config.server
         if config.command:
             return mcp.StdioServerParameters(
-                command=config.command,
+                command=(_expand_env(config.name, {"command": config.command}) or {})["command"],
                 args=config.args,
                 env=_merged_env(_expand_env(config.name, config.env)),
                 cwd=config.cwd,
@@ -435,6 +469,8 @@ class _Connection:
         while True:
             listing = await self.client.list_tools(cursor=cursor)
             for tool in listing.tools:
+                if self.config.off(tool.name):
+                    continue
                 tools[tool.name] = ToolSpec(
                     server=self.config.name,
                     name=tool.name,
@@ -579,6 +615,8 @@ class MCPToolManager:
             specs = []
             for reference in references:
                 server, tool = reference["server"], reference["tool"]
+                if server in self.servers and (off := self.servers[server].off(tool)):
+                    raise MCPConfigError(off)
                 connection = await self._connection(server)
                 spec = connection.tools.get(tool)
                 if spec is None:

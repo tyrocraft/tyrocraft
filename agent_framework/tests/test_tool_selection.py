@@ -222,6 +222,20 @@ class TestWithoutTools:
         assert _prompts(client, SELECTOR_PROMPT) == []
         assert result.output["validation"] == {"is_valid": True, "errors": [], "warnings": []}
 
+    def test_selector_is_skipped_without_a_model_that_can_call_tools(
+        self, notes: List[str]
+    ) -> None:
+        client = scripted_llm(get_workflow_builder_definition(), _responder([], model="no-tools"))
+        engine = WorkflowEngine(
+            default_model="gpt-4", llm_client=client, mcp_servers={"calc": build_server(notes)}
+        )
+        result = engine.build(CLARIFIER_OUTPUT, available_models=MODELS[1:])
+        assert result.success, result.error
+        assert _prompts(client, SELECTOR_PROMPT) == []
+        assert result.output["validation"] == {"is_valid": True, "errors": [], "warnings": []}
+        # Steps that are one tool call need no such model: the decomposer sees the tools
+        assert any("calc/lookup" in prompt for prompt in _prompts(client, "available_tools"))
+
     def test_bundled_definition_has_the_selector(self) -> None:
         definition = get_workflow_builder_definition()
         loop = next(n for n in definition["nodes"] if n["node_id"] == "subtask_processing")
@@ -230,7 +244,7 @@ class TestWithoutTools:
         assert body.index("select_tools_if_available") < body.index("route_to_prompt_builder")
         gate = next(n for n in definition["nodes"] if n["node_id"] == "select_tools_if_available")
         assert gate["conditional_config"] == {
-            "condition": "available.tools",
+            "condition": "plan.output.agent_tools",
             "if_true": "tool_selector",
         }
 

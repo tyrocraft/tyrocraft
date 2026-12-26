@@ -14,6 +14,7 @@ from ...application.models import (
     Browse,
     CopyAssetsRequest,
     CopyStoreRequest,
+    McpServerList,
     ModelList,
     SettingsDocument,
     SettingsView,
@@ -43,6 +44,12 @@ async def list_models(
 async def list_tools(ctx: Ctx) -> ToolList:
     """The tools of the MCP servers, for fields that choose from the available tools."""
     return await run_in_threadpool(settings_uc.list_tools, ctx)
+
+
+@router.get("/mcp-servers", **returns(McpServerList))
+async def list_mcp_servers(ctx: Ctx) -> McpServerList:
+    """The MCP servers with their tools and what is switched off, for the Settings page."""
+    return await run_in_threadpool(settings_uc.list_mcp_servers, ctx)
 
 
 @router.get("/browse", **returns(Browse))

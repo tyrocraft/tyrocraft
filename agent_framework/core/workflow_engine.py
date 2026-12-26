@@ -556,8 +556,9 @@ class WorkflowEngine:
         time, at most 100), with the same restriction to real tool ids. The
         built workflow is invalid if a subtask with tools got a model without
         the ``function_calling`` capability, or a side-effecting tool while the
-        engine has no ``tool_approval_handler``. Without MCP servers the tool
-        selector is skipped and the built workflow uses no tools.
+        engine has no ``tool_approval_handler``. If none of the available models
+        has the capability, the tool selector is skipped: only steps that are one
+        tool call use tools. Without MCP servers the built workflow uses none.
 
         Args:
             task_clarifier_output: Output from task clarifier containing
@@ -1118,16 +1119,20 @@ class WorkflowEngine:
         return definition
 
     def _validate_tool_servers(self, workflow_definition: Dict[str, Any]) -> None:
-        """Check that every MCP server the nodes' tools name is configured.
+        """Check that every MCP server the nodes' tools name is configured, and none is off.
 
         Raises:
-            WorkflowValidationError: If a node names an unconfigured server
+            WorkflowValidationError: If a node names an unconfigured server, or a server or
+                tool that is switched off
         """
         errors = []
         for node in workflow_definition.get("nodes", []):
             calls = [node["tool_config"]] if node.get("tool_config") else []
             for tool in calls + node.get("agent_component", {}).get("tools", []):
-                if tool.get("server") not in self._mcp_servers:
+                server = self._mcp_servers.get(tool.get("server", ""))
+                if server is not None and (off := server.off(tool.get("tool", ""))):
+                    errors.append(f"Node '{node.get('node_id')}': {off}")
+                if server is None:
                     errors.append(
                         f"Node '{node.get('node_id')}' uses tool '{tool.get('tool')}' of MCP "
                         f"server '{tool.get('server')}', which is not configured on the engine "

@@ -24,9 +24,11 @@ engine = WorkflowEngine(
 ```
 
 - **Transports.** `command` (with `args`, `env` and `cwd`) starts a local server over stdio; `url` (with `headers`) connects over streamable HTTP. In Python, an entry can also be an in-process `MCPServer`, alone or as `{"server": obj, "side_effects": [...]}`.
-- **Secrets.** `${NAME}` in `env`, `headers` and `url` is replaced with the environment variable when the server is connected (`${NAME:-default}`: with the default, if it isn't set), so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
+- **Secrets.** `${NAME}` in `command`, `env`, `headers` and `url` is replaced with the environment variable when the server is connected (`${NAME:-default}`: with the default, if it isn't set), so secrets stay out of the configuration. A stdio server gets only basic variables (`PATH`, `HOME`, ...) plus those listed in its `env`; other variables of the engine's environment are not inherited, so list each one the server needs (e.g. `"API_TOKEN": "${API_TOKEN}"`).
+- **Servers in Python.** `"command": "${AGENT_FRAMEWORK_PYTHON}"` starts the Python the framework runs in, which has its packages, whatever `python` is on the `PATH`. Set the variable to use another.
 - **Timeouts.** `timeout_seconds` (default 60) limits each tool call.
 - **Workflow builder.** `"builder": false` keeps a server's tools from the workflow builder and from the Studio's lists of available tools. Workflows that name them can call them all the same.
+- **On and off.** In a project (the Studio, its workers and the CLI), *Settings → MCP servers* lists every server with its tools, and switches each on or off. The setting `mcp_disabled` keeps what is off, e.g. `["crm", "basic-tools/convert_units"]`; your `mcp.json` stays as it is. The workflow builder doesn't choose what is off, and a workflow that names it fails validation. A server that is off isn't started or connected to. `GET /api/mcp-servers` returns the list, with why a server can't be reached.
 - **Side effects.** `side_effects` (`true`, or a list of tool names) marks tools that change something. Every call to them goes to the approval handler first, which gets `{workflow_id, node_id, server, tool, arguments}` and returns whether the call may run, or `(approved, reason)` to tell the model why a call was rejected. Without a handler, an engine with an escalation store asks a person ([Human-in-the-Loop](human-in-the-loop.md)). A node with such tools fails if the engine has neither.
 
 **2. List the tools a node may call** in its `agent_component`, or let `build()` choose them (see [Using the Workflow Builder](building-workflows.md#using-the-workflow-builder)). Workflows name servers only, never commands or URLs:
@@ -57,6 +59,28 @@ engine = WorkflowEngine(
 
 A [tool node](../../agent_framework/docs/workflow_definition_schema.md#tool-node) calls one tool with arguments the workflow already has. Its result is the node's output, without an LLM request.
 
+### Basic Tools
+
+Every project has the server `basic-tools`, through the bundled [`mcp.json`](../../agent_framework/mcp.json): exact tools for what LLMs are commonly bad at. The workflow builder may choose them, and your workflows can name them (`{"server": "basic-tools", "tool": "calculate"}`), also in [tool nodes](#tool-calls-without-a-model).
+
+<!-- BEGIN GENERATED: basic-tools -->
+| Tool | Does |
+|---|---|
+| `calculate(expressions)` | Calculate arithmetic expressions exactly, in decimal. Use it for every calculation that matters, several at once. |
+| `aggregate(numbers, percentiles)` | Sum, mean, median, minimum, maximum, standard deviation and percentiles of a list of numbers. |
+| `current_time(timezone)` | The current date and time, with weekday, ISO week and quarter. Use it whenever a task depends on today or now. |
+| `date_calculate(operation, date, end_date, years, months, weeks, days, business_days, period, holidays)` | Date arithmetic: add to a date, the time between two dates, or the first and last day of a period. |
+| `convert_time(datetime, to_timezone, from_timezone)` | Convert a date and time from one time zone to another, with the daylight saving time of that date. |
+| `convert_units(value, from_unit, to_unit)` | Convert a value between units of length, mass, volume, temperature or data size. |
+| `text_stats(text, find, ignore_case)` | Count the characters, words, lines and bytes of a text, and how often words or letters occur in it. |
+| `compare_lists(first, second, sort, ignore_case)` | Deduplicate and sort a list, or compare two: what is in both, in only one, and in either. |
+<!-- END GENERATED: basic-tools -->
+
+- **Safe to call.** They have no side effects, need no approval and use neither the network nor files. `calculate` reads arithmetic only, never code, and limits the size of expressions and results.
+- **Time zone.** Without one in the call, the tools use that of the computer they run on (the variable `TZ`, then the system's; often UTC in a container). The result names it.
+- **Where.** Runs start the server as a local process (`python -m agent_framework.basic_tools_server`), so it needs no running Studio, but the `mcp` package: without it, the workflow builder isn't offered the tools. An engine you create in Python doesn't read the bundled file; pass the server yourself: `mcp_servers={"basic-tools": build_server()}` with `build_server` from `agent_framework.basic_tools_server`.
+- **Your own instead.** A server named `basic-tools` in your `--mcp` file replaces it.
+
 ### REST APIs as MCP Tools
 
 A REST API with an OpenAPI spec becomes an MCP server without writing one: [`examples/rest_api_to_mcp/openapi_to_mcp.py`](../../examples/rest_api_to_mcp/openapi_to_mcp.py) serves every operation of a spec (URL or file) as a tool, over stdio or, with `--http PORT`, streamable HTTP at `/mcp`. It runs [mcp-openapi-proxy](https://pypi.org/project/mcp-openapi-proxy/) (`pip install -e ".[openapi]"`); `--help` lists its options. Configure it like any stdio server, with the API key passed through `env`:
@@ -84,7 +108,7 @@ The [Workflow Studio](studio.md) serves the framework itself to MCP clients, as 
 claude mcp add --transport http agent-framework http://127.0.0.1:8765/mcp
 ```
 
-- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once. Like the Studio's API, it has no authentication; requests from web pages of other hosts are refused.
+- **On by default.** The project setting `mcp_server` (`on` or `off`) switches it at once, for MCP clients and workflows. To keep it from workflows only, switch off `agent-framework` in the list of [MCP servers](#mcp-tools). Like the Studio's API, it has no authentication; requests from web pages of other hosts are refused.
 - **For workflows too.** Every project has the bundled [`mcp.json`](../../agent_framework/mcp.json), which names this server `agent-framework`, so a workflow's nodes can list its tools (`{"server": "agent-framework", "tool": "get_lessons"}`). Your own `--mcp` file adds servers to it; a server of the same name in your file replaces it. Calls that start, build, save, resume or cancel something wait for approval in the Inbox. Its tools are not offered to the workflow builder.
 - **Its address** in runs is `AGENT_FRAMEWORK_MCP_URL`. `agent-framework studio` sets it from `--host` and `--port` for its own runs; set it for an `agent-framework worker` when the Studio is not at `http://127.0.0.1:8765/mcp`.
 

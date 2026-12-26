@@ -8,15 +8,28 @@ settings model and its file live in :mod:`.project_settings`.
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..core.availability import available_tools
+from ..core.mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, load_mcp_config
 from ..core.model_discovery import ModelDiscoveryError, client_endpoint, discover_models
 from ..core.model_registry import ModelRegistry
 from . import project_settings
 from .errors import Conflict, Forbidden, Invalid, NotFound
-from .models import Browse, ListedModel, ListedTool, ModelList, SettingsView, ToolList
+from .models import (
+    Browse,
+    ListedModel,
+    ListedTool,
+    McpServer,
+    McpServerList,
+    McpTool,
+    ModelList,
+    SettingsView,
+    ToolList,
+)
 from .project_settings import SettingsError, StudioSettings
 
 if TYPE_CHECKING:
@@ -80,7 +93,8 @@ def list_models(ctx: "AppContext", refresh: bool = False) -> ModelList:
 
 
 def list_tools(ctx: "AppContext") -> ToolList:
-    """The tools of the MCP servers (``--mcp``; not the framework's own), as a run that uses them finds them
+    """The tools of the MCP servers (bundled or of ``--mcp``; not those
+    with ``builder: false`` or switched off), as a run that uses them finds them
     (see :func:`agent_framework.core.availability.available_tools`); none without
     servers, and why when the servers can't be asked."""
     try:
@@ -88,6 +102,47 @@ def list_tools(ctx: "AppContext") -> ToolList:
     except Exception as e:  # unreachable or misconfigured servers, too many tools
         return ToolList(tools=[], error=str(e))
     return ToolList(tools=[ListedTool.model_validate(tool) for tool in tools], error=None)
+
+
+def list_mcp_servers(ctx: "AppContext") -> McpServerList:
+    """Every MCP server of the project with its tools and what is switched off, for the
+    Settings page. Each that is on is asked by itself, so one that can't be reached doesn't
+    hide the others."""
+    try:
+        configs = ctx.mcp_config()
+        own = load_mcp_config(ctx.mcp_servers) if ctx.mcp_servers else {}
+    except MCPConfigError as e:
+        return McpServerList(servers=[], error=str(e))
+
+    def listed(config: MCPServerConfig) -> McpServer:
+        tools: List[McpTool] = []
+        error = None
+        if not config.disabled:
+            asked = replace(config, disabled_tools=frozenset())  # those that are off too
+            try:
+                with MCPToolManager({config.name: asked}) as manager:
+                    tools = [
+                        McpTool(
+                            tool=spec.name,
+                            description=spec.description,
+                            side_effects=spec.side_effects,
+                            enabled=spec.name not in config.disabled_tools,
+                        )
+                        for spec in manager.list_tools(config.name)
+                    ]
+            except Exception as e:  # unreachable, misconfigured or without the MCP SDK
+                error = str(e) or type(e).__name__
+        return McpServer(
+            server=config.name,
+            source="yours" if config.name in own else "bundled",
+            builder=config.builder,
+            enabled=not config.disabled,
+            tools=tools,
+            error=error,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return McpServerList(servers=list(pool.map(listed, configs.values())), error=None)
 
 
 def _listed(model: Dict[str, Any], source: str) -> ListedModel:

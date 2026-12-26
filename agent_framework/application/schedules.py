@@ -33,6 +33,7 @@ from ..runtime.scheduler import (
 from . import runs
 from .errors import BadRequest, Invalid, NotFound
 from .models import Deleted, SavedSchedule, Schedule, ScheduleCheck, ScheduleList, dump
+from .project_settings import OWN_MCP_SERVER
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -196,7 +197,7 @@ def launch_scheduled(ctx: "AppContext", schedule: Schedule) -> str:
             ctx.default_model or ctx.model_registry_path or client_endpoint(ctx.llm_client)
         ):
             raise ScheduleWaits("Waits for a model: set one in the settings")
-        if not ctx.settings.serves_mcp:
+        if not ctx.settings.serves_mcp or OWN_MCP_SERVER in ctx.settings.mcp_disabled:
             raise ScheduleWaits("Waits for the MCP server: it is switched off in the settings")
     tags: List[str] = [SCHEDULED_TAG]
     return runs.start_run(ctx, schedule.workflow_file, schedule.input, False, tags, wait=False)

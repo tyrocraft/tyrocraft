@@ -1106,6 +1106,17 @@ class Operations:
 
     @operation
     @staticmethod
+    def list_mcp_servers() -> Call[models.McpServerList]:
+        """``GET /api/mcp-servers``: the MCP servers, their tools and what is switched off."""
+        return Call(
+            lambda ctx: settings_uc.list_mcp_servers(ctx),
+            models.McpServerList,
+            "GET",
+            "/api/mcp-servers",
+        )
+
+    @operation
+    @staticmethod
     def browse(path: Optional[str] = None, files: bool = False) -> Call[models.Browse]:
         """``GET /api/browse``: folder (and file) names. Raises ``NotFound``, ``Forbidden``."""
         return Call(

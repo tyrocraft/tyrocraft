@@ -1241,6 +1241,33 @@ class ToolList(Model):
     error: Optional[str] = Field(None, description="Why the servers' tools are missing")
 
 
+class McpTool(Model):
+    """A tool of an MCP server (``McpServer``)."""
+
+    tool: str
+    description: str
+    side_effects: bool
+    enabled: bool
+
+
+class McpServer(Model):
+    """An MCP server of the project and its tools (``McpServerList``)."""
+
+    server: str
+    source: Literal["bundled", "yours"]
+    builder: bool = Field(description="Whether the workflow builder may choose its tools")
+    enabled: bool
+    tools: List[McpTool] = Field(description="Empty while the server is off: it isn't asked")
+    error: Optional[str] = Field(None, description="Why its tools are missing")
+
+
+class McpServerList(Model):
+    """``GET /api/mcp-servers``: every MCP server workflows may use, switched off or not."""
+
+    servers: List[McpServer]
+    error: Optional[str] = Field(None, description="Why the configuration can't be read")
+
+
 class Browse(Model):
     """``GET /api/browse``: a folder's subfolders (and files)."""
 

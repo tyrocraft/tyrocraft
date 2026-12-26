@@ -88,14 +88,51 @@ function preferencesSection() {
     el("label", { class: "setting check" }, notify, "Notify me of new Inbox items", notifyHint));
 }
 
+// The MCP servers with their tools (GET api/mcp-servers), each with a switch. Its .off is a Set
+// of what is off, as the setting mcp_disabled has it: "<server>" and "<server>/<tool>"
+function mcpSwitches(disabled, editable) {
+  const list = el("div", { class: "mcp-servers" }, el("span", { class: "muted" }, "Asking the servers…"));
+  list.off = new Set(disabled);
+  const toggle = (name, label, onchange = () => {}) => {
+    const box = el("input", { type: "checkbox", "data-name": name,
+      ...(list.off.has(name) ? {} : { checked: "" }), ...(editable ? {} : { disabled: "" }),
+      onchange: () => { list.off[box.checked ? "delete" : "add"](name); onchange(); } });
+    return el("label", { class: "setting check" }, box, label);
+  };
+  const serverItem = (server) => {
+    const summary = el("summary", {});
+    const count = () => {
+      const on = server.tools.filter((t) => !list.off.has(`${server.server}/${t.tool}`)).length;
+      fill(summary, `${on} of ${server.tools.length} tools on`);
+    };
+    count();
+    return el("div", { class: "mcp-server" },
+      toggle(server.server, [el("code", {}, server.server), " ",
+        el("span", { class: "muted small" }, server.source === "bundled" ? "bundled" : "yours",
+          server.builder ? "" : " · not offered to the workflow builder")]),
+      server.error ? el("p", { class: "error small" }, server.error) : null,
+      !server.enabled ? el("p", { class: "muted small" }, "Off. Switch it on and save to see its tools.") : null,
+      server.tools.length ? el("details", {}, summary, server.tools.map((tool) =>
+        toggle(`${server.server}/${tool.tool}`, el("span", {}, el("code", {}, tool.tool), " ",
+          el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : "")), count))) : null);
+  };
+  fetchJson("api/mcp-servers").then((result) => fill(list,
+    result.error ? el("span", { class: "error" }, result.error) : null,
+    result.servers.map(serverItem),
+    result.error || result.servers.length ? null : el("span", { class: "muted" }, "No servers.")))
+    .catch((error) => fill(list, el("span", { class: "error" }, error.message)));
+  return list;
+}
+
 const PROJECT_FIELDS = [
   { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing. Read at start: a new store applies after a restart." },
   { group: "Storage", name: "assets", label: "Project assets", options: [["", "Files in the directories below"], ["store", "In the status store, versioned"]], hint: "Where your workflows, schemas and prompts live. Copy them between files and a store with agent-framework assets import / export." },
   { group: "Directories", name: "workflows", browse: "dir", label: "Workflows", hint: "Workflow definitions; new workflows are saved here." },
   { group: "Directories", name: "prompts", browse: "dir", label: "Prompt directories", list: true, hint: "One per line, searched in order before the bundled prompts." },
   { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
-  { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use, beside the framework's own." },
-  { group: "MCP server", name: "mcp_server", label: "Serve at /mcp", options: [["", "On"], ["off", "Off"]], hint: "Offers this Studio to AI assistants and to the workflows that improve others: they can read and run workflows, and suggest lessons and changes for a person to decide on. Applies at once." },
+  { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use, beside the bundled ones." },
+  { group: "MCP servers", name: "mcp_server", label: "Serve at /mcp", options: [["", "On"], ["off", "Off"]], hint: "Offers this Studio to AI assistants and to the workflows that improve others: they can read and run workflows, and suggest lessons and changes for a person to decide on. Applies at once." },
+  { group: "MCP servers", name: "mcp_disabled", servers: true, label: "Tools for workflows", hint: "What is off can't be used by any workflow, and the workflow builder doesn't choose it. A workflow that names it doesn't start." },
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models the workflow builder (Clarify and build a workflow) chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
@@ -134,15 +171,17 @@ function projectSection(data) {
   const groups = {};
   for (const field of PROJECT_FIELDS) {
     const value = data.settings[field.name];
-    const control = field.options
+    const control = field.servers
+      ? mcpSwitches(value || [], editable)
+      : field.options
       ? choice(value === "files" || value === "on" ? "" : value ?? "", field.options, () => {})
       : field.list
       ? el("textarea", { rows: "2", spellcheck: "false", class: "mono" })
       : field.number
       ? el("input", { type: "number", min: "1", step: "1", placeholder: field.placeholder, class: "mono" })
       : el("input", { type: "text", spellcheck: "false", class: "mono" });
-    if (!field.options) control.value = field.list ? (value || []).join("\n") : value ?? "";
-    if (!editable) control.setAttribute(field.options ? "disabled" : "readonly", "");
+    if (!field.options && !field.servers) control.value = field.list ? (value || []).join("\n") : value ?? "";
+    if (!editable && !field.servers) control.setAttribute(field.options ? "disabled" : "readonly", "");
     inputs[field.name] = control;
     const pick = (chosen) => {
       control.value = field.list ? [...control.value.split("\n").filter((s) => s.trim()), chosen].join("\n") : chosen;
@@ -169,7 +208,7 @@ function projectSection(data) {
       notes[field.name] = el("span", { class: "setting-note" });
       hint = [hint, notes[field.name]];
     }
-    rows[field.name] = settingRow(field.label, row, hint);
+    rows[field.name] = settingRow(field.label, row, hint, field.servers ? "div" : "label");
     (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
   }
   const fromStore = data.settings.assets === "store";
@@ -263,6 +302,10 @@ function projectSection(data) {
   const save = async () => {
     const body = {};
     for (const field of PROJECT_FIELDS) {
+      if (field.servers) {
+        body[field.name] = [...inputs[field.name].off];
+        continue;
+      }
       const raw = inputs[field.name].value;
       body[field.name] = field.list ? raw.split("\n").map((s) => s.trim()).filter(Boolean)
         : field.number ? (raw.trim() ? Number(raw) : null)
@@ -280,6 +323,7 @@ function projectSection(data) {
       return;
     }
     forgetModels();  // the base URL may have changed
+    forgetTools();
     fill(message, el("p", { class: "muted" }, `Saved to ${result.file}. In effect from the next request.`));
     setTimeout(() => show(...settingsSections(result)), 1200);
   };

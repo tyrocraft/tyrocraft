@@ -213,6 +213,7 @@ COMMANDS: Tuple[Command, ...] = (
     Command("lessons", "delete-old", "delete_old_lessons"),
     Command("models", None, "list_models"),
     Command("tools", None, "list_tools"),
+    Command("mcp-servers", None, "list_mcp_servers"),
     Command("browse", None, "browse", positional=("path",)),
     Command("analytics", None, "analytics", positional=("workflow_id",), call=analytics),
 )

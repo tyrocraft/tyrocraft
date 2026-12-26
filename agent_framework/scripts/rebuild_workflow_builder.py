@@ -469,18 +469,19 @@ class WorkflowBuilder:
         )
 
     def build_select_tools_if_available_node(self) -> Dict[str, Any]:
-        """Build the conditional node that runs tool_selector only when there are tools.
+        """Build the conditional node that runs tool_selector only when an agent can have tools:
+        the run has some, and a model that can call them.
 
-        Without tools, the nodes after it map ``selected_tools`` to their default ``[]`` (#275).
+        Without, the nodes after it map ``selected_tools`` to their default ``[]`` (#275).
         """
         return {
             "node_id": "select_tools_if_available",
             "node_type": "conditional",
             "name": "Select Tools If Available",
-            "description": "Run the tool selector only when the run has MCP tools.",
+            "description": "Run the tool selector only when the run has MCP tools and a model that can call them.",
             "dependencies": ["method_recommender"],
             "conditional_config": {
-                "condition": "available.tools",
+                "condition": "plan.output.agent_tools",
                 "if_true": "tool_selector",
             },
             "output_mapping": {"consumed_by": [], "is_workflow_output": False},
@@ -623,7 +624,7 @@ class WorkflowBuilder:
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
             "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-            "version": "4.5.0",
+            "version": "4.6.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
@@ -685,7 +686,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "4.5.0",
+                "version": "4.6.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

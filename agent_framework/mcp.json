@@ -10,6 +10,16 @@
         "resume_execution",
         "save_workflow"
       ]
+    },
+    "basic-tools": {
+      "command": "${AGENT_FRAMEWORK_PYTHON:-python}",
+      "args": [
+        "-m",
+        "agent_framework.basic_tools_server"
+      ],
+      "env": {
+        "TZ": "${TZ:-}"
+      }
     }
   }
 }

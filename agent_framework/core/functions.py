@@ -18,7 +18,9 @@ Built-in:
 - ``first_given``: the first of its inputs (in their order) that isn't empty, else ``{}``;
   fails without any input
 - ``choose_plan``: the workflow builder's plan: ``given``, else ``decomposed``. To a given
-  one it adds the ``step_details`` of a conversation and reports its open ``gaps``
+  one it adds the ``step_details`` of a conversation and reports its open ``gaps``. And
+  whether the plan's agents can have tools (``agent_tools``): the run has tools, and a
+  model with the ``function_calling`` capability
 - ``plan_batches``: the steps of an ``execution_plan`` that the data contract designer
   designs at a time, ``{"batches": [{"steps": [...]}]}``, one batch without ``steps`` for
   a plan of normal size (:mod:`~agent_framework.core.contract_batches`)
@@ -36,6 +38,7 @@ Built-in:
 """
 
 import copy
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 
@@ -59,6 +62,9 @@ __all__ = [
     "choose_plan_function",
     "tool_errors",
 ]
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -176,10 +182,20 @@ def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -
     ``step_details`` (``{"step_id", "details"}``) are added to the descriptions of a given
     plan's steps, which stay as they are otherwise. ``gaps`` without details, and details of
     unknown steps, become ``unsupported`` control flow, so that the build reports them.
+    ``agent_tools``: whether the run has tools and a model that can call them.
     """
+    agent_tools = bool(context.available.get("tools")) and any(
+        "function_calling" in (model.get("capabilities") or [])
+        for model in context.available.get("models") or []
+    )
+    if context.available.get("tools") and not agent_tools:
+        logger.info(
+            "The built workflow's agents get no tools: no available model is known to have "
+            "the function_calling capability"
+        )
     given = input_data.get("given")
     if not given:
-        return {"execution_plan": input_data.get("decomposed")}
+        return {"execution_plan": input_data.get("decomposed"), "agent_tools": agent_tools}
     plan = copy.deepcopy(given)
     controls = plan.get("control_flow", [])
     steps = {s["subtask_id"]: s for s in plan["subtasks"]}
@@ -203,7 +219,7 @@ def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -
             {"control_id": f"left_open_{i}", "type": "unsupported", "description": report}
             for i, report in enumerate(reports, 1)
         ]
-    return {"execution_plan": plan}
+    return {"execution_plan": plan, "agent_tools": agent_tools}
 
 
 def plan_batches_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:

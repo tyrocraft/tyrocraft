@@ -1881,7 +1881,7 @@ def _built(client: TestClient, run_id: str) -> Dict[str, Any]:
             not in ("queued", "running", "suspended")
             and run
         ),
-        timeout=30,
+        timeout=60,  # a dry build takes some 20 s, more on a busy machine
     )
 
 

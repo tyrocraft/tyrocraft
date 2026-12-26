@@ -17,6 +17,7 @@ Generators:
 - ``docs-index``: every documentation file with its title and first sentence.
 - ``cli-options``, ``cli-commands``: the ``agent-framework`` parser (:func:`agent_framework.cli.build_parser`).
 - ``mcp-tools``: the tools of :func:`agent_framework.mcp_server.build_server`.
+- ``basic-tools``: the tools of :func:`agent_framework.basic_tools_server.build_server`.
 - ``schema-enums``: execution strategies and node types of ``schemas/common/enums.json``.
 - ``common-schemas``: the definitions of ``schemas/common/*.json``, their descriptions and
   the schemas whose ``$ref`` use them.
@@ -33,7 +34,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from agent_framework.core.control_flow import CONTROL_FLOW_TYPES
 
@@ -209,7 +210,18 @@ def cli_commands(path: Path, root: Path) -> str:
 def mcp_tools(path: Path, root: Path) -> str:
     from agent_framework.mcp_server import build_server
 
-    server = build_server(None)  # type: ignore[arg-type]  # tools only read their signatures
+    # Only the tools' signatures are read
+    return _tool_table(build_server(None))  # type: ignore[arg-type]
+
+
+def basic_tools(path: Path, root: Path) -> str:
+    from agent_framework.basic_tools_server import build_server
+
+    return _tool_table(build_server())
+
+
+def _tool_table(server: Any) -> str:
+    """An MCP server's tools with their parameters and the first paragraph of their docstring."""
     tools = asyncio.run(server.list_tools())
     rows = ["| Tool | Does |", "|---|---|"]
     for tool in tools:
@@ -316,6 +328,7 @@ GENERATORS: Dict[str, Callable[[Path, Path], str]] = {
     "cli-options": cli_options,
     "cli-commands": cli_commands,
     "mcp-tools": mcp_tools,
+    "basic-tools": basic_tools,
     "schema-enums": schema_enums,
     "package-layout": package_layout,
     "common-schemas": common_schemas,

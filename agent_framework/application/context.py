@@ -3,7 +3,9 @@
 import os
 import threading
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from functools import partial
+from importlib.util import find_spec
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -22,7 +24,7 @@ from ..core.agent_component import ChatCompletionsClient
 from ..core.assets import AssetCatalog, StoreAssets, bundled_assets
 from ..core.escalations import EscalationStore
 from ..core.llm_client import openai_client
-from ..core.mcp_tools import MCPServerConfig, load_mcp_config
+from ..core.mcp_tools import MCPServerConfig, load_mcp_config, switch_off
 from ..core.nosql_engine import NoSQLEngine, open_store
 from ..core.prompt_loader import PromptLoader
 from ..core.schema_loader import SchemaLoader
@@ -30,12 +32,12 @@ from ..core.status_logger import WorkflowStatusLogger
 from ..core.workflow_validator import WorkflowValidator
 from . import workflows
 from .logs import ProjectLogs
-from .project_settings import SettingsError, StudioSettings, load_settings
+from .project_settings import OWN_MCP_SERVER, SettingsError, StudioSettings, load_settings
 
 if TYPE_CHECKING:
     from ..runtime.worker import Worker
 
-#: The ``mcp.json`` every project has: the framework's own MCP server
+#: The ``mcp.json`` every project has: the framework's own MCP server and the basic tools
 BUNDLED_MCP_CONFIG = Path(__file__).resolve().parent.parent / "mcp.json"
 #: The variable in it with the server's URL (default: a Studio at its default address)
 MCP_URL_VARIABLE = "AGENT_FRAMEWORK_MCP_URL"
@@ -185,15 +187,21 @@ class AppContext:
             self._logs.set_level(settings.stored_log_level())
 
     def mcp_config(self) -> Dict[str, MCPServerConfig]:
-        """The MCP servers runs may use: the framework's own, which the Studio serves (the
-        bundled ``mcp.json``, unless the setting ``mcp_server`` is off), and those configured,
-        which replace one of the same name.
+        """The MCP servers runs may use: those of the bundled ``mcp.json`` (the framework's own,
+        which the Studio serves unless the setting ``mcp_server`` is off, and the basic tools),
+        and those configured, which replace one of the same name. What the setting
+        ``mcp_disabled`` names is switched off.
 
         Raises:
             MCPConfigError: The configuration can't be read or is not valid
         """
-        bundled = load_mcp_config(BUNDLED_MCP_CONFIG) if self.settings.serves_mcp else {}
-        return {**bundled, **(load_mcp_config(self.mcp_servers) if self.mcp_servers else {})}
+        bundled = load_mcp_config(BUNDLED_MCP_CONFIG)
+        if not self.settings.serves_mcp:
+            del bundled[OWN_MCP_SERVER]
+        if find_spec("mcp") is None:  # an optional dependency: don't fail builds that need no tools
+            bundled = {name: replace(c, builder=False) for name, c in bundled.items()}
+        configured = load_mcp_config(self.mcp_servers) if self.mcp_servers else {}
+        return switch_off({**bundled, **configured}, self.settings.mcp_disabled)
 
     def run_store(self) -> NoSQLEngine:
         """The store runs write to, opened on first use."""

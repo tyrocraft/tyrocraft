@@ -223,7 +223,7 @@ def _add_studio_options(parser: argparse.ArgumentParser) -> None:
         type=Path,
         metavar="FILE",
         help="mcp.json with the MCP servers runs started in the studio may use, beside the "
-        "framework's own; calls to "
+        "bundled ones; calls to "
         "side-effecting tools wait for approval in the Inbox",
     )
     parser.add_argument(

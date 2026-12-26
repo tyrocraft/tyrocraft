@@ -2046,6 +2046,75 @@ def test_models_are_chosen_from_a_dropdown(tmp_path: Path) -> None:
     assert '"selected_model": "small"' in out["draft"]
 
 
+_MCP_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+  page.setDefaultTimeout(20000);
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(error.message));
+  const box = (name) => page.locator(`.mcp-servers input[data-name="${name}"]`);
+  const saved = async () => (await (await page.request.get(`${url}/api/settings`)).json()).settings.mcp_disabled;
+  const save = async () => {
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByText("Saved to").waitFor();
+    await page.getByText("Saved to").waitFor({ state: "detached" }); // the page is drawn anew
+    await box("basic-tools").waitFor();
+  };
+  await page.goto(`${url}/#/settings`);
+  await box("basic-tools").waitFor();
+  out.servers = await page.locator(".mcp-server > label code").allTextContents();
+  out.broken = await page.locator(".mcp-server", { hasText: "broken" }).locator(".error").textContent();
+  const tools = page.locator(".mcp-server", { hasText: "basic-tools" });
+  await tools.locator("summary").click();
+  await box("basic-tools/convert_units").uncheck();
+  out.summary = await tools.locator("summary").textContent();
+  if (shots) await tools.scrollIntoViewIfNeeded().then(() => page.screenshot({ path: `${shots}/settings-mcp.png` }));
+  await box("broken").uncheck();
+  await save();
+  out.saved = await saved();
+  out.kept = [await box("basic-tools").isChecked(), await box("basic-tools/convert_units").isChecked(), await box("broken").isChecked()];
+  out.off = await page.locator(".mcp-server", { hasText: "broken" }).textContent();
+  await box("broken").check();
+  await tools.locator("summary").click();
+  await box("basic-tools/convert_units").check();
+  await save();
+  out.restored = await saved();
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_mcp_servers_and_tools_are_switched_in_the_settings(tmp_path: Path) -> None:
+    config = tmp_path / "mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"broken": {"command": "/no/such/tool"}}}))
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"mcp": "mcp.json", "mcp_disabled": ["gone"]}))
+    app = create_app(tmp_path / "status.json", settings_path=settings)
+    with _serving(app) as url:
+        done = subprocess.run(
+            ["node", "-e", _MCP_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["servers"] == ["agent-framework", "basic-tools", "broken"]
+    assert "Cannot connect to MCP server 'broken'" in out["broken"]
+    assert out["summary"] == "7 of 8 tools on"
+    assert out["saved"] == ["gone", "basic-tools/convert_units", "broken"]
+    assert out["kept"] == [True, False, False]
+    assert "Switch it on and save" in out["off"]
+    assert out["restored"] == ["gone"]
+    assert out["errors"] == []
+
+
 _FINISHED_SCRIPT = r"""
 const { chromium } = require("playwright");
 const { execFileSync } = require("child_process");

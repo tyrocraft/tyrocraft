@@ -61,6 +61,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
 
 <!-- BEGIN GENERATED: package-layout -->
 - `application/`: Use cases shared by the Studio API, the MCP server and the CLI.
+- `basic_tools_server.py`: Exact tools for what LLMs are commonly bad at, as an MCP server: arithmetic, dates, units, counting.
 - `bpmn_export.py`: Write workflow definitions as BPMN 2.0 files, and read them back (#506).
 - `cli.py`: The `agent-framework` command.
 - `components/`: The bundled components: PrebuiltAgentComponent subclasses the workflow builder chains.

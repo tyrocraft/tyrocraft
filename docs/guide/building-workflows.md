@@ -110,7 +110,7 @@ if result.success:
 The builder runs one `subtask_processing` loop over the subtasks enriched by the data contract designer, three subtasks at a time. Each iteration runs, in order:
 
 1. the method recommender;
-2. the tool selector, through the conditional node `select_tools_if_available`: only when the run's `available.tools` is not empty, i.e. the engine has [MCP servers](mcp.md#mcp-tools) with tools;
+2. the tool selector, through the conditional node `select_tools_if_available`: only when the run has tools, i.e. the engine has [MCP servers](mcp.md#mcp-tools) with tools (a project always has the [basic tools](mcp.md#basic-tools)), and a model with `function_calling`;
 3. a switch that runs only the selected prompt builder;
 4. the model recommender.
 
@@ -127,6 +127,7 @@ The model recommender only chooses from real, available models: the `available_m
 - **Later steps.** The chosen tools go to the prompt builder, which writes the prompt around them, and to the model recommender, which must pick a model with `function_calling`.
 - **Built workflow.** The node gets `agent_component.tools`, the selector's `max_tool_calls` and the `function_calling` requirement.
 - **Checks.** The build is invalid if a node with tools got a model without `function_calling`, or a side-effecting tool while the engine has no `tool_approval_handler`. If a server can't be reached, `build()` raises `WorkflowError`.
+- **Without a model that can call tools** (none of `available.models` is known to have `function_calling`; plain vLLM servers don't say) the tool selector is skipped too, and no agent gets tools. Steps that are one tool call still use them ([Direct Tool Calls](#direct-tool-calls)). If your model can call tools, say so in the [model registry](model-registry.md).
 - **Without MCP servers** (`available.tools` is empty) the tool selector is skipped, the later steps get `selected_tools: []`, and the built workflow uses no tools. This also holds when the bundled builder runs directly, e.g. as `prebuilt:workflow_builder.json`.
 
 The builder's last node, `assemble`, is a [function node](../../agent_framework/docs/workflow_definition_schema.md#function-node) calling the built-in `assemble_workflow`: it assembles the workflow deterministically (`agent_framework/core/workflow_assembly.py`) instead of with another LLM call, then validates it:

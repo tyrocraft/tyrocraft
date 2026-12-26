@@ -738,8 +738,14 @@ class ClientContract:
         assert listed.models == [] and listed.discovered_from is None
 
     def test_list_tools(self, client: Client) -> None:
-        # The contract's project has no MCP servers
-        assert client.list_tools().tools == []
+        # The contract's project has no MCP servers of its own
+        assert {tool.server for tool in client.list_tools().tools} == {"basic-tools"}
+
+    def test_list_mcp_servers(self, client: Client) -> None:
+        servers = {s.server: s for s in client.list_mcp_servers().servers}
+        assert set(servers) == {"agent-framework", "basic-tools"}
+        assert servers["agent-framework"].error  # no Studio serves it, which hides no other
+        assert "calculate" in {tool.tool for tool in servers["basic-tools"].tools}
 
     def test_browse(self, client: Client, project: Project, monkeypatch: Any) -> None:
         listed = client.browse(str(project.root), files=True)

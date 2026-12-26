@@ -18,15 +18,26 @@ import uvicorn  # noqa: E402
 
 from agent_framework.application import settings as settings_uc  # noqa: E402
 from agent_framework.application.context import MCP_URL_VARIABLE, AppContext  # noqa: E402
-from agent_framework.core import NodeMemory  # noqa: E402
-from agent_framework.core.mcp_tools import MCPConfigError  # noqa: E402
+from agent_framework.application.errors import Invalid  # noqa: E402
+from agent_framework.core import (  # noqa: E402
+    NodeMemory,
+    WorkflowEngine,
+    get_workflow_builder_definition,
+)
+from agent_framework.core.mcp_tools import MCPConfigError, MCPToolManager  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
+from agent_framework.tests.mcp_test_server import build_server as build_calc  # noqa: E402
 from agent_framework.tests.test_mcp_tools import (  # noqa: E402
     ScriptedLLM,
     _answer,
     _message,
     _task,
     _workflow,
+)
+from agent_framework.tests.test_tool_selection import MODELS, _responder  # noqa: E402
+from agent_framework.tests.test_workflow_build import (  # noqa: E402
+    CLARIFIER_OUTPUT,
+    scripted_llm,
 )
 
 HEADERS = {"accept": "application/json, text/event-stream"}
@@ -119,14 +130,14 @@ class TestConfiguration:
         own.write_text(json.dumps({"mcpServers": {"crm": {"url": "http://crm/mcp"}}}))
         ctx = AppContext.from_settings(tmp_path / "s.json", mcp_servers=own)
         servers = ctx.mcp_config()
-        assert set(servers) == {"agent-framework", "crm"}
+        assert set(servers) == {"agent-framework", "basic-tools", "crm"}
         bundled = servers["agent-framework"]
         assert not bundled.builder and servers["crm"].builder
         assert bundled.has_side_effects("execute_workflow")
         assert not bundled.has_side_effects("suggest_lesson_change")
 
         ctx.settings.mcp_server = "off"
-        assert set(ctx.mcp_config()) == {"crm"}
+        assert set(ctx.mcp_config()) == {"basic-tools", "crm"}
         own.write_text("{")
         with pytest.raises(MCPConfigError):
             ctx.mcp_config()
@@ -149,4 +160,106 @@ class TestConfiguration:
 
     def test_it_is_not_offered_to_the_workflow_builder(self, tmp_path: Path) -> None:
         listed = settings_uc.list_tools(AppContext.from_settings(tmp_path / "s.json"))
-        assert (listed.tools, listed.error) == ([], None)  # nor asked: no Studio runs
+        assert "agent-framework" not in {tool.server for tool in listed.tools}
+        assert listed.error is None  # nor asked: no Studio runs
+
+
+class TestBasicTools:
+    """The bundled ``basic-tools``, started over stdio as in any project."""
+
+    def test_a_tool_node_calls_them_without_a_model(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TZ", "Asia/Tokyo")  # passed on: "now" is that of this computer
+        monkeypatch.setenv("PATH", "/nowhere")  # nor is a "python" on the PATH needed
+        ctx = AppContext.from_settings(tmp_path / "s.json")
+        with MCPToolManager(ctx.mcp_config()) as manager:
+            (spec,) = manager.resolve([{"server": "basic-tools", "tool": "current_time"}])
+            assert manager.call(spec, {}).output()["timezone"] == "Asia/Tokyo"
+            assert not spec.side_effects
+
+    def test_the_workflow_builder_chooses_them(self, tmp_path: Path) -> None:
+        """In a project without servers of its own, and without a running Studio."""
+        respond = _responder([["basic-tools/calculate"], []])
+        engine = WorkflowEngine(
+            llm_client=scripted_llm(get_workflow_builder_definition(), respond),
+            default_model="gpt-4",
+            mcp_servers=AppContext.from_settings(tmp_path / "s.json").mcp_config(),
+        )
+        result = engine.build(CLARIFIER_OUTPUT, available_models=MODELS)
+        assert result.success, result.error
+        nodes = {n["node_id"]: n for n in result.output["workflow_definition"]["nodes"]}
+        assert nodes["extract_pain_points"]["agent_component"]["tools"] == [
+            {"server": "basic-tools", "tool": "calculate"}
+        ]
+
+    def test_they_are_not_offered_without_the_mcp_package(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("agent_framework.application.context.find_spec", lambda name: None)
+        listed = settings_uc.list_tools(AppContext.from_settings(tmp_path / "s.json"))
+        assert (listed.tools, listed.error) == ([], None)
+
+
+class TestSwitchedOff:
+    def _context(self, tmp_path: Path, *off: str) -> AppContext:
+        servers = {"calc": build_calc([]), "bad": {"command": "/no/such/tool"}}
+        ctx = AppContext.from_settings(tmp_path / "s.json", mcp_servers=servers)
+        ctx.settings.mcp_disabled = list(off)
+        return ctx
+
+    def test_what_is_off_is_not_offered(self, tmp_path: Path) -> None:
+        ctx = self._context(tmp_path, "bad", "calc/add", "basic-tools", "gone", "calc/gone")
+        listed = settings_uc.list_tools(ctx)
+        assert listed.error is None  # "bad" is not started
+        tools = {tool.tool_id for tool in listed.tools}
+        assert "calc/lookup" in tools and "calc/add" not in tools
+        assert {tool.server for tool in listed.tools} == {"calc"}
+
+    def test_the_list_has_everything_with_its_own_status(self, tmp_path: Path) -> None:
+        ctx = self._context(tmp_path, "calc/add", "basic-tools")
+        listed = settings_uc.list_mcp_servers(ctx)
+        servers = {s.server: s for s in listed.servers}
+        assert set(servers) == {"agent-framework", "basic-tools", "calc", "bad"}
+        assert servers["bad"].enabled and "bad" in str(servers["bad"].error)
+        assert (servers["basic-tools"].enabled, servers["basic-tools"].tools) == (False, [])
+        assert servers["basic-tools"].error is None
+        assert servers["calc"].source == "yours" and servers["basic-tools"].source == "bundled"
+        enabled = {tool.tool: tool.enabled for tool in servers["calc"].tools}
+        assert enabled["lookup"] and not enabled["add"]
+
+    def test_an_unreadable_configuration_is_reported(self, tmp_path: Path) -> None:
+        ctx = AppContext.from_settings(
+            tmp_path / "s.json", mcp_servers={"a b": {"url": "http://x"}}
+        )
+        listed = settings_uc.list_mcp_servers(ctx)
+        assert listed.servers == [] and "Invalid MCP server name" in str(listed.error)
+
+    @pytest.mark.parametrize(
+        "off, problem",
+        [
+            ("calc", "MCP server 'calc' is switched off in the settings"),
+            ("calc/add", "Tool 'add' of MCP server 'calc' is switched off in the settings"),
+        ],
+    )
+    def test_a_workflow_that_names_it_does_not_start(
+        self, tmp_path: Path, off: str, problem: str
+    ) -> None:
+        servers = self._context(tmp_path, off).mcp_config()
+        llm = ScriptedLLM(_answer(answer="1"))
+        engine = WorkflowEngine(llm_client=llm.client, default_model="m", mcp_servers=servers)
+        workflow = _workflow(_task("ask", [{"server": "calc", "tool": "add"}]))
+        result = engine.execute(workflow, {})
+        assert not result.success and problem in str(result.error)
+        llm.client.chat.completions.create.assert_not_called()
+        with MCPToolManager(servers) as manager, pytest.raises(MCPConfigError, match=problem):
+            manager.resolve([{"server": "calc", "tool": "add"}])
+
+    def test_saving_applies_at_once(self, tmp_path: Path) -> None:
+        ctx = AppContext.from_settings(tmp_path / "s.json", settings_path=tmp_path / "studio.json")
+        assert settings_uc.list_tools(ctx).tools
+        settings_uc.save_settings(ctx, {"store": "s.json", "mcp_disabled": ["basic-tools"]})
+        assert settings_uc.list_tools(ctx).tools == []
+        with pytest.raises(Invalid) as invalid:
+            settings_uc.save_settings(ctx, {"store": "s.json", "mcp_disabled": "calc"})
+        assert "mcp_disabled" in str(invalid.value.errors)
