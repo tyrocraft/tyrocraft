@@ -366,14 +366,18 @@ def test_an_approval_survives_a_takeover(tmp_path: Path, answered: bool) -> None
     first = Office(TinyDBEngine(str(file)))
     save = first.engine._save_checkpoint
 
+    def leave() -> None:
+        with first.store.transaction():  # not while another thread writes the file
+            shutil.copy(file, left)
+
     async def die(result: Any, path: str) -> None:
         await save(result, path)
         if answered and path == "approve":
-            shutil.copy(file, left)
+            leave()
 
     def answers(e: Any) -> str:
         if not answered:
-            shutil.copy(file, left)
+            leave()
         return "yes"
 
     first.engine._save_checkpoint = die  # type: ignore[method-assign]

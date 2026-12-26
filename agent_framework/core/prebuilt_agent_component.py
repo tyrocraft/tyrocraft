@@ -28,6 +28,7 @@ AvailablePrebuiltComponents = Literal[
     "zero_shot_prompt_builder",
     "model_metadata_curator",
     "workflow_assembler",
+    "workflow_recommender",
 ]
 
 

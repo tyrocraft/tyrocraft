@@ -2735,6 +2735,12 @@ def test_a_copied_node_from_a_prebuilt_workflow_keeps_a_workflow_valid(
     assert node["output_mapping"]["consumed_by"] == []  # not in this workflow
     # Schema and prompt sources are copied as they are: shared files stay shared
     assert node["agent_component"] == source["agent_component"]
+    # The input mapping is copied as it was: what it reads from other nodes is to be checked
+    body = edit_client.post("/api/validate", json=definition).json()
+    assert (
+        len(body["errors"]) == 1 and "non-existent node 'relevant_workflows'" in body["errors"][0]
+    )
+    del node["input_mapping"]["available_workflows"]
     body = edit_client.post("/api/validate", json=definition).json()
     assert body["valid"], body["errors"]
 

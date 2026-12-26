@@ -1134,6 +1134,17 @@ class Operations:
 
     @operation
     @staticmethod
+    def list_builder_workflows() -> Call[models.BuilderWorkflowList]:
+        """``GET /api/builder-workflows``: the workflows the builder may use as steps, or could."""
+        return Call(
+            lambda ctx: settings_uc.list_builder_workflows(ctx),
+            models.BuilderWorkflowList,
+            "GET",
+            "/api/builder-workflows",
+        )
+
+    @operation
+    @staticmethod
     def browse(path: Optional[str] = None, files: bool = False) -> Call[models.Browse]:
         """``GET /api/browse``: folder (and file) names. Raises ``NotFound``, ``Forbidden``."""
         return Call(

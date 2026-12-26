@@ -41,6 +41,12 @@ from .availability import (
     available_tools,
     uses_available,
 )
+from .builder_workflows import (
+    MAX_BUILDER_WORKFLOWS,
+    check_offer,
+    has_tools,
+    workflow_record,
+)
 from .checkpoints import CheckpointStore, Restored, current_path, path_key
 from .data_router import DataRouter
 from .dependency_graph import (
@@ -219,6 +225,8 @@ class WorkflowEngine:
         default_token_budget: Optional[int] = None,
         token_budget_override: Optional[int] = None,
         unattended_tools: Iterable[str] = (),
+        builder_workflows: Iterable[str] = (),
+        max_builder_workflows: int = MAX_BUILDER_WORKFLOWS,
     ):
         """Initialize the WorkflowEngine.
 
@@ -268,6 +276,9 @@ class WorkflowEngine:
             unattended_tools: Side-effecting tools (``"<server>/<tool>"``) that ``tool``
                 nodes may call without asking a person; calls that a model chooses
                 still ask. A tool_approval_handler decides on these calls too
+            builder_workflows: The workflows that the workflow builder may use as steps
+                (``"clarify.json"``, ``"prebuilt:<file>"``; default: none)
+            max_builder_workflows: The most workflows to offer it; with more, a build fails
             default_model: Model for task nodes for which nothing else chose one
                 (no ``selected_model``, model recommender or registry
                 selection), including the nodes of ``build()``. Without it such
@@ -394,6 +405,8 @@ class WorkflowEngine:
         )
         self._tool_approval_handler = resolve_approval_handler(tool_approval_handler)
         self._unattended_tools = frozenset(unattended_tools)
+        self._builder_workflows = list(dict.fromkeys(builder_workflows))
+        self._max_builder_workflows = max_builder_workflows
         self._mcp_tools: Optional[MCPToolManager] = None
         # Initialize validators and resolvers
         self._validator = WorkflowValidator(self._schema_loader)
@@ -573,6 +586,9 @@ class WorkflowEngine:
         has the capability, the tool selector is skipped: only steps that are one
         tool call use tools. Without MCP servers the built workflow uses none.
 
+        With ``builder_workflows``, a step can be a run of one of them (a ``workflow``
+        node), if the data contracts fit its input and output.
+
         Args:
             task_clarifier_output: Output from task clarifier containing
                 task specification and metadata
@@ -609,7 +625,8 @@ class WorkflowEngine:
             WorkflowValidationError: If the engine has no ``llm_client``
             WorkflowError: If no models are available (no ``available_models``,
                 none in the registry or at the base URL, and no ``default_model``),
-                or the MCP tools cannot be discovered
+                the MCP tools cannot be discovered, or one of the ``builder_workflows``
+                can't be offered
         """
         from . import get_workflow_builder_definition
 
@@ -623,6 +640,7 @@ class WorkflowEngine:
                 "to build(), configure a non-empty model registry (model_registry_path), "
                 "a server that lists its models or a default_model"
             )
+        tools = self._discover_tools()
         result = self.execute(
             workflow_definition=builder,
             workflow_input={
@@ -632,7 +650,11 @@ class WorkflowEngine:
             },
             timeout_seconds=timeout_seconds,
             run_id=run_id,
-            available={"models": available_models, "tools": self._discover_tools()},
+            available={
+                "models": available_models,
+                "tools": tools,
+                "workflows": self._discover_workflows(tools),
+            },
         )
         assembled = result.node_results.get("assemble")
         if not result.success and assembled is not None and assembled.output:
@@ -652,16 +674,59 @@ class WorkflowEngine:
         """
         return available_tools(self._mcp_servers)
 
+    def _discover_workflows(
+        self, tools: Optional[List[Dict[str, Any]]] = None
+    ) -> List[Dict[str, Any]]:
+        """The ``builder_workflows`` as records (see
+        :mod:`~agent_framework.core.builder_workflows`); ``tools``: the available tools, if known.
+
+        Raises:
+            WorkflowError: One can't be offered, there are too many, or the tools they
+                call can't be discovered
+        """
+        if len(self._builder_workflows) > self._max_builder_workflows:
+            raise WorkflowError(
+                f"{len(self._builder_workflows)} workflows are offered to the workflow builder; "
+                f"a run takes at most {self._max_builder_workflows}. Offer fewer, or raise "
+                "max_builder_workflows."
+            )
+        offered = {}
+        for file in self._builder_workflows:
+            if problem := self.offer_problem(file):
+                raise WorkflowError(
+                    f"The workflow '{file}' can't be offered to the workflow builder: {problem}"
+                )
+            offered[file] = self._load_workflow({"workflow": file})
+        if tools is None and any(has_tools(d, self._load_workflow) for d in offered.values()):
+            tools = self._discover_tools()
+        resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
+        return [
+            workflow_record(file, definition, self._load_workflow, resolver, tools)
+            for file, definition in offered.items()
+        ]
+
+    def offer_problem(self, file: str) -> Optional[str]:
+        """Why the workflow in ``file`` can't be one of the ``builder_workflows`` (None: it can)."""
+        try:
+            definition = self._load_workflow({"workflow": file})
+            valid, errors = self.validate(definition)
+            if not valid:
+                return f"it is invalid: {'; '.join(errors)}"
+            check_offer(definition, SchemaResolver(self._schema_loader, self._prompt_loader))
+        except WorkflowError as e:
+            return str(e)
+        return None
+
     async def _run_available(
         self, workflow_definition: Dict[str, Any], given: Optional[Available]
     ) -> Optional[Available]:
-        """The models and tools a run that uses them chooses from (None for one that
-        doesn't): those it kept when it started, if it resumes; else ``given``, and
+        """The models, tools and workflows a run that uses them chooses from (None for one
+        that doesn't): those it kept when it started, if it resumes; else ``given``, and
         each other kind it uses determined now, then kept.
 
         Raises:
-            WorkflowError: The run uses the models and there are none, or the tools
-                cannot be discovered
+            WorkflowError: The run uses the models and there are none, or the tools or
+                workflows cannot be discovered
         """
         kinds = uses_available(workflow_definition, self._schema_resolver.resolve_schema)
         if not kinds:
@@ -678,6 +743,10 @@ class WorkflowEngine:
             result["models"] = await asyncio.to_thread(self._build_models)
         if "tools" in kinds and "tools" not in result:
             result["tools"] = await asyncio.to_thread(self._discover_tools)
+        if "workflows" in kinds and "workflows" not in result:
+            result["workflows"] = await asyncio.to_thread(
+                self._discover_workflows, result.get("tools")
+            )
         if "models" in kinds and not result["models"]:
             raise WorkflowError(
                 "No models available: set a default model, a model registry or a base URL "

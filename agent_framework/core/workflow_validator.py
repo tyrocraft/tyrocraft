@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from jsonschema.exceptions import SchemaError
 
+from .availability import AVAILABLE_KINDS
 from .data_router import DataRouter
 from .dependency_graph import (
     collect_child_node_ids,
@@ -33,7 +34,7 @@ _NODE_CONFIG_KEYS = {
 
 # A path that an input mapping may read, as in common/workflow.json
 _SOURCE_PATH = re.compile(
-    r"workflow_input(\.\w+)*|available\.(models|tools)(\.\w+)*|[a-z0-9_]+\.output(\.\w+)*"
+    r"workflow_input(\.\w+)*|available\.(models|tools|workflows)(\.\w+)*|[a-z0-9_]+\.output(\.\w+)*"
 )
 
 # Settings that older versions accepted but ignored: (their parent's path, name)
@@ -507,8 +508,8 @@ class WorkflowValidator:
                 if source.startswith("workflow_input"):
                     # Valid workflow input reference
                     continue
-                if source.split(".")[:2] in (["available", "models"], ["available", "tools"]):
-                    # The run's available models or tools
+                if source.split(".")[:2] in [["available", kind] for kind in AVAILABLE_KINDS]:
+                    # The run's available models, tools or workflows
                     continue
                 elif "." in source:
                     # Node output reference

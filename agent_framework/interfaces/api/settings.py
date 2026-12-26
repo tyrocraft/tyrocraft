@@ -12,6 +12,7 @@ from ...application.errors import Conflict
 from ...application.models import (
     AssetsCopied,
     Browse,
+    BuilderWorkflowList,
     CopyAssetsRequest,
     CopyStoreRequest,
     McpServerList,
@@ -50,6 +51,12 @@ async def list_tools(ctx: Ctx) -> ToolList:
 async def list_mcp_servers(ctx: Ctx) -> McpServerList:
     """The MCP servers with their tools and what is switched off, for the Settings page."""
     return await run_in_threadpool(settings_uc.list_mcp_servers, ctx)
+
+
+@router.get("/builder-workflows", **returns(BuilderWorkflowList))
+async def list_builder_workflows(ctx: Ctx) -> BuilderWorkflowList:
+    """The workflows the workflow builder may use as steps, or why it can't, for the Settings page."""
+    return await run_in_threadpool(settings_uc.list_builder_workflows, ctx)
 
 
 @router.get("/browse", **returns(Browse))

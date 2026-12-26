@@ -30,6 +30,7 @@ from jsonschema import Draft7Validator
 
 from ..core import get_workflow_builder_definition
 from ..core.agent_memory import NodeMemory
+from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.checkpoints import CheckpointStore
 from ..core.escalations import EscalationStore
 from ..core.events import record_event
@@ -541,6 +542,8 @@ def engine(
         escalations=EscalationStore(ctx.run_store()),
         mcp_servers=ctx.mcp_config(),
         unattended_tools=ctx.settings.unattended_tools,
+        builder_workflows=ctx.settings.builder_workflows,
+        max_builder_workflows=ctx.settings.max_builder_workflows or MAX_BUILDER_WORKFLOWS,
         model_registry_path=str(ctx.model_registry_path) if ctx.model_registry_path else None,
         # Lessons from real runs only: a dry run's placeholder outputs teach nothing
         memory=None if dry_run or run_logger is None else NodeMemory(store=ctx.run_store()),

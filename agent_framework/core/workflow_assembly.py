@@ -18,6 +18,9 @@ loops, combined results) is built around the subtasks' nodes by
 :mod:`~agent_framework.core.control_flow`. A subtask that the plan makes one tool call
 (``tool``) becomes a ``tool`` node if its contracts fit the tool, else its task node calls it.
 For a workflow without a model, such a subtask is an error instead (``needs_model``).
+Likewise a subtask that the plan makes a run of an available workflow (``workflow``) becomes a
+``workflow`` node; if its contracts don't fit and the workflow asks people or calls tools with
+side effects, that is an error too, as no model can stand in for it.
 
 Example:
     >>> result = engine.execute(get_workflow_builder_definition(), clarifier_output)
@@ -32,6 +35,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from jsonschema import Draft7Validator
 
+from .builder_workflows import adopt_schemas, workflow_mismatch
 from .control_flow import CONTROL_FLOW_TYPES, ControlFlow
 from .dependency_graph import finished_before
 from .mappings import copied_path, mapping_paths
@@ -64,7 +68,8 @@ def assemble_workflow(
     warnings: Optional[List[str]] = None,
     available_tools: Optional[List[Dict[str, Any]]] = None,
     needs_model: Optional[List[str]] = None,
-    unguarded: Optional[List[str]] = None,
+    errors: Optional[List[str]] = None,
+    available_workflows: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Assemble a workflow definition from the workflow builder's outputs.
 
@@ -81,8 +86,12 @@ def assemble_workflow(
         needs_model: For a workflow that must run without a model: a list to add a message
             to for each subtask that needs one. Such a subtask has no result; the prompt of
             its task node is only its description
-        unguarded: A list to add a message to for each step that can call a tool with side
-            effects but would run every time, as a condition or switch around it can't be built
+        errors: A list to add a message to for each step that makes the workflow unusable: it
+            can call a tool with side effects but would run every time, as a condition or
+            switch around it can't be built; it should run a workflow that no model can stand
+            in for, but doesn't fit it; or it runs a workflow that would run this one
+        available_workflows: The workflows the run could choose from
+            (``available.workflows``), which workflow nodes are checked against
 
     Returns:
         The workflow definition (not yet validated)
@@ -96,14 +105,21 @@ def assemble_workflow(
     decomposition = _require(builder_output, "decomposition")
     contracts = _require(builder_output, "contracts")
     results = _require(_require(builder_output, "subtask_results"), "results", "subtask_results")
-    subtasks, flow, calls = _planned_steps(decomposition, contracts, available_tools)
+    subtasks, flow, calls = _planned_steps(
+        decomposition, contracts, available_tools, available_workflows
+    )
     if warnings is not None:
         warnings.extend(flow.warnings)
-    for_models = [s["subtask_id"] for s in subtasks if not calls[s["subtask_id"]].tool]
+    for_models = [s["subtask_id"] for s in subtasks if not calls[s["subtask_id"]].found]
     if needs_model is not None:
         for subtask in subtasks:
             if subtask["subtask_id"] in for_models:
                 needs_model.append(_needs_model(subtask, calls[subtask["subtask_id"]]))
+            elif (calls[subtask["subtask_id"]].workflow or {}).get("needs_model"):
+                needs_model.append(
+                    f"Step '{subtask['subtask_id']}' runs the workflow "
+                    f"'{calls[subtask['subtask_id']].target}', which needs a model"
+                )
         results = [_NO_PROMPT_BUILT] * len(for_models)
     if len(results) != len(for_models):
         raise WorkflowAssemblyError(
@@ -120,17 +136,25 @@ def assemble_workflow(
         node = _build_node(subtask, known - flow.containers(subtask_id))
         if call.tool:
             _add_tool_call(node, subtask, call.tool)
+        elif call.workflow:
+            _add_workflow_run(node, call.workflow)
         else:
             _add_agent(node, subtask, result_of[subtask_id], execution_limits)
-            if call.tool_id and warnings is not None and needs_model is None:
+            if call.irreplaceable and errors is not None:
+                errors.append(
+                    f"Step '{subtask_id}' can't run the workflow '{call.target}': {call.reason}. "
+                    f"A model can't stand in for it, as it {call.irreplaceable}"
+                )
+            elif call.target and warnings is not None and needs_model is None:
+                does = "run the workflow" if call.kind == "workflow" else "call the tool"
                 warnings.append(
-                    f"Subtask '{subtask_id}' does not call the tool '{call.tool_id}' directly "
+                    f"Subtask '{subtask_id}' does not {does} '{call.target}' directly "
                     f"but is done by a model: {call.reason}"
                 )
         nodes.append(node)
-        risky = side_effecting_tools(node, available_tools or [])
-        if risky and unguarded is not None:
-            unguarded += [
+        risky = side_effecting_tools(node, available_tools or [], available_workflows)
+        if risky and errors is not None:
+            errors += [
                 f"Step '{subtask_id}' can call the side-effecting tools {risky}, but would run "
                 f"every time: {left_out}"
                 for left_out, steps in flow.unguarded
@@ -169,6 +193,14 @@ def assemble_workflow(
         },
         "tags": ["generated", "workflow-builder"],
     }
+    if errors is not None:
+        errors += [
+            f"Step '{step}' runs the workflow '{call.target}', which is or runs one with the ID of "
+            f"the new workflow, '{definition['workflow_id']}': a workflow must not call itself. "
+            "Give the task another name"
+            for step, call in calls.items()
+            if definition["workflow_id"] in (call.workflow or {}).get("calls", [])
+        ]
     end_to_end = task_spec.get("end_to_end_flow") or {}
     if end_to_end.get("input", {}).get("description"):
         definition["workflow_input"]["description"] = end_to_end["input"]["description"]
@@ -187,40 +219,53 @@ def assemble_workflow(
 
 
 @dataclass(frozen=True)
-class _ToolCall:
-    """The tool call that the plan makes of a subtask, if any."""
+class _Call:
+    """The tool call or the run of a workflow that the plan makes of a subtask, if any."""
 
-    #: The planned tool's ID
-    tool_id: Optional[str]
-    #: Why the subtask isn't a call of a tool ("": it is, or the plan doesn't say)
-    reason: str
-    #: The tool that the subtask's node calls (None: the subtask needs a model)
-    tool: Optional[Dict[str, Any]] = None
+    #: The planned tool's ID or workflow's file
+    target: Optional[str] = None
+    #: Why the subtask isn't that call ("": it is, or the plan doesn't say)
+    reason: str = ""
+    kind: str = "tool"  # or "workflow"
+    #: What the subtask's node calls or runs (None: the subtask needs a model)
+    found: Optional[Dict[str, Any]] = None
+    #: What the planned workflow does that a model can't, if the subtask doesn't fit it
+    irreplaceable: str = ""
+
+    @property
+    def tool(self) -> Optional[Dict[str, Any]]:
+        return self.found if self.kind == "tool" else None
+
+    @property
+    def workflow(self) -> Optional[Dict[str, Any]]:
+        return self.found if self.kind == "workflow" else None
 
 
 def subtasks_for_models(
     decomposition: Dict[str, Any],
     contracts: Dict[str, Any],
     available_tools: Optional[List[Dict[str, Any]]] = None,
+    available_workflows: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """The enriched subtasks that become task nodes, as :func:`assemble_workflow` will decide:
-    those that aren't one call of a tool which their contracts fit.
+    those that aren't one call of a tool or run of a workflow which their contracts fit.
 
     Raises:
         WorkflowAssemblyError: If the subtasks are missing or their IDs are not usable
     """
-    _, _, calls = _planned_steps(decomposition, contracts, available_tools)
-    return [s for s in contracts["enriched_subtasks"] if not calls[s["subtask_id"]].tool]
+    _, _, calls = _planned_steps(decomposition, contracts, available_tools, available_workflows)
+    return [s for s in contracts["enriched_subtasks"] if not calls[s["subtask_id"]].found]
 
 
 def _planned_steps(
     decomposition: Dict[str, Any],
     contracts: Dict[str, Any],
     available_tools: Optional[List[Dict[str, Any]]],
-) -> Tuple[List[Dict[str, Any]], ControlFlow, Dict[str, _ToolCall]]:
-    """The subtasks (copies, adapted to the control flow), the control flow that can be built
-    and each subtask's tool call. The control flow comes first: a source that a branch makes
-    optional can't give a tool's required parameter."""
+    available_workflows: Optional[List[Dict[str, Any]]],
+) -> Tuple[List[Dict[str, Any]], ControlFlow, Dict[str, _Call]]:
+    """The subtasks (copies, adapted to the control flow and the workflows they run), the
+    control flow that can be built and each subtask's call. The control flow comes first: a
+    source that a branch makes optional can't give a tool's required parameter."""
     subtasks = copy.deepcopy(_require(contracts, "enriched_subtasks", "contracts"))
     execution_plan = decomposition.get("execution_plan") or {}
     plan = execution_plan.get("control_flow") or []
@@ -238,25 +283,49 @@ def _planned_steps(
     )
 
     tools = {tool["tool_id"]: tool for tool in available_tools or []}
-    planned = {s["subtask_id"]: s.get("tool") for s in execution_plan.get("subtasks") or []}
+    workflows = {record["workflow"]: record for record in available_workflows or []}
+    planned = {s["subtask_id"]: s for s in execution_plan.get("subtasks") or []}
     no_tool = decomposition.get("no_tool") or {}
     calls = {}
     for subtask in subtasks:
         subtask_id = subtask["subtask_id"]
-        tool_id = planned.get(subtask_id)
+        step = planned.get(subtask_id) or {}
+        if file := step.get("workflow"):
+            calls[subtask_id] = _workflow_run(subtask, file, workflows.get(file))
+            continue
+        tool_id = step.get("tool")
         if not tool_id:
-            calls[subtask_id] = _ToolCall(None, no_tool.get(subtask_id) or "")
+            calls[subtask_id] = _Call(reason=no_tool.get(subtask_id) or "")
             continue
         reason = _tool_mismatch(subtask, tools.get(tool_id))
-        calls[subtask_id] = _ToolCall(tool_id, reason or "", None if reason else tools[tool_id])
+        found = None if reason else tools[tool_id]
+        calls[subtask_id] = _Call(tool_id, reason or "", found=found)
     return subtasks, flow, calls
 
 
-def _needs_model(subtask: Dict[str, Any], call: _ToolCall) -> str:
+def _workflow_run(subtask: Dict[str, Any], file: str, record: Optional[Dict[str, Any]]) -> _Call:
+    """The run of a workflow that the plan makes of a subtask, which gets the workflow's
+    schemas if its contracts fit them."""
+    reason = workflow_mismatch(subtask, record)
+    if not reason and record is not None:
+        adopt_schemas(subtask, record)
+        return _Call(file, kind="workflow", found=record)
+    does = []
+    if record is None:
+        does.append("may do what no model can")
+    elif record["asks_people"]:
+        does.append("asks a person")
+    if record and record["side_effects"]:
+        does.append(f"can call the side-effecting tools {record['side_effects']}")
+    return _Call(file, reason or "", "workflow", irreplaceable=" and ".join(does))
+
+
+def _needs_model(subtask: Dict[str, Any], call: _Call) -> str:
     """Why a subtask of a workflow that must run without a model needs one."""
     reason = call.reason or "it is not a single call of one of the available tools"
-    if call.tool_id:
-        reason = f"it can't call the tool '{call.tool_id}': {reason}"
+    if call.target:
+        does = "run the workflow" if call.kind == "workflow" else "call the tool"
+        reason = f"it can't {does} '{call.target}': {reason}"
     description = _clip(subtask["description"], _MAX_NAME_LENGTH)
     return f"Step '{subtask['subtask_id']}' ({description}) needs a model: {reason}"
 
@@ -412,6 +481,15 @@ def _add_tool_call(node: Dict[str, Any], subtask: Dict[str, Any], tool: Dict[str
         node["error_handling"] = {"strategy": "fail"}
 
 
+def _add_workflow_run(node: Dict[str, Any], record: Dict[str, Any]) -> None:
+    """Make the node a workflow node that runs the workflow, pinned to its schemas."""
+    node["node_type"] = "workflow"
+    node["workflow_config"] = dict(record["config"])
+    if record["asks_people"] or record["side_effects"]:
+        # Run again, it would ask again and repeat what it did
+        node["error_handling"] = {"strategy": "fail"}
+
+
 def _approve_calls(
     nodes: List[Dict[str, Any]], flow: ControlFlow, available_tools: List[Dict[str, Any]]
 ) -> None:
@@ -443,8 +521,17 @@ def _approve_calls(
             by_id[approval]["human_config"]["actions"][0]["approves"] = calls
 
 
-def side_effecting_tools(node: Dict[str, Any], available_tools: List[Dict[str, Any]]) -> List[str]:
-    """The IDs of the tools with side effects that a node calls or its model can call."""
+def side_effecting_tools(
+    node: Dict[str, Any],
+    available_tools: List[Dict[str, Any]],
+    available_workflows: Optional[List[Dict[str, Any]]] = None,
+) -> List[str]:
+    """The IDs of the tools with side effects that a node calls or its model or the workflow
+    it runs can call."""
+    if "workflow_config" in node:
+        file = node["workflow_config"]["workflow"]
+        records = [r for r in available_workflows or [] if r["workflow"] == file]
+        return [tool for record in records for tool in record["side_effects"]]
     risky = {tool["tool_id"] for tool in available_tools if tool.get("side_effects")}
     tools = (node.get("agent_component") or {}).get("tools") or []
     tools = tools or ([node["tool_config"]] if "tool_config" in node else [])
@@ -549,7 +636,9 @@ def _mark_workflow_outputs(
         if (subtask.get("output_contract") or {}).get("is_final_output")
     ]
     if not final:
-        steps = [n["node_id"] for n in nodes if n["node_type"] in ("task", "tool", "human")]
+        steps = [
+            n["node_id"] for n in nodes if n["node_type"] in ("task", "tool", "workflow", "human")
+        ]
         final = [step for step in steps if not by_id[step]["output_mapping"]["consumed_by"]]
     # Combined results that nothing reads are an output, in place of what they combine
     for node in nodes:

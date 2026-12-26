@@ -50,6 +50,9 @@
     "available_tools": {
       "$ref": "common/tools.json#/$defs/available_tools"
     },
+    "available_workflows": {
+      "$ref": "common/available_workflows.json#/$defs/relevant_workflows"
+    },
     "orchestration_context": {
       "type": "object",
       "description": "Optional orchestration hints from the decomposer",

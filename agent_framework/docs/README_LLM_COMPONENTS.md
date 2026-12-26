@@ -583,6 +583,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 | Component | `component_name` | Purpose |
 |-----------|------------------|---------|
 | `TaskClarifier` | `task_clarifier` | Clarifies vague user requests into well-specified task definitions (interactive: `execute_conversation()` in a terminal, or the studio's prebuilt *Clarify a task*) |
+| `WorkflowRecommender` | `workflow_recommender` | Finds the [existing workflows](../../docs/guide/building-workflows.md#existing-workflows-as-steps) that do a part of a task |
 | `TaskDecomposer` | `task_decomposer` | Decomposes complex tasks into subtasks with dependency analysis |
 | `DataContractDesigner` | `data_contract_designer` | Designs each subtask's input/output contracts and orchestration hints |
 | `MethodRecommender` | `method_recommender` | Recommends the prompt engineering method for a subtask |
@@ -606,8 +607,9 @@ Each component's input is the output of the previous builder step, so the easies
 | Component (`agent_framework.components`) | Required input | Produces |
 |---|---|---|
 | `TaskClarifier` | `user` (the request, then each reply), `clarification_history` (the previous turn's); optional `process` (fixed steps and the questions they leave open), `without_model` and `available_tools`; run interactively with `execute_conversation()` | `task_specification` (its `clarification_history`'s last entry, with an empty `answer`, is the next question or the proposal), `readiness_assessment`, `metadata` |
-| `TaskDecomposer` | `task_description` (optional `available_tools`, `without_model`, `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks, optional control flow), `dependency_graph`, `metadata` |
-| `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) (optional `available_tools`; `batch` and `earlier_contracts` for [large plans](../../docs/guide/building-workflows.md#large-plans)) | `workflow_id`, `enriched_subtasks`, `validation_report`, for control flow also `control_flow` |
+| `WorkflowRecommender` | `task_description` (as for the decomposer), `available_workflows` (name, description and fields of each) | `recommendations` (`workflow`, `reason`), possibly none |
+| `TaskDecomposer` | `task_description` (optional `available_tools`, `available_workflows` (the recommended ones, with their schemas), `without_model`, `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks, optional control flow), `dependency_graph`, `metadata` |
+| `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) (optional `available_tools`, `available_workflows`; `batch` and `earlier_contracts` for [large plans](../../docs/guide/building-workflows.md#large-plans)) | `workflow_id`, `enriched_subtasks`, `validation_report`, for control flow also `control_flow` |
 | `MethodRecommender` | `subtask_specification`: an enriched subtask from the designer, completed by `join_contracts` ([example](#running-the-builder-components-by-hand)) | `analysis`, `recommendation` (`primary_method`, alternatives), `implementation_guidance`, `metadata` |
 | `ToolAssigner` | `steps` (IDs), `execution_plan`, `available_tools` (optional `task_context`) | `assignments` (`subtask_id`, `reason`, and `tool` if one does the step) |
 | `ToolSelector` | `subtask`, `method_recommendation`, `available_tools` | `subtask_id`, `selected_tools`, `max_tool_calls`, `selection_reasoning` |

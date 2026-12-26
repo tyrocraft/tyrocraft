@@ -19,6 +19,7 @@ from .task_decomposer import TaskDecomposer
 from .tool_assigner import ToolAssigner
 from .tool_selector import ToolSelector
 from .workflow_assembler import WorkflowAssembler
+from .workflow_recommender import WorkflowRecommender
 from .zero_shot_prompt_builder import ZeroShotPromptBuilder
 
 __all__ = [
@@ -38,4 +39,5 @@ __all__ = [
     "ZeroShotPromptBuilder",
     "ReactPromptBuilder",
     "WorkflowAssembler",
+    "WorkflowRecommender",
 ]

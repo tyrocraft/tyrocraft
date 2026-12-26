@@ -134,6 +134,28 @@ function mcpSwitches(disabled, unattended, editable) {
   return list;
 }
 
+// The workflows the workflow builder may use as steps (GET api/builder-workflows), each with a
+// switch; one that can't be offered says why. Its .chosen is the setting builder_workflows
+function workflowSwitches(chosen, editable) {
+  const list = el("div", { class: "workflow-switches" }, el("span", { class: "muted" }, "Checking the workflows…"));
+  list.chosen = new Set(chosen);
+  const item = ({ file, workflow_name, problem }) => {
+    // One that is on can always be switched off
+    const locked = !editable || (problem && !list.chosen.has(file));
+    const box = el("input", { type: "checkbox", "data-workflow": file,
+      ...(list.chosen.has(file) ? { checked: "" } : {}), ...(locked ? { disabled: "" } : {}),
+      onchange: () => list.chosen[box.checked ? "add" : "delete"](file) });
+    return el("div", { class: "workflow-switch" },
+      el("label", { class: "setting check" }, box, el("span", {}, workflow_name ?? file, " ", el("code", { class: "muted small" }, file))),
+      problem ? el("p", { class: `${list.chosen.has(file) ? "error" : "muted"} small` }, `Can't be offered: ${problem}`) : null);
+  };
+  fetchJson("api/builder-workflows").then(({ workflows }) => fill(list,
+    workflows.length ? workflows.map(item) : el("span", { class: "muted" }, "No workflows.")))
+    .catch((error) => fill(list, el("span", { class: "error" }, error.message)));
+  return list;
+}
+
+// switches: the control is workflowSwitches
 // servers: the control is mcpSwitches, which also has the setting that servers names
 const PROJECT_FIELDS = [
   { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing. Read at start: a new store applies after a restart." },
@@ -144,6 +166,8 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use, beside the bundled ones." },
   { group: "MCP servers", name: "mcp_server", label: "Serve at /mcp", options: [["", "On"], ["off", "Off"]], hint: "Offers this Studio to AI assistants and to the workflows that improve others: they can read and run workflows, and suggest lessons and changes for a person to decide on. Applies at once." },
   { group: "MCP servers", name: "mcp_disabled", servers: { name: "unattended_tools" }, label: "Tools for workflows", hint: "What is off can't be used by any workflow, and the workflow builder doesn't choose it. A workflow that names it doesn't start." },
+  { group: "Workflow builder", name: "builder_workflows", switches: true, label: "Workflows as steps", hint: "What is on, the workflow builder may use as a step of a new workflow, instead of building the step anew. Its name and description tell the builder what it is for." },
+  { group: "Workflow builder", name: "max_builder_workflows", number: true, placeholder: "100", label: "At most", hint: "The most workflows to offer. Each one makes the request to the model longer: lower it for a small model." },
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models the workflow builder (Clarify and build a workflow) chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
@@ -184,6 +208,8 @@ function projectSection(data) {
     const value = data.settings[field.name];
     const control = field.servers
       ? mcpSwitches(value || [], data.settings[field.servers.name] || [], editable)
+      : field.switches
+      ? workflowSwitches(value || [], editable)
       : field.options
       ? choice(value === "files" || value === "on" ? "" : value ?? "", field.options, () => {})
       : field.list
@@ -191,8 +217,8 @@ function projectSection(data) {
       : field.number
       ? el("input", { type: "number", min: "1", step: "1", placeholder: field.placeholder, class: "mono" })
       : el("input", { type: "text", spellcheck: "false", class: "mono" });
-    if (!field.options && !field.servers) control.value = field.list ? (value || []).join("\n") : value ?? "";
-    if (!editable && !field.servers) control.setAttribute(field.options ? "disabled" : "readonly", "");
+    if (!field.options && !field.servers && !field.switches) control.value = field.list ? (value || []).join("\n") : value ?? "";
+    if (!editable && !field.servers && !field.switches) control.setAttribute(field.options ? "disabled" : "readonly", "");
     inputs[field.name] = control;
     const pick = (chosen) => {
       control.value = field.list ? [...control.value.split("\n").filter((s) => s.trim()), chosen].join("\n") : chosen;
@@ -219,7 +245,7 @@ function projectSection(data) {
       notes[field.name] = el("span", { class: "setting-note" });
       hint = [hint, notes[field.name]];
     }
-    rows[field.name] = settingRow(field.label, row, hint, field.servers ? "div" : "label");
+    rows[field.name] = settingRow(field.label, row, hint, field.servers || field.switches ? "div" : "label");
     (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
     if (field.servers) {
       const { name } = field.servers;
@@ -321,6 +347,10 @@ function projectSection(data) {
       if (field.servers) {
         body[field.name] = [...inputs[field.name].off];
         body[field.servers.name] = [...inputs[field.name].unattended];
+        continue;
+      }
+      if (field.switches) {
+        body[field.name] = [...inputs[field.name].chosen];
         continue;
       }
       const raw = inputs[field.name].value;

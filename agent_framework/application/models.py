@@ -65,6 +65,8 @@ __all__ = [
     "AssetVersion",
     "AssetsCopied",
     "Browse",
+    "BuilderWorkflow",
+    "BuilderWorkflowList",
     "ListedDecision",
     "ListedModel",
     "ListedTool",
@@ -1273,6 +1275,24 @@ class McpServerList(Model):
 
     servers: List[McpServer]
     error: Optional[str] = Field(None, description="Why the configuration can't be read")
+
+
+class BuilderWorkflow(Model):
+    """A workflow that the workflow builder may use as a step, or could (``BuilderWorkflowList``)."""
+
+    file: str
+    workflow_name: Optional[str] = None
+    description: Optional[str] = None
+    offered: bool = Field(description="Whether the setting builder_workflows names it")
+    problem: Optional[str] = Field(
+        None, description="Why it can't be offered; a build fails while it is"
+    )
+
+
+class BuilderWorkflowList(Model):
+    """``GET /api/builder-workflows``: every listed workflow and those the setting names."""
+
+    workflows: List[BuilderWorkflow]
 
 
 class Browse(Model):

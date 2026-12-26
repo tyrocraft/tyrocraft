@@ -52,7 +52,7 @@
         "gaps": { "from": "workflow_input.process.gaps", "optional": true },
         "without_model": { "from": "workflow_input.without_model", "optional": true }
       },
-      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.8.0" },
+      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.9.0" },
       "error_handling": { "strategy": "fail" },
       "output_mapping": { "is_workflow_output": true }
     }

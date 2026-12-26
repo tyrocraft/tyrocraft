@@ -139,11 +139,22 @@ It then runs without a model, so it can't choose, write or judge anything: what 
 
 A tool call is a subtask of its own, however small, also in a loop: "convert every distance, then add them up" is a `for_each` whose step converts one distance, and a subtask after it that adds up all results.
 
+### Existing Workflows
+
+`available_workflows`, if there, lists existing workflows that probably do a part of this task. Set a subtask's `workflow` to the `workflow` of an entry if that workflow does the whole subtask:
+
+- Plan **one** subtask for what the workflow does, however much that is. Don't split it, and don't plan again what the workflow already contains, such as its questions to people.
+- Its `input_schema` says what it needs: the workflow input or an earlier step must give each required field, as it is. If a value has to be prepared first, that is a subtask before it.
+- Its `output_schema` is all that it gives. What the task needs beyond it is a subtask after it.
+- Say in the description what the workflow does in this task.
+
+If none of them does what the task asks for, leave `workflow` out. Never set `workflow` and `tool` on the same subtask.
+
 ### Without a Model
 
 Only if the input has `without_model: true`: the workflow must run without a language model. Then these rules come before all others:
 
-- Every subtask is one call of a tool from `available_tools`, with its `tool` set (see Direct Tool Calls), however small it is. The limits on the number and size of subtasks don't apply.
+- Every subtask is one call of a tool from `available_tools`, with its `tool` set (see Direct Tool Calls), or one run of a workflow from `available_workflows` (see Existing Workflows), however small it is. The limits on the number and size of subtasks don't apply.
 - Break a step that takes several calls into one subtask per call. Use fixed values, formulas and templates where a model would calculate or fill in a text.
 - Everything else is control flow: conditions and switches on values, loops, `merge`, and people. Use `approval` or `input` only where the task has a person do it, not to replace a model.
 - If all steps are control flow, `subtasks` is empty.

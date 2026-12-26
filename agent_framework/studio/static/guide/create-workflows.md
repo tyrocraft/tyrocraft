@@ -31,6 +31,16 @@ Tick **without_model** before you start if the finished workflow must run withou
 
 **Import BPMN** has the same choice: **Must run without a model**.
 
+### Use workflows you already have
+
+A new workflow can run one of yours as a step, instead of having the step built again. Say which ones may be used:
+
+1. Open **Settings** and find **Workflow builder**.
+2. Switch on the workflows that others may use as a step, and click **Save**. One that can't be used says why.
+3. Describe the new task as usual. The assistant's result uses a workflow if it does a part of the task, and you can ask for it: *first clarify the request with our clarification workflow*.
+
+A workflow is chosen by its name and description, so write into the description what it is for. If you improve it later, the workflows that use it get the new version by themselves, as long as what goes in and what comes out stays the same.
+
 ## Import a BPMN process
 
 This needs an AI model, which writes the instructions for each step. The steps, their order and the branches are taken from your drawing.

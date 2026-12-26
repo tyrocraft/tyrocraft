@@ -22,6 +22,9 @@
     "available_tools": {
       "$ref": "common/tools.json#/$defs/available_tools"
     },
+    "available_workflows": {
+      "$ref": "common/available_workflows.json#/$defs/relevant_workflows"
+    },
     "without_model": {
       "type": "boolean",
       "description": "The workflow must run without a model: every subtask is one call of an available tool"

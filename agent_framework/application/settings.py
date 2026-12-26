@@ -21,6 +21,8 @@ from . import project_settings
 from .errors import Conflict, Forbidden, Invalid, NotFound
 from .models import (
     Browse,
+    BuilderWorkflow,
+    BuilderWorkflowList,
     ListedModel,
     ListedTool,
     McpServer,
@@ -143,6 +145,33 @@ def list_mcp_servers(ctx: "AppContext") -> McpServerList:
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         return McpServerList(servers=list(pool.map(listed, configs.values())), error=None)
+
+
+def list_builder_workflows(ctx: "AppContext") -> BuilderWorkflowList:
+    """The workflows that the workflow builder may use as steps or could, for the Settings
+    page: every listed one, then those that the setting names but nobody finds."""
+    from .runs import engine  # runs imports this module
+
+    checker = engine(ctx, dry_run=True)
+    offered = ctx.settings.builder_workflows
+    listed = ctx.workflow_files()
+
+    def text(file: str, key: str) -> Optional[str]:
+        value = ((listed.get(file) or {}).get("definition") or {}).get(key)
+        return value if isinstance(value, str) else None
+
+    return BuilderWorkflowList(
+        workflows=[
+            BuilderWorkflow(
+                file=file,
+                workflow_name=text(file, "workflow_name"),
+                description=text(file, "description"),
+                offered=file in offered,
+                problem=checker.offer_problem(file),
+            )
+            for file in dict.fromkeys([*listed, *offered])
+        ]
+    )
 
 
 def _listed(model: Dict[str, Any], source: str) -> ListedModel:

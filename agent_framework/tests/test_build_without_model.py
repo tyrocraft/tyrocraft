@@ -62,7 +62,8 @@ PER_STEP = {"method_recommender", "tool_selector", "rice_prompt_builder", "model
 class Build:
     """A build with scripted answers: which nodes asked the LLM (``asked``), with which input,
     and its result. ``tools``: the tool of each step, planned by the decomposer, or with a
-    given ``plan`` assigned to it (a ``str`` without "/" is the reason why there is none)."""
+    given ``plan`` assigned to it (a ``str`` without "/" is the reason why there is none).
+    ``workflows``: the recommended workflow of each step; ``engine``: more engine options."""
 
     def __init__(
         self,
@@ -71,12 +72,15 @@ class Build:
         control_flow: Sequence[Dict[str, Any]] = (),
         designed: Sequence[Dict[str, Any]] = (),
         servers: bool = True,
+        workflows: Optional[Dict[str, str]] = None,
+        engine: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ):
         self.asked: List[str] = []
         self.inputs: Dict[str, Any] = {}
         base = builder_responder(["RICE"])
         tools = tools or {}
+        workflows = workflows or {}
 
         def respond(node_id: str, generated: Any) -> Any:
             self.asked.append(node_id)
@@ -85,6 +89,9 @@ class Build:
             if node_id == "method_recommender":
                 generated["recommendation"]["primary_method"] = "RICE"
                 return generated
+            if node_id == "recommend_workflows":
+                files = dict.fromkeys(workflows.values())
+                return {"recommendations": [{"workflow": f, "reason": "It fits"} for f in files]}
             if node_id == "assign_tools":
                 return {
                     "assignments": [
@@ -100,6 +107,8 @@ class Build:
                 for step in planned:
                     if tool := tools.get(step["subtask_id"]):
                         step["tool"] = tool
+                    if file := workflows.get(step["subtask_id"]):
+                        step["workflow"] = file
                 generated["execution_plan"] = {
                     "type": "dag",
                     "subtasks": planned,
@@ -115,12 +124,13 @@ class Build:
                 generated.pop("max_tool_calls", None)
             return generated
 
-        engine = WorkflowEngine(
+        options = {"mcp_servers": {"basic-tools": build_server()} if servers else None}
+        self.engine = WorkflowEngine(
             default_model="gpt-4",
             llm_client=scripted_llm(get_workflow_builder_definition(), respond),
-            mcp_servers={"basic-tools": build_server()} if servers else None,
+            **{**options, **(engine or {})},
         )
-        self.result = engine.build(CLARIFIER_OUTPUT, available_models=MODELS, **kwargs)
+        self.result = self.engine.build(CLARIFIER_OUTPUT, available_models=MODELS, **kwargs)
         self.definition = (self.result.output or {}).get("workflow_definition")
 
 

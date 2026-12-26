@@ -241,7 +241,7 @@
           "from": {
             "type": "string",
             "description": "Source path: 'workflow_input', 'workflow_input.field', '{node_id}.output', '{node_id}.output.field', or the run's available models or tools, 'available.models' / 'available.tools'",
-            "pattern": "^(workflow_input(\\.\\w+)*|available\\.(models|tools)(\\.\\w+)*|[a-z0-9_]+\\.output(\\.\\w+)*)$"
+            "pattern": "^(workflow_input(\\.\\w+)*|available\\.(models|tools|workflows)(\\.\\w+)*|[a-z0-9_]+\\.output(\\.\\w+)*)$"
           },
           "transform": {
             "type": "string",

@@ -694,8 +694,12 @@ function availableSpec(schema) {
   return typeof marker === "string" ? { source: marker } : marker;
 }
 
-// The IDs an "x-available" marker allows: the listed models' or tools' that pass its filters
+// The IDs an "x-available" marker allows: the listed models' or tools' that pass its filters, or
+// the files of the workflows offered to the workflow builder
 async function availableIds(spec) {
+  if (spec.source === "workflows") {
+    return (await fetchJson("api/builder-workflows")).workflows.filter((w) => w.offered).map((w) => w.file);
+  }
   let records = (await listedTools()).tools;
   if (spec.source === "models") {
     // As a run determines them: the listed models, else the default model alone (assumed, no tools)
@@ -3446,7 +3450,7 @@ async function renderInbox(data, filter, severity) {
 // The Studio's one form for JSON: of a workflow's input, a run's and its nodes' inputs and outputs, and
 // the Inbox's questions and answers. A form for a JSON Schema (objects, strings, enums, numbers, booleans, lists of
 // scalars); anything else is edited as JSON. Reads and writes state.value.
-// A field with choices (an enum, or "x-available": the available models or tools)
+// A field with choices (an enum, or "x-available": the available models, tools or workflows)
 // is a select; a list of such values, or of objects keyed by one, is a set of
 // checkboxes (at most maxItems), each chosen object with a form for its other fields.
 // A "readOnly" property, which the Studio fills in, has no field.

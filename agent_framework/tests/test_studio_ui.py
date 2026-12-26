@@ -930,7 +930,7 @@ def test_plan_items_put_nested_nodes_under_their_own_container() -> None:
     # The loop's body also names the nodes its conditional and switch run
     path = Path(__file__).resolve().parents[1] / "workflows" / "workflow_builder.json"
     items = _plan_items(json.loads(path.read_text()))["items"]
-    assert len({item["node_id"] for item in items}) == len(items) == 25
+    assert len({item["node_id"] for item in items}) == len(items) == 29
     parents = {item["node_id"]: (item["parent"], item["depth"]) for item in items}
     assert parents["tool_selector"] == ("select_tools_if_available", 2)
     assert parents["rice_prompt_builder"] == ("route_to_prompt_builder", 2)
@@ -2229,6 +2229,64 @@ def test_approved_calls_and_unattended_tools_in_the_studio(tmp_path: Path) -> No
     assert out["calls"] == ["alex", "not asked (setting)"]
     assert out["switches"] == ["ledger/write_note"]  # only tools with side effects have one
     assert out["off"] is False and out["saved"] == ["ledger/write_note"]
+    assert out["errors"] == []
+
+
+_BUILDER_WORKFLOWS_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+  page.setDefaultTimeout(20000);
+  const out = { errors: [] };
+  page.on("pageerror", (error) => out.errors.push(error.message));
+  await page.goto(`${url}/#/settings`);
+  const box = (file) => page.locator(`input[data-workflow="${file}"]`);
+  await box("fine.json").waitFor();
+  const state = async (file) => [await box(file).isChecked(), await box(file).isEnabled()];
+  out.before = { fine: await state("fine.json"), vague: await state("vague.json"), gone: await state("gone.json") };
+  out.why = await page.locator(".workflow-switch", { hasText: "vague.json" }).locator("p").textContent();
+  await box("fine.json").check();
+  await box("gone.json").uncheck();
+  if (shots) await page.locator(".workflow-switches").screenshot({ path: `${shots}/builder-workflows.png` });
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Saved to").waitFor();
+  out.saved = (await (await page.request.get(`${url}/api/settings`)).json()).settings.builder_workflows;
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_workflows_are_offered_to_the_builder_in_the_settings(tmp_path: Path) -> None:
+    pytest.importorskip("mcp")
+    from agent_framework.tests.test_builder_workflows import child
+
+    vague = child("vague")
+    vague["workflow_output"]["schema"]["inline"] = {"type": "object"}
+    (tmp_path / "workflows").mkdir()
+    for definition in (child("fine"), vague):
+        file = tmp_path / "workflows" / f"{definition['workflow_id']}.json"
+        file.write_text(json.dumps(definition))
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"workflows": "workflows", "builder_workflows": ["gone.json"]}))
+    app = create_app(tmp_path / "status.json", settings_path=settings)
+    with TestClient(app), _serving(app) as url:
+        done = subprocess.run(
+            ["node", "-e", _BUILDER_WORKFLOWS_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    # One that can't be offered can't be switched on, but one that is on can be switched off
+    assert out["before"] == {"fine": [False, True], "vague": [False, False], "gone": [True, True]}
+    assert "declares no fields" in out["why"]
+    assert out["saved"] == ["fine.json"]
     assert out["errors"] == []
 
 

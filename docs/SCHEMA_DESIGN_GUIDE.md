@@ -135,6 +135,7 @@ Component schemas follow the pipeline dependency flow:
 | Component | May Reference (Common) | May Reference (Components) |
 |-----------|------------------------|---------------------------|
 | `task_clarifier` | All common schemas | None |
+| `workflow_recommender` | All common schemas | `task_clarifier` output, `task_decomposer` input |
 | `task_decomposer` | All common schemas | `task_clarifier` output |
 | `data_contract_designer` | All common schemas | `task_decomposer` output |
 | `tool_assigner` | All common schemas | `task_clarifier` output, `execution_plan` |
@@ -338,7 +339,8 @@ Downstream components consume upstream outputs:
 
 | Downstream Component | Consumes From |
 |---------------------|---------------|
-| `task_decomposer` | the whole `task_clarifier` output (as `task_description`, in `build()`) |
+| `workflow_recommender` | the whole `task_clarifier` output (as `task_description`), a summary of the run's `available.workflows`; only if there are any |
+| `task_decomposer` | the whole `task_clarifier` output (as `task_description`, in `build()`), the workflows that the `workflow_recommender` chose |
 | `data_contract_designer` | `task_decomposer.execution_plan` |
 | `tool_assigner` | a given `execution_plan` (instead of the `task_decomposer`'s), the clarified task, the run's `available.tools`; only [without a model](guide/building-workflows.md#without-a-model) |
 | `method_recommender` | `data_contract_designer.enriched_subtasks[]`, completed by `join_contracts` (per subtask) |

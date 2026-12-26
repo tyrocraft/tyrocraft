@@ -92,6 +92,7 @@ The commands, with their own arguments (`agent-framework COMMAND --help` prints 
 | `agent-framework models` | `--refresh` | all | GET /api/models: the models of the model registry and the base URL (refresh: ask the server again). |
 | `agent-framework tools` |  | all | GET /api/tools: the tools of the MCP servers. |
 | `agent-framework mcp-servers` |  | all | GET /api/mcp-servers: the MCP servers, their tools and what is switched off. |
+| `agent-framework builder-workflows` |  | all | GET /api/builder-workflows: the workflows the builder may use as steps, or could. |
 | `agent-framework browse` | `[path]` `--files` | all | GET /api/browse: folder (and file) names. Raises NotFound, Forbidden. |
 | `agent-framework analytics` | `[workflow_id]` `--node NODE` `--last LAST` | all | Workflow analytics as JSON: every workflow, one workflow (KPIs, history, recommendations) or one node (segments, top errors); exit code 1 when a workflow degrades or has recommendations. |
 <!-- END GENERATED: cli-commands -->

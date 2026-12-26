@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from ..core.builder_workflows import MAX_BUILDER_WORKFLOWS
 from ..core.nosql_engine import resolve_store, store_problem
 
 SETTINGS_FILE = "studio.json"
@@ -30,6 +31,7 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 LOG_OFF, DEFAULT_LOG_LEVEL = "OFF", "INFO"
 #: Integer settings and their largest value (unset: their defaults)
 INT_SETTINGS = {
+    "max_builder_workflows": None,
     "max_jobs": None,
     "analytics_last_runs": None,
     "degradation_delta": 100,  # percentage points
@@ -85,6 +87,10 @@ class StudioSettings:
     # Tools with side effects ("ledger/book") that tool nodes may call without asking anyone (no
     # flag). Only here, never in a workflow: an imported one could allow itself the call
     unattended_tools: List[str] = field(default_factory=list)
+    # The workflows ("clarify.json", "prebuilt:<file>") that the workflow builder may use as
+    # steps, and the most it takes (no flags)
+    builder_workflows: List[str] = field(default_factory=list)
+    max_builder_workflows: Optional[int] = None  # default 100
     # The Studio and workers store their log from this level up, or "OFF" (no flag); default INFO
     log_level: Optional[str] = None
     log_retention_days: Optional[int] = None  # days log records are kept (no flag); default 30
@@ -154,6 +160,9 @@ class StudioSettings:
             elif name == "mcp_disabled":
                 if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
                     errors[name] = "must be a list of <server> or <server>/<tool> names"
+            elif name == "builder_workflows":
+                if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+                    errors[name] = "must be a list of workflow files"
             elif name == "unattended_tools":
                 if not (
                     isinstance(value, list)
@@ -244,6 +253,12 @@ class StudioSettings:
                 errors[name] = f"no directory at {', '.join(missing)}"
         if self.assets not in (None, *ASSET_MODES):
             errors["assets"] = f"must be one of {', '.join(ASSET_MODES)}"
+        limit = self.max_builder_workflows or MAX_BUILDER_WORKFLOWS
+        if len(set(self.builder_workflows)) > limit:
+            errors["builder_workflows"] = (
+                f"{len(set(self.builder_workflows))} workflows, but at most {limit}: offer fewer "
+                "or raise the maximum"
+            )
         if self.mcp_server not in (None, "on", "off"):
             errors["mcp_server"] = "must be on or off"
         if self.log_level not in (None, LOG_OFF, *LOG_LEVELS):

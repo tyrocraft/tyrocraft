@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Workflow Recommender Output Schema",
+  "description": "The existing workflows that a new workflow should run as steps",
+  "type": "object",
+  "required": [
+    "recommendations"
+  ],
+  "properties": {
+    "recommendations": {
+      "type": "array",
+      "description": "One entry per workflow that does a part of the task; empty if none does",
+      "items": {
+        "type": "object",
+        "required": [
+          "workflow",
+          "reason"
+        ],
+        "properties": {
+          "workflow": {
+            "allOf": [
+              {
+                "$ref": "common/available_workflows.json#/$defs/workflow_file"
+              }
+            ],
+            "x-available": "workflows",
+            "description": "One of the available workflows"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Which part of the task it does"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "recommendations": [
+        {
+          "workflow": "clarify.json",
+          "reason": "The task starts with clarifying the request, which this workflow does"
+        }
+      ]
+    },
+    {
+      "recommendations": []
+    }
+  ]
+}

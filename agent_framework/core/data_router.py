@@ -23,6 +23,7 @@ from typing import (
     Tuple,
 )
 
+from .availability import AVAILABLE_KINDS
 from .mappings import MissingValueError, mapping_paths, replace_templates
 from .schema_resolver import SchemaResolver
 from .schema_utils import get_value_by_path
@@ -333,8 +334,8 @@ class DataRouter:
         if parts[0] == "workflow_input":
             # Source is from workflow input
             return self._navigate_path(self._workflow_input, parts[1:])
-        if parts[0] == "available" and len(parts) > 1 and parts[1] in ("models", "tools"):
-            # The run's available models or tools
+        if parts[0] == "available" and len(parts) > 1 and parts[1] in AVAILABLE_KINDS:
+            # The run's available models, tools or workflows
             return self._navigate_path(self.available.get(parts[1], []), parts[2:])
         else:
             # Source is from a node output

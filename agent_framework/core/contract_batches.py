@@ -184,10 +184,10 @@ def _format(contract: Record) -> str:
 def _add_missing_fields(so_far: Record, subtasks: List[Record]) -> None:
     """Declare the fields that ``subtasks`` read from the steps designed so far."""
     outputs = {
-        # A tool's output is as it is
+        # The output of a tool or a workflow is as it is
         s["subtask_id"]: s["output_contract"]["schema"]
         for s in so_far["enriched_subtasks"]
-        if not s.get("tool")
+        if not (s.get("tool") or s.get("workflow"))
     }
     forms = {c["control_id"]: c["form"] for c in so_far["control_flow"] if c.get("form")}
     for subtask in subtasks:

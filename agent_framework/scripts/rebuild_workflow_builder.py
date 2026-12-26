@@ -8,8 +8,11 @@ is validated before it is written or compared.
 The workflow structure implements:
 - workflow_input: task_clarifier_output (the clarified task). The models the
   model recommender and the tools the planning steps and the tool selector choose from are the run's
-  available ones (``available.models`` / ``available.tools``), and their output
+  available ones (``available.models`` / ``available.tools``; ``available.workflows`` for the
+  workflow recommender), and their output
   schemas allow only those IDs (``x-available``; see agent_framework.core.availability)
+- offered_workflows → recommend_workflows (only if the run has workflows to offer) →
+  relevant_workflows
 - decompose_task → plan → batches; a given plan skips decompose_task, and for a workflow without
   a model assign_tools finds the tools of its steps
 - design_batches (loop for_each; one iteration unless the plan is large): design_contracts →
@@ -191,6 +194,85 @@ class WorkflowBuilder:
 
         return node
 
+    def build_workflow_recommendation(self) -> List[Dict[str, Any]]:
+        """Build the nodes that choose the existing workflows the plan may run as steps."""
+        given = {"from": "workflow_input.execution_plan", "optional": True}
+        return [
+            {
+                "node_id": "offered_workflows",
+                "node_type": "function",
+                "name": "Offered Workflows",
+                "description": "The existing workflows to choose from: none for a given plan, which names its own.",
+                "dependencies": [],
+                "input_mapping": {
+                    "given": given,
+                    "without_model": {"from": "workflow_input.without_model", "optional": True},
+                },
+                "function_config": {"function": "offered_workflows"},
+                "error_handling": {"strategy": "fail"},
+                "output_mapping": {
+                    "consumed_by": ["recommend_workflows"],
+                    "is_workflow_output": False,
+                },
+            },
+            {
+                "node_id": "has_workflows",
+                "node_type": "conditional",
+                "name": "Has Workflows",
+                "description": "Recommend workflows only if there are some to choose from.",
+                "dependencies": ["offered_workflows"],
+                "conditional_config": {
+                    "condition": "offered_workflows.output.workflows",
+                    "if_true": "recommend_workflows",
+                },
+                "output_mapping": {"consumed_by": [], "is_workflow_output": False},
+            },
+            self.build_prebuilt_component_node(
+                node_id="recommend_workflows",
+                component_name="workflow_recommender",
+                name="Workflow Recommendation",
+                description="Choose the existing workflows that do a part of the task (possibly none).",
+                dependencies=["offered_workflows"],
+                input_mapping={
+                    "task_description": {"from": "workflow_input.task_clarifier_output"},
+                    "available_workflows": {"from": "offered_workflows.output.workflows"},
+                },
+                consumed_by=["relevant_workflows"],
+                model_requirements={
+                    "required_capabilities": ["reasoning", "json_output"],
+                    "reasoning_depth": "intermediate",
+                    "structured_output": "json_schema",
+                },
+                execution_config={"temperature": 0.2, "max_tokens": 4000},
+                orchestration_hints={
+                    "can_fail_gracefully": False,
+                    "critical_for_success": True,
+                    "parallel_candidate": False,
+                },
+                timeout={"value": 180, "unit": "seconds"},
+            ),
+            {
+                "node_id": "relevant_workflows",
+                "node_type": "function",
+                "name": "Relevant Workflows",
+                "description": "The recommended workflows, or those a given plan names, with their schemas.",
+                "dependencies": ["has_workflows"],
+                "input_mapping": {
+                    "given": given,
+                    "recommended": {
+                        "from": "recommend_workflows.output.recommendations",
+                        "optional": True,
+                    },
+                },
+                "function_config": {"function": "relevant_workflows"},
+                "error_handling": {"strategy": "fail"},
+                "output_mapping": {
+                    "consumed_by": ["decompose_task", "design_contracts"],
+                    "is_workflow_output": False,
+                },
+            },
+        ]
+
     def build_decompose_task_node(self) -> Dict[str, Any]:
         """Build the decompose_task node."""
         return self.build_prebuilt_component_node(
@@ -202,6 +284,10 @@ class WorkflowBuilder:
             input_mapping={
                 "task_description": {"from": "workflow_input.task_clarifier_output"},
                 "available_tools": {"from": "available.tools"},
+                "available_workflows": {
+                    "from": "relevant_workflows.output.workflows",
+                    "optional": True,
+                },
                 "without_model": {"from": "workflow_input.without_model", "optional": True},
             },
             consumed_by=["plan"],
@@ -229,7 +315,7 @@ class WorkflowBuilder:
             "node_type": "conditional",
             "name": "Needs a Plan",
             "description": "Decompose the task unless the input has an execution plan already.",
-            "dependencies": [],
+            "dependencies": ["relevant_workflows"],
             "conditional_config": {
                 "condition": "workflow_input.execution_plan == null",
                 "if_true": "decompose_task",
@@ -399,6 +485,10 @@ class WorkflowBuilder:
                 "earlier_contracts": {"from": "contracts.output.known", "optional": True},
                 "task_context": {"from": "workflow_input.task_clarifier_output.task_specification"},
                 "available_tools": {"from": "available.tools"},
+                "available_workflows": {
+                    "from": "relevant_workflows.output.workflows",
+                    "optional": True,
+                },
             },
             consumed_by=["contracts"],
             model_requirements={
@@ -594,7 +684,7 @@ class WorkflowBuilder:
             "node_id": "for_models",
             "node_type": "function",
             "name": "Subtasks for Models",
-            "description": "The subtasks that a model does: those that are one tool call need no prompt and no model.",
+            "description": "The subtasks that a model does: those that are one tool call or run of a workflow need no prompt and no model.",
             "dependencies": ["plan", "design_batches", "contracts"],
             "input_mapping": {
                 "decomposition": {"from": "plan.output"},
@@ -677,6 +767,7 @@ class WorkflowBuilder:
         # Sequential execution is maintained via data flow (input_mapping dependencies).
         nodes = [
             # Main workflow nodes
+            *self.build_workflow_recommendation(),
             self.build_needs_plan_node(),
             self.build_decompose_task_node(),
             *self.build_tool_assignment(),
@@ -719,8 +810,8 @@ class WorkflowBuilder:
             "$schema": "http://json-schema.org/draft-07/schema#",
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
-            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks that a model does; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-            "version": "4.8.0",
+            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks that a model does; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models, tools and existing workflows it chooses from are the run's available ones.",
+            "version": "4.9.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
@@ -782,7 +873,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "4.8.0",
+                "version": "4.9.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

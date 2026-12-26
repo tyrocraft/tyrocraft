@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "common/available_workflows.json",
+  "title": "Available Workflow Definitions",
+  "description": "Existing workflows as the workflow builder sees them: those that a new workflow may run as steps",
+  "$defs": {
+    "workflow_file": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The workflow's file, e.g. 'clarify.json' or 'prebuilt:clarify_task.json'"
+    },
+    "relevant_workflows": {
+      "type": "array",
+      "description": "The existing workflows that fit the task, with their schemas",
+      "items": {
+        "type": "object",
+        "required": [
+          "workflow",
+          "name",
+          "description",
+          "input_schema",
+          "output_schema"
+        ],
+        "properties": {
+          "workflow": {
+            "$ref": "#/$defs/workflow_file"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string",
+            "description": "What the workflow does"
+          },
+          "input_schema": {
+            "type": "object",
+            "description": "JSON Schema of the workflow's input"
+          },
+          "output_schema": {
+            "type": "object",
+            "description": "JSON Schema of the workflow's output"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

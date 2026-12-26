@@ -747,6 +747,11 @@ class ClientContract:
         assert servers["agent-framework"].error  # no Studio serves it, which hides no other
         assert "calculate" in {tool.tool for tool in servers["basic-tools"].tools}
 
+    def test_list_builder_workflows(self, client: Client) -> None:
+        workflows = {w.file: w for w in client.list_builder_workflows().workflows}
+        assert not any(w.offered for w in workflows.values())
+        assert workflows["prebuilt:clarify_task.json"].problem is None
+
     def test_browse(self, client: Client, project: Project, monkeypatch: Any) -> None:
         listed = client.browse(str(project.root), files=True)
         assert "workflows" in listed.folders and "studio.json" in listed.files

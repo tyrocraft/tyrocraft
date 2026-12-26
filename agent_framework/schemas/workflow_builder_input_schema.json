@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Workflow Builder Input Schema",
-  "description": "Input of the workflow builder meta-workflow: the task clarifier output. The models and MCP tools the built workflow may use are the run's available ones (available.models / available.tools).",
+  "description": "Input of the workflow builder meta-workflow: the task clarifier output. The models and MCP tools the built workflow may use are the run's available ones (available.models / available.tools), and so are the workflows it may run (available.workflows).",
   "type": "object",
   "required": [
     "task_clarifier_output"
@@ -19,7 +19,7 @@
     "without_model": {
       "type": "boolean",
       "default": false,
-      "description": "Build a workflow that runs without a model: only tool calls, people and control flow. The build fails if a step needs a model"
+      "description": "Build a workflow that runs without a model: only tool calls, people, control flow and workflows that need none either. The build fails if a step needs a model"
     },
     "gaps": {
       "type": "array",

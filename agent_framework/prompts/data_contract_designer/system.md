@@ -70,6 +70,10 @@ For each subtask, define output structure:
 - What the task states (units, rates, formulas) is a `value`, not a new workflow input field.
 - The output schema has fields from the tool's `output_fields` only, with their types. If there are none, it is `{"type": "object"}`: other steps read the whole `<subtask_id>.output`, and no condition can read a field of it.
 
+**Subtasks with a `workflow`** are one run of that existing workflow. Keep `workflow` as it is and take the contracts from its entry in `available_workflows`:
+- The input fields are properties of its `input_schema` by their names, all `required` ones among them, and nothing else. Copy their schemas.
+- The output schema is its `output_schema`, copied. Other steps and conditions can read only the fields it declares, by these names.
+
 ### Step 4: Resolve Control Flow
 Only if the execution plan has `control_flow`. Give each `condition`, `switch`, `for_each` and `pick_best` step one `control_flow` entry with its `control_id` and the `expression` it reads, and each `input` step where the person enters something one with its `form`; `approval` and `merge` need none. Enriched subtasks are for subtasks only.
 

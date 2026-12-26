@@ -1,10 +1,10 @@
-"""The models and tools a run may choose from, and the schemas and data that name them.
+"""The models, tools and workflows a run may choose from, and the schemas and data that name them.
 
 A workflow refers to what is available in two ways:
 
 - **Schemas**: ``"x-available"`` on a field whose value is an ID says it must be one
-  of the available models' ``model_id`` or tools' ``tool_id``: ``"x-available":
-  "models"`` (or ``"tools"``), or with a filter, ``{"source": "models",
+  of the available models' ``model_id``, tools' ``tool_id`` or workflows' ``workflow`` (their
+  file): ``"x-available": "models"`` (or ``"tools"``, ``"workflows"``), or with a filter, ``{"source": "models",
   "capabilities": ["function_calling"]}``. Every key but ``source`` filters the
   records: a list must be contained in the record's list, any other value must
   equal the record's. The engine turns the marker into an ``enum`` of those IDs
@@ -12,14 +12,15 @@ A workflow refers to what is available in two ways:
   retried with a correction. How many may be chosen follows from the schema around
   the marker: on a string one, on an array's items (or a property of them) several,
   within ``minItems`` / ``maxItems`` / ``uniqueItems``.
-- **Data**: an ``input_mapping`` source ``available.models`` or ``available.tools``
+- **Data**: an ``input_mapping`` source ``available.<kind>``, e.g. ``available.models``,
   gives the full records (capabilities, context window, ...), e.g. for a prompt.
 
 The engine determines the lists once, when a run that uses either starts
 (:func:`uses_available`), and keeps them with the run: a resumed run gets the same
 lists. Models: those of the model registry, then those the LLM client's base URL
 serves, else the default model alone with assumed details (:func:`available_models`).
-Tools: every tool of the engine's MCP servers (:func:`available_tools`). A run that
+Tools: every tool of the engine's MCP servers (:func:`available_tools`). Workflows: the
+engine's ``builder_workflows`` (:mod:`~agent_framework.core.builder_workflows`). A run that
 uses the models fails at its start if there are none; an empty tool list is allowed
 (a workflow may branch on it, as the workflow builder skips its tool selector).
 """
@@ -51,6 +52,7 @@ __all__ = [
     "available_ids",
     "available_models",
     "available_tools",
+    "field_types",
     "markers",
     "uses_available",
 ]
@@ -58,11 +60,11 @@ __all__ = [
 #: The schema keyword that restricts a value to the available IDs
 MARKER = "x-available"
 #: What can be available: the key of each kind's IDs
-AVAILABLE_KINDS = {"models": "model_id", "tools": "tool_id"}
+AVAILABLE_KINDS = {"models": "model_id", "tools": "tool_id", "workflows": "workflow"}
 #: The most tools a run may choose from
 MAX_TOOLS = 100
 
-#: The available records by kind (``{"models": [...], "tools": [...]}``)
+#: The available records by kind (``{"models": [...], "tools": [...], "workflows": [...]}``)
 Available = Dict[str, List[Dict[str, Any]]]
 
 #: Where a node or the workflow names a schema
@@ -120,7 +122,7 @@ def available_tools(mcp_servers: Optional[Mapping[str, MCPServerConfig]]) -> Lis
                             "required_parameters": sorted(
                                 (spec.input_schema or {}).get("required") or []
                             ),
-                            "output_fields": _field_types(spec.output_schema),
+                            "output_fields": field_types(spec.output_schema),
                             "side_effects": spec.side_effects,
                         }
                     )
@@ -134,7 +136,7 @@ def available_tools(mcp_servers: Optional[Mapping[str, MCPServerConfig]]) -> Lis
     return tools
 
 
-def _field_types(schema: Optional[Dict[str, Any]]) -> Dict[str, str]:
+def field_types(schema: Optional[Dict[str, Any]]) -> Dict[str, str]:
     """The JSON type of each field an object schema declares ("any": not a single one)."""
     types = {
         name: field.get("type") if isinstance(field, dict) else None
@@ -270,7 +272,7 @@ def _condition_strings(definition: Any) -> Iterator[str]:
 def uses_available(
     definition: Dict[str, Any], resolve: Callable[[Dict[str, Any]], Dict[str, Any]]
 ) -> Set[str]:
-    """The kinds (``models``, ``tools``) a workflow uses: in an ``x-available``
+    """The kinds (``models``, ``tools``, ``workflows``) a workflow uses: in an ``x-available``
     marker of a schema it names (resolved with ``resolve``; one that can't be is
     skipped, validation reports it), an ``input_mapping`` source, a condition or a
     switch field (``available.<kind>``)."""

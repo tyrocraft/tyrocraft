@@ -2,8 +2,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "workflow_id": "workflow_builder",
   "workflow_name": "Workflow Builder",
-  "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks that a model does; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-  "version": "4.8.0",
+  "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks that a model does; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models, tools and existing workflows it chooses from are the run's available ones.",
+  "version": "4.9.0",
   "execution_strategy": "dag",
   "workflow_input": {
     "schema": {
@@ -89,11 +89,150 @@
   },
   "nodes": [
     {
+      "node_id": "offered_workflows",
+      "node_type": "function",
+      "name": "Offered Workflows",
+      "description": "The existing workflows to choose from: none for a given plan, which names its own.",
+      "dependencies": [],
+      "input_mapping": {
+        "given": {
+          "from": "workflow_input.execution_plan",
+          "optional": true
+        },
+        "without_model": {
+          "from": "workflow_input.without_model",
+          "optional": true
+        }
+      },
+      "function_config": {
+        "function": "offered_workflows"
+      },
+      "error_handling": {
+        "strategy": "fail"
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "recommend_workflows"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "has_workflows",
+      "node_type": "conditional",
+      "name": "Has Workflows",
+      "description": "Recommend workflows only if there are some to choose from.",
+      "dependencies": [
+        "offered_workflows"
+      ],
+      "conditional_config": {
+        "condition": "offered_workflows.output.workflows",
+        "if_true": "recommend_workflows"
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "recommend_workflows",
+      "node_type": "task",
+      "name": "Workflow Recommendation",
+      "description": "Choose the existing workflows that do a part of the task (possibly none).",
+      "dependencies": [
+        "offered_workflows"
+      ],
+      "input_mapping": {
+        "task_description": {
+          "from": "workflow_input.task_clarifier_output"
+        },
+        "available_workflows": {
+          "from": "offered_workflows.output.workflows"
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "relevant_workflows"
+        ],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "file",
+          "file_path": "workflow_recommender_input_schema.json"
+        },
+        "output_schema": {
+          "source_type": "file",
+          "file_path": "workflow_recommender_output_schema.json"
+        },
+        "system_prompt": {
+          "source_type": "file",
+          "file_path": "workflow_recommender/system.md"
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
+          "reasoning_depth": "intermediate",
+          "structured_output": "json_schema"
+        },
+        "execution_config": {
+          "temperature": 0.2,
+          "max_tokens": 4000
+        },
+        "max_retries": 3
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": false,
+        "critical_for_success": true,
+        "parallel_candidate": false
+      },
+      "timeout": {
+        "value": 180,
+        "unit": "seconds"
+      }
+    },
+    {
+      "node_id": "relevant_workflows",
+      "node_type": "function",
+      "name": "Relevant Workflows",
+      "description": "The recommended workflows, or those a given plan names, with their schemas.",
+      "dependencies": [
+        "has_workflows"
+      ],
+      "input_mapping": {
+        "given": {
+          "from": "workflow_input.execution_plan",
+          "optional": true
+        },
+        "recommended": {
+          "from": "recommend_workflows.output.recommendations",
+          "optional": true
+        }
+      },
+      "function_config": {
+        "function": "relevant_workflows"
+      },
+      "error_handling": {
+        "strategy": "fail"
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "decompose_task",
+          "design_contracts"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
       "node_id": "needs_plan",
       "node_type": "conditional",
       "name": "Needs a Plan",
       "description": "Decompose the task unless the input has an execution plan already.",
-      "dependencies": [],
+      "dependencies": [
+        "relevant_workflows"
+      ],
       "conditional_config": {
         "condition": "workflow_input.execution_plan == null",
         "if_true": "decompose_task",
@@ -116,6 +255,10 @@
         },
         "available_tools": {
           "from": "available.tools"
+        },
+        "available_workflows": {
+          "from": "relevant_workflows.output.workflows",
+          "optional": true
         },
         "without_model": {
           "from": "workflow_input.without_model",
@@ -455,6 +598,10 @@
         },
         "available_tools": {
           "from": "available.tools"
+        },
+        "available_workflows": {
+          "from": "relevant_workflows.output.workflows",
+          "optional": true
         }
       },
       "output_mapping": {
@@ -509,7 +656,7 @@
       "node_id": "for_models",
       "node_type": "function",
       "name": "Subtasks for Models",
-      "description": "The subtasks that a model does: those that are one tool call need no prompt and no model.",
+      "description": "The subtasks that a model does: those that are one tool call or run of a workflow need no prompt and no model.",
       "dependencies": [
         "plan",
         "design_batches",
@@ -1356,9 +1503,9 @@
   "metadata": {
     "workflow_id": "workflow_builder",
     "workflow_name": "Workflow Builder",
-    "version": "4.8.0",
+    "version": "4.9.0",
     "environment": "production",
-    "generated_at": "2026-12-26T11:36:25.847933+00:00",
+    "generated_at": "2026-12-26T18:49:09.178455+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

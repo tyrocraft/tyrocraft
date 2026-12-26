@@ -21,10 +21,16 @@ Built-in:
   one it adds the ``step_details`` of a conversation and the ``assigned_tools``, and reports
   its open ``gaps``. And whether the plan's agents can have tools (``agent_tools``): the run has tools, and a
   model with the ``function_calling`` capability
+- ``offered_workflows``: name, description and fields of the run's available workflows, for the
+  workflow builder to choose from; none for a ``given`` plan, and for a workflow
+  ``without_model`` only those that need no model either
+- ``relevant_workflows``: the records of the ``recommended`` ones, or of those that a
+  ``given`` plan names
 - ``steps_without_tool``: the subtasks of a ``given`` plan that the workflow builder must
   assign a tool to, for a workflow ``without_model``
 - ``subtasks_for_models``: the subtasks that the workflow builder makes a prompt for and
-  chooses a model for: not those that are one tool call, none ``without_model``
+  chooses a model for: not those that are one tool call or run of a workflow, none
+  ``without_model``
 - ``plan_batches``: the steps of an ``execution_plan`` that the data contract designer
   designs at a time, ``{"batches": [{"steps": [...]}]}``, one batch without ``steps`` for
   a plan of normal size (:mod:`~agent_framework.core.contract_batches`)
@@ -46,7 +52,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
-from .availability import Available
+from .availability import Available, field_types
 from .bpmn import WHOLE_PROCESS
 from .contract_batches import join_contracts, plan_batches
 from .schema_loader import SchemaLoader
@@ -67,7 +73,9 @@ __all__ = [
     "check_items_function",
     "first_given_function",
     "join_contracts_function",
+    "offered_workflows_function",
     "plan_batches_function",
+    "relevant_workflows_function",
     "choose_plan_function",
     "steps_without_tool_function",
     "subtasks_for_models_function",
@@ -87,7 +95,7 @@ class FunctionContext:
     #: The workflow and run it belongs to
     workflow_id: Optional[str] = None
     run_id: Optional[str] = None
-    #: The run's available models and tools (empty unless the workflow uses them)
+    #: The run's available models, tools and workflows (empty unless the workflow uses them)
     available: Available = field(default_factory=dict)
     #: The engine's schema loader
     schema_loader: SchemaLoader = field(default_factory=SchemaLoader)
@@ -115,14 +123,16 @@ def tool_errors(
     available_models: List[Dict[str, Any]],
     available_tools: List[Dict[str, Any]],
     tool_approval: bool,
+    available_workflows: Optional[List[Dict[str, Any]]] = None,
 ) -> List[str]:
-    """Problems with the tools of a built workflow that would make its nodes fail."""
+    """Problems with the tools of a built workflow, and of the workflows it runs, that would
+    make its nodes fail."""
     capabilities = {m["model_id"]: set(m.get("capabilities") or []) for m in available_models}
     errors = []
     for node in definition.get("nodes", []):
         component = node.get("agent_component") or {}
         tools = component.get("tools") or ([node["tool_config"]] if "tool_config" in node else [])
-        if not tools:
+        if not tools and "workflow_config" not in node:
             continue
         node_id = node.get("node_id")
         model = (component.get("model_requirements") or {}).get("selected_model")
@@ -131,7 +141,7 @@ def tool_errors(
                 f"Node '{node_id}' has tools, but its model '{model}' lacks the "
                 "function_calling capability"
             )
-        risky = side_effecting_tools(node, available_tools)
+        risky = side_effecting_tools(node, available_tools, available_workflows)
         if risky and not tool_approval:
             errors.append(
                 f"Node '{node_id}' uses side-effecting tools {risky}, but the engine has no "
@@ -154,7 +164,8 @@ def assemble_workflow_function(
         key: input_data.get(key) for key in ("decomposition", "contracts", "subtask_results")
     }
     warnings: List[str] = []
-    unguarded: List[str] = []
+    unusable: List[str] = []
+    workflows = context.available.get("workflows") or []
     needs_model: Optional[List[str]] = [] if input_data.get("without_model") else None
     try:
         definition = assemble_workflow(
@@ -164,7 +175,8 @@ def assemble_workflow_function(
             warnings,
             context.available.get("tools") or [],
             needs_model,
-            unguarded,
+            unusable,
+            workflows,
         )
     except WorkflowAssemblyError as e:
         raise FunctionError(f"Workflow assembly failed: {e}") from e
@@ -174,9 +186,10 @@ def assemble_workflow_function(
         context.available.get("models") or [],
         context.available.get("tools") or [],
         context.tool_approval,
+        workflows,
     )
     # First: without a model, the other errors are often only about these steps
-    errors = (needs_model or []) + unguarded + errors
+    errors = (needs_model or []) + unusable + errors
     output = {
         "workflow_definition": definition,
         "validation": {"is_valid": not errors, "errors": errors, "warnings": warnings},
@@ -204,6 +217,7 @@ def subtasks_for_models_function(
             input_data["decomposition"],
             input_data["contracts"],
             context.available.get("tools") or [],
+            context.available.get("workflows") or [],
         )
     except WorkflowAssemblyError as e:
         raise FunctionError(f"Workflow assembly failed: {e}") from e
@@ -224,14 +238,21 @@ def steps_without_tool_function(
         return {"steps": []}
     plan, _ = _with_details(input_data["given"], input_data.get("step_details") or [])
     _check_tools(plan, context)
-    steps = [s["subtask_id"] for s in plan["subtasks"] if not s.get("tool")]
+    steps = [s["subtask_id"] for s in plan["subtasks"] if not _is_call(s)]
     return {"steps": steps, "execution_plan": plan}
 
 
+def _is_call(subtask: Dict[str, Any]) -> bool:
+    """Whether the plan makes a subtask a tool call or the run of a workflow."""
+    return bool(subtask.get("tool") or subtask.get("workflow"))
+
+
 def _check_tools(plan: Dict[str, Any], context: FunctionContext) -> None:
-    """Fail if a plan for a workflow without a model has subtasks, but there are no tools."""
-    if plan["subtasks"] and not context.available.get("tools"):
-        steps = ", ".join(f"'{s['subtask_id']}'" for s in plan["subtasks"])
+    """Fail if a plan for a workflow without a model has subtasks that need a tool, but there
+    are no tools."""
+    if context.available.get("tools"):
+        return
+    if steps := ", ".join(f"'{s['subtask_id']}'" for s in plan["subtasks"] if not _is_call(s)):
         raise FunctionError(
             f"A workflow without a model needs a tool for each of the steps {steps}, but there "
             "are no MCP tools: configure an MCP server, or build it with a model"
@@ -287,7 +308,7 @@ def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -
         assigned = {a["subtask_id"]: a for a in input_data.get("assigned_tools") or []}
         for subtask in plan["subtasks"]:
             assignment = assigned.get(subtask["subtask_id"], {})
-            if subtask.get("tool"):
+            if _is_call(subtask):
                 continue
             if assignment.get("tool"):
                 subtask["tool"] = assignment["tool"]
@@ -313,6 +334,44 @@ def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -
     if input_data.get("without_model"):
         _check_tools(plan, context)
     return {"execution_plan": plan, "agent_tools": agent_tools, "no_tool": no_tool}
+
+
+def offered_workflows_function(
+    input_data: Dict[str, Any], context: FunctionContext
+) -> Dict[str, Any]:
+    """The built-in ``offered_workflows``: ``{"workflows": [...]}``, each with its file
+    (``workflow``), ``name``, ``description``, ``input_fields`` and ``output_fields`` (types)."""
+    if input_data.get("given"):
+        return {"workflows": []}
+    return {
+        "workflows": [
+            {
+                "workflow": record["workflow"],
+                "name": record["name"],
+                "description": record["description"],
+                "input_fields": field_types(record["input_schema"]),
+                "output_fields": field_types(record["output_schema"]),
+            }
+            for record in context.available.get("workflows") or []
+            if not (input_data.get("without_model") and record["needs_model"])
+        ]
+    }
+
+
+def relevant_workflows_function(
+    input_data: Dict[str, Any], context: FunctionContext
+) -> Dict[str, Any]:
+    """The built-in ``relevant_workflows``: ``{"workflows": [...]}`` with the file, name,
+    description and schemas of each, ``{}`` if there are none."""
+    given = (input_data.get("given") or {}).get("subtasks") or []
+    named = {step.get("workflow") for step in [*given, *(input_data.get("recommended") or [])]}
+    keys = ("workflow", "name", "description", "input_schema", "output_schema")
+    workflows = [
+        {key: record[key] for key in keys}
+        for record in context.available.get("workflows") or []
+        if record["workflow"] in named
+    ]
+    return {"workflows": workflows} if workflows else {}
 
 
 def plan_batches_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
@@ -373,7 +432,9 @@ BUILTIN_FUNCTIONS: Dict[str, NodeFunction] = {
     "choose_plan": choose_plan_function,
     "first_given": first_given_function,
     "join_contracts": join_contracts_function,
+    "offered_workflows": offered_workflows_function,
     "plan_batches": plan_batches_function,
+    "relevant_workflows": relevant_workflows_function,
     "steps_without_tool": steps_without_tool_function,
     "subtasks_for_models": subtasks_for_models_function,
 }

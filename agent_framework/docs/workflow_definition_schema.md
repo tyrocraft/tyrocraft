@@ -454,7 +454,7 @@ Calls a Python function instead of a model: deterministic work such as assemblin
 }
 ```
 
-The function is called as `fn(input_data, context)` (sync or async) with the node's mapped input and a `FunctionContext` (`node_id`, `workflow_id`, `run_id`, the run's `available` models and tools, the `schema_loader` and the run's `tool_approval`), and returns a dict, the node's output, which is validated against `output_schema` when one is set. Raising `FunctionError(message, output=...)` fails the node and keeps `output` as its result. Validation rejects a function the engine doesn't know: `Node 'x' references unknown function 'y' (register it with register_function)`.
+The function is called as `fn(input_data, context)` (sync or async) with the node's mapped input and a `FunctionContext` (`node_id`, `workflow_id`, `run_id`, the run's `available` models, tools and workflows, the `schema_loader` and the run's `tool_approval`), and returns a dict, the node's output, which is validated against `output_schema` when one is set. Raising `FunctionError(message, output=...)` fails the node and keeps `output` as its result. Validation rejects a function the engine doesn't know: `Node 'x' references unknown function 'y' (register it with register_function)`.
 
 Built-in functions (`agent_framework/core/functions.py`):
 
@@ -566,7 +566,7 @@ Each entry has exactly one of `from`, the path of a value to copy, and `value`, 
 - `{node_id}.output.field.nested` - Nested field access
 - `{node_id}.output.list.0.field` - An item of a list by its position, counted from 0
 - `{loop_node_id}_current_item.output` - The current item of a `for_each` loop (inside its `loop_body`)
-- `available.models`, `available.tools` - The run's [available models and tools](#available-models-and-tools)
+- `available.models`, `available.tools`, `available.workflows` - The run's [available models, tools and workflows](#available-models-and-tools)
 
 ### Fixed Values and Templates
 
@@ -597,15 +597,15 @@ Items without the field, or with `null` there, are left out, e.g. those whose br
 
 ### Available Models and Tools
 
-A schema field marked with `"x-available"` only accepts the IDs of models or tools the run can use:
+A schema field marked with `"x-available"` only accepts the IDs of models, tools or workflows the run can use:
 
 ```json
 { "type": "string", "x-available": { "source": "models", "capabilities": ["function_calling"] } }
 ```
 
-The marker is `"models"`, `"tools"` or an object with `source` and filters on the entries' fields (`capabilities`, `provider`, `server`, ...; a list value must be contained, any other value equal). When a run starts, the engine turns each marker in the schemas it resolves into an `enum` of the matching `model_id`s or `tool_id`s, so an invented ID fails validation and an agent component is asked to correct it. A string field takes one ID; an array of marked items takes several, within its `minItems`, `maxItems` and `uniqueItems`. In the [Workflow Studio](../../docs/guide/studio.md) a marked field is a picker.
+The marker is `"models"`, `"tools"`, `"workflows"` or an object with `source` and filters on the entries' fields (`capabilities`, `provider`, `server`, ...; a list value must be contained, any other value equal). When a run starts, the engine turns each marker in the schemas it resolves into an `enum` of the matching `model_id`s, `tool_id`s or workflow files, so an invented ID fails validation and an agent component is asked to correct it. A string field takes one ID; an array of marked items takes several, within its `minItems`, `maxItems` and `uniqueItems`. In the [Workflow Studio](../../docs/guide/studio.md) a marked field is a picker.
 
-The available lists are the same ones `available.models` and `available.tools` give to an `input_mapping`, `condition` or `switch_field`: the registry's models (or the default model) and the engine's MCP tools. A run that uses neither markers nor these sources skips discovery; one that does determines the lists once at its start (or takes them from `execute(..., available=...)`) and keeps them with its checkpoints, so a resumed run reuses them. A run that uses models fails at its start when there are none.
+The available lists are the same ones `available.models`, `available.tools` and `available.workflows` give to an `input_mapping`, `condition` or `switch_field`: the registry's models (or the default model) the engine's MCP tools and the workflows [offered to the workflow builder](../../docs/guide/building-workflows.md#existing-workflows-as-steps). A run that uses neither markers nor these sources skips discovery; one that does determines the lists once at its start (or takes them from `execute(..., available=...)`) and keeps them with its checkpoints, so a resumed run reuses them. A run that uses models fails at its start when there are none.
 
 ### Output Mapping
 

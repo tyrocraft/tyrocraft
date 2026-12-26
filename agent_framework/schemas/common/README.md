@@ -137,6 +137,8 @@ Every definition of the common schemas, with its `description`:
 <!-- BEGIN GENERATED: common-schemas -->
 | File | Definition | Description | Used by |
 |---|---|---|---|
+| `available_workflows.json` | `workflow_file` | The workflow's file, e.g. 'clarify.json' or 'prebuilt:clarify_task.json' | `common/available_workflows.json`, `common/subtask.json`, `workflow_recommender_input_schema.json`, `workflow_recommender_output_schema.json` |
+| `available_workflows.json` | `relevant_workflows` | The existing workflows that fit the task, with their schemas | `data_contract_designer_input_schema.json`, `task_decomposer_input_schema.json` |
 | `data_contract.json` | `data_source` | Source of data in the workflow: a value to copy ('from') or a fixed one ('value') | `common/data_contract.json` |
 | `data_contract.json` | `data_source_description` | Human-readable description of what this source provides | `common/data_contract.json` |
 | `data_contract.json` | `data_source_optional` | Whether this source is optional | `common/data_contract.json` |
