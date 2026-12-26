@@ -41,10 +41,17 @@ __all__ = [
 class ChildRunError(Exception):
     """A workflow node's child run failed; its ``output`` is kept in the node's result."""
 
-    def __init__(self, message: str, run_id: str, output: Optional[Dict[str, Any]] = None):
+    def __init__(
+        self,
+        message: str,
+        run_id: str,
+        output: Optional[Dict[str, Any]] = None,
+        rejected: bool = False,
+    ):
         super().__init__(message)
         self.run_id = run_id
         self.output = output
+        self.rejected = rejected  # by a person (see workflow_exceptions.is_rejection)
 
 
 def load_workflow_file(

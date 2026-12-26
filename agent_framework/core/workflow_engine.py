@@ -89,6 +89,7 @@ from .workflow_exceptions import (
     WorkflowError,
     WorkflowTimeoutError,
     WorkflowValidationError,
+    is_rejection,
     root_cause,
 )
 from .workflow_validator import WorkflowValidator
@@ -1627,7 +1628,13 @@ class WorkflowEngine:
             await self._executor.resume_if_idle((self._run_id, *self._ancestors))
         if not result.success:
             raise ChildRunError(
-                f"Workflow '{file}' (run {run_id}) failed: {result.error}", run_id, result.output
+                f"Workflow '{file}' (run {run_id}) failed: {result.error}",
+                run_id,
+                result.output,
+                rejected=any(
+                    r.metadata.get("rejected") and not r.metadata["can_fail_gracefully"]
+                    for r in result.node_results.values()
+                ),
             )
         return result.output, run_id
 
@@ -1812,6 +1819,8 @@ class WorkflowEngine:
                     if isinstance(cause, (FunctionError, ChildRunError))
                     else {}
                 ),
+                # Tells a workflow node that this run (its child) must not be retried
+                metadata={"rejected": True} if is_rejection(e) else {},
             )
         result.metadata["can_fail_gracefully"] = self._is_graceful_failure(node_id)
         return result
@@ -1879,6 +1888,10 @@ class WorkflowEngine:
                 results.append(outcome)
                 if outcome.success:
                     self._router.store_output(node_id, outcome.output)
+            # A person's rejection propagates, as in a sequential group
+            for error in outcomes:
+                if isinstance(error, BaseException) and is_rejection(error):
+                    raise error
         else:
             # Sequential (also the default). As at the top level, a failed result
             # that is not can_fail_gracefully stops the group: later members don't

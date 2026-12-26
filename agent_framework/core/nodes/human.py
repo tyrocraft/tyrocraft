@@ -7,6 +7,7 @@ from ...dry_run import DryRunClient, full_instance
 from ..agent_memory import EDITED_RUNS, lesson_from_reason, lessons_from_edits
 from ..records import Resolution
 from ..status_logger import current_node_run_id
+from ..workflow_exceptions import RejectedError
 from .base import NodeBase, NodeExecutionResult, logger
 
 
@@ -19,7 +20,7 @@ class HumanNodes(NodeBase):
         The node's mapped input is the escalation's context. The chosen action's
         outcome decides: ``continue`` outputs ``{action, response, responder}``,
         ``skip`` skips the node, ``fail`` fails it (then its error handling
-        applies; it is not retried). In a dry run (``DryRunClient``) the first
+        applies; neither it nor a node around it is retried). In a dry run (``DryRunClient``) the first
         action is taken with a placeholder response, and nobody is asked.
         """
         node_id = node.get("node_id", "unknown")
@@ -75,7 +76,7 @@ class HumanNodes(NodeBase):
         action, outcome, responder = resolution.action, resolution.outcome, resolution.responder
         metadata = {"escalation_id": escalation_id, "action": action, "responder": responder}
         if outcome == "fail":
-            raise ValueError(f"{responder} chose '{action}', which fails the node")
+            raise RejectedError(f"{responder} chose '{action}', which fails the node")
         if outcome == "skip":
             return NodeExecutionResult(
                 node_id=node_id,

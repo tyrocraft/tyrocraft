@@ -113,6 +113,29 @@ def test_side_effects_need_approval(approved: bool) -> None:
         assert "was not approved. Reason: not today" in result.error
 
 
+def test_a_denied_call_in_a_loop_is_not_asked_again() -> None:
+    asked: List[Any] = []
+
+    def deny(context: Dict[str, Any]) -> bool:
+        asked.append(context["arguments"])
+        return False
+
+    engine = WorkflowEngine(
+        default_model="gpt-4",
+        llm_client=ScriptedLLM().client,
+        mcp_servers={"calc": {"server": build_server([]), "side_effects": ["write_note"]}},
+        tool_approval_handler=deny,
+    )
+    workflow = _workflow(_tool_node("write_note", text="x"))
+    loop = {"condition_type": "count", "count": 1, "max_iterations": 1, "loop_body": ["call"]}
+    workflow["nodes"].append(
+        {"node_id": "repeat", "node_type": "loop", "dependencies": [], "loop_config": loop}
+    )
+
+    assert not engine.execute(workflow, {"text": "x"}).success
+    assert asked == [{"text": "x"}]
+
+
 def test_a_dry_run_calls_no_tool() -> None:
     assert _run("lookup", PLAN, DryRunClient(), key="nope").output == {"plan": "enterprise"}
     result = _run("write_note", None, DryRunClient(), text="x")

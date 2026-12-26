@@ -424,7 +424,7 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 **Outcomes:**
 - `continue`: the node's output is `{"action": "<id>", "response": <response or null>, "responder": "<name>"}`, so later nodes map `review_reply.output.response.reply` or branch on `review_reply.output.action`
 - `skip`: the node is skipped (status `skipped`)
-- `fail`: the node fails; its `error_handling` applies (e.g. a fallback), without retries
+- `fail`: the node fails; its [`error_handling`](#error-handling) applies (e.g. a fallback), without retries
 
 To let a person decide when a node of any type *fails*, use the error handling strategy `escalate` with `"wait_for_human": true` and an optional `escalation` (`title`, `message`, `severity`, `timeout_seconds` with `on_timeout`, and `actions`, a subset of `retry`, `provide_output`, `skip`, `fail`). What each action does is in [Human-in-the-Loop](../../docs/guide/human-in-the-loop.md#when-a-node-fails).
 
@@ -687,6 +687,8 @@ A node's `error_handling` (or `global_config.default_error_handling` for nodes w
 | `fallback` | `fallback_node` runs in its place (required; it must be another node in the workflow and only runs as a fallback) |
 | `escalate` | `escalation_handler` (a registered name, see [Lifecycle Hooks](#lifecycle-hooks)) is called with the error context, then the node fails; with `"wait_for_human": true` a person decides instead ([Human-in-the-Loop](../../docs/guide/human-in-the-loop.md)) |
 | `fail` | Never retries: the first error fails the node |
+
+A person's decision that fails a node is final: a human node's `fail` action, *Fail the node* on a failed node (`wait_for_human`) or a tool node's call that was not approved. Neither the node nor a node around it, at any depth and also across [workflow nodes](#workflow-node), is retried because of it; their strategies still act (e.g. a `fallback`).
 
 Unknown keys, unknown strategies and fallback references to missing nodes are rejected when the workflow is validated.
 

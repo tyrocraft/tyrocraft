@@ -7,7 +7,7 @@ from typing import Any, Coroutine, Dict, Iterator, List, Set, Tuple, cast
 from ..data_router import DataLayer
 from ..schema_utils import get_value_by_path
 from ..status_logger import current_loop_iteration, current_path
-from ..workflow_exceptions import LoopExecutionError, NodeExecutionError
+from ..workflow_exceptions import LoopExecutionError, NodeExecutionError, is_rejection
 from .base import _STOP_ERRORS, NodeExecutionResult, _awaited
 from .conditions import ConditionBase
 
@@ -148,8 +148,8 @@ class LoopNodes(ConditionBase):
         nodes read the outputs of the last iteration, not of the one that finished last.
 
         Once an iteration fails no other starts, and the running ones finish. Then the
-        first error is raised, one that stops the run before others. A cancelled loop
-        cancels its running iterations.
+        first error is raised, one that stops the run before others, then a person's
+        rejection. A cancelled loop cancels its running iterations.
         """
         tasks: List[asyncio.Task[Dict[str, Any]]] = []
         running: Set[asyncio.Task[Dict[str, Any]]] = set()
@@ -191,7 +191,8 @@ class LoopNodes(ConditionBase):
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         errors = [o for o in outcomes if isinstance(o, BaseException)] + not_started
         if errors:
-            raise next((e for e in errors if isinstance(e, _STOP_ERRORS)), errors[0])
+            stops: List[BaseException] = [e for e in errors if isinstance(e, _STOP_ERRORS)]
+            raise (stops or [e for e in errors if is_rejection(e)] or errors)[0]
         return cast(List[Dict[str, Any]], outcomes)
 
     @contextmanager

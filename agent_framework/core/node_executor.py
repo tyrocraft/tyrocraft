@@ -25,9 +25,6 @@ from .agent_memory import (
     lesson_from_output,
 )
 from .effects import call as call_maybe_async
-from .mcp_tools import (
-    ToolNotApprovedError,
-)
 from .nodes.aggregator import AggregatorNodes
 from .nodes.base import (
     _STOP_ERRORS,
@@ -56,6 +53,7 @@ from .status_logger import report_status_async as _status
 from .workflow_exceptions import (
     NodeExecutionError,
     WorkflowCancelledError,
+    is_rejection,
     root_cause,
 )
 
@@ -443,7 +441,8 @@ class NodeExecutor(
         """Execute a node with its error handling strategy (see execute_node).
 
         Every strategy except ``fail`` first retries a failing node up to
-        ``max_retries`` times (default 2, so 3 attempts), then:
+        ``max_retries`` times (default 2, so 3 attempts; a person's decision in it is
+        not retried), then:
 
         - ``retry``: fails the node
         - ``skip``: returns an empty successful result marking the error
@@ -616,7 +615,9 @@ class NodeExecutor(
                 )
                 await self._complete(node, result, start_time)
                 return result
-            raise await self._fail(node, error, start_time, attempts=attempts + human_retries)
+            failure = await self._fail(node, error, start_time, attempts=attempts + human_retries)
+            failure.rejected = True
+            raise failure
 
     def _output_schema(self, node: Dict[str, Any]) -> Dict[str, Any]:
         """A task node's resolved output schema (any object for other nodes)."""
@@ -650,6 +651,7 @@ class NodeExecutor(
         self, node: Dict[str, Any], max_retries: int
     ) -> NodeExecutionResult:
         """Run a node up to 1 + max_retries times; raise the last error if every attempt fails.
+        A person's decision (``is_rejection``), also in a nested node, is raised at once.
 
         Each attempt has the node's time limit (``_time_limit``). Nested nodes and LLM
         requests get the time left (see ``_current_deadline``); an attempt that
@@ -683,13 +685,13 @@ class NodeExecutor(
             except _STOP_ERRORS:
                 raise
             except Exception as e:
+                if is_rejection(e):
+                    raise  # don't ask again
                 # E.g. a request that timed out: report the node's time limit
                 timed_out = deadline is not None and self.clock.now() > deadline
                 last_error = (
                     self._timeout_error(node_id, node_type, cast(float, limit)) if timed_out else e
                 )
-                if isinstance(getattr(e, "original_error", e), ToolNotApprovedError):
-                    break  # a person's decision: don't ask again
                 continue
             finally:
                 if token is not None:
@@ -780,6 +782,7 @@ class NodeExecutor(
                 f"Primary execution failed: {primary_error}. "
                 f"Fallback execution also failed: {fallback_error}"
             )
+            combined.__cause__ = primary_error
             await self._fail(node, fallback_error, start_time)
             raise NodeExecutionError(
                 node_id=node_id,

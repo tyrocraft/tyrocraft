@@ -132,6 +132,7 @@ class NodeExecutionError(WorkflowError):
         self.node_type = node_type
         self.original_error = original_error
         self.attempts = attempts
+        self.rejected = False  # a person chose to fail the node (see is_rejection)
 
         message = (
             f"Node '{node_id}' ({node_type}) execution failed"
@@ -149,6 +150,31 @@ def root_cause(error: BaseException) -> BaseException:
         seen.add(id(error))
         error = error.original_error
     return error
+
+
+class RejectedError(Exception):
+    """A person rejected at a human node (an action with the outcome ``fail``)."""
+
+    rejected = True
+
+
+def is_rejection(error: Optional[BaseException]) -> bool:
+    """Whether ``error`` comes from a person's decision, which no node around it retries.
+
+    Looks for an error marked ``rejected`` in what ``error`` wraps: the original errors of
+    :class:`NodeExecutionError` and the explicit causes (``raise ... from``).
+    """
+    seen = set()
+    pending = [error]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        if getattr(current, "rejected", False):
+            return True
+        seen.add(id(current))
+        pending += [getattr(current, "original_error", None), current.__cause__]
+    return False
 
 
 class AggregationError(WorkflowError):

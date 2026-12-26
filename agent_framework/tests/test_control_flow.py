@@ -237,6 +237,7 @@ def test_a_rejection_stops_the_run() -> None:
     run = run_approval(5000, "reject")
     assert not run.result.success
     assert run.ran == ["extract"]
+    assert len(run.asked) == 1
 
 
 def test_a_rejection_that_a_condition_reads_is_handled() -> None:

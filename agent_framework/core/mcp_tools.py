@@ -92,6 +92,8 @@ class MCPConfigError(ValueError):
 class ToolNotApprovedError(RuntimeError):
     """The call of a tool node was not approved."""
 
+    rejected = True  # not retried (see workflow_exceptions.is_rejection)
+
 
 class ToolConnectionError(RuntimeError):
     """An MCP server could not be reached, or its connection was lost.
