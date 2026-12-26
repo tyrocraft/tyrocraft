@@ -25,6 +25,7 @@ from typing import (
 
 from .mappings import MissingValueError, mapping_paths, replace_templates
 from .schema_resolver import SchemaResolver
+from .schema_utils import get_value_by_path
 from .workflow_exceptions import DataRoutingError
 
 logger = logging.getLogger(__name__)
@@ -357,27 +358,7 @@ class DataRouter:
         Returns:
             The value at the path, or None if not found
         """
-        current = data
-
-        for segment in path:
-            if isinstance(current, dict):
-                if segment in current:
-                    current = current[segment]
-                else:
-                    return None
-            elif isinstance(current, list):
-                try:
-                    index = int(segment)
-                    if 0 <= index < len(current):
-                        current = current[index]
-                    else:
-                        return None
-                except ValueError:
-                    return None
-            else:
-                return None
-
-        return current
+        return get_value_by_path(data, ".".join(path)) if path else data
 
     def _apply_transform(self, value: Any, transform: str) -> Any:
         """Apply a simple transform expression to a value.

@@ -138,6 +138,8 @@ class ControlFlow:
     Attributes:
         controls: The buildable controls by ID
         warnings: One message per control that was left out
+        unguarded: The message and the steps, at any depth, of each condition and switch
+            that was left out
     """
 
     def __init__(
@@ -151,6 +153,7 @@ class ControlFlow:
         sources that a branch or loop makes unavailable are mapped to what there is.
         ``forms``: the schema of what the person enters, by the ID of the ``input``."""
         self.warnings: List[str] = []
+        self.unguarded: List[Tuple[str, Set[str]]] = []
         self.controls: Dict[str, Dict[str, Any]] = {}
         self._subtasks = {subtask["subtask_id"]: subtask for subtask in subtasks}
         for item in plan:
@@ -314,6 +317,9 @@ class ControlFlow:
                         check(control)
                     except _Unbuildable as e:
                         self._warn(control, str(e))
+                        if control["type"] in _BRANCHES:
+                            inside = self._inside(control["control_id"])
+                            self.unguarded.append((self.warnings[-1], inside))
                         self._drop(control)
                         dropped = True
                         break
@@ -395,7 +401,7 @@ class ControlFlow:
             raise _Unbuildable(f"unknown steps {unknown}")
         if len(set(steps)) != len(steps):
             raise _Unbuildable("a step is in more than one of its branches")
-        if self._runs_itself(control_id):
+        if control_id in self._inside(control_id):
             raise _Unbuildable("it contains itself")
         for other in self.controls:
             shared = set(steps) & set(self.steps(other))
@@ -425,16 +431,15 @@ class ControlFlow:
             seen.update(parts)
         return False
 
-    def _runs_itself(self, control_id: str) -> bool:
+    def _inside(self, control_id: str) -> Set[str]:
+        """All steps a container runs, at any depth; itself too if it contains itself."""
         pending, seen = self.steps(control_id), set()
         while pending:
             step = pending.pop()
-            if step == control_id:
-                return True
             if step not in seen:
                 seen.add(step)
                 pending.extend(self.steps(step))
-        return False
+        return seen
 
     def _check_order(self, control: Dict[str, Any]) -> None:
         """A container runs as one step, so nothing outside may both wait for one of its
@@ -880,11 +885,21 @@ def _walk(
     schema: Dict[str, Any], fields: List[str], path: str, require: bool = False
 ) -> Dict[str, Any]:
     """The schema at a path; ``{}`` declares nothing, so it allows any field. With
-    ``require``, the fields on the path become required."""
+    ``require``, the fields on the path become required, and lists long enough for the
+    positions on it."""
     for name in fields:
         if not schema:
             return {}
         properties = schema.get("properties") or {}
+        if name not in properties and name.isdecimal() and _may_be(schema, "array", known=True):
+            length = int(name) + 1
+            if length > schema.get("maxItems", length):
+                raise _Unbuildable(f"the list in '{path}' never has {length} items")
+            if require:
+                schema["minItems"] = max(length, schema.get("minItems", 0))
+            items = schema.get("items")
+            schema = items if isinstance(items, dict) else {}
+            continue
         if name not in properties:
             raise _Unbuildable(f"no data contract has the field '{path}'")
         if require and name not in (schema.get("required") or []):

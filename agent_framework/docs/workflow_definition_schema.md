@@ -223,7 +223,7 @@ Iterates over items or repeats until a condition is met.
 - `count`: Run the body `count` times (at most `max_iterations`)
 - `until_success`: Repeat until an iteration doesn't fail; the loop fails if none of `max_iterations` succeeds. A failed iteration has an empty entry in `results`. A person's decision that fails a node ends the loop at once (see [Error Handling](#error-handling))
 - `until_condition`: Repeat until `success_condition` is true (checked before each iteration)
-- `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see [Filtering items](#filtering-items)), and `max_parallel_iterations` runs several at the same time (see [Parallel iterations](#parallel-iterations))
+- `for_each`: Iterate over each item of the list at `iterate_over`, a path or JSONPath (its first match) as in a [condition](#conditional-node); `filter_condition` skips items (see [Filtering items](#filtering-items)), and `max_parallel_iterations` runs several at the same time (see [Parallel iterations](#parallel-iterations))
 
 `max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output. With `accumulate_results: false` (default `true`), `results` holds only the last iteration's entry and `iterations` is still the full count: for long loops, or if only the last attempt matters.
 
@@ -339,7 +339,7 @@ Branches execution based on a condition.
 }
 ```
 
-Conditions are either simple paths (`node_id.output.field`, `workflow_input.field`) or JSONPath (`$.workflow_input.items[0].price > 100`), optionally compared with `==`, `!=`, `>`, `>=`, `<`, `<=`.
+Conditions are either simple paths (`node_id.output.field`, `workflow_input.field`) or JSONPath (`$.workflow_input.items[0].price > 100`), optionally compared with `==`, `!=`, `>`, `>=`, `<`, `<=`. A simple path reads the same value as in an [input mapping](#input-mapping), list positions included: `cost.output.results.0.value > 100`. A missing field or a position outside the list counts as `null`.
 
 The output is `{condition_result, branch_executed, branch_output}`. The branch's output can also be mapped by its own ID, e.g. `contract_analysis.output`, which keeps the last output of a branch inside a loop when a later iteration doesn't take it. The same holds for a switch's cases.
 
@@ -553,6 +553,7 @@ Each entry has exactly one of `from`, the path of a value to copy, and `value`, 
 - `{node_id}.output` - Complete output from a node
 - `{node_id}.output.field` - Specific field from node output
 - `{node_id}.output.field.nested` - Nested field access
+- `{node_id}.output.list.0.field` - An item of a list by its position, counted from 0
 - `{loop_node_id}_current_item.output` - The current item of a `for_each` loop (inside its `loop_body`)
 - `available.models`, `available.tools` - The run's [available models and tools](#available-models-and-tools)
 

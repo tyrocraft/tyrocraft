@@ -163,9 +163,9 @@ The task clarifier collects what the user says about conditions, people's decisi
 - **Steps after a branch** get the outputs of its steps as optional input: the field is missing if the branch didn't run. A final output in a branch is in the workflow output under its node ID, only if it ran.
 - **Steps after a loop** that read one of its steps get the results of all items (`<control_id>.output.results`); so does the workflow output.
 - **Combined results that no step reads** are the workflow output, in place of the outputs they combine. If they can't be combined, the steps that would read them read each output instead.
-- **Conditions are checked** against the data contracts: the field must be declared by a step that always runs before (or be a workflow input), have a fitting type and allow the compared value. The assembler makes it required.
+- **Conditions are checked** against the data contracts: the field must be declared by a step that always runs before (or be a workflow input), have a fitting type and allow the compared value. The assembler makes it required. An item of a list is read by its position (`cost.output.results.0.value`) and checked against the list's `items` schema; the list must then have that many items.
 
-Control flow that can't be built (a check fails, or no node type fits, e.g. "repeat until it is good") is left out: its steps run unconditionally, or once on the whole list, and `validation.warnings` says what is missing and why. The build stays valid, so read the warnings before you run the workflow. What a person does (an approval or a form) is never left out; if it can't be built, the build fails.
+Control flow that can't be built (a check fails, or no node type fits, e.g. "repeat until it is good") is left out: its steps run unconditionally, or once on the whole list, and `validation.warnings` says what is missing and why. The build stays valid, so read the warnings before you run the workflow. It fails, though, if a condition or switch is left out and a step in it calls a tool with [side effects](mcp.md), or has a model that can: that step would run every time. What a person does (an approval or a form) is never left out; if it can't be built, the build fails.
 
 `workflow` nodes are not generated.
 

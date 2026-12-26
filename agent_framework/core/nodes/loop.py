@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from typing import Any, Coroutine, Dict, Iterator, List, Set, Tuple, cast
 
 from ..data_router import DataLayer
-from ..schema_utils import get_value_by_path
 from ..status_logger import current_loop_iteration, current_path
 from ..workflow_exceptions import LoopExecutionError, NodeExecutionError, is_rejection
 from .base import _STOP_ERRORS, NodeExecutionResult
@@ -92,8 +91,7 @@ class LoopNodes(ConditionBase):
         limit = loop_config.get("max_parallel_iterations", 1)
         filter_condition = loop_config.get("filter_condition")
         with self._loop_errors(node_id, 0, max_iterations):
-            context = self._build_condition_context()
-            items = list(get_value_by_path(context, loop_config.get("iterate_over", "")) or [])
+            items = list(self._read_path(loop_config.get("iterate_over", ""), node_id) or [])
         filtered_out = 0
         started = 0  # iterations, without the skipped items
 

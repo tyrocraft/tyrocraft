@@ -116,7 +116,12 @@ class TestGetFieldSchemaByPath:
 class TestGetValueByPath:
     """Tests for get_value_by_path function."""
 
-    DATA = {"result": "test", "metadata": {"time": 1.5, "note": None}, "items": [1]}
+    DATA = {
+        "result": "test",
+        "metadata": {"time": 1.5, "note": None},
+        "items": [1, {"tags": ["a", "b"]}],
+        "0": {"1": "by key"},
+    }
 
     @pytest.mark.parametrize(
         "path, value",
@@ -127,7 +132,13 @@ class TestGetValueByPath:
             ("nonexistent", "missing"),
             ("metadata.nonexistent", "missing"),
             ("result.nested", "missing"),
-            ("items.0", "missing"),  # no list indices
+            ("items.0", 1),
+            ("items.1.tags.1", "b"),
+            ("items.2", "missing"),
+            ("items.-1", "missing"),
+            ("items.name", "missing"),
+            ("result.0", "missing"),  # a text is no list
+            ("0.1", "by key"),
         ],
     )
     def test_value_or_default(self, path, value):

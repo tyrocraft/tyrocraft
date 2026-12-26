@@ -309,7 +309,7 @@
         },
         "iterate_over": {
           "type": "string",
-          "description": "Input field path to iterate over when condition_type is 'for_each'"
+          "description": "Path or JSONPath of the list to iterate over when condition_type is 'for_each'"
         },
         "filter_condition": {
           "type": "string",

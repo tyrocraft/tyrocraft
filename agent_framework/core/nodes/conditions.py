@@ -98,6 +98,19 @@ class ConditionBase(NodeBase):
             context[node_id] = {"output": output}
         return context
 
+    def _read_path(self, path: str, node_id: str) -> Any:
+        """The value at a dot path or JSONPath (its first match) in the condition
+        context, or None.
+
+        Raises:
+            ConditionEvaluationError: If the JSONPath is invalid
+        """
+        context = self._build_condition_context()
+        if path.strip().startswith("$"):
+            values = self._jsonpath_values(path.strip(), context, path, node_id)
+            return values[0] if values else None
+        return get_value_by_path(context, path)
+
     def _jsonpath_values(
         self, path: str, context: Dict[str, Any], condition: str, node_id: str
     ) -> List[Any]:

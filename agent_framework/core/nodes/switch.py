@@ -2,7 +2,6 @@
 
 from typing import Any, Dict
 
-from ..schema_utils import get_value_by_path
 from ..workflow_exceptions import ConditionEvaluationError
 from .base import NodeExecutionResult
 from .conditions import ConditionBase
@@ -100,16 +99,7 @@ class SwitchNodes(ConditionBase):
             return None
 
         try:
-            context = self._build_condition_context()
-
-            # Try JSONPath first if it starts with $
-            if switch_field.strip().startswith("$"):
-                values = self._jsonpath_values(switch_field.strip(), context, switch_field, node_id)
-                return values[0] if values else None
-
-            # Fall back to simple path resolution
-            return get_value_by_path(context, switch_field)
-
+            return self._read_path(switch_field, node_id)
         except ConditionEvaluationError:
             raise
         except Exception as e:

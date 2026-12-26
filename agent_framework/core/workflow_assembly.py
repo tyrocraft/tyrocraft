@@ -63,6 +63,7 @@ def assemble_workflow(
     warnings: Optional[List[str]] = None,
     available_tools: Optional[List[Dict[str, Any]]] = None,
     needs_model: Optional[List[str]] = None,
+    unguarded: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Assemble a workflow definition from the workflow builder's outputs.
 
@@ -79,6 +80,8 @@ def assemble_workflow(
         needs_model: For a workflow that must run without a model: a list to add a message
             to for each subtask that needs one. Such a subtask has no result; the prompt of
             its task node is only its description
+        unguarded: A list to add a message to for each step that can call a tool with side
+            effects but would run every time, as a condition or switch around it can't be built
 
     Returns:
         The workflow definition (not yet validated)
@@ -124,6 +127,14 @@ def assemble_workflow(
                     f"but is done by a model: {call.reason}"
                 )
         nodes.append(node)
+        risky = side_effecting_tools(node, available_tools or [])
+        if risky and unguarded is not None:
+            unguarded += [
+                f"Step '{subtask_id}' can call the side-effecting tools {risky}, but would run "
+                f"every time: {left_out}"
+                for left_out, steps in flow.unguarded
+                if subtask_id in steps
+            ]
     nodes += flow.nodes()
     _set_consumers(nodes)
     output_schemas = _mark_workflow_outputs(nodes, subtasks, flow)
@@ -397,6 +408,14 @@ def _add_tool_call(node: Dict[str, Any], subtask: Dict[str, Any], tool: Dict[str
     if tool.get("side_effects"):
         # A failed call may have had its effect already
         node["error_handling"] = {"strategy": "fail"}
+
+
+def side_effecting_tools(node: Dict[str, Any], available_tools: List[Dict[str, Any]]) -> List[str]:
+    """The IDs of the tools with side effects that a node calls or its model can call."""
+    risky = {tool["tool_id"] for tool in available_tools if tool.get("side_effects")}
+    tools = (node.get("agent_component") or {}).get("tools") or []
+    tools = tools or ([node["tool_config"]] if "tool_config" in node else [])
+    return sorted({f"{t['server']}/{t['tool']}" for t in tools} & risky)
 
 
 def _selected_tools(

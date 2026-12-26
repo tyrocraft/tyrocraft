@@ -82,17 +82,20 @@ def get_field_schema_by_path(schema: Dict[str, Any], field_path: str) -> Optiona
 
 
 def get_value_by_path(data: Any, field_path: str, default: Any = None) -> Any:
-    """Get the value at a dot-separated path of nested dictionaries (list indices
-    are not supported), or ``default`` if there is none.
+    """Get the value at a dot-separated path of nested dictionaries and lists, or
+    ``default`` if there is none. In a list, a part is a position, counted from 0.
 
     Example:
-        >>> get_value_by_path({"address": {"street": "Main St"}}, "address.street")
-        'Main St'
+        >>> get_value_by_path({"items": [{"name": "Pen"}]}, "items.0.name")
+        'Pen'
     """
     for part in field_path.split("."):
-        if not isinstance(data, dict) or part not in data:
+        if isinstance(data, dict) and part in data:
+            data = data[part]
+        elif isinstance(data, list) and part.isdecimal() and int(part) < len(data):
+            data = data[int(part)]
+        else:
             return default
-        data = data[part]
     return data
 
 

@@ -73,7 +73,7 @@ For each subtask, define output structure:
 ### Step 4: Resolve Control Flow
 Only if the execution plan has `control_flow`. Give each `condition`, `switch`, `for_each` and `pick_best` step one `control_flow` entry with its `control_id` and the `expression` it reads, and each `input` step where the person enters something one with its `form`; `approval` and `merge` need none. Enriched subtasks are for subtasks only.
 
-**Expressions** read `workflow_input.<field>` or `<step_id>.output.<field>`, a field that the contract declares and requires:
+**Expressions** read `workflow_input.<field>` or `<step_id>.output.<field>`, a field that the contract declares and requires. An item of a list is read by its position, counted from 0: `calculate_cost.output.results.0.value`; declare the list with its `items` schema. No JSONPath (`$...`, `[0]`):
 - **condition**: one comparison with a literal, text in single quotes (`extract_invoice.output.amount > 1000`, `classify.output.kind == 'refund'`), or a boolean field alone. No `and`, `or`, functions or arithmetic: if it needs them, add a boolean field to the output of the subtask before it.
 - **switch**: the field alone. Give it an `enum` with exactly the `when` values of the branches (and others for `default`).
 - **for_each**: the field with the list, with its `items` schema.

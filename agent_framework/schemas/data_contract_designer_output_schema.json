@@ -44,6 +44,7 @@
             "description": "condition: one comparison (==, !=, >, >=, <, <=) or a boolean field; switch: the field with the value; for_each: the field with the list; pick_best: the name of the number field that is the score, the same in all its steps",
             "examples": [
               "extract_invoice.output.amount > 1000",
+              "calculate_cost.output.results.0.value > 100",
               "classify_request.output.category",
               "workflow_input.invoices"
             ]

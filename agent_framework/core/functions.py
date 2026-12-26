@@ -50,7 +50,12 @@ from .availability import Available
 from .bpmn import WHOLE_PROCESS
 from .contract_batches import join_contracts, plan_batches
 from .schema_loader import SchemaLoader
-from .workflow_assembly import WorkflowAssemblyError, assemble_workflow, subtasks_for_models
+from .workflow_assembly import (
+    WorkflowAssemblyError,
+    assemble_workflow,
+    side_effecting_tools,
+    subtasks_for_models,
+)
 from .workflow_validator import WorkflowValidator
 
 __all__ = [
@@ -113,7 +118,6 @@ def tool_errors(
 ) -> List[str]:
     """Problems with the tools of a built workflow that would make its nodes fail."""
     capabilities = {m["model_id"]: set(m.get("capabilities") or []) for m in available_models}
-    side_effects = {t["tool_id"] for t in available_tools if t.get("side_effects")}
     errors = []
     for node in definition.get("nodes", []):
         component = node.get("agent_component") or {}
@@ -127,11 +131,7 @@ def tool_errors(
                 f"Node '{node_id}' has tools, but its model '{model}' lacks the "
                 "function_calling capability"
             )
-        risky = sorted(
-            f"{t['server']}/{t['tool']}"
-            for t in tools
-            if f"{t['server']}/{t['tool']}" in side_effects
-        )
+        risky = side_effecting_tools(node, available_tools)
         if risky and not tool_approval:
             errors.append(
                 f"Node '{node_id}' uses side-effecting tools {risky}, but the engine has no "
@@ -154,6 +154,7 @@ def assemble_workflow_function(
         key: input_data.get(key) for key in ("decomposition", "contracts", "subtask_results")
     }
     warnings: List[str] = []
+    unguarded: List[str] = []
     needs_model: Optional[List[str]] = [] if input_data.get("without_model") else None
     try:
         definition = assemble_workflow(
@@ -163,6 +164,7 @@ def assemble_workflow_function(
             warnings,
             context.available.get("tools") or [],
             needs_model,
+            unguarded,
         )
     except WorkflowAssemblyError as e:
         raise FunctionError(f"Workflow assembly failed: {e}") from e
@@ -174,7 +176,7 @@ def assemble_workflow_function(
         context.tool_approval,
     )
     # First: without a model, the other errors are often only about these steps
-    errors = (needs_model or []) + errors
+    errors = (needs_model or []) + unguarded + errors
     output = {
         "workflow_definition": definition,
         "validation": {"is_valid": not errors, "errors": errors, "warnings": warnings},
