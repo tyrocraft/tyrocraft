@@ -52,8 +52,8 @@ flowchart TB
   cancel request is added in the transaction that makes it, streamed at
   `GET /api/events` and `GET /api/runs/{run_id}/events`, and on the `Client`
   as `events` / `run_events`, hence the CLI and MCP; workers and the scheduler leader
-  prune it after `event_retention_days`). It imports none of the other layers
-  (`test_layers.py`).
+  prune it after `event_retention_days`). It imports none of the other layers,
+  and they import none of its private names (`test_layers.py`).
 
 ## Package layout
 

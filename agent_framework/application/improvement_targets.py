@@ -34,7 +34,7 @@ from ..core.agent_memory import (
     NodeMemory,
     lesson_text,
 )
-from ..core.analytics import _analyze_node, _lessons_group, _node_executions, _node_kpis, _runs
+from ..core.analytics import analyze_node, execution_kpis, last_runs, lessons_group, node_executions
 from ..core.decisions import decisions, source_of
 from ..core.recommendations import recommendation_item
 from ..core.status_logger import WorkflowStatusLogger
@@ -219,10 +219,10 @@ class Improvement:
         counted runs."""
         workflow_id, node_id = node
         if workflow_id not in self._executions:
-            counted = _runs(self.status, workflow_id, EVIDENCE_RUNS)
+            counted = last_runs(self.status, workflow_id, EVIDENCE_RUNS)
             self._versions[workflow_id] = {r["run_id"]: str(r.get("version")) for r in counted}
             by_node = self._executions[workflow_id] = defaultdict(list)
-            executions = _node_executions(self.status, counted)
+            executions = node_executions(self.status, counted)
             for execution in sorted(executions, key=lambda e: str(e.get("started_at"))):
                 by_node[execution["node_id"]].append(execution)
             for name, found in by_node.items():
@@ -240,7 +240,7 @@ class Improvement:
         return self._lessons.get(node, [])
 
     def _first_pass_rate(self, node: Node) -> float:
-        rate = _node_kpis(self._of(node), [], 1)["first_pass_rate"]
+        rate = execution_kpis(self._of(node), [], 1)["first_pass_rate"]
         return 1.0 if rate is None else float(rate)
 
     def _has_errors(self, node: Node, since: str) -> bool:
@@ -271,9 +271,9 @@ class Improvement:
         """The evidence of one node."""
         workflow_id, node_id = node = (state["workflow_id"], state["node_id"])
         executions = self._of(node)
-        analysis = _analyze_node(executions, self._versions[workflow_id], 1, MAX_ERRORS)
+        analysis = analyze_node(executions, self._versions[workflow_id], 1, MAX_ERRORS)
         groups = {
-            group: [e for e in executions if _lessons_group(e) == group]
+            group: [e for e in executions if lessons_group(e) == group]
             for group in (LESSONS_GROUP, CONTROL_GROUP)
         }
         item = recommendation_item(self.status, workflow_id)
@@ -319,7 +319,7 @@ def _waits(lesson: Record) -> bool:
 
 
 def _rates(executions: Sequence[Record]) -> Record:
-    kpis = _node_kpis(list(executions), [], 1)
+    kpis = execution_kpis(list(executions), [], 1)
     return {key: kpis[key] for key in ("executions", "first_pass_rate", "failure_rate")}
 
 

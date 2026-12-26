@@ -55,17 +55,17 @@ from .agent_memory import CONTROL_GROUP, LESSONS_GROUP, checked_lesson
 from .analytics import (
     DEFAULT_DELTA,
     DEFAULT_MIN_EXECUTIONS,
-    _analyze_node,
     _counted_runs,
     _finished,
-    _node_kpis,
     _node_records,
     _percentile,
-    _runs,
     _segments,
     _settings,
     _waited,
     _whole_executions,
+    analyze_node,
+    execution_kpis,
+    last_runs,
     node_durations,
 )
 from .assets import content_hash
@@ -746,7 +746,7 @@ def recommendations(
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
     or those of them started ``since`` a time. ``speed`` needs the workflow's
     ``definition``."""
-    counted = _runs(status, workflow_id, last)
+    counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
     by_node: Dict[str, List[Record]] = defaultdict(list)
@@ -756,7 +756,7 @@ def recommendations(
 
     found: List[Dict[str, Any]] = []
     for node_id, executions in by_node.items():
-        analysis = _analyze_node(executions, versions, 1, top=50)
+        analysis = analyze_node(executions, versions, 1, top=50)
         segments = analysis["segments"]
         found += _error_rules(node_id, analysis, min_executions, error_share)
         found += _model_rule(node_id, segments["model"]["comparisons"], delta, min_executions)
@@ -802,7 +802,7 @@ def _version_segments(executions: List[Record], versions: Dict[str, str]) -> Lis
         return []
     segments = []
     for version, records in by_version.items():  # insertion order: first seen
-        kpis = _node_kpis(records, [], 1)
+        kpis = execution_kpis(records, [], 1)
         segments.append({"value": version, "label": version, **kpis})
     return [{"segments": segments, "latest": versions.get(executions[-1]["run_id"], "?")}]
 
@@ -1160,7 +1160,7 @@ def applied_effect(status: WorkflowStatusLogger, decision: Decision) -> Dict[str
     def kpis(runs: List[Record]) -> Dict[str, Any]:
         records = _node_records(status, runs)
         executions = [n for n in _finished(records) if decision.node_id in (None, n["node_id"])]
-        rates = _kpis(_node_kpis(executions, [], 1))
+        rates = _kpis(execution_kpis(executions, [], 1))
         if decision.kind != "speed":
             return rates
         times = _run_times(status, runs, records)

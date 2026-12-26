@@ -102,7 +102,7 @@ def _first_passes(runs: List[Record], by_run: Dict[str, List[Record]]) -> List[b
     return [p for p in passes if p is not None]
 
 
-def _node_kpis(
+def execution_kpis(
     executions: List[Record], tool_calls: List[Record], min_sample: int
 ) -> Dict[str, Any]:
     total = len(executions)
@@ -148,7 +148,7 @@ def _node_kpis(
 
 def _node_rate(metric: str, executions: List[Record]) -> Optional[float]:
     """A node rate (``failure_rate``, ...) of some executions, whatever their number."""
-    rate: Optional[float] = _node_kpis(executions, [], 1)[metric]
+    rate: Optional[float] = execution_kpis(executions, [], 1)[metric]
     return rate
 
 
@@ -180,17 +180,17 @@ def _above(value: Optional[float], spread: Dict[str, Optional[float]]) -> bool:
     return value is not None and p95 is not None and value > p95
 
 
-def _real_runs(workflow_id: str) -> Dict[str, Any]:
+def real_runs(workflow_id: str) -> Dict[str, Any]:
     """The store query for a workflow's runs that are no dry runs."""
     return {"workflow_id": workflow_id, "dry_run": {"$exists": False}}
 
 
 def _counted_runs(workflow_id: str) -> Dict[str, Any]:
     """The store query for a workflow's counted runs: real ones that succeeded or failed."""
-    return {**_real_runs(workflow_id), "status": {"$in": [SUCCEEDED, FAILED]}}
+    return {**real_runs(workflow_id), "status": {"$in": [SUCCEEDED, FAILED]}}
 
 
-def _runs(
+def last_runs(
     status: WorkflowStatusLogger,
     workflow_id: str,
     last: Optional[int],
@@ -218,7 +218,7 @@ def _finished(records: List[Record]) -> List[Record]:
     return [n for n in records if n.get("status") in (SUCCEEDED, FAILED, SKIPPED)]
 
 
-def _node_executions(status: WorkflowStatusLogger, runs: List[Record]) -> List[Record]:
+def node_executions(status: WorkflowStatusLogger, runs: List[Record]) -> List[Record]:
     """The finished node executions of some runs."""
     return _finished(_node_records(status, runs))
 
@@ -322,8 +322,8 @@ def workflow_analytics(
         without ``run_id`` or when there is no such run
     """
     store = status.store
-    counted = _runs(status, workflow_id, last, exclude=run_id)
-    gone = {**_real_runs(workflow_id), "status": ABANDONED}
+    counted = last_runs(status, workflow_id, last, exclude=run_id)
+    gone = {**real_runs(workflow_id), "status": ABANDONED}
     if counted:
         gone["started_at"] = {"$gte": counted[-1]["started_at"]}
     abandoned = store.count(status.runs_collection, gone)
@@ -389,7 +389,7 @@ def workflow_analytics(
     node_kpis: Dict[str, Dict[str, Any]] = {}
     for node_id, records in executions.items():
         node_calls = [c for n in records for c in calls_by_node.get(n["node_run_id"], [])]
-        kpis = _node_kpis(records, node_calls, min_sample)
+        kpis = execution_kpis(records, node_calls, min_sample)
         recent_part = [n for n in records if n["run_id"] in recent_ids]
         earlier_part = [n for n in records if n["run_id"] not in recent_ids]
         trends = [
@@ -519,7 +519,7 @@ def workflow_history(
     ``mean_lessons_used``. A value needs ``min_sample`` executions, else it is
     None. ``versions`` marks where each version starts (``index`` into the runs).
     """
-    counted = _runs(status, workflow_id, last)
+    counted = last_runs(status, workflow_id, last)
     runs = counted[::-1]
     versions: List[Dict[str, Any]] = []
     for index, run in enumerate(runs):
@@ -529,7 +529,7 @@ def workflow_history(
 
     by_run: Dict[str, List[Record]] = defaultdict(list)
     node_types: Dict[str, str] = {}  # in the order the nodes first ran
-    for node in sorted(_node_executions(status, runs), key=lambda n: n.get("started_at") or ""):
+    for node in sorted(node_executions(status, runs), key=lambda n: n.get("started_at") or ""):
         by_run[node["run_id"]].append(node)
         node_types.setdefault(node["node_id"], node.get("node_type", "task"))
 
@@ -560,7 +560,7 @@ def workflow_history(
                 executions[node["node_id"]].append(node)
         for node_id in node_types:
             records = executions.get(node_id, [])
-            kpis = _node_kpis(records, [], min_sample)
+            kpis = execution_kpis(records, [], min_sample)
             used = [n["memory"]["used"] for n in records if isinstance(n.get("memory"), dict)]
             node_points[node_id].append(
                 {
@@ -643,7 +643,7 @@ def _settings(node: Record) -> Dict[str, Any]:
     }
 
 
-def _lessons_group(node: Record) -> Optional[str]:
+def lessons_group(node: Record) -> Optional[str]:
     """Whether the execution got its lessons or, at random, not (None: it had none to get)."""
     memory = node.get("memory")
     return memory.get("group") if isinstance(memory, dict) else None
@@ -675,7 +675,7 @@ def _segments(
             continue
         segments = []
         for segment_value in sorted(by_value, key=order):
-            kpis = _node_kpis(by_value[segment_value], [], min_sample)
+            kpis = execution_kpis(by_value[segment_value], [], min_sample)
             segments.append(
                 {
                     "value": segment_value,
@@ -727,19 +727,19 @@ def node_analysis(
     ``share`` of the node's executions, ``with_lessons`` (executions that got it
     with lessons in their prompt), ``last_seen`` and the latest ``example``.
     """
-    counted = _runs(status, workflow_id, last)
+    counted = last_runs(status, workflow_id, last)
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
-    executions = [n for n in _node_executions(status, counted) if n["node_id"] == node_id]
+    executions = [n for n in node_executions(status, counted) if n["node_id"] == node_id]
     return {
         "workflow_id": workflow_id,
         "node_id": node_id,
         "last": last,
         "runs": len(counted),
-        **_analyze_node(executions, versions, min_sample, top),
+        **analyze_node(executions, versions, min_sample, top),
     }
 
 
-def _analyze_node(
+def analyze_node(
     executions: List[Record], versions: Dict[str, str], min_sample: int, top: int
 ) -> Dict[str, Any]:
     """``executions``, ``segments`` and ``errors`` of a node's executions (see node_analysis);
@@ -785,9 +785,9 @@ def _analyze_node(
             min_sample,
         ),
         "lessons": _segments(
-            [n for n in tasks if _lessons_group(n) in LESSON_GROUPS],
+            [n for n in tasks if lessons_group(n) in LESSON_GROUPS],
             "lessons",
-            _lessons_group,
+            lessons_group,
             settings,
             LESSON_GROUPS,
             list(LESSON_GROUPS).index,
@@ -815,7 +815,7 @@ def _analyze_node(
             kind = node.get("error_cause") or node.get("error_type") or "unknown"
             add("failure", "", kind, node, node.get("error") or kind)
     ranked = sorted(errors.values(), key=lambda e: len(e["runs"]), reverse=True)[:top]
-    taught = {n["node_run_id"] for n in tasks if _lessons_group(n) == LESSONS_GROUP}
+    taught = {n["node_run_id"] for n in tasks if lessons_group(n) == LESSONS_GROUP}
     for entry in ranked:
         runs = entry.pop("runs")
         entry["executions"] = len(runs)

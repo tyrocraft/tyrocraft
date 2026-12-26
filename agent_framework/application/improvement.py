@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator
 
 from ..core.agent_memory import checked_lesson
-from ..core.analytics import _real_runs
+from ..core.analytics import real_runs
 from ..core.status_logger import WorkflowStatusLogger
 from .context import AppContext
 from .errors import BadRequest, Invalid, NotFound
@@ -105,7 +105,7 @@ def _definitions(ctx: AppContext, status: WorkflowStatusLogger) -> Dict[str, Dic
     found = {}
     for workflow_id in {workflow_id for workflow_id, _ in definitions}:
         for run in status.store.find_latest(
-            status.runs_collection, _real_runs(workflow_id), "started_at", 1
+            status.runs_collection, real_runs(workflow_id), "started_at", 1
         ):
             ran = (workflow_id, str(run.get("version")))
             if ran in definitions:

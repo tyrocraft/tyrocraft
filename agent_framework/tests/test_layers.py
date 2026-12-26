@@ -5,7 +5,7 @@ import subprocess
 import sys
 from importlib.util import resolve_name
 from pathlib import Path
-from typing import Iterator, Tuple
+from typing import Iterator, List, Tuple
 
 import pytest
 
@@ -17,8 +17,9 @@ ALLOWED = {
 }
 
 
-def _imports(layer: str) -> Iterator[Tuple[str, str]]:
-    """File and top-level module of the package, for each import in the layer (lazy ones too)."""
+def _imports(layer: str = "") -> Iterator[Tuple[str, List[str]]]:
+    """File and imported name, by its parts, of each import from the package in the layer
+    (empty: the whole package), lazy ones too."""
     for path in sorted((PACKAGE / layer).rglob("*.py")):
         package = ".".join(path.relative_to(PACKAGE.parent).parent.parts)
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -32,14 +33,25 @@ def _imports(layer: str) -> Iterator[Tuple[str, str]]:
             for name in names:
                 root, _, rest = name.partition(".")
                 if root == PACKAGE.name:
-                    yield path.name, rest.split(".")[0]
+                    yield path.relative_to(PACKAGE).as_posix(), rest.split(".")
 
 
 @pytest.mark.parametrize("layer", ALLOWED)
 def test_a_layer_imports_only_what_is_below_it(layer: str) -> None:
     found = list(_imports(layer))
     assert found
-    assert [(file, name) for file, name in found if name not in {layer, *ALLOWED[layer]}] == []
+    assert [(file, name) for file, name in found if name[0] not in {layer, *ALLOWED[layer]}] == []
+
+
+def test_private_names_of_core_stay_in_core() -> None:
+    """Unit tests may import those of the module that they test."""
+    found = [
+        (file, name)
+        for file, name in _imports()
+        if name[0] == "core" and not file.startswith(("core/", "tests/"))
+    ]
+    assert found
+    assert [(file, name) for file, name in found if any(n.startswith("_") for n in name)] == []
 
 
 def test_the_engine_does_not_load_the_statistics() -> None:
