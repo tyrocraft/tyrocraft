@@ -25,6 +25,12 @@ This needs an AI model: without one, only a dry run can start, which doesn't bui
 
 After 20 messages the assistant builds from what it knows so far.
 
+### A workflow without a model
+
+Tick **without_model** before you start if the finished workflow must run without an AI model: it then only calls tools, asks people, and follows conditions and loops. This suits work with exact rules, such as calculating, converting or looking things up. The assistant asks for the exact rules and values. If a step still needs a model, for example to write a text, the build fails and names the step and the reason. Building needs a model in any case.
+
+**Import BPMN** has the same choice: **Must run without a model**.
+
 ## Import a BPMN process
 
 This needs an AI model, which writes the instructions for each step. The steps, their order and the branches are taken from your drawing.

@@ -1,6 +1,6 @@
 """BPMN files: read one, and build a workflow from it with the workflow builder."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict
 
 from ..bpmn_export import ChangedDiagram, from_bpmn
 from ..core import bpmn
@@ -94,12 +94,14 @@ def build_bpmn(
     leave_out: bool = False,
     clarify: bool = False,
     dry_run: bool = False,
+    without_model: bool = False,
 ) -> str:
     """Queue a build of a workflow with the steps, order and branches of a BPMN file; its
     run ID (see :func:`~agent_framework.application.runs.start_build`).
 
     With ``clarify``, a conversation asks for what the file leaves open first (the prebuilt
     Clarify and build a workflow). Questions left open are warnings of the build.
+    ``without_model``: the workflow must run without a model, else the build fails.
 
     Raises:
         Invalid: The file can't be read, or has elements that can't be converted
@@ -114,14 +116,15 @@ def build_bpmn(
         )
     content = _content(process)
     name = process.name if len(process.name) >= 3 else "Imported process"
-    description = " ".join(
-        [f"The process '{name}'.", process.description, "Its steps:"]
-        + [f"{s['subtask_id']}: {s['description']}" for s in process.execution_plan["subtasks"]]
-    )
+    plan = process.execution_plan
+    steps = [f"{s['subtask_id']}: {s['description']}" for s in plan["subtasks"]]
+    if not steps:  # people do them all
+        steps = [f"{s.id}: {s.description}" for s in content.steps]
+    description = " ".join([f"The process '{name}'.", process.description, "Its steps:", *steps])
     task = runs.given_task(name[:_MAX_NAME], description[:_MAX_DESCRIPTION], [])
-    given = {"execution_plan": process.execution_plan, "gaps": process.gaps}
+    given = {"execution_plan": plan, "gaps": process.gaps}
     if not clarify:
-        return runs.start_build(ctx, task, dry_run, given)
+        return runs.start_build(ctx, task, dry_run, given, without_model)
     if process.gaps:
         task["readiness_assessment"].update(
             is_complete=False, completeness_score=50, confidence="medium"
@@ -131,9 +134,10 @@ def build_bpmn(
     opening += questions or "Nothing is missing. Shall I build it?"
     task["task_specification"]["clarification_history"] = [{"question": opening, "answer": ""}]
     outline = _outline(name, process, content)
-    return runs.start_run(
-        ctx, _CLARIFY_AND_BUILD, {"process": {"task": task, "outline": outline, **given}}, dry_run
-    )
+    workflow_input: Dict[str, Any] = {"process": {"task": task, "outline": outline, **given}}
+    if without_model:
+        workflow_input["without_model"] = True
+    return runs.start_run(ctx, _CLARIFY_AND_BUILD, workflow_input, dry_run)
 
 
 def _outline(name: str, process: bpmn.BpmnProcess, content: BpmnContent) -> str:

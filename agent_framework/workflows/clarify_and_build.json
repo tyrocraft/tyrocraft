@@ -3,7 +3,7 @@
   "workflow_id": "clarify_and_build",
   "workflow_name": "Clarify and build a workflow",
   "description": "Describe a task in a conversation, then get a validated workflow for it: runs the prebuilt Clarify a task (the task clarifier asks until the task is clear and you confirm with Build), then the prebuilt workflow builder on the clarified task. Each runs as its own run, linked to this one.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "execution_strategy": "sequential",
   "tags": ["prebuilt"],
   "workflow_input": {
@@ -32,8 +32,11 @@
       "name": "Clarify the task",
       "description": "The conversation that clarifies the task",
       "dependencies": [],
-      "input_mapping": { "process": { "from": "workflow_input.process", "optional": true } },
-      "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.1.0" },
+      "input_mapping": {
+        "process": { "from": "workflow_input.process", "optional": true },
+        "without_model": { "from": "workflow_input.without_model", "optional": true }
+      },
+      "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.2.0" },
       "error_handling": { "strategy": "fail" },
       "output_mapping": { "consumed_by": ["build"], "is_workflow_output": false }
     },
@@ -46,9 +49,10 @@
       "input_mapping": {
         "task_clarifier_output": { "from": "clarify.output" },
         "execution_plan": { "from": "workflow_input.process.execution_plan", "optional": true },
-        "gaps": { "from": "workflow_input.process.gaps", "optional": true }
+        "gaps": { "from": "workflow_input.process.gaps", "optional": true },
+        "without_model": { "from": "workflow_input.without_model", "optional": true }
       },
-      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.7.0" },
+      "workflow_config": { "workflow": "prebuilt:workflow_builder.json", "version": "4.8.0" },
       "error_handling": { "strategy": "fail" },
       "output_mapping": { "is_workflow_output": true }
     }

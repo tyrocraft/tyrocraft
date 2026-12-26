@@ -104,9 +104,13 @@ def join_contracts(
     doesn't declare it is added to that step's output (or form): its prompt isn't written yet.
 
     Raises:
-        ValueError: The answer lacks a subtask of the batch
+        ValueError: The answer lacks a subtask of the batch, or all of the whole plan's
     """
     if batch is None:
+        if not plan["subtasks"]:  # people and control flow only
+            return {**latest, "enriched_subtasks": []}
+        if not latest["enriched_subtasks"]:
+            raise ValueError("No data contracts were designed")
         return {**latest, "enriched_subtasks": _placed(latest["enriched_subtasks"], plan)}
     subtasks = [s for s in latest["enriched_subtasks"] if s["subtask_id"] in batch]
     controls = [c for c in latest.get("control_flow") or [] if c["control_id"] in batch]

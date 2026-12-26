@@ -191,6 +191,9 @@ class StartBuildRequest(Model):
 
     task: Dict[str, Any] = Field(description="Task clarifier output")
     dry_run: bool = False
+    without_model: bool = Field(
+        False, description="Fail unless the workflow can run without a model"
+    )
 
 
 class ReadBpmnRequest(Model):
@@ -207,6 +210,9 @@ class BuildBpmnRequest(ReadBpmnRequest):
     leave_out: bool = Field(False, description="Build without the elements that can't be converted")
     clarify: bool = Field(False, description="Ask for what the file leaves open first, in a chat")
     dry_run: bool = False
+    without_model: bool = Field(
+        False, description="Fail unless the workflow can run without a model"
+    )
 
 
 class BpmnStep(Model):

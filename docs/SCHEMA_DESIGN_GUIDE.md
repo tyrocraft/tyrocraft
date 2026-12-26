@@ -137,6 +137,7 @@ Component schemas follow the pipeline dependency flow:
 | `task_clarifier` | All common schemas | None |
 | `task_decomposer` | All common schemas | `task_clarifier` output |
 | `data_contract_designer` | All common schemas | `task_decomposer` output |
+| `tool_assigner` | All common schemas | `task_clarifier` output, `execution_plan` |
 | `method_recommender` | All common schemas | `task_decomposer`, `data_contract_designer` output |
 | `tool_selector` | All common schemas | `data_contract_designer`, `method_recommender` output |
 | `prompt_builder` | All common schemas | All upstream outputs |
@@ -339,6 +340,7 @@ Downstream components consume upstream outputs:
 |---------------------|---------------|
 | `task_decomposer` | the whole `task_clarifier` output (as `task_description`, in `build()`) |
 | `data_contract_designer` | `task_decomposer.execution_plan` |
+| `tool_assigner` | a given `execution_plan` (instead of the `task_decomposer`'s), the clarified task, the run's `available.tools`; only [without a model](guide/building-workflows.md#without-a-model) |
 | `method_recommender` | `data_contract_designer.enriched_subtasks[]`, completed by `join_contracts` (per subtask) |
 | `tool_selector` | the same subtask (as `subtask`), the whole `method_recommender` output, the run's `available.tools`, the tools discovered on the engine's MCP servers (as `available_tools`) |
 | `prompt_builder` | the same subtask (as `subtask`), the whole `method_recommender` output (as `method_recommendation`), `tool_selector.selected_tools` |

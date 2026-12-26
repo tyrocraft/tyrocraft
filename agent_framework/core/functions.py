@@ -18,9 +18,13 @@ Built-in:
 - ``first_given``: the first of its inputs (in their order) that isn't empty, else ``{}``;
   fails without any input
 - ``choose_plan``: the workflow builder's plan: ``given``, else ``decomposed``. To a given
-  one it adds the ``step_details`` of a conversation and reports its open ``gaps``. And
-  whether the plan's agents can have tools (``agent_tools``): the run has tools, and a
+  one it adds the ``step_details`` of a conversation and the ``assigned_tools``, and reports
+  its open ``gaps``. And whether the plan's agents can have tools (``agent_tools``): the run has tools, and a
   model with the ``function_calling`` capability
+- ``steps_without_tool``: the subtasks of a ``given`` plan that the workflow builder must
+  assign a tool to, for a workflow ``without_model``
+- ``subtasks_for_models``: the subtasks that the workflow builder makes a prompt for and
+  chooses a model for: not those that are one tool call, none ``without_model``
 - ``plan_batches``: the steps of an ``execution_plan`` that the data contract designer
   designs at a time, ``{"batches": [{"steps": [...]}]}``, one batch without ``steps`` for
   a plan of normal size (:mod:`~agent_framework.core.contract_batches`)
@@ -40,13 +44,13 @@ Built-in:
 import copy
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from .availability import Available
 from .bpmn import WHOLE_PROCESS
 from .contract_batches import join_contracts, plan_batches
 from .schema_loader import SchemaLoader
-from .workflow_assembly import WorkflowAssemblyError, assemble_workflow
+from .workflow_assembly import WorkflowAssemblyError, assemble_workflow, subtasks_for_models
 from .workflow_validator import WorkflowValidator
 
 __all__ = [
@@ -60,6 +64,8 @@ __all__ = [
     "join_contracts_function",
     "plan_batches_function",
     "choose_plan_function",
+    "steps_without_tool_function",
+    "subtasks_for_models_function",
     "tool_errors",
 ]
 
@@ -148,6 +154,7 @@ def assemble_workflow_function(
         key: input_data.get(key) for key in ("decomposition", "contracts", "subtask_results")
     }
     warnings: List[str] = []
+    needs_model: Optional[List[str]] = [] if input_data.get("without_model") else None
     try:
         definition = assemble_workflow(
             task,
@@ -155,6 +162,7 @@ def assemble_workflow_function(
             context.schema_loader,
             warnings,
             context.available.get("tools") or [],
+            needs_model,
         )
     except WorkflowAssemblyError as e:
         raise FunctionError(f"Workflow assembly failed: {e}") from e
@@ -165,6 +173,8 @@ def assemble_workflow_function(
         context.available.get("tools") or [],
         context.tool_approval,
     )
+    # First: without a model, the other errors are often only about these steps
+    errors = (needs_model or []) + errors
     output = {
         "workflow_definition": definition,
         "validation": {"is_valid": not errors, "errors": errors, "warnings": warnings},
@@ -176,13 +186,87 @@ def assemble_workflow_function(
     return output
 
 
+def subtasks_for_models_function(
+    input_data: Dict[str, Any], context: FunctionContext
+) -> Dict[str, Any]:
+    """The built-in ``subtasks_for_models``: ``{"subtasks": [...]}``, those of the ``contracts``
+    that get a prompt and a model; none for a workflow ``without_model``.
+
+    Raises:
+        FunctionError: The plan and the contracts can't be assembled
+    """
+    if input_data.get("without_model"):
+        return {"subtasks": []}
+    try:
+        subtasks = subtasks_for_models(
+            input_data["decomposition"],
+            input_data["contracts"],
+            context.available.get("tools") or [],
+        )
+    except WorkflowAssemblyError as e:
+        raise FunctionError(f"Workflow assembly failed: {e}") from e
+    return {"subtasks": subtasks}
+
+
+def steps_without_tool_function(
+    input_data: Dict[str, Any], context: FunctionContext
+) -> Dict[str, Any]:
+    """The built-in ``steps_without_tool``: the IDs of the subtasks of the ``given`` plan that a
+    workflow ``without_model`` still needs a tool for (``steps``), and the plan with the
+    ``step_details`` in it (``execution_plan``).
+
+    Raises:
+        FunctionError: There are such steps, but the run has no tools
+    """
+    if not input_data.get("without_model"):
+        return {"steps": []}
+    plan, _ = _with_details(input_data["given"], input_data.get("step_details") or [])
+    _check_tools(plan, context)
+    steps = [s["subtask_id"] for s in plan["subtasks"] if not s.get("tool")]
+    return {"steps": steps, "execution_plan": plan}
+
+
+def _check_tools(plan: Dict[str, Any], context: FunctionContext) -> None:
+    """Fail if a plan for a workflow without a model has subtasks, but there are no tools."""
+    if plan["subtasks"] and not context.available.get("tools"):
+        steps = ", ".join(f"'{s['subtask_id']}'" for s in plan["subtasks"])
+        raise FunctionError(
+            f"A workflow without a model needs a tool for each of the steps {steps}, but there "
+            "are no MCP tools: configure an MCP server, or build it with a model"
+        )
+
+
+def _with_details(
+    given: Dict[str, Any], details: List[Dict[str, str]]
+) -> Tuple[Dict[str, Any], List[str]]:
+    """A copy of the plan with the details added to its steps' descriptions, and a report for
+    each detail of an unknown step."""
+    plan = copy.deepcopy(given)
+    steps = {s["subtask_id"]: s for s in plan["subtasks"]}
+    steps.update({c["control_id"]: c for c in plan.get("control_flow", [])})
+    reports = []
+    for entry in details:
+        step = steps.get(entry["step_id"])
+        if step:
+            step["description"] = f"{step['description']} {entry['details']}"
+        elif entry["step_id"] != WHOLE_PROCESS:
+            reports.append(f"No step '{entry['step_id']}' for: {entry['details']}")
+    return plan, reports
+
+
 def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
     """The built-in ``choose_plan``: the ``given`` execution plan, else the ``decomposed`` one.
 
     ``step_details`` (``{"step_id", "details"}``) are added to the descriptions of a given
-    plan's steps, which stay as they are otherwise. ``gaps`` without details, and details of
+    plan's steps, and ``assigned_tools`` (``{"subtask_id", "tool" or "reason"}``) to its
+    subtasks, which stay as they are otherwise. ``gaps`` without details, and details of
     unknown steps, become ``unsupported`` control flow, so that the build reports them.
     ``agent_tools``: whether the run has tools and a model that can call them.
+    ``no_tool``: why no tool was assigned, by subtask ID.
+
+    Raises:
+        FunctionError: The plan has no steps, or needs tools for a workflow
+            ``without_model`` and the run has none
     """
     agent_tools = bool(context.available.get("tools")) and any(
         "function_calling" in (model.get("capabilities") or [])
@@ -194,32 +278,39 @@ def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -
             "the function_calling capability"
         )
     given = input_data.get("given")
-    if not given:
-        return {"execution_plan": input_data.get("decomposed"), "agent_tools": agent_tools}
-    plan = copy.deepcopy(given)
-    controls = plan.get("control_flow", [])
-    steps = {s["subtask_id"]: s for s in plan["subtasks"]}
-    steps.update({c["control_id"]: c for c in controls})
-    reports = []
-    for entry in input_data.get("step_details") or []:
-        step_id, details = entry["step_id"], entry["details"]
-        if step_id in steps:
-            step = steps[step_id]
-            step["description"] = f"{step['description']} {details}"
-        elif step_id != WHOLE_PROCESS:
-            reports.append(f"No step '{step_id}' for: {details}")
-    answered = {entry["step_id"] for entry in input_data.get("step_details") or []}
-    reports += [
-        f"Left open: {gap['question']}"
-        for gap in input_data.get("gaps") or []
-        if gap["step_id"] not in answered
-    ]
-    if reports:
-        plan["control_flow"] = controls + [
-            {"control_id": f"left_open_{i}", "type": "unsupported", "description": report}
-            for i, report in enumerate(reports, 1)
+    details = input_data.get("step_details") or []
+    no_tool = {}
+    if given:
+        plan, reports = _with_details(given, details)
+        assigned = {a["subtask_id"]: a for a in input_data.get("assigned_tools") or []}
+        for subtask in plan["subtasks"]:
+            assignment = assigned.get(subtask["subtask_id"], {})
+            if subtask.get("tool"):
+                continue
+            if assignment.get("tool"):
+                subtask["tool"] = assignment["tool"]
+            elif assignment.get("reason"):
+                no_tool[subtask["subtask_id"]] = assignment["reason"]
+        answered = {entry["step_id"] for entry in details}
+        reports += [
+            f"Left open: {gap['question']}"
+            for gap in input_data.get("gaps") or []
+            if gap["step_id"] not in answered
         ]
-    return {"execution_plan": plan, "agent_tools": agent_tools}
+        if reports:
+            plan["control_flow"] = plan.get("control_flow", []) + [
+                {"control_id": f"left_open_{i}", "type": "unsupported", "description": report}
+                for i, report in enumerate(reports, 1)
+            ]
+    else:
+        plan = input_data.get("decomposed") or {"subtasks": []}
+    if not plan["subtasks"] and all(
+        control["type"] == "unsupported" for control in plan.get("control_flow") or []
+    ):
+        raise FunctionError("The plan has no steps that a workflow can have")
+    if input_data.get("without_model"):
+        _check_tools(plan, context)
+    return {"execution_plan": plan, "agent_tools": agent_tools, "no_tool": no_tool}
 
 
 def plan_batches_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
@@ -281,4 +372,6 @@ BUILTIN_FUNCTIONS: Dict[str, NodeFunction] = {
     "first_given": first_given_function,
     "join_contracts": join_contracts_function,
     "plan_batches": plan_batches_function,
+    "steps_without_tool": steps_without_tool_function,
+    "subtasks_for_models": subtasks_for_models_function,
 }

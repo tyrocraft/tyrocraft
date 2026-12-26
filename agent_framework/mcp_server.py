@@ -223,16 +223,18 @@ def build_server(client: AsyncClient) -> MCPServer:
         task_description: str,
         clarifications: Optional[List[Dict[str, str]]] = None,
         dry_run: bool = False,
+        without_model: bool = False,
     ) -> Dict[str, Any]:
         """Start building a workflow for a task with the prebuilt workflow builder.
 
         ``clarifications``: ``{"question", "answer"}`` pairs that pin the task
-        down. Returns a ``run_id``: get_execution_status gives the built
+        down. ``without_model``: build only a workflow that runs without a model (tool
+        calls, people and control flow), else fail. Returns a ``run_id``: get_execution_status gives the built
         ``workflow_definition`` under ``build`` once its status is
         ``succeeded``; save it with save_workflow.
         """
         task = given_task(task_name, task_description, clarifications or [])
-        return await call(client.start_build, task, dry_run)
+        return await call(client.start_build, task, dry_run, without_model)
 
     @server.tool()
     async def execute_workflow(

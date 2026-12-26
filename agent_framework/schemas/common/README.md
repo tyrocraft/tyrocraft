@@ -216,9 +216,9 @@ Every definition of the common schemas, with its `description`:
 | `subtask.json` | `subtask_package` | Detailed specification of a subtask to be executed by an agent |  |
 | `subtask.json` | `designed_subtask` | Subtask as emitted by the data contract designer: decomposer subtask plus orchestration hints and data contracts | `common/subtask.json`, `data_contract_designer_output_schema.json` |
 | `subtask.json` | `enriched_subtask` | Designed subtask with its place in the workflow, which join_contracts fills in; consumed per subtask by the method recommender and the prompt builders | `method_recommender_input_schema.json`, `tool_selector_input_schema.json`, `universal_prompt_builder_input_schema.json` |
-| `tools.json` | `tool_id` | Tool identifier: '<server>/<tool>' (the engine's server name, then the tool's name on that server) | `common/subtask.json`, `common/tools.json` |
-| `tools.json` | `available_tool` | A tool discovered on one of the engine's MCP servers | `common/tools.json`, `tool_selector_input_schema.json` |
-| `tools.json` | `available_tools` | The tools discovered on the engine's MCP servers (empty without MCP servers) | `data_contract_designer_input_schema.json`, `task_decomposer_input_schema.json` |
+| `tools.json` | `tool_id` | Tool identifier: '<server>/<tool>' (the engine's server name, then the tool's name on that server) | `common/subtask.json`, `common/tools.json`, `tool_assigner_output_schema.json` |
+| `tools.json` | `available_tool` | A tool discovered on one of the engine's MCP servers | `common/tools.json`, `tool_assigner_input_schema.json`, `tool_selector_input_schema.json` |
+| `tools.json` | `available_tools` | The tools discovered on the engine's MCP servers (empty without MCP servers) | `data_contract_designer_input_schema.json`, `task_clarifier_input_schema.json`, `task_decomposer_input_schema.json` |
 | `tools.json` | `selected_tool` | A tool chosen for a subtask | `common/tools.json` |
 | `tools.json` | `selected_tools` | Tools chosen for a subtask (empty when it needs none) | `model_recommender_input_schema.json`, `tool_selector_output_schema.json`, `universal_prompt_builder_input_schema.json` |
 | `workflow.json` | `execution_dependencies` | See `decomposition_context.json#/$defs/execution_dependencies` | `common/workflow.json` |

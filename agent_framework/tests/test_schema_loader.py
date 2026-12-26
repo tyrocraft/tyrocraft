@@ -363,7 +363,7 @@ class TestMergeObjectAllOf:
         from jsonschema import Draft7Validator
 
         schema = SchemaLoader().get_resolved_schema("task_decomposer_output_schema")
-        item = schema["properties"]["execution_plan"]["properties"]["subtasks"]["items"]
+        item = schema["properties"]["execution_plan"]["properties"]["subtasks"]["anyOf"][0]["items"]
         subtask = {
             "subtask_id": "extract_data",
             "description": "Extract the relevant data from the input documents",

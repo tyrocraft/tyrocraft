@@ -329,7 +329,7 @@ def test_a_start_trigger_is_only_a_warning() -> None:
         ("<a/>", "not a BPMN 2.0 process"),
         ('<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>', "document type declaration"),
         (DEFINITIONS.format(""), "no process with steps"),
-        (process(START, element("user", "u", "Sign"), flows("s > u")), "at least one task"),
+        (process(START, element("x", "g"), END, flows("s > g > e")), "no task that can be converted"),
         (process(tasks(*[f"t{n}" for n in range(MAX_NODES + 1)])), "more than"),
         (process(START, element("and", "p"), element("x", "g"), tasks("aa", "bb", "cc"),
                  flows("s > p > g:yes > aa > bb", "g:no > cc", "p > aa")), "entered from outside"),

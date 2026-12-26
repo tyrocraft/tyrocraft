@@ -128,7 +128,7 @@ agent-framework mcp --server http://127.0.0.1:8765              # call a running
 | `get_workflow_definition(file, type)` | A workflow's definition (`full`), or its input or output JSON Schema. |
 | `validate_workflow(workflow)` | Validate a workflow definition without storing or running it. |
 | `save_workflow(file, workflow)` | Store a valid workflow definition as `file` (a relative path ending in .json). |
-| `build_workflow(task_name, task_description, clarifications, dry_run)` | Start building a workflow for a task with the prebuilt workflow builder. |
+| `build_workflow(task_name, task_description, clarifications, dry_run, without_model)` | Start building a workflow for a task with the prebuilt workflow builder. |
 | `execute_workflow(file, workflow_input, dry_run)` | Start a run of a workflow; returns its `run_id` at once. |
 | `get_execution_status(run_id)` | A run's `status` (running, suspended, succeeded, failed or cancelled) and outcome. |
 | `get_execution_events(run_id, after)` | The run's events after `after` (an event's `seq`), oldest first: status changes of the run, its nodes, escalations and build. Pass `next_after` as `after` to get only newer ones; `finished`: no more will come. |

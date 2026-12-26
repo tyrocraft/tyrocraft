@@ -139,6 +139,16 @@ It then runs without a model, so it can't choose, write or judge anything: what 
 
 A tool call is a subtask of its own, however small, also in a loop: "convert every distance, then add them up" is a `for_each` whose step converts one distance, and a subtask after it that adds up all results.
 
+### Without a Model
+
+Only if the input has `without_model: true`: the workflow must run without a language model. Then these rules come before all others:
+
+- Every subtask is one call of a tool from `available_tools`, with its `tool` set (see Direct Tool Calls), however small it is. The limits on the number and size of subtasks don't apply.
+- Break a step that takes several calls into one subtask per call. Use fixed values, formulas and templates where a model would calculate or fill in a text.
+- Everything else is control flow: conditions and switches on values, loops, `merge`, and people. Use `approval` or `input` only where the task has a person do it, not to replace a model.
+- If all steps are control flow, `subtasks` is empty.
+- If a step fits no tool, because it needs judgment or free text or its tool is missing, plan it as a subtask of its own without `tool`, and say in its description exactly what has to be done. The build then tells the user. Never leave the step out, and never set a tool that doesn't do it.
+
 ## Quality Criteria
 
 **Excellent decomposition demonstrates:**

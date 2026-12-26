@@ -61,12 +61,17 @@
           "description": "Execution model for the task(s)"
         },
         "subtasks": {
-          "type": "array",
-          "description": "List of decomposed subtasks",
-          "minItems": 1,
-          "items": {
-            "$ref": "common/subtask.json#/$defs/subtask_decomposition"
-          }
+          "description": "List of decomposed subtasks (empty if every step is control flow, e.g. an approval)",
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "common/subtask.json#/$defs/subtask_decomposition"
+              }
+            },
+            { "type": "array", "maxItems": 0 }
+          ]
         },
         "control_flow": {
           "$ref": "common/subtask.json#/$defs/control_flow"

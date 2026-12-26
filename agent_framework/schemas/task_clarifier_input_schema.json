@@ -44,6 +44,14 @@
       "type": "string",
       "description": "A process whose steps are fixed (e.g. from a BPMN file): its steps by ID, and the questions it leaves open. Ask only about these"
     },
+    "without_model": {
+      "type": "boolean",
+      "description": "The workflow must run without a model: every step is one tool call, a person or control flow"
+    },
+    "available_tools": {
+      "$ref": "common/tools.json#/$defs/available_tools",
+      "description": "Only with without_model: the tools that the workflow's steps can call"
+    },
     "clarification_history": {
       "type": "array",
       "description": "History of previous questions and answers from earlier conversation turns. Empty on first call, populated with full conversation history on subsequent calls to maintain context. Its last entry is usually the clarifier's open question, with an empty answer: user is the reply to it.",

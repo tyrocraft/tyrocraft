@@ -3,7 +3,7 @@
   "workflow_id": "clarify_task",
   "workflow_name": "Clarify a task",
   "description": "Describe a task in a conversation: the task clarifier asks until it is clear and you confirm with Build. Its output is the clarified task (task clarifier output), the input of the prebuilt workflow builder; the prebuilt Clarify and build a workflow runs both.",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "execution_strategy": "dag",
   "tags": [
     "builds-workflow",
@@ -30,11 +30,41 @@
   },
   "nodes": [
     {
+      "node_id": "needs_tools",
+      "node_type": "conditional",
+      "name": "Without a Model",
+      "description": "The clarifier must know the tools if the workflow has to run without a model.",
+      "dependencies": [],
+      "conditional_config": {
+        "condition": "workflow_input.without_model",
+        "if_true": "tools"
+      }
+    },
+    {
+      "node_id": "tools",
+      "node_type": "function",
+      "name": "Tools",
+      "description": "The tools that the workflow's steps can call.",
+      "dependencies": [],
+      "input_mapping": {
+        "tools": {
+          "value": {
+            "available": "${available.tools}"
+          }
+        }
+      },
+      "function_config": {
+        "function": "first_given"
+      }
+    },
+    {
       "node_id": "conversation",
       "node_type": "loop",
       "name": "Conversation",
       "description": "Ask, answer and clarify until you choose Build. After 20 messages the workflow is built from the task specification so far.",
-      "dependencies": [],
+      "dependencies": [
+        "needs_tools"
+      ],
       "loop_config": {
         "condition_type": "until_condition",
         "max_iterations": 20,
@@ -158,6 +188,14 @@
         },
         "process": {
           "from": "workflow_input.process.outline",
+          "optional": true
+        },
+        "without_model": {
+          "from": "workflow_input.without_model",
+          "optional": true
+        },
+        "available_tools": {
+          "from": "tools.output.available",
           "optional": true
         }
       },

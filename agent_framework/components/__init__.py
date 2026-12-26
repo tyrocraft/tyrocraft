@@ -16,6 +16,7 @@ from .rice_prompt_builder import RicePromptBuilder
 from .rtf_prompt_builder import RtfPromptBuilder
 from .task_clarifier import TaskClarifier
 from .task_decomposer import TaskDecomposer
+from .tool_assigner import ToolAssigner
 from .tool_selector import ToolSelector
 from .workflow_assembler import WorkflowAssembler
 from .zero_shot_prompt_builder import ZeroShotPromptBuilder
@@ -27,6 +28,7 @@ __all__ = [
     "ModelMetadataCurator",
     "ModelRecommender",
     "MethodRecommender",
+    "ToolAssigner",
     "ToolSelector",
     "RicePromptBuilder",
     "CreatePromptBuilder",

@@ -586,6 +586,7 @@ Each bundled component is a `PrebuiltAgentComponent` subclass in `agent_framewor
 | `TaskDecomposer` | `task_decomposer` | Decomposes complex tasks into subtasks with dependency analysis |
 | `DataContractDesigner` | `data_contract_designer` | Designs each subtask's input/output contracts and orchestration hints |
 | `MethodRecommender` | `method_recommender` | Recommends the prompt engineering method for a subtask |
+| `ToolAssigner` | `tool_assigner` | Finds the tool that does each step of a given plan, for a workflow [without a model](../../docs/guide/building-workflows.md#without-a-model) |
 | `ToolSelector` | `tool_selector` | Chooses a subtask's MCP tools from the available tools |
 | `RicePromptBuilder` | `rice_prompt_builder` | Builds prompts using the RICE framework |
 | `CreatePromptBuilder` | `create_prompt_builder` | Builds prompts using the CREATE framework |
@@ -604,10 +605,11 @@ Each component's input is the output of the previous builder step, so the easies
 
 | Component (`agent_framework.components`) | Required input | Produces |
 |---|---|---|
-| `TaskClarifier` | `user` (the request, then each reply), `clarification_history` (the previous turn's); optional `process` (fixed steps and the questions they leave open); run interactively with `execute_conversation()` | `task_specification` (its `clarification_history`'s last entry, with an empty `answer`, is the next question or the proposal), `readiness_assessment`, `metadata` |
-| `TaskDecomposer` | `task_description` (optional `available_tools`, `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks, optional control flow), `dependency_graph`, `metadata` |
+| `TaskClarifier` | `user` (the request, then each reply), `clarification_history` (the previous turn's); optional `process` (fixed steps and the questions they leave open), `without_model` and `available_tools`; run interactively with `execute_conversation()` | `task_specification` (its `clarification_history`'s last entry, with an empty `answer`, is the next question or the proposal), `readiness_assessment`, `metadata` |
+| `TaskDecomposer` | `task_description` (optional `available_tools`, `without_model`, `user_context`) | `decomposition_analysis`, `execution_plan` (subtasks, optional control flow), `dependency_graph`, `metadata` |
 | `DataContractDesigner` | `execution_plan` (from the decomposer), `task_context` (`task_name`, `task_description`, `clarification_history`) (optional `available_tools`; `batch` and `earlier_contracts` for [large plans](../../docs/guide/building-workflows.md#large-plans)) | `workflow_id`, `enriched_subtasks`, `validation_report`, for control flow also `control_flow` |
 | `MethodRecommender` | `subtask_specification`: an enriched subtask from the designer, completed by `join_contracts` ([example](#running-the-builder-components-by-hand)) | `analysis`, `recommendation` (`primary_method`, alternatives), `implementation_guidance`, `metadata` |
+| `ToolAssigner` | `steps` (IDs), `execution_plan`, `available_tools` (optional `task_context`) | `assignments` (`subtask_id`, `reason`, and `tool` if one does the step) |
 | `ToolSelector` | `subtask`, `method_recommendation`, `available_tools` | `subtask_id`, `selected_tools`, `max_tool_calls`, `selection_reasoning` |
 | Prompt builders (`RicePromptBuilder`, `CreatePromptBuilder`, `ChainOfThoughtPromptBuilder`, `FewShotPromptBuilder`, `RtfPromptBuilder`, `ZeroShotPromptBuilder`, `ReactPromptBuilder`) | `subtask` (enriched subtask), `method_recommendation` (the whole method recommender output); optional `selected_tools`, `business_context`, ... | the prompt (structured `system_message`) and an `orchestration` block (model requirements, execution config, metadata) |
 | `ModelRecommender` | `subtask_id`, `orchestration_requirements` (a prompt builder's `orchestration`), `available_models` (e.g. `ModelRegistry.list_models_for_recommender()`) | `recommendation` (`selected_model`, `execution_parameters`, reasoning) |

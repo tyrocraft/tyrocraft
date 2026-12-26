@@ -148,8 +148,11 @@ def _start_run(
     return models.RunAccepted(run_id=runs_uc.start_run(ctx, file, workflow_input or {}, dry_run))
 
 
-def _start_build(ctx: AppContext, task: Record, dry_run: bool) -> models.RunAccepted:
-    return models.RunAccepted(run_id=runs_uc.start_build(ctx, task, dry_run))
+def _start_build(
+    ctx: AppContext, task: Record, dry_run: bool, without_model: bool
+) -> models.RunAccepted:
+    run_id = runs_uc.start_build(ctx, task, dry_run, without_model=without_model)
+    return models.RunAccepted(run_id=run_id)
 
 
 def _save_settings(ctx: AppContext, document: Any) -> models.SettingsView:
@@ -347,15 +350,18 @@ class Operations:
 
     @operation
     @staticmethod
-    def start_build(task: Record, dry_run: bool = False) -> Call[models.RunAccepted]:
+    def start_build(
+        task: Record, dry_run: bool = False, without_model: bool = False
+    ) -> Call[models.RunAccepted]:
         """``POST /api/builds``: ``{"run_id"}`` of a build from a clarified task.
+        ``without_model``: it fails unless the workflow can run without a model.
         Raises ``Unavailable``, ``Invalid``."""
         return Call(
-            lambda ctx: _start_build(ctx, task, dry_run),
+            lambda ctx: _start_build(ctx, task, dry_run, without_model),
             models.RunAccepted,
             "POST",
             "/api/builds",
-            body={"task": task, "dry_run": dry_run},
+            body={"task": task, "dry_run": dry_run, "without_model": without_model},
         )
 
     @operation
@@ -374,20 +380,31 @@ class Operations:
     @operation
     @staticmethod
     def build_bpmn(
-        xml: str, leave_out: bool = False, clarify: bool = False, dry_run: bool = False
+        xml: str,
+        leave_out: bool = False,
+        clarify: bool = False,
+        dry_run: bool = False,
+        without_model: bool = False,
     ) -> Call[models.RunAccepted]:
         """``POST /api/bpmn/builds``: ``{"run_id"}`` of a build from a BPMN file, which must
         have no elements that can't be converted unless ``leave_out``. ``clarify`` asks for
-        what the file leaves open in a conversation first. Raises
+        what the file leaves open in a conversation first. ``without_model``: it fails
+        unless the workflow can run without a model. Raises
         ``Unavailable``, ``Invalid``."""
         return Call(
             lambda ctx: models.RunAccepted(
-                run_id=bpmn_uc.build_bpmn(ctx, xml, leave_out, clarify, dry_run)
+                run_id=bpmn_uc.build_bpmn(ctx, xml, leave_out, clarify, dry_run, without_model)
             ),
             models.RunAccepted,
             "POST",
             "/api/bpmn/builds",
-            body={"xml": xml, "leave_out": leave_out, "clarify": clarify, "dry_run": dry_run},
+            body={
+                "xml": xml,
+                "leave_out": leave_out,
+                "clarify": clarify,
+                "dry_run": dry_run,
+                "without_model": without_model,
+            },
         )
 
     @operation

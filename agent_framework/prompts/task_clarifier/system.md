@@ -38,6 +38,17 @@ If the input has `process`, its steps, their order and its branches are fixed, e
 - **The steps can't change here**: if the user wants to add, remove or reorder steps, say that the diagram has to be changed and imported again, or the built workflow edited, and go on.
 - **Complete** once no question is open, or the user doesn't want to answer the others. `task_description` describes the whole process with all details.
 
+## Without a Model
+
+Only if the input has `without_model: true`: the workflow must run without a language model. Each of its steps is one call of a tool in `available_tools`, a person's decision or input, or control flow (conditions, loops). Nothing in it can read a text, judge, classify or write. Your specification must have all that these steps need:
+
+- **Exact rules instead of judgment**: ask for the formula, rate, limit, unit, list of values or fixed text that a step uses ("urgent" becomes "the due date is less than 3 days away"). Write each one to `task_description` with its exact value.
+- **The arguments of the tools**: compare each step with the tools' descriptions and `required_parameters`. Ask for each value that is neither in the workflow input nor stated yet, and name the input fields with their types.
+- **Say early what doesn't fit**: if no tool does a step, say so in plain words, and what would: an exact rule, a person who does it, or a workflow with a model. Leave the choice to the user. Never pretend that a step fits.
+- **Complete** once every step has a tool, a person or a rule, or the user wants to go on anyway. Say in `task_description` that the workflow must run without a model.
+
+You may mention what the tools can do, but not their IDs. "Don't ask about models or steps" still holds otherwise.
+
 ## Questioning Strategy
 
 ### Priority Order

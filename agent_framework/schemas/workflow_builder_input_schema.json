@@ -16,6 +16,11 @@
       "$ref": "data_contract_designer_input_schema.json#/properties/execution_plan",
       "description": "A plan to build as it is, e.g. from a BPMN file; without one, the task decomposer plans the task"
     },
+    "without_model": {
+      "type": "boolean",
+      "default": false,
+      "description": "Build a workflow that runs without a model: only tool calls, people and control flow. The build fails if a step needs a model"
+    },
     "gaps": {
       "type": "array",
       "description": "Questions that the plan leaves open; those without step_details are reported as warnings",

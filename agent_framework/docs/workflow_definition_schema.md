@@ -457,10 +457,12 @@ The function is called as `fn(input_data, context)` (sync or async) with the nod
 
 Built-in functions (`agent_framework/core/functions.py`):
 
-- `assemble_workflow`: assembles a workflow definition from the [workflow builder's](../../docs/guide/building-workflows.md) outputs (`task_clarifier_output`, `decomposition`, `contracts`, `subtask_results`), validates it and checks its tools; returns `workflow_definition` and `validation` (`is_valid`, `errors`). An invalid definition fails the node with both kept.
+- `assemble_workflow`: assembles a workflow definition from the [workflow builder's](../../docs/guide/building-workflows.md) outputs (`task_clarifier_output`, `decomposition`, `contracts`, `subtask_results`), validates it and checks its tools; with `without_model`, a step that needs a model is an error; returns `workflow_definition` and `validation` (`is_valid`, `errors`). An invalid definition fails the node with both kept.
 - `plan_batches` and `join_contracts`: the workflow builder's batches of a large plan's steps for the data contract designer, and its joined answers with each step's `position_in_workflow` and `data_flow` filled in
 - `first_given`: the first of its inputs, in their order, that isn't empty (else `{}`); fails without any input
-- `choose_plan`: the workflow builder's plan: `given`, else `decomposed`. To a given plan it adds `step_details` (`step_id`, `details`), and `gaps` (`step_id`, `question`) without details are reported as warnings. Its `agent_tools` says whether the run has tools and a model with `function_calling`
+- `choose_plan`: the workflow builder's plan: `given`, else `decomposed`. To a given plan it adds `step_details` (`step_id`, `details`), and `gaps` (`step_id`, `question`) without details are reported as warnings; `assigned_tools` (`subtask_id`, `tool` or `reason`) are the tools of its steps. It fails for a plan without steps, and `without_model` for one with subtasks if the run has no tools. Its `agent_tools` says whether the run has tools and a model with `function_calling`
+- `steps_without_tool`: the subtasks of a `given` plan that still need a tool for a workflow `without_model`
+- `subtasks_for_models`: the subtasks that the workflow builder makes a prompt for, i.e. not those that become tool nodes; none `without_model`
 - `check_items`: takes the `results` of a loop whose body nodes have the error handling `skip`, and fails if an item failed (one of its nodes has no output), e.g. `2 of 20 items failed`. The loop then still runs every item, but the workflow doesn't hide a failure.
 
 ### Tool Node
@@ -498,7 +500,7 @@ Runs another workflow, e.g. one prebuilt workflow after another:
   "node_type": "workflow",
   "dependencies": [],
   "input_mapping": { "message": { "from": "workflow_input.message" } },
-  "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.1.0" }
+  "workflow_config": { "workflow": "prebuilt:clarify_task.json", "version": "2.2.0" }
 }
 ```
 

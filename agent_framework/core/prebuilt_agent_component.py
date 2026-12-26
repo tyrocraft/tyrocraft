@@ -17,6 +17,7 @@ AvailablePrebuiltComponents = Literal[
     "data_contract_designer",
     "model_recommender",
     "method_recommender",
+    "tool_assigner",
     "tool_selector",
     "chain_of_thought_prompt_builder",
     "create_prompt_builder",

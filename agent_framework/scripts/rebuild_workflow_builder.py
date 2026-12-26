@@ -10,10 +10,11 @@ The workflow structure implements:
   model recommender and the tools the planning steps and the tool selector choose from are the run's
   available ones (``available.models`` / ``available.tools``), and their output
   schemas allow only those IDs (``x-available``; see agent_framework.core.availability)
-- decompose_task → batches
+- decompose_task → plan → batches; a given plan skips decompose_task, and for a workflow without
+  a model assign_tools finds the tools of its steps
 - design_batches (loop for_each; one iteration unless the plan is large): design_contracts →
   contracts (joins the answers)
-- subtask_processing (loop for_each)
+- for_models → subtask_processing (loop for_each over the subtasks that aren't one tool call)
   - loop_body: method_recommender → tool_selector (only with tools) → switch (runs only the selected
     prompt builder) → model_recommender
 - assemble: a function node (the built-in ``assemble_workflow``) that assembles the
@@ -201,6 +202,7 @@ class WorkflowBuilder:
             input_mapping={
                 "task_description": {"from": "workflow_input.task_clarifier_output"},
                 "available_tools": {"from": "available.tools"},
+                "without_model": {"from": "workflow_input.without_model", "optional": True},
             },
             consumed_by=["plan"],
             model_requirements={
@@ -231,9 +233,74 @@ class WorkflowBuilder:
             "conditional_config": {
                 "condition": "workflow_input.execution_plan == null",
                 "if_true": "decompose_task",
+                "if_false": "without_tool",
             },
             "output_mapping": {"consumed_by": [], "is_workflow_output": False},
         }
+
+    def build_tool_assignment(self) -> List[Dict[str, Any]]:
+        """Build the nodes that find tools for a given plan's steps, if no model may do them."""
+        return [
+            {
+                "node_id": "without_tool",
+                "node_type": "function",
+                "name": "Steps Without a Tool",
+                "description": "The steps of the given plan that need a tool: none, unless the workflow must run without a model.",
+                "dependencies": [],
+                "input_mapping": {
+                    "given": {"from": "workflow_input.execution_plan"},
+                    "step_details": {
+                        "from": "workflow_input.task_clarifier_output.step_details",
+                        "optional": True,
+                    },
+                    "without_model": {"from": "workflow_input.without_model", "optional": True},
+                    "available_tools": {"from": "available.tools"},
+                },
+                "function_config": {"function": "steps_without_tool"},
+                "error_handling": {"strategy": "fail"},
+                "output_mapping": {"consumed_by": ["assign_tools"], "is_workflow_output": False},
+            },
+            {
+                "node_id": "needs_tools",
+                "node_type": "conditional",
+                "name": "Needs Tools",
+                "description": "Assign tools only if steps of the given plan need one.",
+                "dependencies": ["needs_plan"],
+                "conditional_config": {
+                    "condition": "without_tool.output.steps",
+                    "if_true": "assign_tools",
+                },
+                "output_mapping": {"consumed_by": [], "is_workflow_output": False},
+            },
+            self.build_prebuilt_component_node(
+                node_id="assign_tools",
+                component_name="tool_assigner",
+                name="Tool Assignment",
+                description="Find the tool that does each step of the given plan in one call.",
+                dependencies=["without_tool"],
+                input_mapping={
+                    "steps": {"from": "without_tool.output.steps"},
+                    "execution_plan": {"from": "without_tool.output.execution_plan"},
+                    "task_context": {
+                        "from": "workflow_input.task_clarifier_output.task_specification"
+                    },
+                    "available_tools": {"from": "available.tools"},
+                },
+                consumed_by=["plan"],
+                model_requirements={
+                    "required_capabilities": ["reasoning", "json_output"],
+                    "reasoning_depth": "advanced",
+                    "structured_output": "json_schema",
+                },
+                execution_config={"temperature": 0.2, "max_tokens": 16000},
+                orchestration_hints={
+                    "can_fail_gracefully": False,
+                    "critical_for_success": True,
+                    "parallel_candidate": False,
+                },
+                timeout={"value": 420, "unit": "seconds"},
+            ),
+        ]
 
     def build_plan_node(self) -> Dict[str, Any]:
         """Build the function node with the plan to build: the given or the decomposer's."""
@@ -242,7 +309,7 @@ class WorkflowBuilder:
             "node_type": "function",
             "name": "Plan",
             "description": "The given execution plan, else the task decomposer's.",
-            "dependencies": ["needs_plan"],
+            "dependencies": ["needs_plan", "needs_tools"],
             "input_mapping": {
                 "given": {"from": "workflow_input.execution_plan", "optional": True},
                 "decomposed": {"from": "decompose_task.output.execution_plan", "optional": True},
@@ -251,11 +318,19 @@ class WorkflowBuilder:
                     "optional": True,
                 },
                 "gaps": {"from": "workflow_input.gaps", "optional": True},
+                "assigned_tools": {"from": "assign_tools.output.assignments", "optional": True},
+                "without_model": {"from": "workflow_input.without_model", "optional": True},
             },
             "function_config": {"function": "choose_plan"},
             "error_handling": {"strategy": "fail"},
             "output_mapping": {
-                "consumed_by": ["batches", "design_contracts", "contracts", "assemble"],
+                "consumed_by": [
+                    "batches",
+                    "design_contracts",
+                    "contracts",
+                    "for_models",
+                    "assemble",
+                ],
                 "is_workflow_output": False,
             },
         }
@@ -304,7 +379,7 @@ class WorkflowBuilder:
                 "function_config": {"function": "join_contracts"},
                 "error_handling": {"strategy": "fail"},
                 "output_mapping": {
-                    "consumed_by": ["subtask_processing", "assemble"],
+                    "consumed_by": ["for_models", "assemble"],
                     "is_workflow_output": False,
                 },
             },
@@ -513,6 +588,24 @@ class WorkflowBuilder:
             "output_mapping": {"consumed_by": ["model_recommender"], "is_workflow_output": False},
         }
 
+    def build_for_models_node(self) -> Dict[str, Any]:
+        """Build the function node with the subtasks that get a prompt and a model."""
+        return {
+            "node_id": "for_models",
+            "node_type": "function",
+            "name": "Subtasks for Models",
+            "description": "The subtasks that a model does: those that are one tool call need no prompt and no model.",
+            "dependencies": ["plan", "design_batches", "contracts"],
+            "input_mapping": {
+                "decomposition": {"from": "plan.output"},
+                "contracts": {"from": "contracts.output"},
+                "without_model": {"from": "workflow_input.without_model", "optional": True},
+            },
+            "function_config": {"function": "subtasks_for_models"},
+            "error_handling": {"strategy": "fail"},
+            "output_mapping": {"consumed_by": ["subtask_processing"], "is_workflow_output": False},
+        }
+
     def build_subtask_processing_loop(self) -> Dict[str, Any]:
         """Build the loop node that iterates over subtasks.
 
@@ -525,11 +618,11 @@ class WorkflowBuilder:
             "node_id": "subtask_processing",
             "node_type": "loop",
             "name": "Subtask Processing Loop",
-            "description": "Process each subtask: recommend method, build prompt, select model. Executes nodes sequentially via data flow dependencies.",
-            "dependencies": ["design_batches", "contracts"],
+            "description": "Process each subtask that a model does: recommend method, build prompt, select model. Executes nodes sequentially via data flow dependencies.",
+            "dependencies": ["for_models"],
             "loop_config": {
                 "condition_type": "for_each",
-                "iterate_over": "contracts.output.enriched_subtasks",
+                "iterate_over": "for_models.output.subtasks",
                 "loop_body": [
                     "method_recommender",
                     "select_tools_if_available",
@@ -565,6 +658,7 @@ class WorkflowBuilder:
                 "decomposition": {"from": "plan.output"},
                 "contracts": {"from": "contracts.output"},
                 "subtask_results": {"from": "subtask_processing.output"},
+                "without_model": {"from": "workflow_input.without_model", "optional": True},
             },
             "function_config": {"function": "assemble_workflow"},
             "error_handling": {"strategy": "fail"},
@@ -585,9 +679,11 @@ class WorkflowBuilder:
             # Main workflow nodes
             self.build_needs_plan_node(),
             self.build_decompose_task_node(),
+            *self.build_tool_assignment(),
             self.build_plan_node(),
             *self.build_design_loop(),
             self.build_design_contracts_node(),
+            self.build_for_models_node(),
             # Loop structure (contains nodes directly in loop_body)
             self.build_subtask_processing_loop(),
             # Nodes inside the loop body
@@ -623,8 +719,8 @@ class WorkflowBuilder:
             "$schema": "http://json-schema.org/draft-07/schema#",
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
-            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
-            "version": "4.7.0",
+            "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks that a model does; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models and tools it chooses from are the run's available ones.",
+            "version": "4.8.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
@@ -686,7 +782,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "4.7.0",
+                "version": "4.8.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

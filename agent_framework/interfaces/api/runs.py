@@ -85,7 +85,9 @@ async def start_build(request: Request, ctx: Ctx) -> RunAccepted:
         StartBuildRequest,
         BadRequest('Send {"task": {<task clarifier output>}, "dry_run": false}'),
     )
-    run_id = await run_in_threadpool(runs_uc.start_build, ctx, build.task, build.dry_run)
+    run_id = await run_in_threadpool(
+        runs_uc.start_build, ctx, build.task, build.dry_run, None, build.without_model
+    )
     return RunAccepted(run_id=run_id)
 
 
@@ -103,7 +105,13 @@ async def build_bpmn(request: Request, ctx: Ctx) -> RunAccepted:
     """Build a workflow from a BPMN file, as a recorded run of the workflow builder."""
     build = await request_model(request, BuildBpmnRequest)
     run_id = await run_in_threadpool(
-        bpmn_uc.build_bpmn, ctx, build.xml, build.leave_out, build.clarify, build.dry_run
+        bpmn_uc.build_bpmn,
+        ctx,
+        build.xml,
+        build.leave_out,
+        build.clarify,
+        build.dry_run,
+        build.without_model,
     )
     return RunAccepted(run_id=run_id)
 

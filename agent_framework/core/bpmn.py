@@ -211,11 +211,8 @@ class _Reader:
         self._plan(graph)
         if len(self._subtasks) > MAX_TASKS:
             raise BpmnError(f"The process has more than {MAX_TASKS} tasks")
-        if not self._subtasks:
-            raise BpmnError(
-                "Every step of the process is done by a person or can't be converted: a "
-                "workflow needs at least one task of another type than user task"
-            )
+        if not self._subtasks and not any(c["type"] == "input" for c in self._controls):
+            raise BpmnError("The process has no task that can be converted")
         for message in self.unsupported:
             self._controls.append(
                 {

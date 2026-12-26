@@ -839,12 +839,17 @@ def given_task(name: str, description: str, clarifications: List[Dict[str, str]]
 
 
 def start_build(
-    ctx: "AppContext", task: Record, dry_run: bool = False, given: Optional[Record] = None
+    ctx: "AppContext",
+    task: Record,
+    dry_run: bool = False,
+    given: Optional[Record] = None,
+    without_model: bool = False,
 ) -> str:
     """Queue a run of the prebuilt workflow builder on a clarified task; its run ID.
 
     With ``given`` (``execution_plan``, ``gaps``) the builder builds that plan instead of
-    planning the task.
+    planning the task. ``without_model``: the workflow must run without a model, else the
+    build fails.
     A build that fails before its first node (no models, MCP servers, ...) is a
     failed run; with this process's worker, that raises ``Invalid``.
 
@@ -870,7 +875,11 @@ def start_build(
     run_id = _queue_run(
         ctx,
         builder,
-        {"task_clarifier_output": task, **(given or {})},
+        {
+            "task_clarifier_output": task,
+            **(given or {}),
+            **({"without_model": True} if without_model else {}),
+        },
         dry_run,
     )
     run = WorkflowStatusLogger(store=ctx.run_store()).get_run(run_id, include_nodes=False)

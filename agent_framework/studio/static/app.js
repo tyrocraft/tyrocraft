@@ -3101,12 +3101,13 @@ function renderImportBpmn() {
     placeholder: "Upload a .bpmn file, drop it here, or paste its XML." });
   const outcome = el("div", { role: "status" });
   const refused = el("div", { role: "status" });
+  const withoutModel = el("input", { type: "checkbox" });
   const list = (title, items, attrs = {}) => (items.length
     ? [el("h4", {}, title), el("ul", attrs, items.map((item) => el("li", {}, item)))] : null);
   const build = async (event, xml, leaveOut, clarify) => {
     const button = event.currentTarget;
     button.disabled = true;
-    const { response, body } = await postJson("api/bpmn/builds", { xml, leave_out: leaveOut, clarify });
+    const { response, body } = await postJson("api/bpmn/builds", { xml, leave_out: leaveOut, clarify, without_model: withoutModel.checked });
     if (response.ok) location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
     else {
       button.disabled = false;
@@ -3133,6 +3134,8 @@ function renderImportBpmn() {
       list("Good to know", body.warnings),
       list("Left open", body.questions),
       el("p", { class: "muted small" }, "The workflow builder adds the instructions, the data passed between the steps and the models."),
+      el("label", { class: "check field", title: "Every step must be one tool call, done by a person or control flow. The build fails if one needs a model, and says why." },
+        withoutModel, " Must run without a model"),
       el("div", { class: "create-actions" },
         el("button", { type: "button", class: "primary", onclick: (event) => build(event, xml, lacking, true) },
           lacking ? "Clarify and build without them" : "Clarify and build"),

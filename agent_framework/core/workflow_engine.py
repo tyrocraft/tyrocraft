@@ -530,6 +530,7 @@ class WorkflowEngine:
         available_models: Optional[List[Dict[str, Any]]] = None,
         run_id: Optional[str] = None,
         execution_plan: Optional[Dict[str, Any]] = None,
+        without_model: bool = False,
     ) -> WorkflowExecutionResult:
         """Build a new workflow from task clarifier output.
 
@@ -571,6 +572,9 @@ class WorkflowEngine:
             run_id: The meta-workflow run's id (see :meth:`execute_async`)
             execution_plan: A plan to build as it is, instead of the task
                 decomposer's, e.g. of :func:`~agent_framework.core.bpmn.read_bpmn`
+            without_model: Build a workflow that runs without an LLM client: only tool
+                calls, people and control flow. The build fails if a step needs a
+                model; the errors name each such step and why
 
         Returns:
             WorkflowExecutionResult whose output holds ``workflow_definition`` and
@@ -612,6 +616,7 @@ class WorkflowEngine:
             workflow_input={
                 "task_clarifier_output": task_clarifier_output,
                 **({"execution_plan": execution_plan} if execution_plan else {}),
+                **({"without_model": True} if without_model else {}),
             },
             timeout_seconds=timeout_seconds,
             run_id=run_id,

@@ -30,7 +30,7 @@ COMPONENT_CLASSES = _component_classes()
 
 
 def test_all_bundled_components_are_covered() -> None:
-    assert len(COMPONENT_CLASSES) == 15
+    assert len(COMPONENT_CLASSES) == 16
 
 
 def test_every_component_has_its_own_bundled_name() -> None:

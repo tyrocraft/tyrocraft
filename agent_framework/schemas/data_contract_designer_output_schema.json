@@ -15,12 +15,17 @@
       ]
     },
     "enriched_subtasks": {
-      "type": "array",
-      "description": "Subtasks from task_decomposer enriched with data contracts and orchestration hints",
-      "minItems": 1,
-      "items": {
-        "$ref": "common/subtask.json#/$defs/designed_subtask"
-      }
+      "description": "Subtasks from task_decomposer enriched with data contracts and orchestration hints (empty for a plan without subtasks)",
+      "anyOf": [
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "common/subtask.json#/$defs/designed_subtask"
+          }
+        },
+        { "type": "array", "maxItems": 0 }
+      ]
     },
     "control_flow": {
       "type": "array",
