@@ -2495,6 +2495,63 @@ def test_mappings_with_fixed_values_are_renamed_shown_and_edited() -> None:
 
 
 @needs_node
+def test_reading_a_node_makes_it_a_dependency() -> None:
+    def added(entry: Dict[str, Any], node_id: str) -> Tuple[Any, bool]:
+        nodes = [
+            {"node_id": "load"},
+            {"node_id": "each", "node_type": "loop", "loop_config": {"loop_body": ["one", "all"]}},
+            {"node_id": "one"},
+            {"node_id": "all", "node_type": "group", "group_nodes": ["two", "three"]},
+            {"node_id": "two"},
+            {"node_id": "three"},
+            {"node_id": "end", "dependencies": ["each"]},
+        ]
+        definition, [changed] = _edit({"nodes": nodes}, ["connectReads", entry, node_id])
+        found = {n["node_id"]: n.get("dependencies", []) for n in definition["nodes"]}
+        return found[node_id], changed
+
+    assert added({"from": "load.output.x"}, "end") == (["each", "load"], True)
+    text = {"value": [r"\${one.output} ${load.output.x} ${load.output.y}"]}
+    assert added(text, "end") == (["each", "load"], True)
+    assert added({"from": "each.output"}, "end") == (["each"], False)
+    for path in ("workflow_input.load", "end.output", "ghost.output", "load", ""):
+        expected = (["each", "load"], True) if path == "load" else (["each"], False)
+        assert added({"from": path}, "end") == expected
+    # In a loop, its item and steps are there anyway, but not a step of the same group
+    for path in ("each_current_item.output", "one.output"):
+        assert added({"from": path}, "two") == ([], False)
+    assert added({"from": "three.output"}, "two") == (["three"], True)
+    assert added({"from": "load.output"}, "two") == (["load"], True)
+
+
+@needs_node
+def test_a_node_offers_the_names_of_its_inputs() -> None:
+    script = """
+    const edit = require(process.argv[1]);
+    const [nodes, tools] = JSON.parse(process.argv[2]);
+    process.stdout.write(JSON.stringify(nodes.map((node) => edit.inputNames(node, tools))));"""
+    schema = {"properties": {"a": {}, "b": {}}, "required": ["b", "undeclared"]}
+    tool = {"tool_id": "s/t", "parameters": ["x", "y"], "required_parameters": ["y"]}
+    nodes = [
+        {"node_type": "task", "agent_component": {"input_schema": {"inline": schema}}},
+        {"node_type": "task", "agent_component": {"input_schema": {"file_path": "x.json"}}},
+        {"node_type": "tool", "tool_config": {"server": "s", "tool": "t"}},
+        {"node_type": "tool", "tool_config": {"server": "s", "tool": "other"}},
+        {"node_type": "human"},
+    ]
+    import subprocess
+
+    done = subprocess.run(
+        ["node", "-e", script, str(STATIC_DIR / "edit.js"), json.dumps([nodes, [tool]])],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert json.loads(done.stdout) == [["b", "a"], [], ["y", "x"], [], []]
+
+
+@needs_node
 def test_delete_and_duplicate_keep_a_workflow_valid(edit_client: TestClient) -> None:
     task = _template("task")
     definition, _ = _edit(

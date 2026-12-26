@@ -2502,9 +2502,12 @@ const [url, definition, shots] = process.argv.slice(1);
   const out = { type: await card.locator(".mapping-row").first().innerText() };
   await card.getByLabel("expressions: value").fill('["${load.output.sum} * 2"]');
   await card.getByLabel("expressions: value").press("Tab");
+  const load = card.getByRole("checkbox", { name: "load", exact: true });
+  await load.uncheck();
   await card.getByRole("button", { name: "Add an input" }).click();
   await card.getByLabel("input: path").fill("load.output.count");
   await card.getByLabel("input: path").press("Tab");
+  out.connected = await load.isChecked();
   await card.getByLabel("input: transform").fill("length");
   await card.getByLabel("input: transform").press("Tab");
   await card.getByLabel("input: copied or fixed").selectOption("value");
@@ -2514,6 +2517,11 @@ const [url, definition, shots] = process.argv.slice(1);
   out.edited = await mapping();
   await card.getByRole("button", { name: "Remove input count" }).click();
   out.removed = await mapping();
+  await page.locator('.diagram .node[data-id="load"]').click();
+  const other = page.locator('.node-card[data-node="load"]');
+  await other.locator('datalist[id^="inputs-"] option').first().waitFor({ state: "attached" });
+  await other.getByRole("button", { name: "Add an input" }).click();
+  out.offered = await other.getByLabel("Input name").nth(1).inputValue();
   await page.goto(`${url}/#/workflows/mapped.json?tab=plan`);
   await page.locator(".plan-node", { hasText: "total" }).first().click();
   out.shown = await page.locator(".plan-inputs").innerText();
@@ -2526,6 +2534,7 @@ const [url, definition, shots] = process.argv.slice(1);
 
 @pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
 def test_inputs_are_edited_in_the_node_forms_and_shown_in_the_plan(tmp_path: Path) -> None:
+    from agent_framework.basic_tools_server import build_server
     from agent_framework.tests.test_mappings import tool, workflow
 
     formula = {"value": ["(${load.output.sum}) * 1.19"]}
@@ -2537,7 +2546,8 @@ def test_inputs_are_edited_in_the_node_forms_and_shown_in_the_plan(tmp_path: Pat
     (tmp_path / "workflows" / "mapped.json").write_text(json.dumps(definition))
     store = tmp_path / "status.json"
     store.write_text("{}")
-    with _serving(create_app(store, tmp_path / "workflows")) as url:
+    servers = {"basic-tools": {"server": build_server()}}
+    with _serving(create_app(store, tmp_path / "workflows", mcp_servers=servers)) as url:
         shots = os.environ.get("STUDIO_SHOTS", "")
         done = subprocess.run(
             ["node", "-e", _INPUTS_SCRIPT, url, json.dumps(definition), shots],
@@ -2551,6 +2561,7 @@ def test_inputs_are_edited_in_the_node_forms_and_shown_in_the_plan(tmp_path: Pat
     assert out["failures"] == [] and "list" in out["type"]
     expressions = {"value": ["${load.output.sum} * 2"]}
     count = {"value": "${load.output.count}", "transform": "length"}
+    assert out["connected"] and out["offered"] == "percentiles"
     assert out["edited"] == {"expressions": expressions, "count": count}
     assert out["removed"] == {"expressions": expressions}
     assert out["shown"] == 'expressions ← ["(${load.output.sum}) * 1.19"]'

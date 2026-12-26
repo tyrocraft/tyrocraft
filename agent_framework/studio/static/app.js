@@ -2370,6 +2370,13 @@ function nodeForms(definition, commit, openCards) {
   const inputsField = (node) => {
     const mapping = node.input_mapping || {};
     const listId = `sources-${node.node_id}`;
+    const nameList = el("datalist", { id: `inputs-${node.node_id}` });
+    let unused = [];
+    const offerNames = (tools) => {
+      unused = WorkflowEdit.inputNames(node, tools).filter((name) => !(name in mapping));
+      fill(nameList, unused.map((name) => el("option", { value: name })));
+    };
+    if (node.node_type === "tool") listedTools().then(({ tools }) => offerNames(tools)); else offerNames();
     const rename = (name, input) => {
       const to = input.value.trim();
       if (!to || (to !== name && to in mapping)) {
@@ -2383,7 +2390,7 @@ function nodeForms(definition, commit, openCards) {
     const row = ([name, entry]) => {
       if (!entry || typeof entry !== "object") return el("p", { class: "muted" }, `${name}: edit it in the JSON`);
       const fixed = "value" in entry;
-      const label = el("input", { type: "text", class: "mono", "aria-label": "Input name", onchange: () => rename(name, label) });
+      const label = el("input", { type: "text", class: "mono", list: nameList.id, "aria-label": "Input name", onchange: () => rename(name, label) });
       label.value = name;
       const kind = el("select", { "aria-label": `${name}: copied or fixed`, onchange: () => {
         mapping[name] = WorkflowEdit.switchMapping(entry);
@@ -2401,7 +2408,7 @@ function nodeForms(definition, commit, openCards) {
         onchange: () => {
           if (fixed) entry.value = WorkflowEdit.parseValue(input.value); else entry.from = input.value.trim();
           describe();
-          commit();
+          commit({ redraw: WorkflowEdit.connectReads(definition, entry, node.node_id) });
         } });
       input.value = fixed ? WorkflowEdit.valueText(entry.value) : entry.from ?? "";
       const transform = el("input", { type: "text", class: "mono", placeholder: "transform, e.g. *.name", "aria-label": `${name}: transform`,
@@ -2422,11 +2429,11 @@ function nodeForms(definition, commit, openCards) {
             commit({ redraw: true });
           } }, icon("bin"))));
     };
-    return el("fieldset", { class: "field" }, el("legend", {}, "Inputs (input_mapping)"),
+    return el("fieldset", { class: "field" }, el("legend", {}, "Inputs (input_mapping)"), nameList,
       el("datalist", { id: listId }, WorkflowEdit.sourcePaths(definition, node.node_id).map((path) => el("option", { value: path }))),
       Object.entries(mapping).map(row),
       el("div", {}, el("button", { type: "button", class: "link", onclick: () => {
-        let name = "input";
+        let name = unused[0] || "input";
         for (let number = 2; name in mapping; number += 1) name = `input_${number}`;
         node.input_mapping = { ...mapping, [name]: { from: "workflow_input" } };
         commit({ redraw: true });

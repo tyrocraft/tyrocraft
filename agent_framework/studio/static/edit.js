@@ -53,6 +53,41 @@
     return null;
   }
 
+  // Makes node id depend on the nodes that a mapping entry reads: but for itself and the steps
+  // of a loop around it, which it can read without. Returns whether that added any.
+  function connectReads(definition, mapping, id) {
+    const paths = [];
+    if ("value" in mapping) changeTemplates(mapping.value, (path) => { paths.push(path); return path; });
+    else paths.push(String(mapping.from ?? ""));
+    const body = new Set(definition.nodes.filter((node) => node?.node_type === "loop" && isInside(definition, id, node.node_id))
+      .flatMap((node) => node.loop_config?.loop_body || []));
+    const roots = new Set(paths.map((path) => path.split(".")[0]).filter((root) => !body.has(root)));
+    return [...roots].filter((root) => connect(definition, root, id) === null).length > 0;
+  }
+
+  // Whether node id is in a container, directly or in one inside it
+  function isInside(definition, id, container) {
+    const seen = new Set();
+    for (let outer = containerOf(definition, id); outer !== null && !seen.has(outer); outer = containerOf(definition, outer)) {
+      if (outer === container) return true;
+      seen.add(outer);
+    }
+    return false;
+  }
+
+  // The inputs a node takes: its tool's parameters (tools: GET api/tools), else the fields of
+  // its inline input schema; the required ones first
+  function inputNames(node, tools = []) {
+    if (node.node_type === "tool") {
+      const tool = tools.find(({ tool_id: id }) => id === `${node.tool_config?.server}/${node.tool_config?.tool}`);
+      return [...new Set([...(tool?.required_parameters || []), ...(tool?.parameters || [])])];
+    }
+    const schema = node.agent_component?.input_schema?.inline;
+    const names = Object.keys(schema?.properties || {});
+    const required = Array.isArray(schema?.required) ? schema.required : [];
+    return [...names.filter((name) => required.includes(name)), ...names.filter((name) => !required.includes(name))];
+  }
+
   // Removes to's dependency on from. Returns whether there was one.
   function disconnect(definition, from, to) {
     const target = nodeOf(definition, to);
@@ -299,7 +334,7 @@
 
   const api = {
     MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, copyNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems, memoryOf, setMemory,
-    valueText, parseValue, mappingText, switchMapping, sourcePaths,
+    valueText, parseValue, mappingText, switchMapping, sourcePaths, connectReads, inputNames,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WorkflowEdit = api;
