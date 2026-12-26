@@ -556,6 +556,70 @@ def test_a_cancel_request_stops_all_running_iterations(
     assert not [n for n in records if n["status"] == "running"]
 
 
+def test_a_cancel_request_waits_until_the_iterations_ends_are_recorded(
+    tmp_path: Path, store: TinyDBEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop doesn't cancel iterations again that the request already stopped (#470)."""
+    monkeypatch.setattr(workflow_engine, "CANCEL_POLL_SECONDS", 0.01)
+    iterations: List[Any] = []  # their tasks
+    all_run, may_write = threading.Event(), threading.Event()
+    writing = threading.Semaphore(0)
+    node_finished, stop_nodes = WorkflowStatusLogger.node_finished, NodeExecutor._stop_nodes
+
+    async def hang(*_: Any) -> Dict[str, Any]:
+        iterations.append(asyncio.current_task())
+        if len(iterations) == 3:
+            all_run.set()
+        await asyncio.Event().wait()
+        return {}
+
+    def slow_write(*args: Any, **kwargs: Any) -> None:
+        writing.release()
+        may_write.wait(10)
+        node_finished(*args, **kwargs)
+
+    def stop_the_loop_last(executor: NodeExecutor) -> None:
+        # Else their order in the set decides whether a second cancel does any harm
+        tasks = executor._tasks
+        executor._tasks = set(iterations)
+        stop_nodes(executor)
+        executor._tasks = tasks
+        stop_nodes(executor)
+
+    monkeypatch.setattr(WorkflowStatusLogger, "node_finished", slow_write)
+    monkeypatch.setattr(NodeExecutor, "_stop_nodes", stop_the_loop_last)
+    engine = _engine(tmp_path, ItemClient(), store)  # type: ignore[arg-type]
+    engine._escalations = escalations = EscalationStore(store)
+    engine.register_function("f", hang)
+    workflow = _workflow(_loop("l", ["f"], max_parallel_iterations=3), _function("f"))
+
+    async def main() -> Any:
+        run = asyncio.create_task(engine.execute_async(workflow, {"items": [0, 1, 2]}, run_id="r1"))
+        try:
+            assert await asyncio.to_thread(all_run.wait, 10)
+            await asyncio.to_thread(escalations.cancel_run, "r1", "kim")
+            for _ in iterations:
+                assert await asyncio.to_thread(writing.acquire, timeout=5)
+            for _ in range(10):  # a second cancel would end them within a few loop steps
+                await asyncio.sleep(0)
+            assert not any(task.done() for task in iterations)
+        finally:
+            may_write.set()
+        await run
+        return plain(WorkflowStatusLogger(store=store).get_node_runs("r1"))
+
+    records = asyncio.run(main())
+
+    ended = sorted((n["node_id"], n["loop_iteration"] or 0, n["error_type"]) for n in records)
+    cancelled = "WorkflowCancelledError"
+    assert ended == [
+        ("f", 0, cancelled),
+        ("f", 1, cancelled),
+        ("f", 2, cancelled),
+        ("l", 0, cancelled),
+    ]
+
+
 def _lose_with_a_gap(tmp_path: Path, store: TinyDBEngine, workflow: Dict[str, Any]) -> None:
     """Lose the worker while ``b`` of item 1 runs; the iterations of items 0, 2 and 3 have
     finished."""
