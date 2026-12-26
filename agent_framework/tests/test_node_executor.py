@@ -541,14 +541,13 @@ class TestLoopNodeExecution:
     def test_accumulate_results(self, node_executor, loop, setting, kept):
         """Without it, the output holds the last iteration only; max_iterations and the
         iterations' numbers (0, 1, ...) don't depend on it."""
+        repeats = loop["condition_type"] == "until_success"
 
         def run_body(nodes, strategy):
-            output = {"n": current_loop_iteration.get()}
-            return [
-                NodeExecutionResult(
-                    node_id="body", node_type="task", output=output, success=False, error="no"
-                )
-            ]
+            n = current_loop_iteration.get()
+            if repeats and n == 0:
+                raise ValueError("no")
+            return [NodeExecutionResult(node_id="body", node_type="task", output={"n": n})]
 
         node_executor.set_group_executor(run_body)
         config = {**loop, **setting, "loop_body": ["body"], "max_iterations": 2}
@@ -557,7 +556,9 @@ class TestLoopNodeExecution:
             {"node_id": "loop", "node_type": "loop", "loop_config": config}
         )
 
-        assert result.output == {"iterations": 2, "results": [{"body": {"n": n}} for n in kept]}
+        # A failed iteration's entry is empty
+        results = [{} if repeats and n == 0 else {"body": {"n": n}} for n in kept]
+        assert result.output == {"iterations": 2, "results": results}
         assert result.metadata["actual_iterations"] == 2
 
     def test_accumulate_results_false_without_iterations(self, node_executor):

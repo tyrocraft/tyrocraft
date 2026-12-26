@@ -67,6 +67,7 @@ from .node_executor import (
     call_hook,
     timeout_to_seconds,
 )
+from .nodes.base import _STOP_ERRORS, _finished_members
 from .prompt_loader import PromptLoader
 from .result_aggregator import ResultAggregator
 from .resume import Resumption
@@ -1540,7 +1541,7 @@ class WorkflowEngine:
     async def _run_child_node(self, node_id: str) -> NodeExecutionResult:
         """Run a member of a group or loop body, or restore it from its checkpoint
         (keyed by its path: a container's children are checkpointed too, #294)."""
-        return await self._checkpointed(node_id, self._execute_single_node_by_id)
+        return await self._checkpointed(node_id, self._execute_member)
 
     async def _run_branch(
         self, decide: Callable[[], Dict[str, Any]]
@@ -1561,7 +1562,9 @@ class WorkflowEngine:
                 )
         if not decision["branch"]:
             return decision, None
-        return decision, await self._run_child_node(decision["branch"])
+        return decision, await self._checkpointed(
+            decision["branch"], self._execute_single_node_by_id
+        )
 
     async def _checkpointed(
         self, node_id: str, execute: Callable[[str], Awaitable[NodeExecutionResult]]
@@ -1709,14 +1712,21 @@ class WorkflowEngine:
 
     async def _set_attempt_aside(self, node: Dict[str, Any]) -> None:
         """Before a container is retried: it runs its children again, so what its failed
-        attempt checkpointed is no longer the run's state."""
-        if self._checkpoints is None or not get_child_node_ids(node):
+        attempt checkpointed is no longer the run's state (a parallel group keeps the
+        members that finished, see :meth:`_run_parallel_group`)."""
+        children = get_child_node_ids(node)
+        if self._checkpoints is None or not children:
             return
         path = path_key(current_path.get())
-        for restored in (self._restored, self._choices):
-            for key in [k for k in restored if k == path or k.startswith(f"{path}/")]:
-                del restored[key]
-        await report_status_async(self._checkpoints.new_attempt, self._run_id, path)
+        paths = [path]
+        if node.get("node_type") == "group" and node.get("group_execution") == "parallel":
+            finished = _finished_members.get() or {}
+            paths = [f"{path}/{child}" for child in children if child not in finished]
+        for path in paths:
+            for restored in (self._restored, self._choices):
+                for key in [k for k in restored if k == path or k.startswith(f"{path}/")]:
+                    del restored[key]
+            await report_status_async(self._checkpoints.new_attempt, self._run_id, path)
 
     async def _save_checkpoint(self, result: NodeExecutionResult, path: str) -> None:
         """Checkpoint a finished node under its path: its result and the outputs it
@@ -1807,23 +1817,40 @@ class WorkflowEngine:
                 metadata={"token_budget_exhausted": True},
             )
         except Exception as e:
-            cause = root_cause(e)
-            result = NodeExecutionResult(
-                node_id=node_id,
-                node_type=self._graph.get_node_type(node_id),
-                success=False,
-                error=str(e),
-                # A function's or child run's failure may keep an output to inspect
-                output=(
-                    (cause.output or {})
-                    if isinstance(cause, (FunctionError, ChildRunError))
-                    else {}
-                ),
-                # Tells a workflow node that this run (its child) must not be retried
-                metadata={"rejected": True} if is_rejection(e) else {},
-            )
+            result = self._failed_result(node_id, e)
         result.metadata["can_fail_gracefully"] = self._is_graceful_failure(node_id)
         return result
+
+    def _failed_result(self, node_id: str, error: Exception) -> NodeExecutionResult:
+        """The failed result of a node that raised ``error``."""
+        cause = root_cause(error)
+        return NodeExecutionResult(
+            node_id=node_id,
+            node_type=self._graph.get_node_type(node_id),
+            success=False,
+            error=str(error),
+            # A function's or child run's failure may keep an output to inspect
+            output=(
+                (cause.output or {}) if isinstance(cause, (FunctionError, ChildRunError)) else {}
+            ),
+            # Tells a workflow node that this run (its child) must not be retried
+            metadata={"rejected": True} if is_rejection(error) else {},
+        )
+
+    async def _execute_member(self, node_id: str) -> NodeExecutionResult:
+        """Execute a member of a group or loop body. As at the top level, the failure of
+        one that may fail gracefully is a failed result; any other is raised."""
+        try:
+            return await self._execute_single_node_by_id(node_id)
+        except (*_STOP_ERRORS, WorkflowValidationError):
+            raise
+        except Exception as e:
+            if not self._is_graceful_failure(node_id):
+                raise
+            logger.warning("Node '%s' failed, its container goes on without it: %s", node_id, e)
+            result = self._failed_result(node_id, e)
+            result.metadata["can_fail_gracefully"] = True
+            return result
 
     async def _execute_single_node_by_id(self, node_id: str) -> NodeExecutionResult:
         """Execute a single node by its ID.
@@ -1862,7 +1889,12 @@ class WorkflowEngine:
             strategy: Execution strategy (sequential or parallel); a sequential
                 group stops at the first failure that is not can_fail_gracefully
         Returns:
-            List of NodeExecutionResults of the nodes that ran
+            List of NodeExecutionResults of the nodes that ran. A failed one has
+            ``can_fail_gracefully`` in its metadata if the group goes on without it
+        Raises:
+            Exception: The error of the member that failed (of several in a parallel
+                group: one that stops the run, else a person's rejection, else none:
+                they are failed results)
         """
         results: List[NodeExecutionResult] = []
         # As at the top level, nodes run by another container in the same body
@@ -1876,46 +1908,52 @@ class WorkflowEngine:
             # nested nodes keep their parent for status logging)
             outcomes = await self._run_parallel_group(node_ids)
             for node_id, outcome in zip(node_ids, outcomes, strict=True):
-                if isinstance(
-                    outcome,
-                    (WorkflowTimeoutError, TokenBudgetExhaustedError, WorkflowCancelledError),
-                ):
-                    raise outcome
                 if isinstance(outcome, BaseException):
                     outcome = NodeExecutionResult(
                         node_id=node_id, node_type="unknown", success=False, error=str(outcome)
                     )
+                else:
+                    self._store_member_output(outcome)
                 results.append(outcome)
-                if outcome.success:
-                    self._router.store_output(node_id, outcome.output)
-            # A person's rejection propagates, as in a sequential group
-            for error in outcomes:
-                if isinstance(error, BaseException) and is_rejection(error):
-                    raise error
+            errors = [o for o in outcomes if isinstance(o, BaseException)]
+            stops = [e for e in errors if isinstance(e, _STOP_ERRORS)]
+            final: List[BaseException] = [*stops, *(e for e in errors if is_rejection(e))]
+            if final or len(errors) == 1:
+                raise (final or errors)[0]
         else:
-            # Sequential (also the default). As at the top level, a failed result
-            # that is not can_fail_gracefully stops the group: later members don't
-            # run and are absent from the results. A member that raises (its error
-            # handling is exhausted) still propagates and fails the group or loop.
+            # Sequential (also the default). A member that raises (its error handling is
+            # exhausted) fails the group or loop: later members don't run.
             for node_id in node_ids:
                 result = await self._run_child_node(node_id)
                 results.append(result)
-                if result.success:
-                    self._router.store_output(node_id, result.output)
-                elif not self._is_graceful_failure(node_id):
+                self._store_member_output(result)
+                if not result.success and not result.metadata.get("can_fail_gracefully"):
                     break
         return results
+
+    def _store_member_output(self, result: NodeExecutionResult) -> None:
+        """Store a member's output; a failed one has none (nor that of an earlier loop
+        iteration)."""
+        if result.success:
+            self._router.store_output(result.node_id, result.output)
+        else:
+            self._router.clear_node_output(result.node_id)
 
     async def _run_parallel_group(
         self, node_ids: List[str]
     ) -> List[Union[NodeExecutionResult, BaseException]]:
         """Run the members of a nested parallel group as tasks, at most
-        ``max_parallel`` at a time; return each one's result or error, in order."""
+        ``max_parallel`` at a time; return each one's result or error, in order. When
+        the group is retried, those that finished keep their result."""
         limit = asyncio.Semaphore(self._max_parallel)
+        members = _finished_members.get()
+        finished = {} if members is None else members
 
         async def run(node_id: str) -> NodeExecutionResult:
             async with limit:
-                return await self._run_child_node(node_id)
+                if node_id not in finished:
+                    finished[node_id] = await self._run_child_node(node_id)
+                return finished[node_id]
 
         return await asyncio.gather(*(run(node_id) for node_id in node_ids), return_exceptions=True)
 

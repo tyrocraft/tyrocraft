@@ -272,6 +272,21 @@ class TestDataRouterWorkflowOutput:
 class TestDataRouterContextManagement:
     """Test suite for context management functionality."""
 
+    def test_clear_node_output_in_an_own_layer(self):
+        """Hidden in the layer at once, and for others after the merge."""
+        router = DataRouter(workflow_input={})
+        router.store_output("node_1", {"value": 1})
+        router.store_output("node_2", {"value": 2})
+        with router.own_layer() as layer:
+            router.clear_node_output("node_1")
+            router.clear_node_output("node_2")
+            router.store_output("node_2", {"value": 3})
+            assert router.get_output("node_1") is None
+            assert router.get_output("node_2") == {"value": 3}
+        assert router.get_output("node_1") == {"value": 1}
+        router.merge_layer(layer)
+        assert router.node_outputs == {"node_2": {"value": 3}}
+
     def test_clear_node_output(self):
         """Test clearing a specific node output."""
 

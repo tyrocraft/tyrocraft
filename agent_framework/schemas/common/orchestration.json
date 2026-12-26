@@ -117,7 +117,7 @@
         },
         "max_retries": {
           "type": "integer",
-          "description": "Retries after the first attempt before the strategy applies (ignored by 'fail')",
+          "description": "Retries after the first attempt before the strategy applies (ignored by 'fail'; default 0 for an until_success loop)",
           "minimum": 0,
           "maximum": 5,
           "default": 2

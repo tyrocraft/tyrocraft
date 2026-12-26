@@ -419,17 +419,10 @@ class _Walk:
         self.changes = changes
 
     def _finished_iteration(self, path: str, iteration: int, node: Doc) -> bool:
-        """Whether all nodes of the loop's iteration finished, or one failed that ends it."""
-        for member in self._members(node):
-            doc = self.finished.get(f"{path}/{iteration}/{member}")
-            if doc is None:
-                return False
-            hints = self.nodes[member].get("orchestration_hints") or {}
-            if not doc["result"]["success"] and (
-                hints.get("critical_for_success") or not hints.get("can_fail_gracefully")
-            ):
-                return True
-        return True
+        """Whether all nodes of the loop's iteration finished."""
+        return all(
+            f"{path}/{iteration}/{member}" in self.finished for member in self._members(node)
+        )
 
     def _last_iteration(self, path: str) -> int:
         """The last iteration of the loop at ``path`` that a checkpoint is from, -1 without."""

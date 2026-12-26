@@ -3816,7 +3816,6 @@ class TestExecutionStrategies:
         """A failed member stops a sequential group: later members don't run."""
         llm = engine._llm_client.chat.completions.create
         llm.side_effect = Exception("Simulated failure")
-        # inner (a parallel group) reports task1's failure as a failed result
         workflow = self._sequential_group_workflow(
             ["inner"],
             [
@@ -3835,8 +3834,7 @@ class TestExecutionStrategies:
         assert not result.success
         group_result = result.node_results["group1"]
         assert not group_result.success
-        assert group_result.error.startswith("Group execution failed: inner: ")
-        assert "task2" not in group_result.error
+        assert group_result.error.startswith("Node 'task1' (task) execution failed: ")
         # Only task1 called the LLM; task2 never ran
         assert llm.call_count == 1
 
@@ -3860,11 +3858,9 @@ class TestExecutionStrategies:
 
         result = engine.execute(workflow, {"text": "test"})
 
-        # The group still reports the failure, but task2 ran
-        group_result = result.node_results["group1"]
-        assert not group_result.success
-        assert group_result.error.startswith("Group execution failed: inner: ")
-        assert "task2" not in group_result.error
+        # The group goes on without inner and succeeds
+        assert result.success
+        assert result.node_results["group1"].output == {"task2": {"result": "processed"}}
         assert llm.call_count == 2
         assert result.metadata["intermediate_outputs"]["task2"] == {"result": "processed"}
 

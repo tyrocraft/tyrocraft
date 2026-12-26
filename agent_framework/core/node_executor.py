@@ -33,6 +33,7 @@ from .nodes.base import (
     NodeExecutionResult,
     WorkflowRunner,
     _awaited,
+    _finished_members,
     _node_deadline,
 )
 from .nodes.conditional import ConditionalNodes
@@ -308,6 +309,7 @@ class NodeExecutor(
             assert task is not None
             self._loop = asyncio.get_running_loop()
             self._tasks.add(task)
+        members_token = _finished_members.set({})  # for all attempts of this node
         try:
             return await self._execute_node(node)
         except asyncio.CancelledError:
@@ -316,6 +318,7 @@ class NodeExecutor(
                 raise
             raise stopped from None
         finally:
+            _finished_members.reset(members_token)
             if owner:
                 assert task is not None
                 self._tasks.discard(task)
@@ -441,8 +444,9 @@ class NodeExecutor(
         """Execute a node with its error handling strategy (see execute_node).
 
         Every strategy except ``fail`` first retries a failing node up to
-        ``max_retries`` times (default 2, so 3 attempts; a person's decision in it is
-        not retried), then:
+        ``max_retries`` times (default 2, so 3 attempts; 0 for an ``until_success``
+        loop, whose iterations are its attempts; a person's decision in it is not
+        retried), then:
 
         - ``retry``: fails the node
         - ``skip``: returns an empty successful result marking the error
@@ -475,7 +479,9 @@ class NodeExecutor(
         start_time = time.time()
         # A person's decision (a human node's "fail" action) is not retried
         max_retries = (
-            0 if strategy == "fail" or node_type == "human" else self._max_retries(error_handling)
+            0
+            if strategy == "fail" or node_type == "human"
+            else self._max_retries(node, error_handling)
         )
         try:
             result = await self._execute_with_retries(node, max_retries)
@@ -627,9 +633,11 @@ class NodeExecutor(
         return self._schema_resolver.resolve_schema(source, node.get("node_id"))
 
     @staticmethod
-    def _max_retries(error_handling: Dict[str, Any]) -> int:
-        """Retries after the first attempt (error_handling.max_retries, default 2)."""
-        value = error_handling.get("max_retries", DEFAULT_MAX_RETRIES)
+    def _max_retries(node: Dict[str, Any], error_handling: Dict[str, Any]) -> int:
+        """Retries after the first attempt (error_handling.max_retries, default 2; 0 for
+        an ``until_success`` loop)."""
+        repeats = (node.get("loop_config") or {}).get("condition_type") == "until_success"
+        value = error_handling.get("max_retries", 0 if repeats else DEFAULT_MAX_RETRIES)
         return max(int(value), 0)
 
     def _time_limit(self, node: Dict[str, Any]) -> Optional[float]:

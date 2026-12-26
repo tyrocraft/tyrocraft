@@ -19,6 +19,7 @@ from typing import (
     MutableMapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
 )
 
@@ -46,6 +47,8 @@ class DataLayer:
     outputs: MutableMapping[str, Dict[str, Any]] = field(default_factory=dict)
     #: Each task node's fingerprint and the lessons its prompt got
     recalled: MutableMapping[str, Tuple[str, List[Dict[str, Any]]]] = field(default_factory=dict)
+    #: Nodes whose output was cleared in an iteration's own layer
+    cleared: Set[str] = field(default_factory=set)
 
 
 # The router and layer of the loop iteration this task belongs to. With the router,
@@ -128,6 +131,8 @@ class DataRouter:
     def merge_layer(self, layer: DataLayer) -> None:
         """Store in the current layer what was stored in ``layer`` (of :meth:`own_layer`)."""
         assert isinstance(layer.outputs, ChainMap) and isinstance(layer.recalled, ChainMap)
+        for node_id in layer.cleared - layer.outputs.maps[0].keys():
+            self.clear_node_output(node_id)
         self._layer.outputs.update(layer.outputs.maps[0])
         self._layer.recalled.update(layer.recalled.maps[0])
 
@@ -446,7 +451,13 @@ class DataRouter:
         Args:
             node_id: The node ID
         """
-        self.node_outputs.pop(node_id, None)
+        layer = self._layer
+        layer.outputs.pop(node_id, None)
+        if isinstance(layer.outputs, ChainMap):
+            layer.cleared.add(node_id)
+            if node_id in layer.outputs:  # of a layer below, which keeps it until the merge
+                own, below = layer.outputs.maps[0], layer.outputs.parents
+                layer.outputs = ChainMap(own, {k: v for k, v in below.items() if k != node_id})
 
     def _is_model_recommender_output(self, output: Any) -> bool:
         """Check if output matches model recommender schema.

@@ -713,14 +713,15 @@ def test_a_new_run_restores_a_failure_the_run_went_on_from(store: TinyDBEngine) 
         "graceful": {"can_fail_gracefully": True},
         "budget": {"can_fail_gracefully": True, "token_budget_exhausted": True},
         "critical": {"can_fail_gracefully": False},
-        "l/0/body": {},  # a loop goes on after a failed result
-        "g/member": {},  # a group fails with it
+        "l/0/graceful": {"can_fail_gracefully": True},
+        "l/0/body": {},  # a loop or group fails with it
+        "g/member": {},
     }.items():
         node = path.split("/")[-1]
         result = NodeExecutionResult(node, "group", success=False, error="x", metadata=metadata)
         checkpoints.save("r1", result, {}, path=path)
     checkpoints.resume("r1", "r2")
-    assert set(checkpoints.load("r2")) == {"graceful", "l/0/body"}
+    assert set(checkpoints.load("r2")) == {"graceful", "l/0/graceful"}
 
 
 def test_a_run_out_of_tokens_resumes_with_a_fresh_budget(tmp_path: Path) -> None:

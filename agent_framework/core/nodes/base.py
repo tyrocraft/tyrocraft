@@ -84,6 +84,12 @@ _node_deadline: ContextVar[Optional[Tuple[float, str, str, float]]] = ContextVar
     "node_deadline", default=None
 )
 
+# The members of the running node (a parallel group) that finished, by ID: a retry of the
+# node keeps their results and runs only the others again
+_finished_members: ContextVar[Optional[Dict[str, "NodeExecutionResult"]]] = ContextVar(
+    "finished_members", default=None
+)
+
 
 HookFunction = Callable[[Dict[str, Any]], Any]
 
@@ -586,3 +592,33 @@ class NodeBase:
                     node_run_id=node_run_id,
                     node_id=node_id,
                 )
+
+    async def _run_members(
+        self, node_id: str, node_type: str, member_ids: List[str], strategy: str
+    ) -> List[NodeExecutionResult]:
+        """Run the members of a group or loop body (``strategy``: sequential or parallel).
+
+        Returns:
+            The results of those that succeeded; a failure that is tolerated
+            (``can_fail_gracefully``) is left out
+        Raises:
+            NodeExecutionError: Naming the other failed members, unless their own error
+                is raised
+        """
+        assert self._group_executor is not None
+        results = cast(
+            List[NodeExecutionResult], await _awaited(self._group_executor(member_ids, strategy))
+        )
+        failed = [r for r in results if not r.success]
+        errors = [r for r in failed if not r.metadata.get("can_fail_gracefully")]
+        if errors:
+            reasons = "; ".join(f"{r.node_id}: {r.error}" for r in errors)
+            raise NodeExecutionError(
+                node_id=node_id,
+                node_type=node_type,
+                original_error=RuntimeError(
+                    f"{node_type.capitalize()} execution failed: {reasons}"
+                ),
+                workflow_id=self._workflow_id,
+            )
+        return [r for r in results if r.success]

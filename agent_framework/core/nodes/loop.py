@@ -8,7 +8,7 @@ from ..data_router import DataLayer
 from ..schema_utils import get_value_by_path
 from ..status_logger import current_loop_iteration, current_path
 from ..workflow_exceptions import LoopExecutionError, NodeExecutionError, is_rejection
-from .base import _STOP_ERRORS, NodeExecutionResult, _awaited
+from .base import _STOP_ERRORS, NodeExecutionResult
 from .conditions import ConditionBase
 
 
@@ -44,27 +44,34 @@ class LoopNodes(ConditionBase):
         iteration = 0
         while iteration < max_iterations:
             iteration += 1
-            with self._loop_errors(node_id, iteration, max_iterations):
-                # Check condition before executing (for count type, just iterate)
-                if condition_type == "until_condition":
-                    condition = loop_config.get("success_condition", "")
-                    if self._evaluate_condition(condition, node_id):
-                        break  # this iteration doesn't run
-                # Execute loop body
-                results = await self._run_loop_body(node_id, loop_body, iteration - 1)
-                # Store iteration output
-                iteration_output = {r.node_id: r.output for r in results}
-                iteration_results.append(iteration_output)
-                # Check for success condition
-                if condition_type == "until_success":
-                    all_success = all(r.success for r in results)
-                    if all_success:
-                        break
-                # Count-based iteration
-                if condition_type == "count":
-                    count = loop_config.get("count", max_iterations)
-                    if iteration >= count:
-                        break
+            try:
+                with self._loop_errors(node_id, iteration, max_iterations):
+                    # Check condition before executing (for count type, just iterate)
+                    if condition_type == "until_condition":
+                        condition = loop_config.get("success_condition", "")
+                        if self._evaluate_condition(condition, node_id):
+                            break  # this iteration doesn't run
+                    # Execute loop body
+                    results = await self._run_loop_body(node_id, loop_body, iteration - 1)
+            except LoopExecutionError as e:
+                # until_success tries again, unless a person rejected
+                if (
+                    condition_type != "until_success"
+                    or iteration >= max_iterations
+                    or is_rejection(e)
+                ):
+                    raise
+                iteration_results.append({})
+                continue
+            # Store iteration output
+            iteration_results.append({r.node_id: r.output for r in results})
+            if condition_type == "until_success":
+                break
+            # Count-based iteration
+            if condition_type == "count":
+                count = loop_config.get("count", max_iterations)
+                if iteration >= count:
+                    break
         return NodeExecutionResult(
             node_id=node_id,
             node_type="loop",
@@ -214,20 +221,17 @@ class LoopNodes(ConditionBase):
     async def _run_loop_body(
         self, node_id: str, loop_body: List[str], iteration: int
     ) -> List[NodeExecutionResult]:
-        """Run one loop iteration; the status logger records the (0-based) iteration.
+        """Run one loop iteration (see ``_run_members``); the status logger records the
+        (0-based) iteration.
 
         No iteration starts once the workflow budget or a time limit is used up.
         """
-        assert self._group_executor is not None
         self._check_deadline(node_id)
         token = current_loop_iteration.set(iteration)
         # Checkpoints of the body's nodes are keyed by the iteration (#294)
         path_token = current_path.set((*current_path.get(), str(iteration)))
         try:
-            return cast(
-                List[NodeExecutionResult],
-                await _awaited(self._group_executor(loop_body, "sequential")),
-            )
+            return await self._run_members(node_id, "loop", loop_body, "sequential")
         finally:
             current_path.reset(path_token)
             current_loop_iteration.reset(token)

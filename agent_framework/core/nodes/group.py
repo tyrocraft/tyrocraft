@@ -3,7 +3,7 @@
 from typing import Any, Dict
 
 from ..workflow_exceptions import NodeExecutionError
-from .base import NodeBase, NodeExecutionResult, _awaited
+from .base import NodeBase, NodeExecutionResult
 
 
 class GroupNodes(NodeBase):
@@ -15,7 +15,7 @@ class GroupNodes(NodeBase):
         Args:
             node: Group node definition
         Returns:
-            NodeExecutionResult with combined outputs
+            NodeExecutionResult with the combined outputs of the members that succeeded
         """
         node_id = node.get("node_id", "unknown")
         group_nodes = node.get("group_nodes", [])
@@ -28,17 +28,7 @@ class GroupNodes(NodeBase):
                 workflow_id=self._workflow_id,
             )
         # Execute sub-nodes
-        results = await _awaited(self._group_executor(group_nodes, execution_strategy))
-        # Check for failures
-        failed_nodes = [r for r in results if not r.success]
-        if failed_nodes:
-            errors = "; ".join(f"{r.node_id}: {r.error}" for r in failed_nodes)
-            return NodeExecutionResult(
-                node_id=node_id,
-                node_type="group",
-                success=False,
-                error=f"Group execution failed: {errors}",
-            )
+        results = await self._run_members(node_id, "group", group_nodes, execution_strategy)
         # Combine outputs
         combined_output: Dict[str, Any] = {}
         for result in results:

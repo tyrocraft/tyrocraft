@@ -37,7 +37,8 @@ under the container's path plus its node ID (e.g. ``"route/escalate"``).
 A container that failed and is retried runs its children again under the same
 paths. What its failed attempt had saved is set aside first, in one document per
 container, ``{"run_id", "attempt_of" (its path), "documents", "tokens_used"}``: the
-attempt that got furthest. A run executed again goes on with the current attempt;
+attempt that got furthest. A parallel group runs only its unfinished members again: the
+others' checkpoints stay, and each unfinished one's are set aside under its own path. A run executed again goes on with the current attempt;
 a run that resumes it takes whichever got further.
 
 A run that resumes another one has ``{"run_id", "resumed_from", "fresh",
@@ -76,14 +77,13 @@ def belongs_to(doc: Dict[str, Any], path: str) -> bool:
 
 def is_restorable(doc: Dict[str, Any]) -> bool:
     """Whether a run that resumes the checkpoint's run restores it: the node succeeded,
-    or the run went on without it (it may fail gracefully, or is in a loop body)."""
+    or the run went on without it (it may fail gracefully)."""
     if "node_id" not in doc:
         return False
     metadata = doc["result"].get("metadata") or {}
     return bool(
         doc["result"]["success"]
         or (metadata.get("can_fail_gracefully") and not metadata.get("token_budget_exhausted"))
-        or any(part.isdigit() for part in (doc.get("path") or "").split("/")[-2:-1])
     )
 
 

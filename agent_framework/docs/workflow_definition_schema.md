@@ -167,7 +167,10 @@ Groups multiple nodes with a shared execution strategy.
 }
 ```
 
-The group's output maps each member's node ID to its output. Any failed member fails the group. With `"group_execution": "sequential"` (the default), the group stops at its first failed member and later members don't run, unless that member is a group marked `orchestration_hints.can_fail_gracefully` (and not `critical_for_success`).
+The group's output maps each member's node ID to its output. A failed member fails the group, whose [`error_handling`](#error-handling) then applies, unless the member is marked `orchestration_hints.can_fail_gracefully` (and not `critical_for_success`): the group goes on without it and leaves it out of its output.
+
+- `"group_execution": "sequential"` (the default) stops at the first member that fails the group; later members don't run. A retry of the group runs all members again.
+- `"group_execution": "parallel"` lets all members finish; the error names every one that failed. A retry of the group runs only those again and keeps the others' outputs.
 
 ### Aggregator Node
 
@@ -216,13 +219,13 @@ Iterates over items or repeats until a condition is met.
 
 **Loop Condition Types:**
 - `count`: Run the body `count` times (at most `max_iterations`)
-- `until_success`: Repeat until every body node succeeds in an iteration
+- `until_success`: Repeat until an iteration doesn't fail; the loop fails if none of `max_iterations` succeeds. A failed iteration has an empty entry in `results`. A person's decision that fails a node ends the loop at once (see [Error Handling](#error-handling))
 - `until_condition`: Repeat until `success_condition` is true (checked before each iteration)
 - `for_each`: Iterate over each item of the array at `iterate_over`; `filter_condition` skips items (see [Filtering items](#filtering-items)), and `max_parallel_iterations` runs several at the same time (see [Parallel iterations](#parallel-iterations))
 
 `max_iterations` (1-100, default 10) caps every loop. The loop's output is `{"iterations": n, "results": [...]}`, one entry per iteration mapping each body node to its output. With `accumulate_results: false` (default `true`), `results` holds only the last iteration's entry and `iterations` is still the full count: for long loops, or if only the last attempt matters.
 
-`loop_body` is required; a loop with an empty list does nothing.
+`loop_body` is required; a loop with an empty list does nothing. A body node that fails ends its iteration and, except with `until_success`, the loop. One marked `orchestration_hints.can_fail_gracefully` (and not `critical_for_success`) doesn't: the iteration goes on without it, and its entry leaves the node out.
 
 #### Filtering items
 
@@ -678,7 +681,7 @@ A node's `error_handling` (or `global_config.default_error_handling` for nodes w
 }
 ```
 
-`max_retries` (0-5, default 2) counts the retries after the first attempt, so the default is three attempts. Every strategy except `fail` retries first and only then acts:
+`max_retries` (0-5, default 2) counts the retries after the first attempt, so the default is three attempts. For an `until_success` loop the default is 0, because its iterations are its attempts. Every strategy except `fail` retries first and only then acts:
 
 | Strategy | After the retries are used up |
 |----------|-------------------------------|
@@ -912,7 +915,7 @@ Provide hints for runtime optimization:
 }
 ```
 
-- `can_fail_gracefully: true`: the node may fail without failing the workflow (see [Failure Semantics](../../docs/guide/running-workflows.md#failure-semantics)).
+- `can_fail_gracefully: true`: the node may fail without failing the workflow, or the group or loop it is in (see [Failure Semantics](../../docs/guide/running-workflows.md#failure-semantics)).
 - `critical_for_success: true`: a failure of the node always fails the workflow. It overrides `can_fail_gracefully`, so validation rejects a node that sets both to `true`. With neither set, a failure fails the workflow as well.
 - `parallel_candidate: true`: of nodes that would start [in the order of the definition](#execution-strategies), such nodes start first.
 
