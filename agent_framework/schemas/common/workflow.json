@@ -612,6 +612,13 @@
         "label": { "type": "string", "minLength": 1, "maxLength": 100 },
         "description": { "type": "string" },
         "outcome": { "enum": ["continue", "skip", "fail"] },
+        "approves": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "fields.json#/$defs/identifier" },
+          "description": "Tool nodes after this one whose calls the action approves (needs outcome 'continue'): the person sees each call, and a node that then makes exactly that call doesn't ask again. Counts for one call, in the same loop iteration"
+        },
         "response_schema": {
           "$ref": "#/$defs/schema_source",
           "description": "What the person fills in for this action (a JSON Schema); the response is checked against it"

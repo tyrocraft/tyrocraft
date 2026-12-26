@@ -1290,6 +1290,7 @@ async function renderRun(run) {
       el("td", {}, call.node_id ?? ""),
       el("td", {}, `${call.server}.${call.tool}`),
       el("td", {}, badge(call.status)),
+      el("td", {}, callApproval(call)),
       el("td", { class: "num" }, duration(call.duration_ms)),
       el("td", { class: "num" }, call.argument_chars ?? ""),
       el("td", { class: "num" }, call.result_chars ?? ""),
@@ -1427,7 +1428,7 @@ async function renderRun(run) {
           ["tools", `Tool calls (${toolRows.length})`, toolRows.length
             ? el("div", { class: "table-scroll" }, el("table", {},
               el("thead", {}, el("tr", {},
-                el("th", {}, "Node"), el("th", {}, "Tool"), el("th", {}, "Status"),
+                el("th", {}, "Node"), el("th", {}, "Tool"), el("th", {}, "Status"), el("th", {}, "Approved by"),
                 el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Argument chars"),
                 el("th", { class: "num" }, "Result chars"), el("th", {}, "Error"))),
               el("tbody", {}, toolRows)))
@@ -3681,6 +3682,24 @@ function answerControls(e, act, enabled) {
   return { buttons, area: actionArea };
 }
 
+// The tool calls that an escalation's actions approve, as the tools will get them
+function approvedCalls(e) {
+  const label = (call) => e.actions.filter((a) => (a.approves || []).includes(call.node_id)).map((a) => a.label).join(" / ");
+  return e.calls?.length ? el("div", { class: "approved-calls" }, e.calls.map((call) =>
+    el("p", {}, el("strong", {}, label(call)), " also approves: ",
+      el("code", {}, `${call.server}.${call.tool}(${call.arguments
+        ? Object.entries(call.arguments).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join(", ") : "…"})`),
+      call.used_at ? el("span", { class: "muted" }, ` Used ${time(call.used_at)}.`)
+        : call.arguments ? null : el("span", { class: "muted" }, " Its values aren't known yet, so it will ask again.")))) : null;
+}
+
+// Why a tool call with side effects could run: who approved it, where, or the setting
+function callApproval(call) {
+  if (call.unattended) return el("span", { class: "muted", title: "Allowed in Settings → MCP servers" }, "not asked (setting)");
+  if (!call.escalation_id) return "";
+  return el("a", { href: `#/escalations/${encodeURIComponent(call.escalation_id)}` }, call.approved_by || "not approved");
+}
+
 // An escalation's question: its message, its context and, while it is open, its answers;
 // ended: what shows instead of the answers
 function questionCard(e, message, title, ended) {
@@ -3692,6 +3711,7 @@ function questionCard(e, message, title, ended) {
     e.message ? el("p", { class: "escalation-message" }, e.message) : null,
     e.context !== null && e.context !== undefined
       ? valueView(e.context, `escalation:${e.escalation_id}`) : null,
+    approvedCalls(e),
     active
       ? [heldByOther ? el("p", { class: "muted" }, `Claimed by ${e.claimed_by}: only they can answer, until they release it.`) : null,
         el("div", { class: "answer-actions", role: "group", "aria-label": "Answer" }, buttons), area]
@@ -3984,6 +4004,7 @@ function chatPanel(run, chat, open) {
         el("meter", { min: 0, max: 100, value: open.context.progress }), ` ${open.context.progress}/100`)
       : null;
     composer = el("div", { class: "composer" },
+      approvedCalls(open),
       heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
       send ? box : null,
       el("div", { class: "create-actions" },

@@ -58,7 +58,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union, cast
+from typing import Any, Awaitable, Dict, FrozenSet, List, Optional, Tuple, Union, cast
 
 from .effects import Effect, Steps, drive, drive_async
 from .effects import call as call_maybe_async
@@ -111,7 +111,29 @@ class ToolConnectionError(RuntimeError):
 
 #: Approves a side-effecting tool call: returns whether it may run, or
 #: ``(approved, reason)``; the reason of a denial goes back to the model
-ApprovalHandler = Callable[[Dict[str, Any]], Union[bool, Tuple[bool, Optional[str]]]]
+@dataclass(frozen=True)
+class Approval:
+    """An approval handler's decision with what the call's status record keeps of it."""
+
+    approved: bool
+    reason: Optional[str] = None
+    escalation_id: Optional[str] = None
+    approved_by: Optional[str] = None
+    #: Allowed by the engine's ``unattended_tools``: nobody was asked
+    unattended: bool = False
+
+    def record(self) -> Dict[str, Any]:
+        """The fields it adds to the status record."""
+        fields = {
+            "escalation_id": self.escalation_id,
+            "approved_by": self.approved_by if self.approved else None,
+            "unattended": self.unattended or None,
+        }
+        return {name: value for name, value in fields.items() if value is not None}
+
+
+ApprovalDecision = Union[bool, Tuple[bool, Optional[str]], Approval]
+ApprovalHandler = Callable[[Dict[str, Any]], Union[ApprovalDecision, Awaitable[ApprovalDecision]]]
 ToolCallListener = Callable[[Dict[str, Any]], None]
 
 
@@ -744,6 +766,15 @@ class MCPToolManager:
 # ---------------------------------------------------------------- node toolbox
 
 
+def _arguments_json(arguments: Dict[str, Any]) -> str:
+    return json.dumps(arguments, ensure_ascii=False, default=str)
+
+
+def tool_arguments(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """The arguments a tool gets from :meth:`NodeToolbox.result_async`."""
+    return cast(Dict[str, Any], json.loads(_arguments_json(arguments)))
+
+
 class NodeToolbox:
     """The tools of one task node execution: what the model may call, and the budget.
 
@@ -840,8 +871,7 @@ class NodeToolbox:
     async def result_async(self, spec: ToolSpec, arguments: Dict[str, Any]) -> ToolResult:
         """Call a tool of the node without a model: the result, a failed or not approved
         call's too. Approval, status record and errors are those of :meth:`call`."""
-        raw = json.dumps(arguments, ensure_ascii=False, default=str)
-        return await drive_async(self._result(spec.function_name, raw))
+        return await drive_async(self._result(spec.function_name, _arguments_json(arguments)))
 
     def _result(self, function_name: str, raw_arguments: Optional[str]) -> "Steps[ToolResult]":
         self.calls_used += 1
@@ -871,10 +901,11 @@ class NodeToolbox:
             return ToolResult(f"invalid arguments for '{function_name}': {e}", is_error=True)
 
         if spec.side_effects:
-            approved, reason = yield from self._approved(spec, arguments)
-            if not approved:
+            decision = yield from self._approved(spec, arguments)
+            record.update(decision.record())
+            if not decision.approved:
                 yield self._report(record, started, TOOL_DENIED, "not_approved")
-                because = f" Reason: {reason}" if reason else ""
+                because = f" Reason: {decision.reason}" if decision.reason else ""
                 return ToolResult(
                     f"the call to '{function_name}' was not approved.{because}",
                     is_error=True,
@@ -896,9 +927,7 @@ class NodeToolbox:
             yield self._report(record, started, TOOL_SUCCEEDED, None)
         return cast(ToolResult, result)
 
-    def _approved(
-        self, spec: ToolSpec, arguments: Dict[str, Any]
-    ) -> "Steps[Tuple[bool, Optional[str]]]":
+    def _approved(self, spec: ToolSpec, arguments: Dict[str, Any]) -> "Steps[Approval]":
         handler = self._approval_handler
         assert handler is not None  # checked in __init__
         context = {
@@ -916,10 +945,12 @@ class NodeToolbox:
             raise  # the run was cancelled while the call waited for approval
         except Exception as e:  # noqa: BLE001 - a failing handler denies the call
             logger.warning("Tool approval handler failed for %s.%s: %s", spec.server, spec.name, e)
-            return False, None
+            return Approval(False)
+        if isinstance(decision, Approval):
+            return decision
         if isinstance(decision, tuple):
-            return bool(decision[0]), decision[1]
-        return bool(decision), None
+            return Approval(bool(decision[0]), decision[1])
+        return Approval(bool(decision))
 
     def _report(
         self, record: Dict[str, Any], started: float, status: str, error_type: Optional[str]

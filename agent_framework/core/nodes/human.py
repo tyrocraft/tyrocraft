@@ -1,13 +1,17 @@
 """Human nodes: a question to a person."""
 
 import asyncio
-from typing import Any, Dict, Optional
+import contextlib
+from typing import Any, Dict, List, Optional
 
 from ...dry_run import DryRunClient, full_instance
 from ..agent_memory import EDITED_RUNS, lesson_from_reason, lessons_from_edits
+from ..dependency_graph import finished_before
+from ..mappings import mapping_paths
+from ..mcp_tools import tool_arguments
 from ..records import Resolution
 from ..status_logger import current_node_run_id
-from ..workflow_exceptions import RejectedError
+from ..workflow_exceptions import DataRoutingError, RejectedError
 from .base import NodeBase, NodeExecutionResult, logger
 
 
@@ -64,6 +68,7 @@ class HumanNodes(NodeBase):
                 context=context,
                 timeout_seconds=config.get("timeout_seconds"),
                 on_timeout=config.get("on_timeout"),
+                calls=self._approved_calls(node_id, actions),
             )
             await asyncio.to_thread(
                 self._learn_from_answer,
@@ -96,6 +101,37 @@ class HumanNodes(NodeBase):
             },
             metadata=metadata,
         )
+
+    def _approved_calls(self, node_id: str, actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The calls of the tool nodes that the actions approve, as those nodes will make
+        them; ``arguments`` None if they read something that isn't there yet."""
+        approved = dict.fromkeys(name for a in actions for name in a.get("approves") or [])
+        if not approved:
+            return []
+        nodes = {node["node_id"]: node for node in self._definition["nodes"]}
+        there = finished_before(self._definition, node_id) | {"workflow_input", "available"}
+        calls = []
+        for name in approved:
+            node = nodes[name]
+            mapping, config = node.get("input_mapping") or {}, node.get("tool_config") or {}
+            sources = {path.split(".", 1)[0] for m in mapping.values() for path in mapping_paths(m)}
+            arguments = None
+            # Anything else that has an output is the item of a loop around this node
+            if all(s in there or (s not in nodes and self._has_output(s)) for s in sources):
+                with contextlib.suppress(DataRoutingError):  # the node will fail with it
+                    arguments = tool_arguments(self._data_router.route_input(mapping, name))
+            calls.append(
+                {
+                    "node_id": name,
+                    "server": config.get("server"),
+                    "tool": config.get("tool"),
+                    "arguments": arguments,
+                }
+            )
+        return calls
+
+    def _has_output(self, node_id: str) -> bool:
+        return self._data_router.get_output(node_id) is not None
 
     def _learn_from_answer(
         self,

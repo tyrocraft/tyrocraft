@@ -89,10 +89,19 @@ function preferencesSection() {
 }
 
 // The MCP servers with their tools (GET api/mcp-servers), each with a switch. Its .off is a Set
-// of what is off, as the setting mcp_disabled has it: "<server>" and "<server>/<tool>"
-function mcpSwitches(disabled, editable) {
+// of what is off, as the setting mcp_disabled has it: "<server>" and "<server>/<tool>"; its
+// .unattended one of the tools that tool nodes call without asking (unattended_tools)
+function mcpSwitches(disabled, unattended, editable) {
   const list = el("div", { class: "mcp-servers" }, el("span", { class: "muted" }, "Asking the servers…"));
   list.off = new Set(disabled);
+  list.unattended = new Set(unattended);
+  const unattendedSwitch = (name) => {
+    const box = el("input", { type: "checkbox", "data-unattended": name,
+      ...(list.unattended.has(name) ? { checked: "" } : {}), ...(editable ? {} : { disabled: "" }),
+      onchange: () => list.unattended[box.checked ? "add" : "delete"](name) });
+    return el("label", { class: "setting check unattended" }, box,
+      el("span", { class: "muted small" }, "Run without approval in tool steps (a model's calls still ask)"));
+  };
   const toggle = (name, label, onchange = () => {}) => {
     const box = el("input", { type: "checkbox", "data-name": name,
       ...(list.off.has(name) ? {} : { checked: "" }), ...(editable ? {} : { disabled: "" }),
@@ -113,8 +122,9 @@ function mcpSwitches(disabled, editable) {
       server.error ? el("p", { class: "error small" }, server.error) : null,
       !server.enabled ? el("p", { class: "muted small" }, "Off. Switch it on and save to see its tools.") : null,
       server.tools.length ? el("details", {}, summary, server.tools.map((tool) =>
-        toggle(`${server.server}/${tool.tool}`, el("span", {}, el("code", {}, tool.tool), " ",
-          el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : "")), count))) : null);
+        [toggle(`${server.server}/${tool.tool}`, el("span", {}, el("code", {}, tool.tool), " ",
+          el("span", { class: "muted small" }, tool.description.split("\n")[0], tool.side_effects ? " Needs approval." : "")), count),
+        tool.side_effects ? unattendedSwitch(`${server.server}/${tool.tool}`) : null])) : null);
   };
   fetchJson("api/mcp-servers").then((result) => fill(list,
     result.error ? el("span", { class: "error" }, result.error) : null,
@@ -124,6 +134,7 @@ function mcpSwitches(disabled, editable) {
   return list;
 }
 
+// servers: the control is mcpSwitches, which also has the setting that servers names
 const PROJECT_FIELDS = [
   { group: "Storage", name: "store", browse: "file", label: "Status store", hint: "Where runs and Inbox items are kept: a TinyDB .json file, or SQLite (a .sqlite file or sqlite:///path), created if missing. Read at start: a new store applies after a restart." },
   { group: "Storage", name: "assets", label: "Project assets", options: [["", "Files in the directories below"], ["store", "In the status store, versioned"]], hint: "Where your workflows, schemas and prompts live. Copy them between files and a store with agent-framework assets import / export." },
@@ -132,7 +143,7 @@ const PROJECT_FIELDS = [
   { group: "Directories", name: "schemas", browse: "dir", label: "Schema directories", list: true, hint: "One per line, searched in order before the bundled schemas." },
   { group: "Directories", name: "mcp", browse: "file", label: "MCP configuration", hint: "mcp.json with the servers runs may use, beside the bundled ones." },
   { group: "MCP servers", name: "mcp_server", label: "Serve at /mcp", options: [["", "On"], ["off", "Off"]], hint: "Offers this Studio to AI assistants and to the workflows that improve others: they can read and run workflows, and suggest lessons and changes for a person to decide on. Applies at once." },
-  { group: "MCP servers", name: "mcp_disabled", servers: true, label: "Tools for workflows", hint: "What is off can't be used by any workflow, and the workflow builder doesn't choose it. A workflow that names it doesn't start." },
+  { group: "MCP servers", name: "mcp_disabled", servers: { name: "unattended_tools" }, label: "Tools for workflows", hint: "What is off can't be used by any workflow, and the workflow builder doesn't choose it. A workflow that names it doesn't start." },
   { group: "Directories", name: "model_registry", browse: "file", label: "Model registry", hint: "The models the workflow builder (Clarify and build a workflow) chooses from." },
   { group: "Model", name: "base_url", label: "Base URL", hint: "OpenAI-compatible endpoint. Without it only dry runs can start." },
   { group: "Model", name: "model", label: "Default model", models: true, hint: "For task nodes that choose none. Choose one the model registry or the server at the saved base URL lists, or type its ID." },
@@ -172,7 +183,7 @@ function projectSection(data) {
   for (const field of PROJECT_FIELDS) {
     const value = data.settings[field.name];
     const control = field.servers
-      ? mcpSwitches(value || [], editable)
+      ? mcpSwitches(value || [], data.settings[field.servers.name] || [], editable)
       : field.options
       ? choice(value === "files" || value === "on" ? "" : value ?? "", field.options, () => {})
       : field.list
@@ -210,6 +221,11 @@ function projectSection(data) {
     }
     rows[field.name] = settingRow(field.label, row, hint, field.servers ? "div" : "label");
     (groups[field.group] ||= []).push(rows[field.name], errors[field.name]);
+    if (field.servers) {
+      const { name } = field.servers;
+      errors[name] = el("span", { class: "error setting-error" }, data.problems[name] || "");
+      groups[field.group].push(errors[name]);
+    }
   }
   const fromStore = data.settings.assets === "store";
   const postJSON = async (url, body) => {
@@ -304,6 +320,7 @@ function projectSection(data) {
     for (const field of PROJECT_FIELDS) {
       if (field.servers) {
         body[field.name] = [...inputs[field.name].off];
+        body[field.servers.name] = [...inputs[field.name].unattended];
         continue;
       }
       const raw = inputs[field.name].value;

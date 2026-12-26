@@ -425,6 +425,7 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 - `presentation`: how the studio's run page asks, `form` (default: the action buttons and response forms) or `chat` (a conversation). For a chat, map these into the context: `history` (a list of `{question, answer}`; the last unanswered question is shown), and optionally `progress` (0–100), `ready` (true once there is a proposal) and `proposal` (`task_name`, `task_description`). The action whose response schema requires one string is answered with the message box; the others are buttons. See the prebuilt `agent_framework/workflows/clarify_task.json`.
 - `timeout_seconds` and `on_timeout` (together): after this long, the action `on_timeout` is taken (responder `"timeout"`). Waiting doesn't count against workflow or node timeouts.
 - `actions` (required, at least one, unique `id`s): each with `id`, `label`, optional `description`, `outcome` and optional `response_schema`, a schema source (`inline`, `file`, `reference`) that the person's response must satisfy
+  - `approves` (with `outcome` `continue`): the IDs of [tool nodes](#tool-node) after this one whose calls the action [approves too](../../docs/guide/human-in-the-loop.md#approving-a-decision-and-its-calls-at-once), so that they don't ask again. Validation reports a node that is no tool node, or that doesn't run after the human node in the same iteration of the loops around it.
 
 **Outcomes:**
 - `continue`: the node's output is `{"action": "<id>", "response": <response or null>, "responder": "<name>"}`, so later nodes map `review_reply.output.response.reply` or branch on `review_reply.output.action`
@@ -486,7 +487,7 @@ Calls one tool of an [MCP server](../../docs/guide/mcp.md) without a model, for 
 
 - **Output.** The JSON object the tool returns, or `{"result": ...}` with any other value or text. It is validated against `output_schema` when one is set.
 - **Errors.** A failed tool call fails the node, and its `error_handling` applies.
-- **Approval.** Tools with [side effects](../../docs/guide/mcp.md#mcp-tools) wait for approval as in a task node. A call that is not approved fails the node, without retries.
+- **Approval.** Tools with [side effects](../../docs/guide/mcp.md#mcp-tools) wait for approval as in a task node, unless a [human node's action](../../docs/guide/human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) approved this call before, or the project lets the tool run [unattended](../../docs/guide/mcp.md#mcp-tools). A call that is not approved fails the node, without retries.
 - **Dry run.** No tool is called: the output is the smallest valid value of `output_schema`, or `{}` without one.
 - **Validation.** The engine must have the server; tool nodes and only they have a `tool_config`.
 

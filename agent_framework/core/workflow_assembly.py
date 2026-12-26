@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from jsonschema import Draft7Validator
 
 from .control_flow import CONTROL_FLOW_TYPES, ControlFlow
+from .dependency_graph import finished_before
 from .mappings import copied_path, mapping_paths
 from .schema_loader import SchemaLoader
 
@@ -136,6 +137,7 @@ def assemble_workflow(
                 if subtask_id in steps
             ]
     nodes += flow.nodes()
+    _approve_calls(nodes, flow, available_tools or [])
     _set_consumers(nodes)
     output_schemas = _mark_workflow_outputs(nodes, subtasks, flow)
     input_schema = _workflow_input_schema(subtasks)
@@ -408,6 +410,37 @@ def _add_tool_call(node: Dict[str, Any], subtask: Dict[str, Any], tool: Dict[str
     if tool.get("side_effects"):
         # A failed call may have had its effect already
         node["error_handling"] = {"strategy": "fail"}
+
+
+def _approve_calls(
+    nodes: List[Dict[str, Any]], flow: ControlFlow, available_tools: List[Dict[str, Any]]
+) -> None:
+    """Let each planned approval also approve the calls of the tools with side effects that
+    it leads to (``approves``), unless a later approval that always runs does."""
+    approvals = [c for c, control in flow.controls.items() if control["type"] == "approval"]
+    by_id = {node["node_id"]: node for node in nodes}
+    before = {
+        node["node_id"]: finished_before({"nodes": nodes}, node["node_id"])
+        for node in nodes
+        if node["node_id"] in approvals
+        or (node["node_type"] == "tool" and side_effecting_tools(node, available_tools))
+    }
+    for approval in approvals:
+        calls = [
+            step
+            for step, earlier in before.items()
+            if step not in approvals
+            and approval in earlier
+            and not flow.outer_loop(step, approval)  # one approval counts for one call
+            and flow.runs_if_approved(step, approval)
+            and not any(
+                approval in before[later] and not flow.is_conditional(later, step)
+                for later in approvals
+                if later in earlier
+            )
+        ]
+        if calls:
+            by_id[approval]["human_config"]["actions"][0]["approves"] = calls
 
 
 def side_effecting_tools(node: Dict[str, Any], available_tools: List[Dict[str, Any]]) -> List[str]:

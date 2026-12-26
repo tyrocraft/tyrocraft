@@ -108,6 +108,15 @@
     return copy.node_id;
   }
 
+  // Drops the nodes that keep refuses from what a human node's actions approve (approves)
+  function keepApproved(node, keep) {
+    for (const action of node.human_config?.actions || []) {
+      if (!Array.isArray(action.approves)) continue;
+      action.approves = action.approves.filter(keep);
+      if (!action.approves.length) delete action.approves;
+    }
+  }
+
   // Copies a node from another workflow: its ID kept, or made unique; depending on after (if
   // given) or nothing; member lists, branch targets, consumed_by and its fallback emptied of
   // node IDs the definition doesn't have. Schema and prompt sources and mappings are copied as they are.
@@ -131,6 +140,7 @@
     if (Array.isArray(copy.output_mapping?.consumed_by)) {
       copy.output_mapping.consumed_by = copy.output_mapping.consumed_by.filter(has);
     }
+    keepApproved(copy, has);
     if (copy.error_handling?.fallback_node && !has(copy.error_handling.fallback_node)) {
       delete copy.error_handling.fallback_node;
     }
@@ -192,7 +202,7 @@
   }
 
   // Renames a node and every reference to it: dependencies, member lists, branch targets,
-  // fallbacks, and paths that start with the node ID (input mappings, also in the templates of
+  // fallbacks, approved calls, and paths that start with the node ID (input mappings, also in the templates of
   // fixed values, conditions, switch fields)
   function renameNode(definition, from, to) {
     const swap = (id) => (id === from ? to : id);
@@ -211,6 +221,7 @@
         node.loop_config.loop_body = swapList(node.loop_config.loop_body);
         node.loop_config.iterate_over = swapPath(node.loop_config.iterate_over);
       }
+      for (const action of node.human_config?.actions || []) if (action.approves) action.approves = swapList(action.approves);
       if (node.aggregation_config) node.aggregation_config.source_nodes = swapList(node.aggregation_config.source_nodes);
       const conditional = node.conditional_config;
       if (conditional) {
@@ -243,6 +254,7 @@
     const without = (list) => (Array.isArray(list) ? list.filter((item) => item !== id) : list);
     for (const node of definition.nodes) {
       node.dependencies = without(node.dependencies);
+      keepApproved(node, (other) => other !== id);
       const members = MEMBER_LISTS[node.node_type];
       if (members && Array.isArray(members.get(node))) members.set(node, without(members.get(node)));
     }

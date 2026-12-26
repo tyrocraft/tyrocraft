@@ -159,6 +159,7 @@ The task clarifier collects what the user says about conditions, people's decisi
 
 - **Several steps in a branch** run in a sequential [`group`](../../agent_framework/docs/workflow_definition_schema.md#group-node) named `<control_id>_<value>`. Branches and loops can contain each other, approvals and forms.
 - **A rejection** fails the run, unless a later step, condition or switch reads the decision (`<control_id>.output.action`): then the run goes on and that step handles it.
+- **An approval covers the tool calls after it**: *Approve* also [approves the calls](human-in-the-loop.md#approving-a-decision-and-its-calls-at-once) of tools with side effects that run only because of it, so the person is asked once.
 - **Forms**: when the run gets there, the person finds the request in the [Inbox](studio.md) and fills in the form; the run waits and checks the answer. Later steps and conditions read `<control_id>.output.response.<field>`. A field that a step reads but the contract designer left out of the form is added to it.
 - **Steps after a branch** get the outputs of its steps as optional input: the field is missing if the branch didn't run. A final output in a branch is in the workflow output under its node ID, only if it ran.
 - **Steps after a loop** that read one of its steps get the results of all items (`<control_id>.output.results`); so does the workflow output.

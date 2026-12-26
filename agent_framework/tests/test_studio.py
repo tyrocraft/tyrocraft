@@ -2704,6 +2704,21 @@ def _prebuilt_node(workflow: str, node_id: str) -> Dict[str, Any]:
 
 
 @needs_node
+def test_approved_nodes_are_renamed_and_removed() -> None:
+    actions = [{"id": "yes", "approves": ["book", "mail"]}, {"id": "no"}]
+    human = {"node_id": "ask", "node_type": "human", "human_config": {"actions": actions}}
+    definition = {"nodes": [human, {"node_id": "book"}, {"node_id": "mail"}]}
+
+    def approved(*steps: Any) -> Any:
+        edited, _ = _edit(definition, *steps)
+        return [a.get("approves") for a in edited["nodes"][0]["human_config"]["actions"]]
+
+    assert approved(["renameNode", "book", "pay"]) == [["pay", "mail"], None]
+    assert approved(["removeNode", "book"]) == [["mail"], None]
+    assert approved(["removeNode", "book"], ["removeNode", "mail"]) == [None, None]
+
+
+@needs_node
 def test_a_copied_node_from_a_prebuilt_workflow_keeps_a_workflow_valid(
     edit_client: TestClient,
 ) -> None:

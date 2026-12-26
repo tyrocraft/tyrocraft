@@ -20,6 +20,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    Iterable,
     List,
     Optional,
     Sequence,
@@ -210,6 +211,7 @@ class WorkflowEngine:
         max_tokens_override: Optional[int] = None,
         default_token_budget: Optional[int] = None,
         token_budget_override: Optional[int] = None,
+        unattended_tools: Iterable[str] = (),
     ):
         """Initialize the WorkflowEngine.
 
@@ -257,6 +259,9 @@ class WorkflowEngine:
             tool_approval_handler: Callable (or ``module.function`` path) that
                 approves each call to a side-effecting tool; receives
                 ``{workflow_id, node_id, server, tool, arguments}``, returns a bool
+            unattended_tools: Side-effecting tools (``"<server>/<tool>"``) that ``tool``
+                nodes may call without asking a person; calls that a model chooses
+                still ask. A tool_approval_handler decides on these calls too
             default_model: Model for task nodes for which nothing else chose one
                 (no ``selected_model``, model recommender or registry
                 selection), including the nodes of ``build()``. Without it such
@@ -382,6 +387,7 @@ class WorkflowEngine:
             load_mcp_config(mcp_servers) if mcp_servers is not None else {}
         )
         self._tool_approval_handler = resolve_approval_handler(tool_approval_handler)
+        self._unattended_tools = frozenset(unattended_tools)
         self._mcp_tools: Optional[MCPToolManager] = None
         # Initialize validators and resolvers
         self._validator = WorkflowValidator(self._schema_loader)
@@ -1306,6 +1312,9 @@ class WorkflowEngine:
             functions=self._functions,
             ancestors=self._ancestors,
             limits=self._limits,
+            unattended_tools=self._unattended_tools,
+            definition=workflow_definition,
+            resumed_runs=self._resumed_runs,
         )
         # Set up callbacks for group/conditional execution
         self._executor.set_group_executor(self._execute_group)
@@ -1321,6 +1330,15 @@ class WorkflowEngine:
         """The nodes upstream of a node, nearest first (see ``upstream_node_ids``)."""
         assert self._current_workflow is not None
         return upstream_node_ids(self._current_workflow.get("nodes", []), node_id)
+
+    def _resumed_runs(self) -> List[str]:
+        """The runs this one resumes, the latest first."""
+        found: List[str] = []
+        checkpoints, run_id = self._checkpoints, self._run_id
+        while checkpoints and (resumes := checkpoints.resumes(run_id)):
+            run_id = resumes["resumed_from"]
+            found.append(run_id)
+        return found
 
     def _cleanup_execution(self) -> None:
         """Clean up execution state."""

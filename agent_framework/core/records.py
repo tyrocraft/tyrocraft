@@ -151,6 +151,17 @@ class EscalationAction(Record):
     label: Optional[str] = None
     outcome: Optional[str] = None
     response_schema: Optional[Object] = Field(None, description="The response's JSON Schema")
+    approves: Optional[List[str]] = Field(None, description="Nodes whose shown calls it approves")
+
+
+class ApprovedCall(Record):
+    """A tool node's call that an escalation shows, for its actions that approve it."""
+
+    node_id: str
+    server: Optional[str] = None
+    tool: Optional[str] = None
+    arguments: Optional[Object] = Field(None, description="None: not known when it was asked")
+    used_at: Optional[str] = Field(None, description="When the node used the approval")
 
 
 class Resolution(Record):
@@ -179,6 +190,7 @@ class Escalation(Record):
     node_run_id: Optional[str] = None
     context: Optional[Object] = None
     actions: List[EscalationAction]
+    calls: List[ApprovedCall] = Field(default_factory=list)
     status: str
     created_at: Optional[str] = None
     timeout_at: Optional[str] = None
@@ -265,6 +277,9 @@ class ToolCall(Record):
     error_type: Optional[str] = None
     duration_ms: Optional[Number] = None
     called_at: Optional[str] = None
+    escalation_id: Optional[str] = Field(None, description="Where a person approved or rejected it")
+    approved_by: Optional[str] = None
+    unattended: Optional[bool] = Field(None, description="True: a project setting allowed it")
 
 
 class LogRecord(Record):

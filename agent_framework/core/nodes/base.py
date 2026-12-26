@@ -12,11 +12,13 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    Collection,
     Dict,
     Iterator,
     List,
     Mapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
     cast,
@@ -32,6 +34,7 @@ from ..limits import RunLimits
 from ..llm_client import RequestScope
 from ..mcp_tools import (
     DEFAULT_MAX_TOOL_CALLS,
+    Approval,
     ApprovalHandler,
     MCPConfigError,
     MCPToolManager,
@@ -211,6 +214,9 @@ class NodeBase:
         functions: Optional[Dict[str, NodeFunction]] = None,
         ancestors: Tuple[str, ...] = (),
         limits: Optional[RunLimits] = None,
+        unattended_tools: Collection[str] = (),
+        definition: Optional[Dict[str, Any]] = None,
+        resumed_runs: Callable[[], List[str]] = list,
     ):
         """Initialize the NodeExecutor.
 
@@ -248,7 +254,14 @@ class NodeBase:
             ancestors: The runs whose workflow nodes run this one, nearest
                 first; suspended while it waits for a person
             limits: The engine's time and token limits (default: none)
+            unattended_tools: Tools (``"<server>/<tool>"``) that tool nodes may call
+                without approval
+            definition: The workflow, for human nodes that approve calls of others
+            resumed_runs: Lists the runs this one resumes, whose approvals still count
         """
+        self._unattended_tools = frozenset(unattended_tools)
+        self._definition = definition or {}
+        self._resumed_runs = resumed_runs
         self._limits = limits or RunLimits()
         self._schema_resolver = schema_resolver
         self._status_logger = status_logger
@@ -426,9 +439,14 @@ class NodeBase:
         return None
 
     async def _node_toolbox(
-        self, node_id: str, tools: List[Dict[str, Any]], agent_config: Dict[str, Any]
+        self,
+        node_id: str,
+        tools: List[Dict[str, Any]],
+        agent_config: Dict[str, Any],
+        approval_handler: Optional[ApprovalHandler] = None,
     ) -> NodeToolbox:
-        """The MCP tools of a task or tool node, connecting to their servers as needed."""
+        """The MCP tools of a task or tool node, connecting to their servers as needed.
+        ``approval_handler``: approves calls if the engine has no handler (default: a person)."""
         if self._mcp_tools is None:
             raise MCPConfigError(
                 f"Node '{node_id}' has tools, but the engine has no MCP servers (mcp_servers)"
@@ -445,6 +463,7 @@ class NodeBase:
             tools,
             max_tool_calls=agent_config.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS),
             approval_handler=self._tool_approval_handler
+            or approval_handler
             or (self._approve_tool_call if self._can_ask_people() else None),
             workflow_id=self._workflow_id,
             node_id=node_id,
@@ -463,6 +482,7 @@ class NodeBase:
         context: Any = None,
         timeout_seconds: Optional[float] = None,
         on_timeout: Optional[str] = None,
+        calls: Sequence[Dict[str, Any]] = (),
     ) -> Tuple[Resolution, str]:
         """Open an escalation and wait for its resolution; the run's clock stops.
 
@@ -497,6 +517,7 @@ class NodeBase:
                 context=context,
                 timeout_seconds=timeout_seconds,
                 on_timeout=on_timeout,
+                calls=calls,
             )
 
         escalation = await asyncio.to_thread(take_over_or_open)
@@ -549,13 +570,12 @@ class NodeBase:
             if run is not None and run.status == SUSPENDED:
                 await _status(status.run_resumed, run_id)
 
-    async def _approve_tool_call(self, call: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    async def _approve_tool_call(self, call: Dict[str, Any]) -> Approval:
         """Ask a person to approve a side-effecting tool call (the toolbox's approval handler).
 
         Used when the engine has an escalation store and no tool_approval_handler.
-        Returns whether it was approved and the reason given for a rejection.
         """
-        resolution, _ = await self._ask_person(
+        resolution, escalation_id = await self._ask_person(
             "tool_approval",
             f"Approve {call['server']}.{call['tool']}",
             TOOL_APPROVAL_ACTIONS,
@@ -572,7 +592,7 @@ class NodeBase:
             },
         )
         reason = (resolution.response or {}).get("reason")
-        return resolution.action == "approve", reason
+        return Approval(resolution.action == "approve", reason, escalation_id, resolution.responder)
 
     def _can_ask_people(self) -> bool:
         """Whether nodes can wait for people: an escalation store, and not a dry run."""

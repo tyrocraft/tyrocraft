@@ -9,7 +9,12 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 from jsonschema.exceptions import SchemaError
 
 from .data_router import DataRouter
-from .dependency_graph import collect_child_node_ids, get_child_node_ids, upstream_node_ids
+from .dependency_graph import (
+    collect_child_node_ids,
+    finished_before,
+    get_child_node_ids,
+    upstream_node_ids,
+)
 from .mappings import mapping_paths
 from .schema_loader import SchemaLoader
 from .schema_validator import SchemaValidator, check_schema
@@ -672,9 +677,12 @@ class WorkflowValidator:
         Checks that every human node has a human_config and only human nodes
         do, that action IDs are unique, that ``timeout_seconds`` and
         ``on_timeout`` come together and ``on_timeout`` names an action, and
-        that inline response schemas are valid JSON Schemas.
+        that inline response schemas are valid JSON Schemas. An action that
+        ``approves`` calls must continue, and name tool nodes that run after the
+        human node, in the same iteration of the loops around it.
         """
         errors: List[str] = []
+        nodes = {node["node_id"]: node for node in workflow_definition.get("nodes", [])}
         for node in workflow_definition.get("nodes", []):
             node_id = node.get("node_id", "unknown")
             config = node.get("human_config")
@@ -700,6 +708,19 @@ class WorkflowValidator:
                     f"actions {ids}"
                 )
             for action in config.get("actions", []):
+                where = f"Human node '{node_id}' action '{action.get('id')}'"
+                if action.get("approves") and action.get("outcome") != "continue":
+                    errors.append(f"{where} approves calls, which needs outcome 'continue'")
+                for name in action.get("approves") or []:
+                    if name not in nodes:
+                        errors.append(f"{where} approves non-existent node '{name}'")
+                    elif nodes[name].get("node_type") != "tool":
+                        errors.append(f"{where} approves '{name}', which is not a tool node")
+                    elif node_id not in finished_before(workflow_definition, name):
+                        errors.append(
+                            f"{where} approves '{name}', which doesn't run after it "
+                            "(in the same loop iteration)"
+                        )
                 source = action.get("response_schema") or {}
                 if source.get("source_type") != "inline":
                     continue

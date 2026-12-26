@@ -2115,6 +2115,121 @@ def test_mcp_servers_and_tools_are_switched_in_the_settings(tmp_path: Path) -> N
     assert out["errors"] == []
 
 
+_APPROVES_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2 })).newPage();
+  page.setDefaultTimeout(20000);
+  const out = { errors: [], calls: [] };
+  page.on("pageerror", (error) => out.errors.push(error.message));
+  const shot = (name) => shots && page.screenshot({ path: `${shots}/${name}.png` });
+  const start = async () => (await (await page.request.post(`${url}/api/runs`,
+    { data: { file: "expenses.json", input: { total: "492.46" } } })).json()).run_id;
+  const question = async (run) => {
+    for (;;) {
+      const { escalations } = await (await page.request.get(`${url}/api/runs/${run}`)).json();
+      const open = escalations.find((e) => e.status === "open");
+      if (open) return open;
+      await page.waitForTimeout(50);
+    }
+  };
+  const calls = async (run) => {
+    await page.goto(`${url}/#/runs/${run}?tab=tools`);
+    const row = page.locator("tr", { hasText: "ledger.write_note" });
+    await row.waitFor();
+    out.calls.push(await row.locator("td").nth(3).textContent());
+  };
+  const first = await start();
+  const asked = await question(first);
+  await page.goto(`${url}/#/escalations/${asked.escalation_id}`);
+  out.shown = await page.locator(".approved-calls").textContent();
+  await shot("approves-inbox");
+  await page.request.post(`${url}/api/escalations/${asked.escalation_id}/resolve`, { data: { responder: "alex", action: "approve" } });
+  await calls(first);
+  await shot("approves-run");
+  await page.goto(`${url}/#/settings`);
+  const server = page.locator(".mcp-server", { hasText: "ledger" });
+  await server.locator("summary").click();
+  out.switches = await page.locator("input[data-unattended]").evaluateAll((all) => all.map((i) => i.dataset.unattended));
+  const box = server.locator('input[data-unattended="ledger/write_note"]');
+  out.off = await box.isChecked();
+  await box.check();
+  if (shots) await box.scrollIntoViewIfNeeded();
+  await shot("approves-settings");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Saved to").waitFor();
+  out.saved = (await (await page.request.get(`${url}/api/settings`)).json()).settings.unattended_tools;
+  const second = await start();
+  await page.request.post(`${url}/api/escalations/${(await question(second)).escalation_id}/resolve`, { data: { responder: "alex", action: "later" } });
+  await calls(second);
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_approved_calls_and_unattended_tools_in_the_studio(tmp_path: Path) -> None:
+    pytest.importorskip("mcp")
+    server = {
+        "command": "${AGENT_FRAMEWORK_PYTHON}",
+        "args": ["-m", "agent_framework.tests.mcp_test_server"],
+        "side_effects": ["write_note"],
+    }
+    (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"ledger": server}}))
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"mcp": "mcp.json", "workflows": "."}))
+    schema = {"schema": {"source_type": "inline", "inline": {"type": "object"}}}
+    total = {"from": "workflow_input.total"}
+    actions = [
+        {"id": "approve", "label": "Approve", "outcome": "continue", "approves": ["book"]},
+        {"id": "later", "label": "Later", "outcome": "continue"},
+        {"id": "reject", "label": "Reject", "outcome": "fail"},
+    ]
+    workflow = {
+        "workflow_id": "expenses",
+        "workflow_name": "Expenses",
+        "version": "1.0.0",
+        "execution_strategy": "dag",
+        "workflow_input": schema,
+        "workflow_output": schema,
+        "nodes": [
+            {
+                "node_id": "approve",
+                "node_type": "human",
+                "dependencies": [],
+                "input_mapping": {"total": total},
+                "human_config": {"title": "Approve expenses", "actions": actions},
+            },
+            {
+                "node_id": "book",
+                "node_type": "tool",
+                "dependencies": ["approve"],
+                "input_mapping": {"text": total},
+                "tool_config": {"server": "ledger", "tool": "write_note"},
+            },
+        ],
+    }
+    (tmp_path / "expenses.json").write_text(json.dumps(workflow))
+    with _serving(create_app(tmp_path / "status.json", settings_path=settings)) as url:
+        done = subprocess.run(
+            ["node", "-e", _APPROVES_SCRIPT, url, os.environ.get("STUDIO_SHOTS", "")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["shown"] == 'Approve also approves: ledger.write_note(text="492.46")'
+    assert out["calls"] == ["alex", "not asked (setting)"]
+    assert out["switches"] == ["ledger/write_note"]  # only tools with side effects have one
+    assert out["off"] is False and out["saved"] == ["ledger/write_note"]
+    assert out["errors"] == []
+
+
 _FINISHED_SCRIPT = r"""
 const { chromium } = require("playwright");
 const { execFileSync } = require("child_process");

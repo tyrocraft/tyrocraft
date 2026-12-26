@@ -58,4 +58,32 @@ The node's metadata records the `action`, the `responder` and `human_retries`.
 
 ## Approving tool calls
 
-An engine with an escalation store and no `tool_approval_handler` asks a person before every call to a side-effecting [MCP tool](mcp.md#mcp-tools). The escalation (kind `tool_approval`, severity `high`) shows the server, the tool and the arguments, and offers `approve` and `reject` (with an optional `{"reason": "..."}`). A rejection, with its reason, goes back to the model as the tool's result. The run's clock stops while the call waits, including the model's request deadline.
+An engine with an escalation store and no `tool_approval_handler` asks a person before every call to a side-effecting [MCP tool](mcp.md#mcp-tools), unless a decision [approved it before](#approving-a-decision-and-its-calls-at-once) or the tool runs [unattended](mcp.md#mcp-tools). The escalation (kind `tool_approval`, severity `high`) shows the server, the tool and the arguments, and offers `approve` and `reject` (with an optional `{"reason": "..."}`). A rejection, with its reason, goes back to the model as the tool's result. The run's clock stops while the call waits, including the model's request deadline.
+
+The run's record of a tool call (`tool_calls`, and *Tool calls* on the run page) has the `escalation_id` of its question and `approved_by`.
+
+### Approving a decision and its calls at once
+
+A [human node](../../agent_framework/docs/workflow_definition_schema.md#human-node)'s action can also approve the calls of the [tool nodes](../../agent_framework/docs/workflow_definition_schema.md#tool-node) after it, so that nobody is asked twice for the same thing:
+
+```json
+{"id": "approve", "label": "Approve", "outcome": "continue", "approves": ["book"]}
+```
+
+The escalation's `calls` show each call (`node_id`, `server`, `tool`, `arguments`), as the node will make it. Before the call, the engine compares it with what the person approved:
+
+| Situation | Asked again? |
+|---|---|
+| Same node, server, tool and arguments | no |
+| The arguments differ | yes |
+| They weren't known when the person was asked (`arguments` is null), as the node reads the output of a step after the question, or the answer itself | yes |
+| Another action was taken, or `on_timeout` | yes |
+| The human node didn't run | yes |
+
+- **Once.** An approval counts for one call, also if that call fails: a retry asks again. In a loop it counts for its own iteration. If the human node runs again, only its latest answer counts.
+- **Kept with the question.** It survives a restart and a takeover by another worker, and a run that [resumes](studio.md) a failed one can use an approval that is left.
+- **Hidden values.** Redacted arguments show as `"[redacted]"`; the approval counts for them too, and a changed value asks again.
+- **Traceable.** `calls[].used_at` and the event `approval_used` say when an approval was used.
+- **Handlers come first.** An engine's `tool_approval_handler` decides on every call, whatever a person approved.
+
+The workflow builder sets `approves` on the approvals it plans ([Control Flow](building-workflows.md#control-flow)). To let a tool run without any question, e.g. in scheduled runs, see [unattended tools](mcp.md#mcp-tools).

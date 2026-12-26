@@ -3,6 +3,7 @@
 This module provides dependency graph construction and traversal for workflow nodes.
 """
 
+import contextlib
 import json
 import re
 from collections import deque
@@ -98,6 +99,58 @@ def upstream_node_ids(nodes: List[Dict[str, Any]], node_id: str) -> List[str]:
                 order.append(neighbor)
                 queue.append(neighbor)
     return order
+
+
+def finished_before(workflow_definition: Dict[str, Any], node_id: str) -> Set[str]:
+    """The nodes that ended (or were skipped) whenever a node starts.
+
+    These are what the node and the containers around it depend on or read from, and the
+    earlier members of the sequential groups and loop bodies around it, all followed
+    transitively and with the nodes they ran. Left out are the nodes inside a finished
+    loop, which ran once per iteration.
+    """
+    nodes = {n["node_id"]: n for n in workflow_definition.get("nodes", []) if n.get("node_id")}
+    children = {name: [c for c in get_child_node_ids(n) if c in nodes] for name, n in nodes.items()}
+    waits: Dict[str, Set[str]] = {name: set() for name in nodes}
+    for name, node in nodes.items():
+        waits[name].update(node.get("dependencies") or [])
+        for mapping in (node.get("input_mapping") or {}).values():
+            waits[name].update(path.split(".", 1)[0] for path in mapping_paths(mapping))
+        members: List[str] = []
+        if node.get("node_type") == "loop":
+            members = (node.get("loop_config") or {}).get("loop_body") or []
+        elif node.get("node_type") == "group" and node.get("group_execution") != "parallel":
+            members = node.get("group_nodes") or []
+        # A member that another one runs itself (e.g. a branch) has no place of its own
+        nested = {child for member in members for child in children.get(member, [])}
+        members = [member for member in members if member in nodes and member not in nested]
+        for position, member in enumerate(members):
+            waits[member].update(members[:position])
+    graph = DependencyGraph(workflow_definition)
+    for name, reads in graph.undeclared_reads().items():
+        waits[name].update(reads)
+    if workflow_definition.get("execution_strategy") == "sequential":
+        nested = collect_child_node_ids(workflow_definition)
+        with contextlib.suppress(DependencyCycleError):  # the validator reports it
+            top_level = [name for name in graph.get_execution_order() if name not in nested]
+            for position, name in enumerate(top_level):
+                waits[name].update(top_level[:position])
+
+    finished: Set[str] = set()
+    seen: Set[str] = {node_id}
+    pending = [node_id]  # nodes that started before node_id: it, its containers, finished ones
+    while pending:
+        name = pending.pop()
+        ended = [w for w in waits[name] if w in nodes]
+        if name in finished and nodes[name].get("node_type") != "loop":
+            ended += children[name]
+        finished.update(ended)
+        around = [container for container, inside in children.items() if name in inside]
+        for other in [*ended, *around]:
+            if other not in seen:
+                seen.add(other)
+                pending.append(other)
+    return finished - {node_id}
 
 
 def collect_child_node_ids(workflow_definition: Dict[str, Any]) -> Set[str]:
@@ -504,7 +557,12 @@ class DependencyGraph:
         """The nodes that a node's definition names other than to wait for or run them:
         all whose output it may read, and maybe more (any word that is a node ID counts)."""
         node = self.get_node(node_id)
-        text = "\n".join(_strings({k: v for k, v in node.items() if k not in _NOT_READ}))
+        read = {k: v for k, v in node.items() if k not in _NOT_READ}
+        if "human_config" in read:  # what its actions approve runs after it
+            actions = read["human_config"].get("actions") or []
+            actions = [{k: v for k, v in a.items() if k != "approves"} for a in actions]
+            read["human_config"] = {**read["human_config"], "actions": actions}
+        text = "\n".join(_strings(read))
         words = set(re.findall(r"\w+", text)) - set(get_child_node_ids(node))
         return (words | set(_OUTPUT_REFERENCE.findall(text))) & self.get_all_node_ids()
 

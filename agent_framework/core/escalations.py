@@ -42,6 +42,8 @@ open or already answered, instead of a new one.
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -58,6 +60,8 @@ from .workflow_exceptions import WorkflowCancelledError
 RESUMABLE = "_resumable"
 #: Internal field: the checkpoint path of the node that asked (matches kept ones, #306)
 PATH = "_path"
+#: Internal field: the fingerprint of each known call in ``calls``, by node ID
+FINGERPRINTS = "_fingerprints"
 
 __all__ = [
     "ACTIVE",
@@ -206,6 +210,7 @@ class EscalationStore:
         context: Any = None,
         timeout_seconds: Optional[float] = None,
         on_timeout: Optional[str] = None,
+        calls: Iterable[Dict[str, Any]] = (),
     ) -> Escalation:
         """Open an escalation.
 
@@ -220,6 +225,9 @@ class EscalationStore:
             context: JSON shown to the person (redacted with ``redact_keys``)
             timeout_seconds: Resolve with ``on_timeout`` after this long
             on_timeout: The action taken when the timeout passes
+            calls: The tool calls that actions approve (their ``approves``), shown to
+                the person: ``{node_id, server, tool, arguments}`` each, redacted like
+                ``context``; ``arguments`` None: not known yet (see :meth:`use_approval`)
         Raises:
             ValueError: If the actions are empty or not unique, ``on_timeout``
                 names no action, or a timeout has no ``on_timeout``
@@ -232,8 +240,10 @@ class EscalationStore:
         if on_timeout is not None and on_timeout not in ids:
             raise ValueError(f"on_timeout '{on_timeout}' is not one of the actions {ids}")
         created = _now()
+        escalation_id = uuid.uuid4().hex
+        calls = list(calls)
         escalation = {
-            "escalation_id": uuid.uuid4().hex,
+            "escalation_id": escalation_id,
             "kind": kind,
             "severity": severity,
             "title": title,
@@ -246,6 +256,12 @@ class EscalationStore:
             PATH: path or node_id,
             "context": _redact(context, self.redact_keys),
             "actions": actions,
+            "calls": [_redact(call, self.redact_keys) for call in calls],
+            FINGERPRINTS: {
+                call["node_id"]: _fingerprint(escalation_id, call)
+                for call in calls
+                if call["arguments"] is not None
+            },
             "status": OPEN,
             "created_at": created.isoformat(),
             "timeout_at": (
@@ -260,7 +276,7 @@ class EscalationStore:
         }
         with self.store.transaction():
             self.store.insert(self.escalations_collection, escalation)
-            self._event(escalation["escalation_id"], "created", None, run_id=run_id)
+            self._event(escalation_id, "created", None, run_id=run_id)
         return Escalation.model_validate(escalation)
 
     # ------------------------------------------------------------------ read
@@ -444,6 +460,61 @@ class EscalationStore:
                 escalation.get("run_id"),
             )
         return {**escalation, **update}
+
+    def use_approval(
+        self, run_ids: Iterable[str], approvers: Iterable[str], path: str, call: Dict[str, Any]
+    ) -> Optional[Escalation]:
+        """Use up a person's approval of exactly this tool call; None if there is none.
+
+        Only the latest question of each human node counts, answered by a person (not by
+        its timeout) with an action that approves the node, in the same loop iteration. An
+        approval is used once, whatever becomes of the call; its history gets
+        ``approval_used``.
+
+        Args:
+            run_ids: The run, and the runs it resumes
+            approvers: The human nodes that can approve calls of the node
+            path: The checkpoint path of the calling node
+            call: ``{node_id, server, tool, arguments}``
+        """
+        node_id = call["node_id"]
+        query = {"run_id": {"$in": list(run_ids)}, "node_id": {"$in": list(approvers)}}
+        with self.store.transaction():
+            latest: Dict[str, Dict[str, Any]] = {}
+            asked = self.store.find(self.escalations_collection, {**query, "kind": "human_task"})
+            for escalation in sorted(asked, key=lambda e: str(e["created_at"])):
+                if f"{path}/".startswith(_iteration(escalation[PATH])):
+                    latest[escalation[PATH]] = escalation
+            for escalation in latest.values():
+                escalation_id = escalation["escalation_id"]
+                shown = next(
+                    (c for c in escalation.get("calls") or [] if c["node_id"] == node_id), None
+                )
+                if (
+                    shown is None
+                    or shown.get("used_at")
+                    or escalation["status"] != RESOLVED
+                    or not _approves(escalation, node_id)
+                    or escalation[FINGERPRINTS].get(node_id) != _fingerprint(escalation_id, call)
+                ):
+                    continue
+                calls = [
+                    {**c, "used_at": _now().isoformat()} if c is shown else c
+                    for c in escalation["calls"]
+                ]
+                self.store.update(
+                    self.escalations_collection, {"escalation_id": escalation_id}, {"calls": calls}
+                )
+                self._event(
+                    escalation_id,
+                    "approval_used",
+                    None,
+                    {"node_id": node_id},
+                    escalation["run_id"],
+                    RESOLVED,
+                )
+                return Escalation.model_validate(_public({**escalation, "calls": calls}))
+        return None
 
     # ------------------------------------------------------------------ runs
 
@@ -783,6 +854,30 @@ def _responder(responder: Any) -> str:
     if not isinstance(responder, str) or not responder.strip():
         raise EscalationValidationError("A responder name is required")
     return responder.strip()
+
+
+def _fingerprint(escalation_id: str, call: Dict[str, Any]) -> str:
+    """Identifies a call without storing its redacted arguments (salted with the ID)."""
+    parts = [escalation_id, *(call[key] for key in ("node_id", "server", "tool", "arguments"))]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _approves(escalation: Dict[str, Any], node_id: str) -> bool:
+    """Whether the action a person took approves the node's call."""
+    taken = escalation["resolution"]["action"]
+    return any(
+        action["id"] == taken and node_id in (action.get("approves") or [])
+        for action in escalation["actions"]
+    )
+
+
+def _iteration(path: str) -> str:
+    """The path of the innermost loop iteration a node is in, with a final ``/`` (``""``:
+    none). Only an iteration's segment is a number: node IDs start with a letter."""
+    segments = path.split("/")
+    while segments and not segments[-1].isdigit():
+        segments.pop()
+    return "".join(f"{segment}/" for segment in segments)
 
 
 def _state(escalation: Dict[str, Any]) -> str:

@@ -238,6 +238,26 @@ class ControlFlow:
             for place in self._places(step)
         )
 
+    def runs_if_approved(self, step: str, control_id: str) -> bool:
+        """Whether an approval at ``control_id`` leads to the step: not in a branch that the
+        decision ``approve`` doesn't take."""
+        for container, branch in self._places(step):
+            control = self.controls[container]
+            match = _CONDITION.fullmatch(control["expression"])
+            if not match or match["path"] != f"{control_id}.output.action":
+                continue
+            if control["type"] == "switch":
+                cases = [b["when"] for b in control["branches"]]
+                taken = "approve" if "approve" in cases else "default"
+            elif control["type"] == "condition":
+                same = (match["value"] or "").strip("\"'") == "approve"
+                taken = "true" if same == (match["op"] == "==") else "false"
+            else:
+                continue
+            if branch != taken:
+                return False
+        return True
+
     def outer_loop(self, step: str, reader: Optional[str] = None) -> Optional[str]:
         """The outermost loop around the step that doesn't contain ``reader`` too."""
         shared = self._places(reader) if reader else []

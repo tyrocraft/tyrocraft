@@ -82,6 +82,9 @@ class StudioSettings:
     # MCP servers ("crm") and tools ("crm/lookup_customer") workflows can't use, bundled ones
     # included (no flag); names of what isn't configured have no effect
     mcp_disabled: List[str] = field(default_factory=list)
+    # Tools with side effects ("ledger/book") that tool nodes may call without asking anyone (no
+    # flag). Only here, never in a workflow: an imported one could allow itself the call
+    unattended_tools: List[str] = field(default_factory=list)
     # The Studio and workers store their log from this level up, or "OFF" (no flag); default INFO
     log_level: Optional[str] = None
     log_retention_days: Optional[int] = None  # days log records are kept (no flag); default 30
@@ -151,6 +154,12 @@ class StudioSettings:
             elif name == "mcp_disabled":
                 if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
                     errors[name] = "must be a list of <server> or <server>/<tool> names"
+            elif name == "unattended_tools":
+                if not (
+                    isinstance(value, list)
+                    and all(isinstance(v, str) and all(v.partition("/")) for v in value)
+                ):
+                    errors[name] = "must be a list of <server>/<tool> names"
             elif name == "api_key_env":
                 if value not in (None, "") and not (
                     isinstance(value, str) and _ENV_NAME.match(value)

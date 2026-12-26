@@ -540,6 +540,7 @@ def engine(
         workflows_dir=None if assets else ctx.workflows_dir,
         escalations=EscalationStore(ctx.run_store()),
         mcp_servers=ctx.mcp_config(),
+        unattended_tools=ctx.settings.unattended_tools,
         model_registry_path=str(ctx.model_registry_path) if ctx.model_registry_path else None,
         # Lessons from real runs only: a dry run's placeholder outputs teach nothing
         memory=None if dry_run or run_logger is None else NodeMemory(store=ctx.run_store()),
