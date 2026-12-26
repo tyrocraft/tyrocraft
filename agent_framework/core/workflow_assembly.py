@@ -20,7 +20,7 @@ loops, combined results) is built around the subtasks' nodes by
 For a workflow without a model, such a subtask is an error instead (``needs_model``).
 Likewise a subtask that the plan makes a run of an available workflow (``workflow``) becomes a
 ``workflow`` node; if its contracts don't fit and the workflow asks people or calls tools with
-side effects, that is an error too, as no model can stand in for it.
+side effects, or the plan was given, that is an error too: no model can stand in for it.
 
 Example:
     >>> result = engine.execute(get_workflow_builder_definition(), clarifier_output)
@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from jsonschema import Draft7Validator
 
-from .builder_workflows import adopt_schemas, workflow_mismatch
+from .builder_workflows import adopt_schemas, workflow_problems
 from .control_flow import CONTROL_FLOW_TYPES, ControlFlow
 from .dependency_graph import finished_before
 from .mappings import copied_path, mapping_paths
@@ -143,7 +143,7 @@ def assemble_workflow(
             if call.irreplaceable and errors is not None:
                 errors.append(
                     f"Step '{subtask_id}' can't run the workflow '{call.target}': {call.reason}. "
-                    f"A model can't stand in for it, as it {call.irreplaceable}"
+                    f"A model can't stand in for it, as {call.irreplaceable}"
                 )
             elif call.target and warnings is not None and needs_model is None:
                 does = "run the workflow" if call.kind == "workflow" else "call the tool"
@@ -229,7 +229,7 @@ class _Call:
     kind: str = "tool"  # or "workflow"
     #: What the subtask's node calls or runs (None: the subtask needs a model)
     found: Optional[Dict[str, Any]] = None
-    #: What the planned workflow does that a model can't, if the subtask doesn't fit it
+    #: Why no model can stand in for the planned workflow, if the subtask doesn't fit it
     irreplaceable: str = ""
 
     @property
@@ -291,7 +291,8 @@ def _planned_steps(
         subtask_id = subtask["subtask_id"]
         step = planned.get(subtask_id) or {}
         if file := step.get("workflow"):
-            calls[subtask_id] = _workflow_run(subtask, file, workflows.get(file))
+            given = bool(decomposition.get("given"))
+            calls[subtask_id] = _workflow_run(subtask, file, workflows.get(file), given)
             continue
         tool_id = step.get("tool")
         if not tool_id:
@@ -303,21 +304,25 @@ def _planned_steps(
     return subtasks, flow, calls
 
 
-def _workflow_run(subtask: Dict[str, Any], file: str, record: Optional[Dict[str, Any]]) -> _Call:
+def _workflow_run(
+    subtask: Dict[str, Any], file: str, record: Optional[Dict[str, Any]], given: bool
+) -> _Call:
     """The run of a workflow that the plan makes of a subtask, which gets the workflow's
-    schemas if its contracts fit them."""
-    reason = workflow_mismatch(subtask, record)
+    schemas if its contracts fit them. ``given``: the plan is not the task decomposer's."""
+    reason = "; ".join(workflow_problems(subtask, record))
     if not reason and record is not None:
         adopt_schemas(subtask, record)
         return _Call(file, kind="workflow", found=record)
-    does = []
+    why = []
+    if given:
+        why.append("the given plan names it")
     if record is None:
-        does.append("may do what no model can")
+        why.append("it may do what no model can")
     elif record["asks_people"]:
-        does.append("asks a person")
+        why.append("it asks a person")
     if record and record["side_effects"]:
-        does.append(f"can call the side-effecting tools {record['side_effects']}")
-    return _Call(file, reason or "", "workflow", irreplaceable=" and ".join(does))
+        why.append(f"it can call the side-effecting tools {record['side_effects']}")
+    return _Call(file, reason, "workflow", irreplaceable=" and ".join(why))
 
 
 def _needs_model(subtask: Dict[str, Any], call: _Call) -> str:

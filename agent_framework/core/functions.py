@@ -26,6 +26,8 @@ Built-in:
   ``without_model`` only those that need no model either
 - ``relevant_workflows``: the records of the ``recommended`` ones, or of those that a
   ``given`` plan names
+- ``contract_problems``: why data contracts (``latest``) don't fit the workflows that the
+  ``execution_plan`` names, by subtask; the data contract designer then corrects them once
 - ``steps_without_tool``: the subtasks of a ``given`` plan that the workflow builder must
   assign a tool to, for a workflow ``without_model``
 - ``subtasks_for_models``: the subtasks that the workflow builder makes a prompt for and
@@ -34,7 +36,8 @@ Built-in:
 - ``plan_batches``: the steps of an ``execution_plan`` that the data contract designer
   designs at a time, ``{"batches": [{"steps": [...]}]}``, one batch without ``steps`` for
   a plan of normal size (:mod:`~agent_framework.core.contract_batches`)
-- ``join_contracts``: its answers ``so_far`` with the ``latest`` one for a ``batch``,
+- ``join_contracts``: its answers ``so_far`` with the ``latest`` one for a ``batch`` (``corrected``, if
+  it had ``problems``),
   each subtask with its place in the workflow
 - ``assemble_workflow``: the workflow builder's last step. Input:
   ``task_clarifier_output``, ``decomposition``, ``contracts`` and
@@ -54,6 +57,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from .availability import Available, field_types
 from .bpmn import WHOLE_PROCESS
+from .builder_workflows import workflow_problems
 from .contract_batches import join_contracts, plan_batches
 from .schema_loader import SchemaLoader
 from .workflow_assembly import (
@@ -71,6 +75,7 @@ __all__ = [
     "NodeFunction",
     "assemble_workflow_function",
     "check_items_function",
+    "contract_problems_function",
     "first_given_function",
     "join_contracts_function",
     "offered_workflows_function",
@@ -285,7 +290,7 @@ def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -
     subtasks, which stay as they are otherwise. ``gaps`` without details, and details of
     unknown steps, become ``unsupported`` control flow, so that the build reports them.
     ``agent_tools``: whether the run has tools and a model that can call them.
-    ``no_tool``: why no tool was assigned, by subtask ID.
+    ``no_tool``: why no tool was assigned, by subtask ID. ``given``: whether it is the given plan.
 
     Raises:
         FunctionError: The plan has no steps, or needs tools for a workflow
@@ -333,7 +338,12 @@ def choose_plan_function(input_data: Dict[str, Any], context: FunctionContext) -
         raise FunctionError("The plan has no steps that a workflow can have")
     if input_data.get("without_model"):
         _check_tools(plan, context)
-    return {"execution_plan": plan, "agent_tools": agent_tools, "no_tool": no_tool}
+    return {
+        "execution_plan": plan,
+        "agent_tools": agent_tools,
+        "no_tool": no_tool,
+        "given": bool(given),
+    }
 
 
 def offered_workflows_function(
@@ -379,6 +389,28 @@ def plan_batches_function(input_data: Dict[str, Any], context: FunctionContext) 
     return {"batches": plan_batches(input_data["execution_plan"])}
 
 
+def contract_problems_function(
+    input_data: Dict[str, Any], context: FunctionContext
+) -> Dict[str, Any]:
+    """The built-in ``contract_problems``: ``{"problems": [{"subtask_id", "workflow",
+    "problem"}]}``, for each step whose contracts don't fit the workflow it runs."""
+    records = {r["workflow"]: r for r in context.available.get("workflows") or []}
+    planned = {
+        s["subtask_id"]: s["workflow"]
+        for s in input_data["execution_plan"]["subtasks"]
+        if s.get("workflow")
+    }
+    problems = []
+    for subtask in input_data["latest"]["enriched_subtasks"]:
+        file = planned.get(subtask["subtask_id"])
+        if file in records:  # nothing can be corrected about one that isn't there
+            problems += [
+                {"subtask_id": subtask["subtask_id"], "workflow": file, "problem": problem}
+                for problem in workflow_problems(subtask, records[file])
+            ]
+    return {"problems": problems}
+
+
 def join_contracts_function(input_data: Dict[str, Any], context: FunctionContext) -> Dict[str, Any]:
     """The built-in ``join_contracts``.
 
@@ -388,7 +420,8 @@ def join_contracts_function(input_data: Dict[str, Any], context: FunctionContext
     try:
         return join_contracts(
             input_data.get("so_far"),
-            input_data["latest"],
+            # A correction counts for its batch only: a loop keeps it for the next ones
+            input_data["corrected"] if input_data.get("problems") else input_data["latest"],
             input_data.get("batch"),
             input_data["execution_plan"],
         )
@@ -430,6 +463,7 @@ BUILTIN_FUNCTIONS: Dict[str, NodeFunction] = {
     "assemble_workflow": assemble_workflow_function,
     "check_items": check_items_function,
     "choose_plan": choose_plan_function,
+    "contract_problems": contract_problems_function,
     "first_given": first_given_function,
     "join_contracts": join_contracts_function,
     "offered_workflows": offered_workflows_function,

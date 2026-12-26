@@ -930,7 +930,7 @@ def test_plan_items_put_nested_nodes_under_their_own_container() -> None:
     # The loop's body also names the nodes its conditional and switch run
     path = Path(__file__).resolve().parents[1] / "workflows" / "workflow_builder.json"
     items = _plan_items(json.loads(path.read_text()))["items"]
-    assert len({item["node_id"] for item in items}) == len(items) == 29
+    assert len({item["node_id"] for item in items}) == len(items) == 32
     parents = {item["node_id"]: (item["parent"], item["depth"]) for item in items}
     assert parents["tool_selector"] == ("select_tools_if_available", 2)
     assert parents["rice_prompt_builder"] == ("route_to_prompt_builder", 2)

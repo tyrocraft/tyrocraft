@@ -14,6 +14,15 @@ A large plan is designed in several calls. Without `batch`, ignore this section.
 - **`earlier_contracts` is fixed**: read earlier steps by the field names in `outputs` and `forms`, and use the names in `workflow_input` for the same data instead of new ones. Add a workflow input field only for data that isn't there yet.
 - **Think ahead**: later steps can only read what you declare now. Look in the plan for the steps that depend on yours, and declare the fields that they and their conditions need.
 
+## Corrections
+
+Without `problems`, ignore this section. With it, `previous_answer` is your answer to this same request, and `problems` lists what in it doesn't fit the workflows that subtasks run (see "Subtasks with a `workflow`"). Those workflows can't be changed: "it" in a problem is the workflow.
+
+- Answer with the whole `previous_answer` again, corrected. Keep everything that no problem is about as it is.
+- Solve every problem of a subtask in its contracts, by the workflow's `input_schema` and `output_schema`.
+- Then adapt what touches it: steps that give it a value must declare that field with the fitting type, and steps, conditions and loops that read its output must use the fields it really has.
+- If the workflow lacks something that a later step needs, that step takes it from elsewhere or does without. Never invent a field of the workflow.
+
 ## Analysis Process
 
 ### Step 1: Parse Execution Plan Structure

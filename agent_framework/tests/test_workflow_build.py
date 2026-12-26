@@ -139,6 +139,9 @@ def scripted_llm(workflow: Dict[str, Any], respond: Callable[[str, Any], Any]) -
     def create(**kwargs: Any) -> Mock:
         content = "\n".join(m["content"] for m in kwargs["messages"])
         matches = [(nid, schema) for nid, prompt, schema in nodes if prompt in content]
+        if [nid for nid, _ in matches] == ["design_contracts", "correct_contracts"]:
+            data = content.rsplit("## Input Data\n\n```json", 1)[1].split("```", 1)[0]
+            matches = [matches["problems" in json.loads(data)]]  # the same prompt
         assert len(matches) == 1, f"expected one node prompt in the call, found {len(matches)}"
         node_id, schema = matches[0]
         _request.set(content)

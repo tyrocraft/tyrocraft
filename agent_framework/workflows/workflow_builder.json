@@ -3,7 +3,7 @@
   "workflow_id": "workflow_builder",
   "workflow_name": "Workflow Builder",
   "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks that a model does; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models, tools and existing workflows it chooses from are the run's available ones.",
-  "version": "4.9.0",
+  "version": "4.10.0",
   "execution_strategy": "dag",
   "workflow_input": {
     "schema": {
@@ -524,10 +524,61 @@
         "iterate_over": "batches.output.batches",
         "loop_body": [
           "design_contracts",
+          "misfits",
+          "has_misfits",
+          "correct_contracts",
           "contracts"
         ],
         "max_iterations": 100,
         "accumulate_results": false
+      },
+      "output_mapping": {
+        "consumed_by": [],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "misfits",
+      "node_type": "function",
+      "name": "Misfits",
+      "description": "What in the data contracts doesn't fit the workflows that steps run.",
+      "dependencies": [
+        "plan",
+        "design_contracts"
+      ],
+      "input_mapping": {
+        "latest": {
+          "from": "design_contracts.output"
+        },
+        "execution_plan": {
+          "from": "plan.output.execution_plan"
+        }
+      },
+      "function_config": {
+        "function": "contract_problems"
+      },
+      "error_handling": {
+        "strategy": "fail"
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "correct_contracts",
+          "contracts"
+        ],
+        "is_workflow_output": false
+      }
+    },
+    {
+      "node_id": "has_misfits",
+      "node_type": "conditional",
+      "name": "Has Misfits",
+      "description": "Have the data contracts corrected, once, only if some don't fit.",
+      "dependencies": [
+        "misfits"
+      ],
+      "conditional_config": {
+        "condition": "misfits.output.problems",
+        "if_true": "correct_contracts"
       },
       "output_mapping": {
         "consumed_by": [],
@@ -541,7 +592,7 @@
       "description": "The data contracts of all batches so far.",
       "dependencies": [
         "plan",
-        "design_contracts"
+        "has_misfits"
       ],
       "input_mapping": {
         "so_far": {
@@ -550,6 +601,13 @@
         },
         "latest": {
           "from": "design_contracts.output"
+        },
+        "problems": {
+          "from": "misfits.output.problems"
+        },
+        "corrected": {
+          "from": "correct_contracts.output",
+          "optional": true
         },
         "batch": {
           "from": "design_batches_current_item.output.steps",
@@ -602,6 +660,93 @@
         "available_workflows": {
           "from": "relevant_workflows.output.workflows",
           "optional": true
+        }
+      },
+      "output_mapping": {
+        "consumed_by": [
+          "misfits",
+          "contracts"
+        ],
+        "is_workflow_output": false
+      },
+      "agent_component": {
+        "input_schema": {
+          "source_type": "file",
+          "file_path": "data_contract_designer_input_schema.json"
+        },
+        "output_schema": {
+          "source_type": "file",
+          "file_path": "data_contract_designer_output_schema.json"
+        },
+        "system_prompt": {
+          "source_type": "file",
+          "file_path": "data_contract_designer/system.md"
+        },
+        "model_requirements": {
+          "required_capabilities": [
+            "reasoning",
+            "json_output"
+          ],
+          "reasoning_depth": "advanced",
+          "min_context_window": 64000,
+          "structured_output": "json_schema",
+          "domain_tags": [
+            "reasoning",
+            "code"
+          ]
+        },
+        "execution_config": {
+          "temperature": 0.2,
+          "max_tokens": 16000
+        },
+        "max_retries": 3
+      },
+      "orchestration_hints": {
+        "can_fail_gracefully": false,
+        "critical_for_success": true,
+        "parallel_candidate": false
+      },
+      "timeout": {
+        "value": 420,
+        "unit": "seconds"
+      }
+    },
+    {
+      "node_id": "correct_contracts",
+      "node_type": "task",
+      "name": "Data Contract Correction",
+      "description": "Correct the data contracts that don't fit the workflows that steps run.",
+      "dependencies": [
+        "plan",
+        "misfits"
+      ],
+      "input_mapping": {
+        "execution_plan": {
+          "from": "plan.output.execution_plan"
+        },
+        "batch": {
+          "from": "design_batches_current_item.output.steps",
+          "optional": true
+        },
+        "earlier_contracts": {
+          "from": "contracts.output.known",
+          "optional": true
+        },
+        "task_context": {
+          "from": "workflow_input.task_clarifier_output.task_specification"
+        },
+        "available_tools": {
+          "from": "available.tools"
+        },
+        "available_workflows": {
+          "from": "relevant_workflows.output.workflows",
+          "optional": true
+        },
+        "previous_answer": {
+          "from": "design_contracts.output"
+        },
+        "problems": {
+          "from": "misfits.output.problems"
         }
       },
       "output_mapping": {
@@ -1503,9 +1648,9 @@
   "metadata": {
     "workflow_id": "workflow_builder",
     "workflow_name": "Workflow Builder",
-    "version": "4.9.0",
+    "version": "4.10.0",
     "environment": "production",
-    "generated_at": "2026-12-26T18:49:09.178455+00:00",
+    "generated_at": "2026-12-26T20:49:34.432207+00:00",
     "generated_by": "rebuild_workflow_builder.py v2",
     "tags": [
       "meta-workflow",

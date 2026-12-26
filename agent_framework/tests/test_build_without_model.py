@@ -63,6 +63,7 @@ class Build:
     """A build with scripted answers: which nodes asked the LLM (``asked``), with which input,
     and its result. ``tools``: the tool of each step, planned by the decomposer, or with a
     given ``plan`` assigned to it (a ``str`` without "/" is the reason why there is none).
+    ``corrected``: the subtasks as the designer corrects them (default: as they were).
     ``workflows``: the recommended workflow of each step; ``engine``: more engine options."""
 
     def __init__(
@@ -73,6 +74,7 @@ class Build:
         designed: Sequence[Dict[str, Any]] = (),
         servers: bool = True,
         workflows: Optional[Dict[str, str]] = None,
+        corrected: Optional[List[Dict[str, Any]]] = None,
         engine: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ):
@@ -101,6 +103,12 @@ class Build:
                         for step, tool in tools.items()
                     ]
                 }
+            if node_id == "correct_contracts":
+                answer: Dict[str, Any] = self.inputs[node_id]["previous_answer"]
+                if corrected is None:
+                    return answer
+                steps = [{**step, "orchestration_hints": HINTS} for step in corrected]
+                return {**answer, "enriched_subtasks": steps}
             generated = base(node_id, generated)
             if node_id == "decompose_task":
                 planned = [{key: s[key] for key in PLANNED} for s in enriched]

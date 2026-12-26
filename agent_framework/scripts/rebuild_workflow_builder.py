@@ -16,6 +16,7 @@ The workflow structure implements:
 - decompose_task → plan → batches; a given plan skips decompose_task, and for a workflow without
   a model assign_tools finds the tools of its steps
 - design_batches (loop for_each; one iteration unless the plan is large): design_contracts →
+  misfits → correct_contracts (only if contracts don't fit the workflow a step runs) →
   contracts (joins the answers)
 - for_models → subtask_processing (loop for_each over the subtasks that aren't one tool call)
   - loop_body: method_recommender → tool_selector (only with tools) → switch (runs only the selected
@@ -444,9 +445,44 @@ class WorkflowBuilder:
                 "loop_config": {
                     "condition_type": "for_each",
                     "iterate_over": "batches.output.batches",
-                    "loop_body": ["design_contracts", "contracts"],
+                    "loop_body": [
+                        "design_contracts",
+                        "misfits",
+                        "has_misfits",
+                        "correct_contracts",
+                        "contracts",
+                    ],
                     "max_iterations": 100,
                     "accumulate_results": False,
+                },
+                "output_mapping": {"consumed_by": [], "is_workflow_output": False},
+            },
+            {
+                "node_id": "misfits",
+                "node_type": "function",
+                "name": "Misfits",
+                "description": "What in the data contracts doesn't fit the workflows that steps run.",
+                "dependencies": ["plan", "design_contracts"],
+                "input_mapping": {
+                    "latest": {"from": "design_contracts.output"},
+                    "execution_plan": {"from": "plan.output.execution_plan"},
+                },
+                "function_config": {"function": "contract_problems"},
+                "error_handling": {"strategy": "fail"},
+                "output_mapping": {
+                    "consumed_by": ["correct_contracts", "contracts"],
+                    "is_workflow_output": False,
+                },
+            },
+            {
+                "node_id": "has_misfits",
+                "node_type": "conditional",
+                "name": "Has Misfits",
+                "description": "Have the data contracts corrected, once, only if some don't fit.",
+                "dependencies": ["misfits"],
+                "conditional_config": {
+                    "condition": "misfits.output.problems",
+                    "if_true": "correct_contracts",
                 },
                 "output_mapping": {"consumed_by": [], "is_workflow_output": False},
             },
@@ -455,10 +491,12 @@ class WorkflowBuilder:
                 "node_type": "function",
                 "name": "Contracts",
                 "description": "The data contracts of all batches so far.",
-                "dependencies": ["plan", "design_contracts"],
+                "dependencies": ["plan", "has_misfits"],
                 "input_mapping": {
                     "so_far": {"from": "contracts.output", "optional": True},
                     "latest": {"from": "design_contracts.output"},
+                    "problems": {"from": "misfits.output.problems"},
+                    "corrected": {"from": "correct_contracts.output", "optional": True},
                     "batch": {"from": "design_batches_current_item.output.steps", "optional": True},
                     "execution_plan": {"from": "plan.output.execution_plan"},
                 },
@@ -471,14 +509,24 @@ class WorkflowBuilder:
             },
         ]
 
-    def build_design_contracts_node(self) -> Dict[str, Any]:
-        """Build the design_contracts node."""
+    def build_design_contracts_node(self, correction: bool = False) -> Dict[str, Any]:
+        """Build the design_contracts node, or with ``correction`` correct_contracts: the same
+        request with the answer and what doesn't fit in it."""
+        description = (
+            "Correct the data contracts that don't fit the workflows that steps run."
+            if correction
+            else "Design formal data contracts with JSON Schema specifications for each subtask."
+        )
+        answer = {
+            "previous_answer": {"from": "design_contracts.output"},
+            "problems": {"from": "misfits.output.problems"},
+        }
         return self.build_prebuilt_component_node(
-            node_id="design_contracts",
+            node_id="correct_contracts" if correction else "design_contracts",
             component_name="data_contract_designer",
-            name="Data Contract Design",
-            description="Design formal data contracts with JSON Schema specifications for each subtask.",
-            dependencies=["plan"],
+            name="Data Contract Correction" if correction else "Data Contract Design",
+            description=description,
+            dependencies=["plan", "misfits"] if correction else ["plan"],
             input_mapping={
                 "execution_plan": {"from": "plan.output.execution_plan"},
                 "batch": {"from": "design_batches_current_item.output.steps", "optional": True},
@@ -489,8 +537,9 @@ class WorkflowBuilder:
                     "from": "relevant_workflows.output.workflows",
                     "optional": True,
                 },
+                **(answer if correction else {}),
             },
-            consumed_by=["contracts"],
+            consumed_by=["contracts"] if correction else ["misfits", "contracts"],
             model_requirements={
                 "required_capabilities": ["reasoning", "json_output"],
                 "reasoning_depth": "advanced",
@@ -774,6 +823,7 @@ class WorkflowBuilder:
             self.build_plan_node(),
             *self.build_design_loop(),
             self.build_design_contracts_node(),
+            self.build_design_contracts_node(correction=True),
             self.build_for_models_node(),
             # Loop structure (contains nodes directly in loop_body)
             self.build_subtask_processing_loop(),
@@ -811,7 +861,7 @@ class WorkflowBuilder:
             "workflow_id": "workflow_builder",
             "workflow_name": "Workflow Builder",
             "description": "Meta-workflow that turns task_clarifier output into the building blocks of an executable agent workflow: decomposes the task (unless the input has a plan already), designs data contracts, then loops over the enriched subtasks that a model does; each iteration recommends a method, runs only the matching prompt builder via a switch, and recommends a model; then assembles the workflow definition from these outputs and validates it (function node assemble_workflow). The models, tools and existing workflows it chooses from are the run's available ones.",
-            "version": "4.9.0",
+            "version": "4.10.0",
             "execution_strategy": "dag",
             "workflow_input": {
                 "schema": self.build_schema_reference("workflow_builder_input_schema.json"),
@@ -873,7 +923,7 @@ class WorkflowBuilder:
             "metadata": {
                 "workflow_id": "workflow_builder",
                 "workflow_name": "Workflow Builder",
-                "version": "4.9.0",
+                "version": "4.10.0",
                 "environment": "production",
                 "generated_at": datetime.now(UTC).isoformat(),
                 "generated_by": "rebuild_workflow_builder.py v2",

@@ -31,7 +31,7 @@ __all__ = [
     "adopt_schemas",
     "check_offer",
     "has_tools",
-    "workflow_mismatch",
+    "workflow_problems",
     "workflow_record",
 ]
 
@@ -122,52 +122,53 @@ def _types(schema: Any) -> Set[str]:
     return set(kind) if isinstance(kind, list) else {kind} if kind else set()
 
 
-def _conflict(given: Any, wanted: Any, path: str) -> Optional[str]:
-    """Why data of the ``given`` schema can't be what ``wanted`` describes (None: it can, as
-    far as the types and fields they declare tell)."""
+def _conflicts(given: Any, wanted: Any, path: str) -> Iterator[str]:
+    """Why data of the ``given`` schema can't be what ``wanted`` describes, as far as the types
+    and fields they declare tell."""
     have, want = _types(given), _types(wanted)
     if have and want and not (have | ({"number"} if "integer" in have else set())) & want:
-        return f"'{path}' is {' or '.join(sorted(have))}, not {' or '.join(sorted(want))}"
+        yield f"'{path}' is {' or '.join(sorted(have))}, not {' or '.join(sorted(want))}"
+        return
     if not isinstance(given, dict) or not isinstance(wanted, dict):
-        return None
+        return
     if isinstance(given.get("items"), dict) and isinstance(wanted.get("items"), dict):
-        return _conflict(given["items"], wanted["items"], f"{path}[]")
+        yield from _conflicts(given["items"], wanted["items"], f"{path}[]")
+        return
     declared = given.get("properties") or {}
     for name, field in (wanted.get("properties") or {}).items():
         if name in declared:
-            if problem := _conflict(declared[name], field, f"{path}.{name}"):
-                return problem
+            yield from _conflicts(declared[name], field, f"{path}.{name}")
         elif declared and name in (wanted.get("required") or []):
-            return f"'{path}' has no field '{name}'"
-    return None
+            yield f"'{path}' has no field '{name}'"
 
 
-def workflow_mismatch(subtask: Record, record: Optional[Record]) -> Optional[str]:
-    """Why a subtask's contracts don't fit a run of the workflow (None: they do)."""
+def workflow_problems(subtask: Record, record: Optional[Record]) -> Iterator[str]:
+    """Everything in a subtask's contracts that doesn't fit a run of the workflow."""
     if record is None:
-        return "the workflow is not available"
+        yield "the workflow is not available"
+        return
     contract = subtask.get("input_contract") or {}
     sources = contract.get("sources") or {}
     inputs = record["input_schema"].get("properties") or {}
     if unknown := sorted(set(sources) - set(inputs)):
-        return f"it has no input fields {unknown}"
+        yield f"it has no input fields {unknown}"
     given = {name for name, source in sources.items() if not source.get("optional")}
     if missing := sorted(set(record["input_schema"].get("required") or []) - given):
-        return f"nothing in the workflow always gives its input fields {missing}"
+        yield f"nothing in the workflow always gives its input fields {missing}"
     fields = (contract.get("schema") or {}).get("properties") or {}
     for name in sources:
-        if problem := _conflict(fields.get(name), inputs[name], name):
-            return f"its input doesn't fit: {problem}"
+        for problem in _conflicts(fields.get(name), inputs.get(name), name):
+            yield f"its input doesn't fit: {problem}"
     wanted = (subtask.get("output_contract") or {}).get("schema") or {}
     output = record["output_schema"]
     for name, field in (wanted.get("properties") or {}).items():
         if name not in output["properties"]:
-            return f"it doesn't declare the output field '{name}'"
+            yield f"it doesn't declare the output field '{name}'"
+            continue
         if name in (wanted.get("required") or []) and name not in (output.get("required") or []):
-            return f"its output may lack the field '{name}'"
-        if problem := _conflict(output["properties"][name], field, name):
-            return f"its output doesn't fit: {problem}"
-    return None
+            yield f"its output may lack the field '{name}'"
+        for problem in _conflicts(output["properties"][name], field, name):
+            yield f"its output doesn't fit: {problem}"
 
 
 def adopt_schemas(subtask: Record, record: Record) -> None:

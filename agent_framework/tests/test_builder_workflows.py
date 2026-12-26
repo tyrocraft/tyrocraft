@@ -16,10 +16,11 @@ from agent_framework.basic_tools_server import build_server  # noqa: E402
 from agent_framework.core import EscalationStore, WorkflowEngine, WorkflowError  # noqa: E402
 from agent_framework.core.builder_workflows import (  # noqa: E402
     adopt_schemas,
-    workflow_mismatch,
+    workflow_problems,
 )
 from agent_framework.core.functions import (  # noqa: E402
     FunctionContext,
+    join_contracts_function,
     offered_workflows_function,
     relevant_workflows_function,
 )
@@ -151,6 +152,79 @@ def test_none_may_fit(tmp_path: Path) -> None:
     assert build.asked[0] == "recommend_workflows"
     assert "available_workflows" not in build.inputs["decompose_task"]
     assert node_types(build.definition) == {"write_mail": "task"}
+
+
+TWO_PROBLEMS = {"sources": {"amount": "workflow_input.amount"}, "output": {"total": NUMBER}}
+
+
+def test_a_misfit_is_corrected_once(tmp_path: Path) -> None:
+    engine = options(tmp_path, child("to_metres"))
+    build = Build(
+        [step(**TWO_PROBLEMS)],
+        workflows={"convert_it": "to_metres.json"},
+        corrected=[step()],
+        engine=engine,
+    )
+    assert build.result.success, build.result.error
+    assert build.asked == [
+        "recommend_workflows",
+        "decompose_task",
+        "design_contracts",
+        "correct_contracts",
+    ]
+    asked = build.inputs["correct_contracts"]
+    problems = [p["problem"] for p in asked.pop("problems")]
+    assert problems == [  # all of them, as there is one correction only
+        "it has no input fields ['amount']",
+        "nothing in the workflow always gives its input fields ['net']",
+        "it doesn't declare the output field 'total'",
+    ]
+    del asked["previous_answer"]
+    assert asked == build.inputs["design_contracts"]
+    assert node_types(build.definition) == {"convert_it": "workflow"}
+    assert build.result.output["validation"]["warnings"] == []
+
+
+def test_a_correction_counts_for_its_batch_only() -> None:
+    plan = {"type": "dag", "subtasks": [{"subtask_id": "a"}, {"subtask_id": "b"}]}
+
+    def answer(step_id: str) -> Dict[str, Any]:
+        report: Dict[str, Any] = {"warnings": []}
+        steps = [subtask(step_id, {}, {})]
+        return {"workflow_id": "w", "enriched_subtasks": steps, "validation_report": report}
+
+    context = FunctionContext("contracts")
+    joined: Dict[str, Any] = {}
+    for step_id, problems in (("a", [{"problem": "x"}]), ("b", [])):
+        latest = answer(step_id)
+        latest["enriched_subtasks"][0]["description"] = "designed"
+        joined = join_contracts_function(
+            {
+                "so_far": joined,
+                "latest": latest,
+                "corrected": answer("a"),  # a loop keeps it from the first batch
+                "problems": problems,
+                "batch": [step_id],
+                "execution_plan": plan,
+            },
+            context,
+        )
+    described = {s["subtask_id"]: s["description"] for s in joined["enriched_subtasks"]}
+    assert described == {"a": "Do the work of a", "b": "designed"}
+
+
+def test_a_misfit_of_a_given_plan_fails_the_build(tmp_path: Path) -> None:
+    plan = {
+        "type": "single_task",
+        "subtasks": [{**{k: step()[k] for k in PLANNED}, "workflow": "to_metres.json"}],
+    }
+    engine = options(tmp_path, child("to_metres"))
+    build = Build([step(output={"total": NUMBER})], engine=engine, execution_plan=plan)
+    assert not build.result.success
+    assert build.asked.count("correct_contracts") == 1
+    (error,) = build.result.output["validation"]["errors"]
+    assert error.startswith("Step 'convert_it' can't run the workflow 'to_metres.json': ")
+    assert error.endswith("A model can't stand in for it, as the given plan names it")
 
 
 def test_a_misfit_becomes_a_model_step_with_a_warning(tmp_path: Path) -> None:
@@ -335,7 +409,7 @@ def _items(**fields: Any) -> Dict[str, Any]:
 def test_contracts_that_do_not_fit(
     record: Dict[str, Any], misfit: Dict[str, Any], reason: str
 ) -> None:
-    assert reason in str(workflow_mismatch(misfit, record))
+    assert reason in "; ".join(workflow_problems(misfit, record))
 
 
 def test_contracts_that_fit(record: Dict[str, Any]) -> None:
@@ -345,9 +419,9 @@ def test_contracts_that_fit(record: Dict[str, Any]) -> None:
     )
     optional = copy.deepcopy(fits)
     optional["output_contract"]["schema"]["properties"]["items"] = _items(id=NUMBER)
-    assert workflow_mismatch(fits, record) is None
-    assert workflow_mismatch(optional, record) is None
-    assert "not available" in str(workflow_mismatch(fits, None))
+    assert not list(workflow_problems(fits, record))
+    assert not list(workflow_problems(optional, record))
+    assert "not available" in "; ".join(workflow_problems(fits, None))
 
     adopt_schemas(fits, record)
     assert fits["input_contract"]["schema"]["properties"]["net"] == NUMBER

@@ -53,6 +53,24 @@
     "available_workflows": {
       "$ref": "common/available_workflows.json#/$defs/relevant_workflows"
     },
+    "previous_answer": {
+      "type": "object",
+      "description": "Only for a correction: the answer to correct"
+    },
+    "problems": {
+      "type": "array",
+      "description": "Only for a correction: what in previous_answer doesn't fit the workflows that subtasks run",
+      "items": {
+        "type": "object",
+        "required": ["subtask_id", "workflow", "problem"],
+        "properties": {
+          "subtask_id": { "type": "string" },
+          "workflow": { "type": "string" },
+          "problem": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
     "orchestration_context": {
       "type": "object",
       "description": "Optional orchestration hints from the decomposer",
