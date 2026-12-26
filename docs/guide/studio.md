@@ -79,13 +79,14 @@ By default a worker takes any number of runs at a time, which can be too many fo
     - **Undo** and **Redo** (Ctrl+Z, Ctrl+Shift+Z) step through the JSON's changes from typing, the forms and the canvas.
   - **Node forms** edit the common fields and write them back into the JSON:
     - duplicate, remove and reorder nodes (nodes are added from the palette)
-    - the node ID (renaming updates dependencies, member lists, branch targets, fallbacks and paths such as `classify.output.category` in input mappings and conditions)
+    - the node ID (renaming updates dependencies, member lists, branch targets, fallbacks and paths such as `classify.output.category` in input mappings, their templates and conditions)
     - the name and dependencies
+    - the inputs (`input_mapping`): each copies a path (**from**, with suggestions) or has a [fixed value or template](../../agent_framework/docs/workflow_definition_schema.md#fixed-values-and-templates) (**value**), with an optional `transform`. A value is read as JSON if it is JSON, else as text (`"5"` in quotes is a text, `5` a number); its type is shown. A `default` is edited in the JSON.
     - "workflow output"
     - for task nodes, the model (`model_requirements.selected_model`; empty: the default model), offered from the models the model registry and the server list (`GET /api/models`, with where each is listed, loaded, context window, tools and vision; **Refresh** asks the server again), with a note for one neither lists (it may be served elsewhere); then the system prompt and the input and output schemas, inline or as a file in your directories
     - the members of groups, loops and aggregators
 
-    Branch conditions, switch cases and input mappings are edited in the JSON.
+    Branch conditions and switch cases are edited in the JSON.
   - **Saving**: a valid workflow can be saved (**Save as…**) into `--workflows` under a name you choose (default `<workflow_id>.json`, subfolders allowed). It is saved only as a new file, never overwriting one, and only inside the folder. To change a saved workflow, save an edited copy as a new version.
   - **Drafts**: the one draft is kept in the browser (localStorage).
   - **Dry run** runs the valid draft as it is, unsaved, tagged `draft` (save it to run it with a model). Its run page links the workflow file of the same `workflow_id` and version, if one is listed.

@@ -535,6 +535,11 @@ textarea.invalid, textarea.invalid:focus { border-color: var(--bad-line); box-sh
 .node-card label.check.field { flex-direction: row; align-items: center; gap: var(--space-2); }
 .node-card fieldset.field legend { margin-bottom: var(--space-2); }
 .node-card fieldset.field label.check { margin-right: var(--space-4); }
+.node-card .mapping-row { display: flex; flex-wrap: wrap; gap: var(--space-2); padding-bottom: var(--space-3); border-bottom: var(--line) solid var(--border); }
+.node-card .mapping-row > input { flex: 1 1 var(--w-s); min-width: 0; }
+.node-card .mapping-more { display: flex; flex-wrap: wrap; flex: 1 1 100%; align-items: center; gap: var(--space-3); }
+.node-card .mapping-more input[type="text"] { flex: 1 1 100%; min-width: 0; }
+.node-card .mapping-more button { margin-left: auto; }
 .node-card .source { display: flex; gap: var(--space-3); flex: 1; align-items: flex-start; flex-wrap: wrap; }
 .node-card .source :is(textarea, input) { flex: 1 1 var(--w-s); min-width: 0; }
 .node-card textarea { width: 100%; }
@@ -872,6 +877,7 @@ svg.mini-node:is(.running, .cancelled, .abandoned) { --mark-line: var(--idle-lin
 button.plan-toggle { flex: none; font-size: var(--text-xs); }
 .plan .node-panel :is(h4, p) { margin: 0; }
 .plan .node-panel h4 { font-size: var(--text-xs); color: var(--muted); }
+.plan-inputs { margin: 0; padding-left: var(--space-5); font-size: var(--text-s); overflow-wrap: anywhere; }
 .plan-links { display: flex; flex-wrap: wrap; margin-inline: calc(-1 * var(--space-3)); }
 
 /* Run list */

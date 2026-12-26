@@ -103,8 +103,62 @@
     return copy.node_id;
   }
 
+  // Changes the paths of the ${...} templates in a fixed value (not \${, a literal ${)
+  function changeTemplates(value, change) {
+    if (typeof value === "string") {
+      return value.replace(/\\\$\{|\$\{([^}]*)\}/g, (found, path) => (path === undefined ? found : `\${${change(path)}}`));
+    }
+    if (Array.isArray(value)) return value.map((item) => changeTemplates(item, change));
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, changeTemplates(item, change)]));
+    }
+    return value;
+  }
+
+  // A fixed value as the text of a field: JSON, but a text without its quotes unless it would
+  // then be read as something else ("5"); parseValue reads it back
+  function valueText(value) {
+    return typeof value === "string" && parseValue(value) === value ? value : JSON.stringify(value);
+  }
+  function parseValue(text) {
+    try { return JSON.parse(text); } catch { return text; }
+  }
+
+  // An input mapping entry in one line: the path it copies, with its transform, or its fixed value
+  function mappingText(mapping) {
+    if (!mapping || typeof mapping !== "object") return String(mapping);
+    const source = "value" in mapping ? JSON.stringify(mapping.value) : mapping.from ?? JSON.stringify(mapping);
+    return mapping.transform ? `${source} (${mapping.transform})` : source;
+  }
+
+  // The entry with a fixed value in place of the path it copies, or the other way round: a path
+  // becomes its template, and a value that is only a template its path
+  function switchMapping(mapping) {
+    const { from, value, ...rest } = mapping;
+    if (from !== undefined) return { value: `\${${from}}`, ...rest };
+    const path = typeof value === "string" ? /^\$\{([^}]*)\}$/.exec(value)?.[1] : null;
+    return { from: path || "workflow_input", ...rest };
+  }
+
+  // Paths that node id could read: the workflow input, the item of the loops around it and the
+  // other nodes' outputs, each with the fields that an inline schema declares
+  function sourcePaths(definition, id) {
+    const fields = (path, source) => [path, ...Object.keys(source?.inline?.properties || {}).map((name) => `${path}.${name}`)];
+    const paths = fields("workflow_input", definition.workflow_input?.schema);
+    for (let inner = id, seen = new Set(); inner !== null && !seen.has(inner); inner = containerOf(definition, inner)) {
+      seen.add(inner);
+      if (inner !== id && nodeOf(definition, inner).node_type === "loop") paths.push(`${inner}_current_item.output`);
+    }
+    for (const node of definition.nodes) {
+      if (!node || !node.node_id || node.node_id === id) continue;
+      paths.push(...fields(`${node.node_id}.output`, (node.agent_component || node.tool_config || node.function_config)?.output_schema));
+    }
+    return paths;
+  }
+
   // Renames a node and every reference to it: dependencies, member lists, branch targets,
-  // fallbacks, and paths that start with the node ID (input mappings, conditions, switch fields)
+  // fallbacks, and paths that start with the node ID (input mappings, also in the templates of
+  // fixed values, conditions, switch fields)
   function renameNode(definition, from, to) {
     const swap = (id) => (id === from ? to : id);
     const swapList = (list) => (Array.isArray(list) ? list.map(swap) : list);
@@ -137,7 +191,10 @@
       }
       fallback(node.error_handling);
       for (const mapping of Object.values(node.input_mapping || {})) {
-        if (mapping && typeof mapping === "object") mapping.from = swapPath(mapping.from);
+        if (mapping && typeof mapping === "object") {
+          if ("from" in mapping) mapping.from = swapPath(mapping.from);
+          if ("value" in mapping) mapping.value = changeTemplates(mapping.value, swapPath);
+        }
         else if (typeof mapping === "string") node.input_mapping = Object.fromEntries(
           Object.entries(node.input_mapping).map(([k, v]) => [k, swapPath(v)]));
       }
@@ -242,6 +299,7 @@
 
   const api = {
     MEMBER_LISTS, CONTAINERS, containerOf, moveInto, moveOut, uniqueId, addNode, copyNode, connect, disconnect, duplicateNode, renameNode, removeNode, dependencyOf, problems, memoryOf, setMemory,
+    valueText, parseValue, mappingText, switchMapping, sourcePaths,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.WorkflowEdit = api;

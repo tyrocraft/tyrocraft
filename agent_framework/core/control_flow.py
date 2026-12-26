@@ -17,6 +17,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
+from .mappings import copied_path, mapping_paths, redirect
+
 
 @dataclass(frozen=True)
 class ControlFlowType:
@@ -179,11 +181,12 @@ class ControlFlow:
         fields = form["properties"] = dict(form.get("properties") or {})
         required = form["required"] = [n for n in form.get("required") or [] if n in fields]
         for subtask in self._subtasks.values():
-            for name, source in _sources(subtask).items():
-                step, _, path = source["from"].partition(".output.response.")
+            for name, source, read in _reads(subtask):
+                step, _, path = read.partition(".output.response.")
                 field = path.split(".")[0]
                 if step == control_id and field and field not in fields:
-                    schema = _input_properties(subtask).get(name) if field == path else None
+                    copied = field == path and read == copied_path(source)
+                    schema = _input_properties(subtask).get(name) if copied else None
                     fields[field] = copy.deepcopy(schema) or {"type": "string"}
                     if not source.get("optional"):
                         required.append(field)
@@ -261,7 +264,7 @@ class ControlFlow:
         if control is None:
             subtask = self._subtasks[step]
             reads = set(subtask.get("dependencies") or []) | {
-                source["from"].split(".", 1)[0] for source in _sources(subtask).values()
+                path.split(".", 1)[0] for _, _, path in _reads(subtask)
             }
         else:
             reads = set(control.get("dependencies") or [])
@@ -338,19 +341,26 @@ class ControlFlow:
         # What was read from the control now comes whole from where it came from
         item_source = self._whole_source(control["expression"])
         for own_id, subtask in self._subtasks.items():
+            replaced = {
+                control_id: f"{steps[-1]}.output" if steps else "workflow_input",
+                f"{control_id}{_ITEM}": item_source,
+            }
             for field, source in list(_sources(subtask).items()):
-                root = source["from"].split(".", 1)[0]
-                if combiner and root == control_id:
-                    _read_each(subtask, field, [s for s in steps if not self._leads_to(s, own_id)])
+                roots = {path.split(".", 1)[0] for path in mapping_paths(source)}
+                if combiner and control_id in roots:
+                    each = [s for s in steps if not self._leads_to(s, own_id)]
+                    _read_each(subtask, field, control_id, each)
                     continue
-                if root == f"{control_id}{_ITEM}":
-                    source["from"] = item_source
-                elif root == control_id:
-                    source["from"] = f"{steps[-1]}.output" if steps else "workflow_input"
-                else:
+                if not roots & replaced.keys():
                     continue
-                if self._leads_to(source["from"].split(".", 1)[0], own_id):
-                    source["from"] = "workflow_input"
+                new_paths = {}
+                for path in mapping_paths(source):
+                    new = replaced.get(path.split(".", 1)[0], path)
+                    if new != path and self._leads_to(new.split(".", 1)[0], own_id):
+                        new = "workflow_input"
+                    new_paths[path] = new
+                redirect(source, new_paths)
+                source.pop("transform", None)
                 _set_field_schema(subtask, field, {})
 
     def _leads_to(self, step: str, target: str) -> bool:
@@ -560,9 +570,10 @@ class ControlFlow:
         for subtask in self._subtasks.values():
             properties = _input_properties(subtask)
             for field, source in _sources(subtask).items():
-                if source["from"] == f"workflow_input.{name}":
+                path = copied_path(source)
+                if path == f"workflow_input.{name}":
                     return properties.get(field) or {}
-                if source["from"] == "workflow_input":
+                if path == "workflow_input":
                     declared = (properties.get(field) or {}).get("properties") or {}
                     if name in declared:
                         return declared[name] or {}
@@ -634,20 +645,23 @@ class ControlFlow:
         """Map a subtask's sources in loops to all their results, and make those in
         branches optional: the field is missing if the branch didn't run."""
         reader = subtask["subtask_id"]
-        for field, source in _sources(subtask).items():
-            root = source["from"].split(".", 1)[0]
+        for field, source, path in list(_reads(subtask)):
+            root = path.split(".", 1)[0]
             if root not in self._subtasks and root not in self.controls:
                 continue
             loop = self.outer_loop(root, reader)
             if loop:
-                source["from"] = f"{loop}.output.results"
-                schema = self.output_schema(loop)["properties"]["results"]
-                _set_field_schema(subtask, field, schema)
-                root = loop
+                results = f"{loop}.output.results"
+                redirect(source, {path: results})
+                source.pop("transform", None)
+                if copied_path(source):
+                    schema = self.output_schema(loop)["properties"]["results"]
+                    _set_field_schema(subtask, field, schema)
+                path, root = results, loop
             kind = self.controls.get(root, {}).get("type")
             missing = kind in _BRANCHES or self.is_conditional(root, reader)
             if kind in _COMBINERS:  # a combined step in a branch may not have run
-                names, output = source["from"].split(".")[2:3], self.output_schema(root)
+                names, output = path.split(".")[2:3], self.output_schema(root)
                 missing |= any(
                     n in output["properties"] and n not in output["required"] for n in names
                 )
@@ -763,7 +777,7 @@ class ControlFlow:
                     "response_schema": {"source_type": "inline", "inline": form},
                 }
             return {**config, "actions": [action]}
-        read = [source["from"] for s in self._subtasks.values() for source in _sources(s).values()]
+        read = [path for s in self._subtasks.values() for _, _, path in _reads(s)]
         read += [path for c in self.controls.values() for path in _paths(c["expression"])]
         handled = any(re.match(rf"{control_id}\.output(\.action)?$", path) for path in read)
         return {
@@ -804,6 +818,13 @@ def _sources(subtask: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return (subtask.get("input_contract") or {}).get("sources") or {}
 
 
+def _reads(subtask: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any], str]]:
+    """Each path a subtask's sources read, with the field and its source."""
+    for field, source in _sources(subtask).items():
+        for path in mapping_paths(source):
+            yield field, source, path
+
+
 def _input_properties(subtask: Dict[str, Any]) -> Dict[str, Any]:
     schema = (subtask.get("input_contract") or {}).get("schema") or {}
     return schema.get("properties") or {}
@@ -815,20 +836,23 @@ def _set_field_schema(subtask: Dict[str, Any], field: str, schema: Dict[str, Any
         properties[field] = schema
 
 
-def _read_each(subtask: Dict[str, Any], field: str, steps: List[str]) -> None:
-    """Replace a field with the whole output of several steps, one field each."""
+def _read_each(subtask: Dict[str, Any], field: str, control_id: str, steps: List[str]) -> None:
+    """Replace a field that reads a control with the whole output of several steps, one field
+    each, and one for anything else it reads."""
     sources, properties = _sources(subtask), _input_properties(subtask)
     source = sources[field]
-    if not steps:
-        source["from"] = "workflow_input"
+    others = [p for p in mapping_paths(source) if p.split(".", 1)[0] != control_id]
+    paths = [f"{step}.output" for step in steps] + others
+    source = {k: v for k, v in source.items() if k not in ("value", "transform")}
+    if not paths:
+        sources[field] = {**source, "from": "workflow_input"}
         return _set_field_schema(subtask, field, {})
     del sources[field]
     properties.pop(field, None)
     names = []
-    for step in steps:
-        path = f"{step}.output"
-        name = step
-        while name in sources and sources[name]["from"] != path:
+    for path in paths:
+        name = path.removesuffix(".output").replace(".", "_")
+        while name in sources and sources[name].get("from") != path:
             name += "_output"
         sources[name] = {**source, "from": path}
         properties[name] = {}

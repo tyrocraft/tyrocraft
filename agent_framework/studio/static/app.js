@@ -1906,6 +1906,9 @@ function planBrowser(detail, context) {
       el("h3", { class: "mono" }, typeIcon(chosen.type), chosen.node_id),
       el("p", { class: "muted" }, `${chosen.type} · ${word.toLowerCase()} ${chosen.stage}`),
       node.description ? el("p", {}, node.description) : null,
+      Object.keys(node.input_mapping || {}).length
+        ? el("div", {}, el("h4", {}, "Inputs"), el("ul", { class: "plan-inputs mono" },
+          Object.entries(node.input_mapping).map(([name, mapping]) => el("li", {}, `${name} ← ${WorkflowEdit.mappingText(mapping)}`)))) : null,
       chosen.parent ? links("Runs inside", [chosen.parent]) : null,
       links("Waits for", chosen.before, chosen.parent ? null : "Nothing: it can start right away."),
       oneByOne ? null : links("Runs at the same time", chosen.beside),
@@ -2362,6 +2365,74 @@ function nodeForms(definition, commit, openCards) {
   const ids = nodes.map((node) => node.node_id);
   const message = el("p", { class: "error" });
 
+  // The node's inputs (input_mapping), a row each: a path to copy, or a fixed value with
+  // ${...} templates; a default stays as it is in the JSON
+  const inputsField = (node) => {
+    const mapping = node.input_mapping || {};
+    const listId = `sources-${node.node_id}`;
+    const rename = (name, input) => {
+      const to = input.value.trim();
+      if (!to || (to !== name && to in mapping)) {
+        if (to) message.textContent = `There is already an input '${to}'`;
+        input.value = name;
+        return;
+      }
+      node.input_mapping = Object.fromEntries(Object.entries(mapping).map(([key, entry]) => [key === name ? to : key, entry]));
+      commit({ redraw: true });
+    };
+    const row = ([name, entry]) => {
+      if (!entry || typeof entry !== "object") return el("p", { class: "muted" }, `${name}: edit it in the JSON`);
+      const fixed = "value" in entry;
+      const label = el("input", { type: "text", class: "mono", "aria-label": "Input name", onchange: () => rename(name, label) });
+      label.value = name;
+      const kind = el("select", { "aria-label": `${name}: copied or fixed`, onchange: () => {
+        mapping[name] = WorkflowEdit.switchMapping(entry);
+        commit({ redraw: true });
+      } }, el("option", { value: "from" }, "from"), el("option", { value: "value" }, "value"));
+      kind.value = fixed ? "value" : "from";
+      const type = el("span", { class: "muted small" });
+      const describe = () => {
+        const value = entry.value;
+        type.textContent = !fixed ? "" : value === null ? "null" : Array.isArray(value) ? "list" : typeof value === "string" ? "text" : typeof value;
+      };
+      describe();
+      const input = el("input", { type: "text", class: "mono", "aria-label": `${name}: ${fixed ? "value" : "path"}`,
+        ...(fixed ? { placeholder: "km, 5, [\"${step.output.field} * 2\"]" } : { list: listId, placeholder: "workflow_input.field" }),
+        onchange: () => {
+          if (fixed) entry.value = WorkflowEdit.parseValue(input.value); else entry.from = input.value.trim();
+          describe();
+          commit();
+        } });
+      input.value = fixed ? WorkflowEdit.valueText(entry.value) : entry.from ?? "";
+      const transform = el("input", { type: "text", class: "mono", placeholder: "transform, e.g. *.name", "aria-label": `${name}: transform`,
+        onchange: () => {
+          if (transform.value.trim()) entry.transform = transform.value.trim(); else delete entry.transform;
+          commit();
+        } });
+      transform.value = entry.transform ?? "";
+      const optional = el("input", { type: "checkbox", onchange: () => {
+        if (optional.checked) entry.optional = true; else delete entry.optional;
+        commit();
+      } });
+      optional.checked = entry.optional === true;
+      return el("div", { class: "mapping-row" }, label, kind, input,
+        el("div", { class: "mapping-more" }, transform, el("label", { class: "check" }, optional, " optional"), type,
+          el("button", { type: "button", class: "link", title: `Remove input ${name}`, onclick: () => {
+            delete mapping[name];
+            commit({ redraw: true });
+          } }, icon("bin"))));
+    };
+    return el("fieldset", { class: "field" }, el("legend", {}, "Inputs (input_mapping)"),
+      el("datalist", { id: listId }, WorkflowEdit.sourcePaths(definition, node.node_id).map((path) => el("option", { value: path }))),
+      Object.entries(mapping).map(row),
+      el("div", {}, el("button", { type: "button", class: "link", onclick: () => {
+        let name = "input";
+        for (let number = 2; name in mapping; number += 1) name = `input_${number}`;
+        node.input_mapping = { ...mapping, [name]: { from: "workflow_input" } };
+        commit({ redraw: true });
+      } }, "Add an input")));
+  };
+
   // Checkboxes choosing among the other nodes (dependencies, container members)
   const listField = (label, node, selected, set) => {
     const others = ids.filter((id) => id !== node.node_id);
@@ -2482,6 +2553,7 @@ function nodeForms(definition, commit, openCards) {
       text("Name", node.name, (value) => { node.name = value; commit(); }),
       listField("Dependencies", node, node.dependencies, (chosen) => { node.dependencies = chosen; }),
     ];
+    if (["task", "human", "function", "tool", "workflow"].includes(type)) fields.push(inputsField(node));
     const output = el("input", { type: "checkbox", onchange: () => {
       node.output_mapping = { ...(node.output_mapping || {}), is_workflow_output: output.checked };
       if (!output.checked) delete node.output_mapping.is_workflow_output;
@@ -2760,7 +2832,7 @@ function renderCreate(data) {
     });
     // Its input mapping is copied as it was: validation doesn't check workflow input fields
     const reads = Object.entries(source.input_mapping || {}).map(([field, mapping]) =>
-      `${field} ← ${typeof mapping === "string" ? mapping : mapping?.from ?? JSON.stringify(mapping)}`);
+      `${field} ← ${WorkflowEdit.mappingText(mapping)}`);
     copyNote.textContent = id && reads.length
       ? `Copied ${id}. Its input mapping reads ${reads.join(", ")}: check that this workflow has these.`
       : "";

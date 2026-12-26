@@ -137,7 +137,9 @@ Every definition of the common schemas, with its `description`:
 <!-- BEGIN GENERATED: common-schemas -->
 | File | Definition | Description | Used by |
 |---|---|---|---|
-| `data_contract.json` | `data_source` | Source of data in the workflow | `common/data_contract.json` |
+| `data_contract.json` | `data_source` | Source of data in the workflow: a value to copy ('from') or a fixed one ('value') | `common/data_contract.json` |
+| `data_contract.json` | `data_source_description` | Human-readable description of what this source provides | `common/data_contract.json` |
+| `data_contract.json` | `data_source_optional` | Whether this source is optional | `common/data_contract.json` |
 | `data_contract.json` | `input_contract` | Contract defining the inputs for a subtask | `common/data_contract.json`, `common/subtask.json` |
 | `data_contract.json` | `output_contract` | Contract defining the outputs from a subtask | `common/data_contract.json`, `common/subtask.json` |
 | `data_contract.json` | `data_contract` | Formal data contract specifying input/output schemas and data sources | `universal_prompt_builder_input_schema.json` |

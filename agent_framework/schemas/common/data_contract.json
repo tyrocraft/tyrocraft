@@ -4,24 +4,45 @@
   "description": "Reusable data contract definitions for input/output specifications",
   "$defs": {
     "data_source": {
-      "type": "object",
-      "description": "Source of data in the workflow",
-      "required": ["from", "description"],
-      "properties": {
-        "from": {
-          "type": "string",
-          "description": "Source of the data: 'workflow_input', '{subtask_id}.output', or '{subtask_id}.output.{field_path}'"
+      "description": "Source of data in the workflow: a value to copy ('from') or a fixed one ('value')",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["from", "description"],
+          "properties": {
+            "from": {
+              "type": "string",
+              "description": "Source of the data: 'workflow_input', '{subtask_id}.output', or '{subtask_id}.output.{field_path}'"
+            },
+            "transform": {
+              "type": "string",
+              "description": "One field of every item of the list in 'from': '*.{subtask_id}.{field}' for the results of a loop ('{loop_id}.output.results')"
+            },
+            "description": { "$ref": "#/$defs/data_source_description" },
+            "optional": { "$ref": "#/$defs/data_source_optional" }
+          }
         },
-        "description": {
-          "type": "string",
-          "description": "Human-readable description of what this source provides"
-        },
-        "optional": {
-          "type": "boolean",
-          "description": "Whether this source is optional",
-          "default": false
+        {
+          "type": "object",
+          "required": ["value", "description"],
+          "properties": {
+            "value": {
+              "description": "A fixed value ('km', 5). Strings in it, also in lists and objects, can contain paths as in 'from' ('${load_order.output.amount} * 1.19'); a string that is only one ${...} keeps the type of what it reads"
+            },
+            "description": { "$ref": "#/$defs/data_source_description" },
+            "optional": { "$ref": "#/$defs/data_source_optional" }
+          }
         }
-      }
+      ]
+    },
+    "data_source_description": {
+      "type": "string",
+      "description": "Human-readable description of what this source provides"
+    },
+    "data_source_optional": {
+      "type": "boolean",
+      "description": "Whether this source is optional",
+      "default": false
     },
     "input_contract": {
       "type": "object",

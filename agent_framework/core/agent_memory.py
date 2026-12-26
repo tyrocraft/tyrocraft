@@ -49,6 +49,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 from .agent_component import CUT_OFF_ERROR, DERIVED_FIELD_ERROR
 from .assets import content_hash
 from .decisions import record_decision, source_of
+from .mappings import copied_path, mapping_paths
 from .nosql_engine import NoSQLEngine, open_store
 
 DEFAULT_MAX_INJECTED = 5
@@ -123,7 +124,7 @@ def lesson_for_upstream(
     """What an error of a node's input teaches the node that made it: its ID and the lesson.
 
     None if the field does not come straight from another node's output (from the
-    workflow input, through a ``transform``, or perhaps from a ``default``).
+    workflow input, a fixed value or a text, through a ``transform``, or perhaps from a ``default``).
     """
     try:
         fields, requirement = _broken_rule(error, input_schema)
@@ -131,7 +132,7 @@ def lesson_for_upstream(
         source = _source(mapping)
     except _UNKNOWN_PATH:
         return None
-    if source is None or "transform" in mapping or "default" in mapping:
+    if source is None or "default" in mapping:
         return None
     subject = _quoted([*source[1], *fields[1:]])
     return source[0], _truncate(f"{subject} {requirement} (node `{node_id}` takes it as input).")
@@ -148,7 +149,8 @@ def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional
         return None
     given = [response.get(name) for name in REASON_FIELDS if name not in input_mapping]
     reason = next((text for text in given if isinstance(text, str) and text.strip()), None)
-    sources = {source[0] for source in map(_source, input_mapping.values()) if source}
+    read = [path.split(".")[0] for m in input_mapping.values() for path in mapping_paths(m)]
+    sources = set(read) - {"workflow_input", "available"}
     return (sources.pop(), reason) if reason and len(sources) == 1 else None
 
 
@@ -168,7 +170,7 @@ def lessons_from_edits(
         if name not in response or shown.get(name) in (None, "", [], {}, response[name]):
             continue
         source = _source(mapping)
-        if source is None or "transform" in mapping or "default" in mapping:
+        if source is None or "default" in mapping:
             continue
         subject = _quoted(source[1]) if source[1] else "your output"
         lesson = f"People often correct {subject} before it is used: check it with extra care."
@@ -178,8 +180,9 @@ def lessons_from_edits(
 
 def _source(mapping: Dict[str, Any]) -> Optional[Tuple[str, List[str]]]:
     """The node an ``input_mapping`` entry takes its value from and the path in its output;
-    None for the workflow input and the available models and tools."""
-    source = mapping["from"].removeprefix("${").removesuffix("}").split(".")
+    None for the workflow input, the available models and tools, and a value that isn't
+    passed on as it is."""
+    source = (copied_path(mapping) or "workflow_input").split(".")
     if source[0] in ("workflow_input", "available"):
         return None
     return source[0], source[2:] if source[1:2] == ["output"] else source[1:]

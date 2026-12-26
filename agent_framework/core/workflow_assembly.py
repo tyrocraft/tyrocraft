@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from jsonschema import Draft7Validator
 
 from .control_flow import CONTROL_FLOW_TYPES, ControlFlow
+from .mappings import copied_path, mapping_paths
 from .schema_loader import SchemaLoader
 
 # Execution parameters a workflow node accepts (common/workflow.json node_execution_config)
@@ -198,9 +199,10 @@ def _build_task_node(
         field: _mapping_entry(source) for field, source in input_contract.get("sources", {}).items()
     }
     referenced = {
-        entry["from"].split(".", 1)[0]
+        path.split(".", 1)[0]
         for entry in input_mapping.values()
-        if not entry["from"].startswith("workflow_input")
+        for path in mapping_paths(entry)
+        if not path.startswith("workflow_input")
     }
     known = subtask_ids - {node_id}
     dependencies = [dep for dep in subtask.get("dependencies", []) if dep in known]
@@ -338,7 +340,7 @@ def _selected_tools(
 
 
 def _mapping_entry(source: Dict[str, Any]) -> Dict[str, Any]:
-    entry: Dict[str, Any] = {"from": source["from"]}
+    entry = {key: source[key] for key in ("from", "value", "transform") if key in source}
     if source.get("optional"):
         entry["optional"] = True
     return entry
@@ -442,17 +444,18 @@ def _workflow_input_schema(subtasks: List[Dict[str, Any]]) -> Dict[str, Any]:
         contract = subtask.get("input_contract") or {}
         field_schemas = (contract.get("schema") or {}).get("properties", {})
         for field, source in contract.get("sources", {}).items():
-            path = source["from"]
-            if not path.startswith("workflow_input"):
-                continue
-            field_schema = field_schemas.get(field, {})
-            if path == "workflow_input":
-                # The whole workflow input is passed on: its schema is this field's
-                return _object_schema(field_schema)
-            name = path.split(".")[1]
-            properties.setdefault(name, field_schema)
-            if not source.get("optional") and name not in required:
-                required.append(name)
+            for path in mapping_paths(source):
+                if not path.startswith("workflow_input"):
+                    continue
+                # What a text or a transform reads isn't of the field's type
+                field_schema = field_schemas.get(field, {}) if path == copied_path(source) else {}
+                if path == "workflow_input":
+                    # The whole workflow input is passed on: its schema is this field's
+                    return _object_schema(field_schema)
+                name = path.split(".")[1]
+                properties[name] = properties.get(name) or field_schema
+                if not source.get("optional") and name not in required:
+                    required.append(name)
     schema: Dict[str, Any] = {"type": "object", "properties": properties}
     if required:
         schema["required"] = required

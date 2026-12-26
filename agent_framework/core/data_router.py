@@ -23,10 +23,15 @@ from typing import (
     Tuple,
 )
 
+from .mappings import MissingValueError, mapping_paths, replace_templates
 from .schema_resolver import SchemaResolver
 from .workflow_exceptions import DataRoutingError
 
 logger = logging.getLogger(__name__)
+
+
+class _NoFieldError(ValueError):
+    """A transform names a field or list item that isn't there."""
 
 
 @lru_cache(maxsize=1)
@@ -167,8 +172,9 @@ class DataRouter:
 
     def route_input(self, input_mapping: Dict[str, Any], node_id: str) -> Dict[str, Any]:
         """Route input data to a node based on its input mapping.
-        Resolves each field in the input mapping from either workflow_input
-        or previous node outputs, applying transforms and defaults as needed.
+        Resolves each field in the input mapping from workflow_input, previous node
+        outputs or a fixed ``value`` (which may contain ``${...}`` paths), applying
+        transforms and defaults as needed.
 
         Args:
             input_mapping: The input_mapping from node definition
@@ -187,7 +193,8 @@ class DataRouter:
             ...     "config": {
             ...         "from": "step_1.output.config",
             ...         "default": {}
-            ...     }
+            ...     },
+            ...     "title": {"value": "Report for ${workflow_input.name}"}
             ... }
             >>> resolved = router.route_input(input_mapping, "step_2")
         """
@@ -196,16 +203,16 @@ class DataRouter:
         for field_name, mapping in input_mapping.items():
             try:
                 value = self._resolve_mapping(mapping, node_id, field_name)
-                if value is not None:
+                # A missing optional value is left out; {"value": null} is null
+                if value is not None or mapping.get("value", ...) is None:
                     result[field_name] = value
             except DataRoutingError:
                 raise
 
             except Exception as e:
-                source = mapping.get("from", "<unknown>")
                 raise DataRoutingError(
                     field_name=field_name,
-                    source_path=source,
+                    source_path=", ".join(mapping_paths(mapping)) or "<fixed value>",
                     node_id=node_id,
                     reason=str(e),
                     workflow_id=self._workflow_id,
@@ -225,13 +232,20 @@ class DataRouter:
         Raises:
             DataRoutingError: If required value cannot be resolved
         """
+        if mapping.get("value", ...) is None:
+            return None
         source = mapping.get("from", "")
         is_optional = mapping.get("optional", False)
         default = mapping.get("default")
         transform = mapping.get("transform")
 
+        if "value" in mapping:
+            try:
+                value = replace_templates(mapping["value"], self._template_value)
+            except MissingValueError as e:
+                value, source = None, e.path
         # Check if source is a template string
-        if isinstance(source, str) and source.startswith("${") and source.endswith("}"):
+        elif isinstance(source, str) and source.startswith("${") and source.endswith("}"):
             value = self._resolve_template_string(source)
         else:
             # Resolve the value from source
@@ -255,6 +269,17 @@ class DataRouter:
         if transform:
             value = self._apply_transform(value, transform)
 
+        return value
+
+    def _template_value(self, path: str) -> Any:
+        """What a template in a ``value`` reads.
+
+        Raises:
+            MissingValueError: There is nothing, or null
+        """
+        value = self._get_value_from_source(path)
+        if value is None:
+            raise MissingValueError(path)
         return value
 
     @staticmethod
@@ -363,6 +388,8 @@ class DataRouter:
         - Length: "length" (for arrays and strings)
         - Keys: "keys" (for dictionaries)
         - Values: "values" (for dictionaries)
+        - Every item: "*" (for arrays) applies the rest to each item and collects the
+          results, without the items that don't have the field (or have null there)
 
         Args:
             value: The value to transform
@@ -375,7 +402,13 @@ class DataRouter:
             return value
         parts = transform.split(".")
         current = value
-        for part in parts:
+        for number, part in enumerate(parts):
+            if part == "*":
+                if not isinstance(current, list):
+                    raise ValueError(f"'*' takes the items of a list, not of {type(current)}")
+                return self._collect(current, ".".join(parts[number + 1 :]))
+            if current is None:
+                raise _NoFieldError(f"Cannot navigate to '{part}' of null")
             if part == "length":
                 if isinstance(current, (list, str)):
                     current = len(current)
@@ -396,13 +429,25 @@ class DataRouter:
                 if isinstance(current, list) and 0 <= index < len(current):
                     current = current[index]
                 else:
-                    raise ValueError(f"Invalid index {index} for list")
+                    raise _NoFieldError(f"Invalid index {index} for list")
             elif isinstance(current, dict) and part in current:
                 current = current[part]
             else:
-                raise ValueError(f"Cannot navigate to '{part}'")
+                raise _NoFieldError(f"Cannot navigate to '{part}'")
 
         return current
+
+    def _collect(self, items: List[Any], transform: str) -> List[Any]:
+        """The transform of each item that has what it reads."""
+        found = []
+        for item in items:
+            try:
+                value = self._apply_transform(item, transform)
+            except _NoFieldError:
+                continue
+            if value is not None:
+                found.append(value)
+        return found
 
     def build_workflow_output(self, output_nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Build the workflow output from node outputs.

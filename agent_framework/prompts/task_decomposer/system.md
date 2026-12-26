@@ -130,7 +130,14 @@ Rules:
 
 ### Direct Tool Calls
 
-`available_tools`, if there, lists the tools the workflow can call. Set a subtask's `tool` to a `tool_id` only if the whole subtask is one call of that tool and each argument is, as it is, a value of the workflow input or another step's output ("load the customer record by its ID"). It then runs without a model, so it can't choose, write or judge anything: what a text argument needs written is a subtask before it. In all other cases leave `tool` out; which tools the other subtasks may use is decided later.
+`available_tools`, if there, lists the tools the workflow can call. Set a subtask's `tool` to a `tool_id` only if the whole subtask is one call of that tool and each argument is one of these:
+- **a value** of the workflow input or another step's output, as it is ("load the customer record by its ID"), or one field of all results of a loop
+- **a fixed value** that the task states ("convert to metres")
+- **a template**: a fixed text or formula with such values put in ("add 19% VAT to the amount" is one call of a calculator with `amount * 1.19`)
+
+It then runs without a model, so it can't choose, write or judge anything: what a text argument needs written is a subtask before it. Say in the description which fixed values or formula the call uses. In all other cases leave `tool` out; which tools the other subtasks may use is decided later.
+
+A tool call is a subtask of its own, however small, also in a loop: "convert every distance, then add them up" is a `for_each` whose step converts one distance, and a subtask after it that adds up all results.
 
 ## Quality Criteria
 

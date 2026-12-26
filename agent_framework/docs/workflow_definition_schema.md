@@ -28,6 +28,8 @@ This page is the field reference, and says how the engine treats each field. How
   - [Workflow Node](#workflow-node)
 - [Data Flow](#data-flow)
   - [Input Mapping](#input-mapping)
+  - [Fixed Values and Templates](#fixed-values-and-templates)
+  - [One Field of Every Item](#one-field-of-every-item)
   - [Available Models and Tools](#available-models-and-tools)
   - [Output Mapping](#output-mapping)
 - [AgentComponent Configuration](#agentcomponent-configuration)
@@ -531,12 +533,17 @@ Maps data sources to node inputs:
     "settings": {
       "from": "workflow_input.settings",
       "transform": "analysis_level"
+    },
+    "language": {
+      "value": "en"
     }
   }
 }
 ```
 
-`transform` is applied to the resolved value: a dot path into it (`analysis_level`, `items.0`), or `length`, `keys` or `values`. An unresolvable source fails the node unless the mapping is `optional` (then `default` is used).
+Each entry has exactly one of `from`, the path of a value to copy, and `value`, a [fixed value or template](#fixed-values-and-templates). A source without a value (missing or `null`) fails the node, unless the entry has a `default`, which is used then, or is `optional`: then the field is left out.
+
+`transform` is applied to the value: a dot path into it (`analysis_level`, `items.0`), `length`, `keys` or `values`, or `*` for [every item of a list](#one-field-of-every-item).
 
 **Source Path Patterns:**
 - `workflow_input` - Direct workflow input
@@ -546,6 +553,33 @@ Maps data sources to node inputs:
 - `{node_id}.output.field.nested` - Nested field access
 - `{loop_node_id}_current_item.output` - The current item of a `for_each` loop (inside its `loop_body`)
 - `available.models`, `available.tools` - The run's [available models and tools](#available-models-and-tools)
+
+### Fixed Values and Templates
+
+`value` is any JSON value. Strings in it, also inside lists and objects (not their keys), can contain `${...}` with a source path:
+
+```json
+"input_mapping": {
+  "from_unit": { "value": "km" },
+  "expressions": { "value": ["(${load.output.amount}) * 1.19"] }
+}
+```
+
+- **Only one `${...}`** in a string: the string becomes what the path reads, with its type.
+- **In a text**, strings are inserted as they are and anything else as JSON: `5`, `1.5`, `true`, `[1, "a"]`, `{"a": 1}`. What is inserted is not searched for templates.
+- **A path without a value** (missing or `null`) fails the node with an error that names the path, unless `default` or `optional` applies, to the whole entry. The fixed value `null` is passed on as `null`.
+- **A literal `${`** is written `\${`, in JSON `"\\${"`. A `$` alone needs nothing: `$${load.output.amount}` is `$5`.
+- **Formulas**: put parentheses around a value, as it may be negative. Templates calculate nothing: that is what the `calculate` tool and [`conditional`](#conditional-node) nodes are for.
+
+### One Field of Every Item
+
+`*` in a `transform` applies the rest of it to every item of a list and collects the results, e.g. the results of a loop whose body has the node `convert`:
+
+```json
+"numbers": { "from": "each.output.results", "transform": "*.convert.value" }
+```
+
+Items without the field, or with `null` there, are left out, e.g. those whose branch with `convert` didn't run. So the list can be shorter than the source, and a misspelled field gives an empty list. A second `*` gives a list per item. `*` on anything but a list fails the node.
 
 ### Available Models and Tools
 
@@ -799,7 +833,7 @@ The example workflows, one per feature, are listed in the [Quick Start](../../RE
 - **References**: dependencies, `consumed_by`, group members, conditional and switch branches and fallback nodes name existing nodes
 - **Cycles**: no circular dependencies
 - **Run cycles**: nodes don't run each other in a cycle through `group_nodes`, `loop_body`, conditional or switch branches or fallbacks. A node's fallback is its effective one: its `error_handling` over `global_config.default_error_handling`, so a default fallback node needs its own `error_handling` if it would otherwise fall back to itself. Such a cycle never runs (each of its nodes counts as contained) or recurses, calling the model each time, e.g. `Nodes run each other in a cycle: first_step -> second_step -> first_step (...); it cannot execute`
-- **Data flow**: every `input_mapping` source is `workflow_input...`, a dependency's output, `available.models`/`available.tools`, or a loop context reference
+- **Data flow**: every `input_mapping` entry has exactly one of `from` and `value`, and every source, also in a `${...}` of a `value`, is `workflow_input...`, a dependency's output, `available.models`/`available.tools`, or a loop context reference
   - Nodes in a `loop_body` may reference `{loop_node_id}_current_item` and sibling body nodes without listing them as dependencies
   - Nodes outside the loop may not use these loop-only references
 - **Config templates**: every `${...}` template in `execution_config` or `model_requirements.selected_model` references `workflow_input...` or `<node_id>.output...` of an existing upstream node (a dependency, directly or transitively, an `input_mapping` source or a container that runs the node) or is a loop context reference, e.g. `Node 'summarize' execution_config.temperature template '${ghost.output.t}' references non-existent node 'ghost'`

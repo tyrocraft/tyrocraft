@@ -28,6 +28,7 @@ import copy
 import logging
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set
 
+from .mappings import mapping_paths
 from .mcp_tools import MCPConfigError, MCPServerConfig, MCPToolManager, ToolConnectionError
 from .model_discovery import (
     ModelDiscoveryError,
@@ -239,13 +240,13 @@ def _schema_sources(definition: Any) -> Iterator[Dict[str, Any]]:
 
 
 def _mapped_sources(definition: Any) -> Iterator[str]:
-    """Every ``input_mapping`` source path (``from``) in a workflow definition."""
+    """Every path an ``input_mapping`` reads (``from``, ``${...}``) in a workflow definition."""
     if isinstance(definition, dict):
         for key, value in definition.items():
             if key == "input_mapping" and isinstance(value, dict):
                 for entry in value.values():
-                    if isinstance(entry, dict) and isinstance(entry.get("from"), str):
-                        yield entry["from"]
+                    if isinstance(entry, dict):
+                        yield from mapping_paths(entry)
             else:
                 yield from _mapped_sources(value)
     elif isinstance(definition, list):

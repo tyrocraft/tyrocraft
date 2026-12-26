@@ -126,7 +126,7 @@
             "tool": {
               "allOf": [{ "$ref": "tools.json#/$defs/tool_id" }],
               "x-available": "tools",
-              "description": "Only if the whole subtask is one call of this available tool, with values other steps output or the workflow gets as its arguments: it then runs without a model"
+              "description": "Only if the whole subtask is one call of this available tool, whose arguments are values other steps output or the workflow gets, fixed values, or templates of them: it then runs without a model"
             }
           },
           "additionalProperties": false

@@ -8,6 +8,7 @@ import re
 from collections import deque
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, cast
 
+from .mappings import mapping_paths
 from .workflow_exceptions import DependencyCycleError, NodeNotFoundError
 
 #: A node's output in a condition, mapping or template: ``name.output`` or ``$['name']``
@@ -89,7 +90,7 @@ def upstream_node_ids(nodes: List[Dict[str, Any]], node_id: str) -> List[str]:
         neighbors = list(node.get("dependencies", []))
         for mapping in (node.get("input_mapping") or {}).values():
             if isinstance(mapping, dict):
-                neighbors.append(str(mapping.get("from", "")).split(".", 1)[0])
+                neighbors.extend(path.split(".", 1)[0] for path in mapping_paths(mapping))
         neighbors.extend(containers.get(node.get("node_id", ""), []))
         for neighbor in neighbors:
             if neighbor in by_id and neighbor not in seen:

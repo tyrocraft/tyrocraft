@@ -58,7 +58,7 @@ The editor shows the steps as a graph. Everything you change is checked at once:
 | Remove a step or a line | Click it and press Delete |
 | Undo | Ctrl+Z, or the arrow at the top |
 
-The types you need most are **Task (LLM)**, a step the AI model does, and **Human**, a step that [asks a person](answer-requests.md). For branches and for what is passed from step to step you also need the **JSON** view: ask a developer if you aren't used to it.
+The types you need most are **Task (LLM)**, a step the AI model does, and **Human**, a step that [asks a person](answer-requests.md). What is passed from step to step is under **Inputs** in a step's form: each input copies something (**from**) or is fixed (**value**). For branches you also need the **JSON** view: ask a developer if you aren't used to it.
 
 Your draft is kept in this browser until you save or discard it, also when you close the page. There is only one draft at a time, so save it before you start another.
 

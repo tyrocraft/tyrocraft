@@ -2480,3 +2480,77 @@ def test_inputs_and_outputs_are_forms_whose_fields_copy_and_paste(tmp_path: Path
     assert out["asJson"] == 0 and out["outputForms"] > 0
     assert [title.split()[0] for title in out["node"]] == ["Input", "Output"]
     assert out["phoneOverflow"] <= 0
+
+
+_INPUTS_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, definition, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+  await context.addInitScript((text) => localStorage.setItem("workflow-studio.draft",
+    JSON.stringify({ text, name: "draft.json" })), definition);
+  const page = await context.newPage();
+  const failures = [];
+  page.on("pageerror", (error) => failures.push(String(error)));
+  await page.goto(`${url}/#/create`);
+  const mapping = () => page.evaluate(() => JSON.parse(document.querySelector("textarea.draft[aria-label^='Workflow definition']").value).nodes[1].input_mapping);
+  await page.locator('.diagram .node[data-id="total"]').click();
+  const card = page.locator('.node-card[data-node="total"]');
+  await card.getByText("Inputs (input_mapping)").scrollIntoViewIfNeeded();
+  if (shots) await card.screenshot({ path: `${shots}/inputs.png` });
+  const out = { type: await card.locator(".mapping-row").first().innerText() };
+  await card.getByLabel("expressions: value").fill('["${load.output.sum} * 2"]');
+  await card.getByLabel("expressions: value").press("Tab");
+  await card.getByRole("button", { name: "Add an input" }).click();
+  await card.getByLabel("input: path").fill("load.output.count");
+  await card.getByLabel("input: path").press("Tab");
+  await card.getByLabel("input: transform").fill("length");
+  await card.getByLabel("input: transform").press("Tab");
+  await card.getByLabel("input: copied or fixed").selectOption("value");
+  await card.getByLabel("Input name").nth(1).fill("count");
+  await card.getByLabel("Input name").nth(1).press("Tab");
+  await card.getByLabel("count: value").waitFor();
+  out.edited = await mapping();
+  await card.getByRole("button", { name: "Remove input count" }).click();
+  out.removed = await mapping();
+  await page.goto(`${url}/#/workflows/mapped.json?tab=plan`);
+  await page.locator(".plan-node", { hasText: "total" }).first().click();
+  out.shown = await page.locator(".plan-inputs").innerText();
+  if (shots) await page.screenshot({ path: `${shots}/plan.png` });
+  await browser.close();
+  process.stdout.write(JSON.stringify({ ...out, failures }));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_inputs_are_edited_in_the_node_forms_and_shown_in_the_plan(tmp_path: Path) -> None:
+    from agent_framework.tests.test_mappings import tool, workflow
+
+    formula = {"value": ["(${load.output.sum}) * 1.19"]}
+    definition = workflow(
+        tool("load", "aggregate", {"numbers": {"from": "workflow_input.numbers"}}),
+        tool("total", "calculate", {"expressions": formula}, "load"),
+    )
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows" / "mapped.json").write_text(json.dumps(definition))
+    store = tmp_path / "status.json"
+    store.write_text("{}")
+    with _serving(create_app(store, tmp_path / "workflows")) as url:
+        shots = os.environ.get("STUDIO_SHOTS", "")
+        done = subprocess.run(
+            ["node", "-e", _INPUTS_SCRIPT, url, json.dumps(definition), shots],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["failures"] == [] and "list" in out["type"]
+    expressions = {"value": ["${load.output.sum} * 2"]}
+    count = {"value": "${load.output.count}", "transform": "length"}
+    assert out["edited"] == {"expressions": expressions, "count": count}
+    assert out["removed"] == {"expressions": expressions}
+    assert out["shown"] == 'expressions ← ["(${load.output.sum}) * 1.19"]'

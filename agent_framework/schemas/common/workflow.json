@@ -233,8 +233,11 @@
       "description": "Mapping of node input fields to data sources in the workflow",
       "additionalProperties": {
         "type": "object",
-        "required": ["from"],
+        "oneOf": [{ "required": ["from"] }, { "required": ["value"] }],
         "properties": {
+          "value": {
+            "description": "Instead of 'from': a fixed value. Strings in it, also in lists and objects, can contain ${...} paths as in 'from'. A string that is only one ${...} keeps the type of what it reads; in a text, anything but a string is inserted as JSON. \\${ is a literal ${"
+          },
           "from": {
             "type": "string",
             "description": "Source path: 'workflow_input', 'workflow_input.field', '{node_id}.output', '{node_id}.output.field', or the run's available models or tools, 'available.models' / 'available.tools'",
@@ -242,7 +245,7 @@
           },
           "transform": {
             "type": "string",
-            "description": "Optional transformation expression to apply to the source data"
+            "description": "Optional path into the value ('items.0.name'), or 'length', 'keys' or 'values'; '*' applies the rest to every item of a list and collects the results ('*.name'), without the items that lack them"
           },
           "default": {
             "description": "Default value if source is unavailable or optional"

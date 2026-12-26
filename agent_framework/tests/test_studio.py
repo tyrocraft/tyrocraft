@@ -2307,6 +2307,9 @@ needs_node = pytest.mark.skipif(
 )
 
 
+X_SCHEMA = {"type": "object", "properties": {"x": {"type": "number"}}}
+
+
 def _edit(definition: Dict[str, Any], *steps: List[Any]) -> Tuple[Dict[str, Any], List[Any]]:
     """Applies edit.js's edits (["name", args...]) to a definition in Node."""
     import subprocess
@@ -2417,6 +2420,78 @@ def test_only_dependency_edges_map_to_a_dependency(edit_client: TestClient) -> N
         if source == "START" or target.startswith("END_") or kinds[(source, target)] == "branch":
             assert dependency is None, (source, target)
     assert pairs[("gather_context", "find_articles")] is None
+
+
+@needs_node
+def test_mappings_with_fixed_values_are_renamed_shown_and_edited() -> None:
+    import subprocess
+
+    literal = r"\${load.output.x}"
+    nodes = [
+        {"node_id": "load", "agent_component": {"output_schema": {"inline": X_SCHEMA}}},
+        {"node_id": "each", "node_type": "loop", "loop_config": {"loop_body": ["add"]}},
+        {
+            "node_id": "add",
+            "input_mapping": {
+                "a": {"from": "load.output.x"},
+                "b": {"value": ["${load.output.x} load.output", {"c": "${reload.output.x}"}]},
+                "d": {"value": literal},
+            },
+        },
+    ]
+    definition = {"workflow_input": {"schema": {"inline": X_SCHEMA}}, "nodes": nodes}
+    renamed, _ = _edit(definition, ["renameNode", "load", "fetch"])
+    assert renamed["nodes"][2]["input_mapping"] == {
+        "a": {"from": "fetch.output.x"},
+        "b": {"value": ["${fetch.output.x} load.output", {"c": "${reload.output.x}"}]},
+        "d": {"value": literal},
+    }
+    _, [paths] = _edit(definition, ["sourcePaths", "add"])
+    assert paths == [
+        *("workflow_input", "workflow_input.x", "each_current_item.output"),
+        *("load.output", "load.output.x", "each.output"),
+    ]
+    script = """
+    const edit = require(process.argv[1]);
+    const { values, mappings } = JSON.parse(process.argv[2]);
+    const texts = values.map(edit.valueText);
+    process.stdout.write(JSON.stringify({ texts, back: texts.map(edit.parseValue),
+      lines: mappings.map(edit.mappingText), switched: mappings.map(edit.switchMapping) }));"""
+    values = ["km", "5", 5, "", None, "null", ["a"], "[draft", '"quoted"', {"a": 1}]
+    mappings = [
+        {"from": "each.output.results", "transform": "*.add.n"},
+        {"value": "km", "optional": True},
+        {"value": "${load.output.x}"},
+        {"value": None},
+    ]
+    done = subprocess.run(
+        [
+            "node",
+            "-e",
+            script,
+            str(STATIC_DIR / "edit.js"),
+            json.dumps({"values": values, "mappings": mappings}),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    out = json.loads(done.stdout)
+    assert out["back"] == values
+    assert out["texts"][:6] == ["km", '"5"', "5", "", "null", '"null"']
+    assert out["lines"] == [
+        "each.output.results (*.add.n)",
+        '"km"',
+        '"${load.output.x}"',
+        "null",
+    ]
+    assert out["switched"] == [
+        {"value": "${each.output.results}", "transform": "*.add.n"},
+        {"from": "workflow_input", "optional": True},
+        {"from": "load.output.x"},
+        {"from": "workflow_input"},
+    ]
 
 
 @needs_node

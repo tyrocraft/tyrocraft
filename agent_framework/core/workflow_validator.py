@@ -3,12 +3,14 @@
 This module provides validation functionality for workflow definitions.
 """
 
+import re
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from jsonschema.exceptions import SchemaError
 
 from .data_router import DataRouter
 from .dependency_graph import collect_child_node_ids, get_child_node_ids, upstream_node_ids
+from .mappings import mapping_paths
 from .schema_loader import SchemaLoader
 from .schema_validator import SchemaValidator, check_schema
 from .workflow_exceptions import (
@@ -23,6 +25,11 @@ _NODE_CONFIG_KEYS = {
     "aggregator": "aggregation_config",
     "loop": "loop_config",
 }
+
+# A path that an input mapping may read, as in common/workflow.json
+_SOURCE_PATH = re.compile(
+    r"workflow_input(\.\w+)*|available\.(models|tools)(\.\w+)*|[a-z0-9_]+\.output(\.\w+)*"
+)
 
 # Settings that older versions accepted but ignored: (their parent's path, name)
 _REMOVED_SETTINGS = (
@@ -214,7 +221,21 @@ class WorkflowValidator:
         valid, errors = SchemaValidator.validate(workflow_definition, schema)
         if not valid:
             errors += self._removed_settings(workflow_definition)
+            errors += self._mappings_without_one_source(workflow_definition)
         return valid, errors
+
+    @staticmethod
+    def _mappings_without_one_source(workflow_definition: Dict[str, Any]) -> List[str]:
+        """The input mappings that have both or none of ``from`` and ``value``."""
+        nodes = workflow_definition.get("nodes")
+        return [
+            f"Node '{node.get('node_id', 'unknown')}' input mapping '{field_name}' must have "
+            f"exactly one of 'from' and 'value', not {'both' if 'from' in mapping else 'neither'}"
+            for node in (nodes if isinstance(nodes, list) else [])
+            if isinstance(node, dict) and isinstance(node.get("input_mapping"), dict)
+            for field_name, mapping in node["input_mapping"].items()
+            if isinstance(mapping, dict) and ("from" in mapping) == ("value" in mapping)
+        ]
 
     @staticmethod
     def _removed_settings(workflow_definition: Dict[str, Any]) -> List[str]:
@@ -446,7 +467,7 @@ class WorkflowValidator:
         """Validate that all input sources are valid.
 
         Checks:
-        - Input mapping sources reference valid paths
+        - Input mapping sources (``from``, and ``${...}`` in ``value``) reference valid paths
         - workflow_input references exist in workflow input schema
         - ``available.models`` / ``available.tools`` (the run's) are always valid
         - Node output references point to nodes that are dependencies
@@ -464,10 +485,19 @@ class WorkflowValidator:
             node_id = node.get("node_id", "unknown")
             dependencies = set(node.get("dependencies", []))
             input_mapping = node.get("input_mapping", {})
-            for field_name, mapping in input_mapping.items():
-                source = mapping.get("from", "")
-                # Validate source format
-                if not source:
+            sources = [
+                (field_name, mapping, source)
+                for field_name, mapping in input_mapping.items()
+                for source in dict.fromkeys(mapping_paths(mapping))
+            ]
+            for field_name, mapping, source in sources:
+                if "value" in mapping and not _SOURCE_PATH.fullmatch(source):
+                    template = source if source.startswith("${") else f"${{{source}}}"
+                    errors.append(
+                        f"Node '{node_id}' input mapping '{field_name}' has an invalid template "
+                        f"'{template}': write ${{workflow_input.<field>}} or "
+                        "${<node_id>.output.<field>}, and \\${ for a literal ${"
+                    )
                     continue
                 if source.startswith("workflow_input"):
                     # Valid workflow input reference

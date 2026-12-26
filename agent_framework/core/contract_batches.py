@@ -9,6 +9,8 @@ subtask's place in the workflow (``position_in_workflow`` and ``data_flow``).
 import copy
 from typing import Any, Dict, List, Optional, Set
 
+from .mappings import copied_path, mapping_paths
+
 #: Steps with a contract or a form (subtasks and ``input`` steps) per call. An answer has
 #: 16,000 tokens and a step needs about 600 to 1,000
 MAX_BATCH = 10
@@ -142,7 +144,8 @@ def _placed(subtasks: List[Record], plan: Record) -> List[Record]:
     for subtask in subtasks:
         step = planned.get(subtask["subtask_id"], subtask)
         reads, writes = subtask["input_contract"], subtask["output_contract"]
-        roots = [s["from"].partition(".")[0] for s in (reads.get("sources") or {}).values()]
+        paths = [p for s in (reads.get("sources") or {}).values() for p in mapping_paths(s)]
+        roots = [path.partition(".")[0] for path in paths]
         sources = ["user" if root == "workflow_input" else root for root in roots]
         consumers = [*writes["consumed_by"], *(["final"] if writes["is_final_output"] else [])]
         position = {
@@ -186,8 +189,13 @@ def _add_missing_fields(so_far: Record, subtasks: List[Record]) -> None:
     for subtask in subtasks:
         contract = subtask["input_contract"]
         properties = (contract.get("schema") or {}).get("properties") or {}
-        for name, source in (contract.get("sources") or {}).items():
-            step, *path = source["from"].split(".")
+        read = [
+            (name, source, path)
+            for name, source in (contract.get("sources") or {}).items()
+            for path in mapping_paths(source)
+        ]
+        for name, source, source_path in read:
+            step, *path = source_path.split(".")
             if path[:2] == ["output", "response"] and step in forms:
                 schema, path = forms[step], path[2:]
             else:
@@ -195,7 +203,8 @@ def _add_missing_fields(so_far: Record, subtasks: List[Record]) -> None:
             declared = schema.get("properties")
             if len(path) != 1 or not declared or path[0] in declared:
                 continue
-            declared[path[0]] = copy.deepcopy(properties.get(name) or {})
+            copied = source_path == copied_path(source)
+            declared[path[0]] = copy.deepcopy(properties.get(name) or {}) if copied else {}
             if not source.get("optional"):
                 schema["required"] = [*(schema.get("required") or []), path[0]]
 
@@ -217,8 +226,12 @@ def _input_fields(subtasks: List[Record]) -> Record:
         contract = subtask["input_contract"]
         properties = (contract.get("schema") or {}).get("properties") or {}
         for name, source in (contract.get("sources") or {}).items():
-            root, _, path = source["from"].partition(".")
-            if root == "workflow_input" and path:
-                field = path.partition(".")[0]
-                fields.setdefault(field, properties.get(name, {}) if field == path else {})
+            for source_path in mapping_paths(source):
+                root, _, path = source_path.partition(".")
+                if root == "workflow_input" and path:
+                    field = path.partition(".")[0]
+                    copied = field == path and source_path == copied_path(source)
+                    fields[field] = fields.get(field) or (
+                        properties.get(name, {}) if copied else {}
+                    )
     return fields

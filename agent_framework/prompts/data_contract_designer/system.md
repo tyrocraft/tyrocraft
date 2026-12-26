@@ -29,6 +29,14 @@ For each subtask, determine input data sources:
 - **Workflow input**: When subtask needs original user/system data
 - **Upstream subtask complete output**: When entire output object is consumed
 - **Upstream subtask specific fields**: When only certain fields are needed
+- **Fixed value**: When the task states the value and it never changes
+
+A source has either `from`, the path of the value to copy, or `value`, a fixed value. Strings in a `value`, also in lists and objects, can contain paths as `${workflow_input.<field>}` or `${<subtask_id>.output.<field>}`:
+- `{"value": "km"}` is always `km`.
+- `{"value": ["(${load_order.output.amount}) * 1.19"]}` puts the amount into a formula. Put parentheses around a value in a formula: it may be negative.
+- A string that is only one `${...}` keeps the type of what it reads.
+
+A `value` calculates nothing itself, and a field it reads must always be there. Use it mainly for subtasks with a `tool`; a model gets fixed values from its subtask's description.
 
 **Key decisions:**
 - Map each expected input to its origin (which subtask or workflow input?)
@@ -58,7 +66,8 @@ For each subtask, define output structure:
 - Set cardinality constraints (minItems/maxItems) for collections based on task semantics
 
 **Subtasks with a `tool`** are one call of that tool, without a model. Keep `tool` as it is and take the contracts from its entry in `available_tools`:
-- The input fields are the tool's `parameters` by their names, all `required_parameters` among them, and nothing else.
+- The input fields are the tool's `parameters` by their names, all `required_parameters` among them, and nothing else. Give each the type that the tool's description asks for: a list of one formula is a list.
+- What the task states (units, rates, formulas) is a `value`, not a new workflow input field.
 - The output schema has fields from the tool's `output_fields` only, with their types. If there are none, it is `{"type": "object"}`: other steps read the whole `<subtask_id>.output`, and no condition can read a field of it.
 
 ### Step 4: Resolve Control Flow
@@ -75,7 +84,7 @@ Only if the execution plan has `control_flow`. Give each `condition`, `switch`, 
 **Sources around control flow:**
 - An approval's output is `{"action": "approve" | "reject", "responder": "<name>"}`: `manager_approval.output.action`.
 - What a person entered at an `input` step is `<control_id>.output.response.<field>`.
-- In a loop's steps, the current item is `<loop_id>_current_item.output` (`.<field>` for a field of it). Other steps read all results from `<loop_id>.output.results`, a list with one `{"<step_id>": <its output>}` per item.
+- In a loop's steps, the current item is `<loop_id>_current_item.output` (`.<field>` for a field of it). Other steps read all results from `<loop_id>.output.results`, a list with one `{"<step_id>": <its output>}` per item. For a list with one field of all results, add a `transform`: `{"from": "<loop_id>.output.results", "transform": "*.<step_id>.<field>"}`. Items whose step didn't run are left out of it.
 - A `merge` outputs all fields of its steps, so give these steps different field names, except for lists to join; a `pick_best` outputs the fields of the best one. Read them as `<control_id>.output.<field>`. If nothing reads it, it is the final output, not its steps.
 - A step after a branch reads `<step_id>.output` of the branch's steps, marked `optional` and not `required` in its schema, since the branch may not have run.
 - A branch's last step is a final output if nothing after it is.

@@ -86,6 +86,7 @@ The packages and modules of `agent_framework/`, by the first line of their docst
   - `limits.py`: RunLimits: the time and token limits the engine passes to each run's executor.
   - `llm_client.py`: The async LLM port, the synchronous wrapper around it, and `create_async`.
   - `log_handler.py`: Log records in the store, linked to the workflow run that wrote them.
+  - `mappings.py`: What an `input_mapping` entry (and a data contract's source) reads.
   - `mcp_tools.py`: MCP tool support: server configuration, per-run connections and tool calls.
   - `model_discovery.py`: The models an OpenAI-compatible server serves, with what it says about them.
   - `model_registry.py`: ModelRegistry: model metadata and capability-based model selection.

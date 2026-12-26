@@ -67,6 +67,7 @@ For each subtask, construct a complete task node by:
 **Input Mapping:**
 - Transform data contract input sources to input_mapping format
 - Use correct path syntax (workflow_input.field or node_id.output.field)
+- Copy a fixed `value` (its `${...}` paths included) and a `transform` as they are
 - Handle optional inputs appropriately
 
 **Output Mapping:**
