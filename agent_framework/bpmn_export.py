@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 from xml.etree import ElementTree
 
 from .core.bpmn import BpmnError, parse_bpmn
@@ -87,15 +87,21 @@ class _Scope:
         return element_id
 
 
-def to_bpmn(workflow_definition: Dict[str, Any], configuration: bool = True) -> str:
+def to_bpmn(
+    workflow_definition: Dict[str, Any],
+    configuration: bool = True,
+    called: Optional[Mapping[str, str]] = None,
+) -> str:
     """A workflow definition as a BPMN 2.0 file.
 
     Args:
         workflow_definition: The definition (a valid one)
         configuration: Include the definition, so that :func:`from_bpmn` can read it back.
             Without it, the file has only the steps, their order, names and descriptions
+        called: The ``workflow_id`` of each workflow file that a workflow node runs, written as
+            the ``calledElement`` of its call activity
     """
-    root = _document(workflow_definition, configuration)
+    root = _document(workflow_definition, configuration, called or {})
     ElementTree.indent(root)
     text = ElementTree.tostring(root, encoding="unicode")
     return f'<?xml version="1.0" encoding="UTF-8"?>\n{text}\n'
@@ -189,7 +195,9 @@ def _structure(process: ElementTree.Element) -> str:
                 ends = (element.get("sourceRef", ""), element.get("targetRef", ""))
                 found.add((tag, parent_id, *ends, element.get("name", ""), " ".join(text.split())))
             else:
-                found.add((tag, parent_id, element_id, element.get("attachedToRef", "")))
+                # Only if there is one: files exported before had none
+                called = [c for c in [element.get("calledElement")] if c]
+                found.add((tag, parent_id, element_id, element.get("attachedToRef", ""), *called))
                 visit(element, element_id)
 
     visit(process, "")
@@ -466,7 +474,9 @@ def _route(
 # ---------------------------------------------------------------- XML
 
 
-def _document(definition: Dict[str, Any], configuration: bool) -> ElementTree.Element:
+def _document(
+    definition: Dict[str, Any], configuration: bool, called: Mapping[str, str]
+) -> ElementTree.Element:
     scope = _Drawing(definition).scope
     root = ElementTree.Element(
         _q("bpmn:definitions"),
@@ -481,6 +491,11 @@ def _document(definition: Dict[str, Any], configuration: bool) -> ElementTree.El
     diagram = _child(root, "bpmndi:BPMNDiagram", id="Diagram")
     plane = _child(diagram, "bpmndi:BPMNPlane", id="Plane", bpmnElement=process_id)
     _write(process, plane, scope, configuration, (0, 0))
+    for node_id, node in _nodes(definition).items():
+        workflow_id = called.get((node.get("workflow_config") or {}).get("workflow", ""))
+        for call in process.iter(_q("bpmn:callActivity")):
+            if workflow_id and call.get("id") == node_id:
+                call.set("calledElement", workflow_id)
     if configuration:
         drawn = {"structure": _structure(process), "texts": _texts(process)}
         _child(held, "af:diagram").text = json.dumps(drawn)

@@ -316,6 +316,33 @@ def test_what_can_not_be_converted_is_named(
     assert result.execution_plan["control_flow"][-1]["type"] == "unsupported"
 
 
+def test_calls_with_a_workflow_become_steps_that_run_it() -> None:
+    each = "<bpmn:multiInstanceLoopCharacteristics />"
+    xml = process(
+        START,
+        END,
+        element("callActivity", "c1", "Check", more='calledElement="p:check_credit"'),
+        element("callActivity", "c2", "Notify every customer", each),
+        element("callActivity", "c3", "Archive"),
+        flows("s > c1 > c2 > c3 > e"),
+    )
+    result = read_bpmn(xml, {"c1": "credit.json", "c2": "notify.json"})
+    assert [(c.id, c.name, c.called) for c in result.calls] == [
+        ("c1", "Check", "check_credit"),
+        ("c2", "Notify every customer", ""),
+        ("c3", "Archive", ""),
+    ]
+    assert result.unsupported == ["The call of another process 'Archive': it is left out."]
+    assert "check" not in {gap["step_id"] for gap in result.gaps}  # the workflow says what it does
+    steps = plan_of(result)
+    (looped,) = [step for step in steps.values() if step[:1] == ("for_each",)]
+    assert looped[1] == ["check"]
+    runs = {s["subtask_id"]: s["workflow"] for s in result.execution_plan["subtasks"]}
+    assert runs == {"check": "credit.json", looped[2][0]: "notify.json"}
+    alone = read_bpmn(xml)  # still readable: a workflow can be chosen for each
+    assert len(alone.unsupported) == 3 and alone.execution_plan["subtasks"] == []
+
+
 def test_a_start_trigger_is_only_a_warning() -> None:
     timer = element("start", "s", "Every Monday", "<bpmn:timerEventDefinition />")
     result = read_bpmn(process(timer, tasks("aa"), flows("s > aa")))

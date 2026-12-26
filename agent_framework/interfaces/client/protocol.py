@@ -366,15 +366,18 @@ class Operations:
 
     @operation
     @staticmethod
-    def read_bpmn(xml: str) -> Call[models.BpmnContent]:
+    def read_bpmn(
+        xml: str, calls: Optional[Dict[str, Optional[str]]] = None
+    ) -> Call[models.BpmnContent]:
         """``POST /api/bpmn``: the steps a workflow built from a BPMN file will have, and what
-        it will lack. Raises ``Invalid``."""
+        it will lack. ``calls``: the workflow file that a call activity runs, by its ID (None:
+        leave it out), if not the offered one with the called ID. Raises ``Invalid``."""
         return Call(
-            lambda ctx: bpmn_uc.read_bpmn(xml),
+            lambda ctx: bpmn_uc.read_bpmn(ctx, xml, calls),
             models.BpmnContent,
             "POST",
             "/api/bpmn",
-            body={"xml": xml},
+            body={"xml": xml, "calls": calls or {}},
         )
 
     @operation
@@ -385,21 +388,25 @@ class Operations:
         clarify: bool = False,
         dry_run: bool = False,
         without_model: bool = False,
+        calls: Optional[Dict[str, Optional[str]]] = None,
     ) -> Call[models.RunAccepted]:
         """``POST /api/bpmn/builds``: ``{"run_id"}`` of a build from a BPMN file, which must
         have no elements that can't be converted unless ``leave_out``. ``clarify`` asks for
         what the file leaves open in a conversation first. ``without_model``: it fails
-        unless the workflow can run without a model. Raises
+        unless the workflow can run without a model. ``calls``: as for ``read_bpmn``. Raises
         ``Unavailable``, ``Invalid``."""
         return Call(
             lambda ctx: models.RunAccepted(
-                run_id=bpmn_uc.build_bpmn(ctx, xml, leave_out, clarify, dry_run, without_model)
+                run_id=bpmn_uc.build_bpmn(
+                    ctx, xml, leave_out, clarify, dry_run, without_model, calls
+                )
             ),
             models.RunAccepted,
             "POST",
             "/api/bpmn/builds",
             body={
                 "xml": xml,
+                "calls": calls or {},
                 "leave_out": leave_out,
                 "clarify": clarify,
                 "dry_run": dry_run,

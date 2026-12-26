@@ -1,12 +1,12 @@
 """BPMN files: read one, and build a workflow from it with the workflow builder."""
 
-from typing import TYPE_CHECKING, Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
 from ..bpmn_export import ChangedDiagram, from_bpmn
 from ..core import bpmn
 from . import runs
 from .errors import Invalid
-from .models import BpmnContent
+from .models import BpmnCall, BpmnContent, BpmnWorkflow
 
 if TYPE_CHECKING:
     from .context import AppContext
@@ -17,27 +17,89 @@ _MAX_DESCRIPTION = 5000
 #: Questions of the conversation's first message
 _FIRST_QUESTIONS = 2
 
+#: The workflow file that a call activity runs, by the element's ID (None: leave it out)
+Calls = Mapping[str, Optional[str]]
 
-def _read(xml: str) -> bpmn.BpmnProcess:
+
+def _read(
+    ctx: "AppContext", xml: str, chosen: Optional[Calls]
+) -> Tuple[bpmn.BpmnProcess, List[BpmnCall], List[BpmnWorkflow]]:
+    """The process, its calls with the workflows found or chosen for them, and the workflows
+    to choose from (none without calls)."""
+    chosen = chosen or {}
     try:
-        return bpmn.read_bpmn(xml)
+        process = bpmn.read_bpmn(xml)
+        if unknown := sorted(set(chosen) - {call.id for call in process.calls}):
+            raise Invalid(f"The file has no call activity with the ID {', '.join(unknown)}")
+        if not process.calls:
+            return process, [], []
+        listed = {
+            file: entry["definition"]
+            for file, entry in ctx.workflow_files().items()
+            if entry["definition"]
+        }
+        offered = [file for file in ctx.settings.builder_workflows if file in listed]
+        calls = [_resolved(call, chosen, listed, offered) for call in process.calls]
+        process = bpmn.read_bpmn(xml, {call.id: call.workflow for call in calls if call.workflow})
     except bpmn.BpmnError as e:
         raise Invalid(str(e)) from e
+    names = [
+        BpmnWorkflow(file=file, workflow_name=str(listed[file].get("workflow_name") or file))
+        for file in offered
+    ]
+    return process, calls, names
 
 
-def read_bpmn(xml: str) -> BpmnContent:
+def _resolved(
+    call: bpmn.BpmnCall, chosen: Calls, listed: Dict[str, Dict[str, Any]], offered: List[str]
+) -> BpmnCall:
+    """A call with the workflow chosen for it, else the only offered one with the called ID.
+
+    Raises:
+        Invalid: The chosen workflow isn't offered
+    """
+    found = BpmnCall(id=call.id, name=call.name, called=call.called, workflow=None, problem=None)
+    if call.id in chosen:
+        found.workflow = chosen[call.id] or None
+        if found.workflow and found.workflow not in offered:
+            raise Invalid(
+                f"The call '{call.name or call.id}' can't run '{found.workflow}': it is not one of "
+                "the workflows offered as steps (Settings → Workflow builder, builder_workflows)"
+            )
+        return found
+    same = [f for f, d in listed.items() if call.called and d.get("workflow_id") == call.called]
+    matches = [file for file in same if file in offered]
+    if len(matches) == 1:
+        found.workflow = matches[0]
+    elif matches:
+        found.problem = f"Several workflows have the ID '{call.called}': {', '.join(matches)}"
+    elif same:
+        found.problem = (
+            f"The workflow '{same[0]}' has this ID, but it is not offered as a step: switch it on "
+            "under Settings → Workflow builder (builder_workflows)"
+        )
+    elif call.called:
+        found.problem = f"No workflow has the ID '{call.called}'"
+    else:
+        found.problem = "The file doesn't say which process it calls"
+    return found
+
+
+def read_bpmn(ctx: "AppContext", xml: str, calls: Optional[Calls] = None) -> BpmnContent:
     """What a workflow built from a BPMN file will have and what it will lack.
 
     A file exported from a workflow (``export_workflow``, mode ``bpmn``) has its definition
     as ``workflow``, unless the diagram was changed since: then it can only be built anew.
+    ``calls``: the workflows of call activities, where not the one with the called ID.
 
     Raises:
-        Invalid: The file can't be read as one process
+        Invalid: The file can't be read as one process, or ``calls`` names an unknown call or
+            a workflow that isn't offered
     """
     try:
         workflow = from_bpmn(xml)
     except ChangedDiagram:
-        content = _content(_read(xml))
+        content = _content(*_read(ctx, xml, calls))
         content.warnings.insert(
             0,
             "The diagram was changed since it was exported, so its prompts, schemas and models "
@@ -47,7 +109,7 @@ def read_bpmn(xml: str) -> BpmnContent:
     except bpmn.BpmnError as e:
         raise Invalid(str(e)) from e
     if workflow is None:
-        return _content(_read(xml))
+        return _content(*_read(ctx, xml, calls))
     return BpmnContent.model_validate(
         {
             "name": workflow.get("workflow_name") or workflow.get("workflow_id") or "",
@@ -68,9 +130,14 @@ def read_bpmn(xml: str) -> BpmnContent:
     )
 
 
-def _content(process: bpmn.BpmnProcess) -> BpmnContent:
+def _content(
+    process: bpmn.BpmnProcess, calls: List[BpmnCall], workflows: List[BpmnWorkflow]
+) -> BpmnContent:
     plan = process.execution_plan
-    steps = [(s["subtask_id"], "task", s["description"]) for s in plan["subtasks"]]
+    steps = [
+        (s["subtask_id"], "workflow" if s.get("workflow") else "task", s["description"])
+        for s in plan["subtasks"]
+    ]
     steps += [
         (c["control_id"], c["type"], c["description"])
         for c in plan.get("control_flow", [])
@@ -84,6 +151,8 @@ def _content(process: bpmn.BpmnProcess) -> BpmnContent:
             "unsupported": process.unsupported,
             "warnings": process.warnings,
             "questions": [gap["question"] for gap in process.gaps],
+            "calls": calls,
+            "workflows": workflows,
         }
     )
 
@@ -95,6 +164,7 @@ def build_bpmn(
     clarify: bool = False,
     dry_run: bool = False,
     without_model: bool = False,
+    calls: Optional[Calls] = None,
 ) -> str:
     """Queue a build of a workflow with the steps, order and branches of a BPMN file; its
     run ID (see :func:`~agent_framework.application.runs.start_build`).
@@ -102,19 +172,23 @@ def build_bpmn(
     With ``clarify``, a conversation asks for what the file leaves open first (the prebuilt
     Clarify and build a workflow). Questions left open are warnings of the build.
     ``without_model``: the workflow must run without a model, else the build fails.
+    ``calls``: as for :func:`read_bpmn`.
 
     Raises:
-        Invalid: The file can't be read, or has elements that can't be converted
+        Invalid: As for :func:`read_bpmn`, or the file has elements that can't be converted
             (``errors``) and ``leave_out`` isn't set
         Unavailable: No model, or no models to build with
     """
-    process = _read(xml)
+    process, found, workflows = _read(ctx, xml, calls)
     if process.unsupported and not leave_out:
         raise Invalid(
             "The process has elements that a workflow can't have: change it, or build without them",
-            process.unsupported,
+            process.unsupported
+            + [f"The call '{c.name or c.id}' ({c.id}): {c.problem}" for c in found if c.problem],
         )
-    content = _content(process)
+    content = _content(process, found, workflows)
+    if not any(step.type in ("task", "workflow", "input") for step in content.steps):
+        raise Invalid("The process has no task that can be converted")
     name = process.name if len(process.name) >= 3 else "Imported process"
     plan = process.execution_plan
     steps = [f"{s['subtask_id']}: {s['description']}" for s in plan["subtasks"]]

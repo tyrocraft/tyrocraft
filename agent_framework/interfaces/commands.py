@@ -60,12 +60,14 @@ EXIT_CODES: Dict[Type[ApplicationError], int] = {
 }
 
 #: Parameters that hold a JSON document (a file path, ``-`` for stdin, or JSON text).
-JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response", "nodes", "xml"})
+JSON_PARAMS = frozenset({"document", "workflow_input", "task", "response", "nodes", "xml", "calls"})
 #: Option names that differ from the parameter name.
 RENAMED = {"workflow_input": "input"}
 #: Help text of each command argument, by parameter name (one table for every command).
 PARAM_HELP = {
     "xml": "a BPMN 2.0 file, - for stdin",
+    "calls": 'JSON or a file: {"<call activity ID>": "<workflow file>"}, null to leave the call '
+    "out; default: the offered workflow whose workflow_id the file calls",
     "clarify": "ask for what the file leaves open first (a conversation on the Studio's run page)",
     "leave_out": "build without the elements that can't be converted",
     "workflow_id": "the workflow's id (where optional, left out means every workflow)",

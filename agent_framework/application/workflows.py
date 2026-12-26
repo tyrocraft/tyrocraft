@@ -480,7 +480,7 @@ def export_workflow(ctx: "AppContext", file: str, mode: ExportMode = "stored") -
         raise Invalid(f"'{file}' is not a workflow definition", errors=[entry["error"]])
     name = name.removesuffix(".json")
     if mode == "bpmn_diagram":
-        content = _drawn(file, entry["definition"], configuration=False)
+        content = _drawn(ctx, file, entry["definition"], configuration=False)
         return WorkflowExport(name=f"{name}_diagram.bpmn", content=content)
     assets = ctx.catalog()
     try:
@@ -493,7 +493,7 @@ def export_workflow(ctx: "AppContext", file: str, mode: ExportMode = "stored") -
     if isinstance(metadata, dict):
         metadata["exported"]["unchecked_references"] = unchecked_references(exported)
     if mode == "bpmn":
-        content = _drawn(file, exported, configuration=True)
+        content = _drawn(ctx, file, exported, configuration=True)
         return WorkflowExport(name=f"{name}.bpmn", content=content)
     return WorkflowExport(
         name=f"{name}_self_contained.json",
@@ -501,9 +501,18 @@ def export_workflow(ctx: "AppContext", file: str, mode: ExportMode = "stored") -
     )
 
 
-def _drawn(file: str, definition: Record, configuration: bool) -> str:
+def _drawn(ctx: "AppContext", file: str, definition: Record, configuration: bool) -> str:
+    called = {}
+    for node in definition.get("nodes") or []:
+        child = (node.get("workflow_config") or {}).get("workflow")
+        if child:
+            try:
+                called[child] = load_workflow_file(child, ctx.workflows_dir, ctx.catalog())
+            except WorkflowError as e:  # drawn without its ID
+                logger.info("%s", e)
+    ids = {child: called_definition["workflow_id"] for child, called_definition in called.items()}
     try:
-        return to_bpmn(definition, configuration)
+        return to_bpmn(definition, configuration, ids)
     except ValueError as e:
         raise Invalid(f"'{file}' can't be drawn", errors=[str(e)]) from e
 

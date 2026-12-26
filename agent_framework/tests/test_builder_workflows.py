@@ -9,7 +9,9 @@ import pytest
 
 pytest.importorskip("mcp")
 
+from agent_framework.application import bpmn as bpmn_uc  # noqa: E402
 from agent_framework.application import settings as settings_uc  # noqa: E402
+from agent_framework.application import workflows as workflows_uc  # noqa: E402
 from agent_framework.application.context import AppContext  # noqa: E402
 from agent_framework.application.errors import Invalid  # noqa: E402
 from agent_framework.basic_tools_server import build_server  # noqa: E402
@@ -26,6 +28,7 @@ from agent_framework.core.functions import (  # noqa: E402
 )
 from agent_framework.core.nosql_engine import TinyDBEngine  # noqa: E402
 from agent_framework.core.workflow_exceptions import WorkflowValidationError  # noqa: E402
+from agent_framework.tests.test_bpmn import element, flows, process  # noqa: E402
 from agent_framework.tests.test_build_without_model import (  # noqa: E402
     CLARIFIER_OUTPUT,
     PER_STEP,
@@ -472,3 +475,101 @@ def test_settings_that_cannot_be_used(
     with pytest.raises(Invalid) as error:
         settings_uc.save_settings(context, {**context.settings.to_dict(), **changes})
     assert list(error.value.errors) == [field or "builder_workflows"]
+
+
+# ------------------------------------------------------------------ BPMN call activities
+
+
+def _calls(*called: str) -> str:
+    """A process that calls these processes one after the other, then does a task."""
+    ids = [f"c{i}" for i in range(len(called))]
+    return process(
+        element("start", "s"),
+        element("end", "e"),
+        *[
+            element("callActivity", i, f"Call {i}", more=f'calledElement="{c}"' if c else "")
+            for i, c in zip(ids, called, strict=True)
+        ],
+        element("task", "t", "Write a report"),
+        flows(" > ".join(["s", *ids, "t", "e"])),
+    )
+
+
+def _calling_project(tmp_path: Path) -> AppContext:
+    context = _project(tmp_path, builder_workflows=["to_metres.json", "twin_1.json", "twin_2.json"])
+    folder = tmp_path / "workflows"
+    options(folder, child("switched_off"))
+    for name in ("twin_1", "twin_2"):
+        (folder / f"{name}.json").write_text(json.dumps(child("twin")))
+    return context
+
+
+def test_calls_find_their_workflow_by_its_id(tmp_path: Path) -> None:
+    context = _calling_project(tmp_path)
+    content = bpmn_uc.read_bpmn(context, _calls("to_metres", "switched_off", "twin", "gone", ""))
+    assert [c.workflow for c in content.calls] == ["to_metres.json", None, None, None, None]
+    found, off, twins, gone, unnamed = [c.problem or "" for c in content.calls]
+    assert found == ""
+    assert "'switched_off.json' has this ID, but it is not offered as a step" in off
+    assert twins == "Several workflows have the ID 'twin': twin_1.json, twin_2.json"
+    assert gone == "No workflow has the ID 'gone'"
+    assert unnamed == "The file doesn't say which process it calls"
+    assert [(s.id, s.type) for s in content.steps] == [
+        ("call_c0", "workflow"),
+        ("write_a_report", "task"),
+    ]
+    assert len(content.unsupported) == 4
+    assert [w.file for w in content.workflows] == ["to_metres.json", "twin_1.json", "twin_2.json"]
+
+
+def test_a_workflow_can_be_chosen_for_a_call(tmp_path: Path) -> None:
+    context, xml = _calling_project(tmp_path), _calls("to_metres", "twin")
+    content = bpmn_uc.read_bpmn(context, xml, {"c0": None, "c1": "twin_2.json"})
+    assert [(c.workflow, c.problem) for c in content.calls] == [(None, None), ("twin_2.json", None)]
+    assert len(content.unsupported) == 1
+    with pytest.raises(Invalid, match="not one of the workflows offered"):
+        bpmn_uc.read_bpmn(context, xml, {"c0": "switched_off.json"})
+    with pytest.raises(Invalid, match="no call activity with the ID c9"):
+        bpmn_uc.read_bpmn(context, xml, {"c9": "to_metres.json"})
+    with pytest.raises(Invalid) as refused:
+        bpmn_uc.build_bpmn(context, xml)
+    assert "Several workflows have the ID 'twin'" in str(refused.value.errors)
+    only = process(element("start", "s"), element("callActivity", "c", "Call"), flows("s > c"))
+    assert bpmn_uc.read_bpmn(context, only).steps == []
+    with pytest.raises(Invalid, match="no task that can be converted"):
+        bpmn_uc.build_bpmn(context, only, leave_out=True)
+
+
+def test_an_exported_file_keeps_its_calls_when_it_is_changed(tmp_path: Path) -> None:
+    context = _calling_project(tmp_path)
+    parent = _workflow(
+        "parent",
+        {**_call("to_metres.json"), "name": "Convert it"},
+        {**_call("gone.json", "lost", ["call"]), "name": "Call the lost one"},
+    )
+    (tmp_path / "workflows" / "parent.json").write_text(json.dumps(parent))
+    xml = workflows_uc.export_workflow(context, "parent.json", "bpmn").content
+    assert xml.count("calledElement") == 1  # a workflow that can't be loaded has no ID
+    assert bpmn_uc.read_bpmn(context, xml).workflow is not None
+
+    changed = xml.replace('sourceRef="call" targetRef="lost"', 'sourceRef="Start" targetRef="lost"')
+    assert changed != xml
+    content = bpmn_uc.read_bpmn(context, changed)
+    assert content.workflow is None
+    assert [(c.id, c.workflow) for c in content.calls] == [
+        ("call", "to_metres.json"),
+        ("lost", None),
+    ]
+
+
+def test_a_process_with_a_call_builds_a_workflow_that_runs_it(tmp_path: Path) -> None:
+    (tmp_path / "project").mkdir()
+    context = _calling_project(tmp_path / "project")
+    call = element("callActivity", "c", "Convert it", more='calledElement="to_metres"')
+    xml = process(element("start", "s"), call, element("end", "e"), flows("s > c > e"))
+    plan = bpmn_uc.read_bpmn(context, xml).execution_plan
+    build = Build([step()], engine=options(tmp_path, child("to_metres")), execution_plan=plan)
+    assert build.result.success, build.result.error
+    assert build.asked == ["design_contracts"]
+    run = build.engine.execute(build.definition, {"amount": 2})
+    assert run.success and run.output["value"] == 2000, run.error

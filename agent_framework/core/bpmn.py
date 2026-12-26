@@ -8,6 +8,7 @@ It is plain code, so the steps, their order and the branches are those of the fi
 - exclusive gateways become a ``condition`` (two ways) or a ``switch``, around the steps up to
   where their ways meet again. A step that several branches lead to is built once per branch
 - sequence flows and parallel gateways become ``dependencies``
+- call activities become subtasks that run a workflow, if the caller names it (``workflows``)
 - multi-instance tasks and subprocesses become ``for_each``; other subprocesses are inlined
 - documentation, annotations, lanes and data objects go into the steps' descriptions
 
@@ -19,7 +20,7 @@ Diagram positions are not read.
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 from xml.etree import ElementTree
 
 _MODEL_NAMESPACE = "http://www.omg.org/spec/BPMN/20100524/MODEL"
@@ -33,11 +34,25 @@ _MAX_DEPTH = 20
 _PEOPLE = {"userTask", "manualTask"}
 _SUBPROCESSES = {"subProcess", "transaction", "adHocSubProcess"}
 _TASKS = {"task", "serviceTask", "scriptTask", "sendTask", "businessRuleTask"}
+_CALL = "callActivity"
+#: What becomes a step; a call only if it has a workflow
+_STEPS = _PEOPLE | _TASKS | {_CALL}
 _YES = {"yes", "y", "true", "ok", "approved", "ja", "oui", "si", "sí"}
 
 
 class BpmnError(ValueError):
     """The file can't be read as a process that a workflow can follow."""
+
+
+@dataclass(frozen=True)
+class BpmnCall:
+    """A call activity: a step that runs another process."""
+
+    #: The element's ID in the file
+    id: str
+    name: str
+    #: The ID of the called process (``calledElement`` without a namespace; "" without one)
+    called: str
 
 
 @dataclass
@@ -57,6 +72,8 @@ class BpmnProcess:
     #: Questions the file leaves open: ``{"step_id", "question"}`` (:data:`WHOLE_PROCESS`
     #: for one about no single step)
     gaps: List[Dict[str, str]] = field(default_factory=list)
+    #: Every call of another process, also those that ``workflows`` has a workflow for
+    calls: List[BpmnCall] = field(default_factory=list)
 
 
 @dataclass
@@ -67,6 +84,7 @@ class _Node:
     reads: List[str] = field(default_factory=list)
     writes: List[str] = field(default_factory=list)
     inner: Optional["_Graph"] = None  # of "each"
+    workflow: Optional[str] = None  # that a call runs
 
 
 @dataclass
@@ -126,11 +144,14 @@ class _Graph:
         }
 
 
-def read_bpmn(xml: str) -> BpmnProcess:
+def read_bpmn(xml: str, workflows: Optional[Mapping[str, str]] = None) -> BpmnProcess:
     """Read a BPMN 2.0 file.
 
     Args:
         xml: The file's text
+        workflows: The workflow (file) that each call activity runs, by the element's ID (see
+            :attr:`BpmnProcess.calls`). It must be one of the building engine's
+            ``builder_workflows``. A call without one is left out
 
     Returns:
         The process with its plan
@@ -149,7 +170,7 @@ def read_bpmn(xml: str) -> BpmnProcess:
             if processes
             else "The file has no process with steps"
         )
-    return _Reader(root, processes[0]).read()
+    return _Reader(root, processes[0], workflows or {}).read()
 
 
 def parse_bpmn(xml: str) -> ElementTree.Element:
@@ -172,8 +193,15 @@ def parse_bpmn(xml: str) -> ElementTree.Element:
 class _Reader:
     """Reads one process of a file."""
 
-    def __init__(self, root: ElementTree.Element, process: ElementTree.Element):
+    def __init__(
+        self,
+        root: ElementTree.Element,
+        process: ElementTree.Element,
+        workflows: Mapping[str, str],
+    ):
         self._process = process
+        self._workflows = workflows
+        self._calls: List[BpmnCall] = []
         self._pools = {
             p.get("processRef"): _name(p) for p in root.iter(_tag("participant")) if _name(p)
         }
@@ -211,7 +239,9 @@ class _Reader:
         self._plan(graph)
         if len(self._subtasks) > MAX_TASKS:
             raise BpmnError(f"The process has more than {MAX_TASKS} tasks")
-        if not self._subtasks and not any(c["type"] == "input" for c in self._controls):
+        # One of calls only can still get workflows for them
+        steps = self._subtasks or any(c["type"] == "input" for c in self._controls)
+        if not steps and not self._calls:
             raise BpmnError("The process has no task that can be converted")
         for message in self.unsupported:
             self._controls.append(
@@ -237,6 +267,7 @@ class _Reader:
             unsupported=self.unsupported,
             warnings=self.warnings,
             gaps=self._gaps,
+            calls=self._calls,
         )
 
     def _check_clear(self, node: _Node, step_id: str, question: str) -> None:
@@ -285,10 +316,15 @@ class _Reader:
                 self._check_loop(element, label)
                 continue
             node = _Node(kind, _name(element), notes)
+            if kind == _CALL:
+                called = (element.get("calledElement") or "").rpartition(":")[2]
+                self._calls.append(BpmnCall(node_id, node.name, called))
+                node.workflow = self._workflows.get(node_id)
             node.reads = self._data_of(element, "dataInputAssociation", "sourceRef")
             node.writes = self._data_of(element, "dataOutputAssociation", "targetRef")
             loop = _multi_instance(element)
-            if loop is not None and kind in _PEOPLE | _TASKS | _SUBPROCESSES:
+            repeatable = _PEOPLE | _TASKS | _SUBPROCESSES | ({_CALL} if node.workflow else set())
+            if loop is not None and kind in repeatable:
                 each = _Graph()
                 if kind in _SUBPROCESSES:
                     self._load(element, each, depth + 1)
@@ -336,7 +372,10 @@ class _Reader:
         kind = node.kind
         triggers = [_local(c) for c in element if _local(c).endswith("EventDefinition")]
         trigger = triggers[0].removesuffix("EventDefinition") if triggers else ""
-        if kind in _PEOPLE | _TASKS | {"each", "exclusiveGateway", "boundaryEvent"}:
+        if (
+            kind in _PEOPLE | _TASKS | {"each", "exclusiveGateway", "boundaryEvent"}
+            or node.workflow
+        ):
             return node
         if kind == "startEvent":
             if trigger:
@@ -355,7 +394,7 @@ class _Reader:
                 )
         elif kind == "receiveTask":
             self.unsupported.append(f"The receive task '{label}': nothing waits for the message.")
-        elif kind == "callActivity":
+        elif kind == _CALL:
             self.unsupported.append(f"The call of another process '{label}': it is left out.")
         elif kind in ("inclusiveGateway", "complexGateway"):
             if splits:
@@ -434,7 +473,7 @@ class _Reader:
         self._separate_branches(graph)
         meeting = graph.meeting_points()
         order = graph.order()
-        steps = {n for n in order if graph.nodes[n].kind in _PEOPLE | _TASKS | {"each"}}
+        steps = {n for n in order if graph.nodes[n].kind in _STEPS | {"each"}}
         # The nodes in each way of each gateway that has steps
         ways: Dict[str, List[Set[str]]] = {}
         for node in order:
@@ -557,7 +596,8 @@ class _Reader:
                     }
                 )
             return
-        self._check_clear(node, step_id, f"What exactly happens in the step '{name}'?")
+        if not node.workflow:  # which says what happens
+            self._check_clear(node, step_id, f"What exactly happens in the step '{name}'?")
         if node.kind in _PEOPLE:
             data = f" Enters: {', '.join(node.writes)}." if node.writes else ""
             self._controls.append(
@@ -577,6 +617,8 @@ class _Reader:
             "estimated_complexity": "moderate",
             "dependencies": dependencies,
         }
+        if node.workflow:
+            subtask["workflow"] = node.workflow
         if node.reads:
             subtask["inputs_description"] = ", ".join(node.reads)
         if node.writes:
@@ -680,7 +722,7 @@ _FLOW_NODES = (
     | _SUBPROCESSES
     | _GATEWAYS
     | {
-        "callActivity",
+        _CALL,
         "receiveTask",
         "startEvent",
         "endEvent",

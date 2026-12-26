@@ -204,6 +204,12 @@ class ReadBpmnRequest(Model):
     model_config = ConfigDict(strict=True)
 
     xml: str = Field(description="The BPMN 2.0 file's text")
+    calls: Dict[str, Optional[str]] = Field(
+        default_factory=dict,
+        description="The workflow file that a call activity runs, by the element's ID; null: "
+        "leave the call out. Others run the offered workflow whose workflow_id is their "
+        "calledElement",
+    )
 
 
 class BuildBpmnRequest(ReadBpmnRequest):
@@ -221,8 +227,27 @@ class BpmnStep(Model):
     """A step of a workflow to build: a task, or control flow around tasks."""
 
     id: str
-    type: str = Field(description="task, or a control flow type of the plan")
+    type: str = Field(
+        description="task, workflow (an existing one), or a control flow type of the plan"
+    )
     description: str
+
+
+class BpmnCall(Model):
+    """A call activity of a BPMN file (``BpmnContent``)."""
+
+    id: str = Field(description="The element's ID in the file")
+    name: str
+    called: str = Field(description="The called process's ID (calledElement; empty without one)")
+    workflow: Optional[str] = Field(None, description="The file it runs; null: it is left out")
+    problem: Optional[str] = Field(None, description="Why no workflow was found for it")
+
+
+class BpmnWorkflow(Model):
+    """A workflow that a call activity may run (``BpmnContent``)."""
+
+    file: str
+    workflow_name: str
 
 
 class BpmnContent(Model):
@@ -239,6 +264,11 @@ class BpmnContent(Model):
     unsupported: List[str] = Field(description="What the workflow will lack")
     warnings: List[str] = Field(description="What works differently from the diagram")
     questions: List[str] = Field(description="What the file leaves open")
+    calls: List[BpmnCall] = Field(default_factory=list, description="The call activities")
+    workflows: List[BpmnWorkflow] = Field(
+        default_factory=list,
+        description="If there are calls: the workflows they may run (setting builder_workflows)",
+    )
 
 
 class RunAccepted(Model):

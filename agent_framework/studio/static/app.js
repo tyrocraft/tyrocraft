@@ -3107,21 +3107,31 @@ function renderImportBpmn() {
   const outcome = el("div", { role: "status" });
   const refused = el("div", { role: "status" });
   const withoutModel = el("input", { type: "checkbox" });
+  let calls = {}; // the workflow chosen for each call activity, by its ID (null: left out)
   const list = (title, items, attrs = {}) => (items.length
     ? [el("h4", {}, title), el("ul", attrs, items.map((item) => el("li", {}, item)))] : null);
   const build = async (event, xml, leaveOut, clarify) => {
     const button = event.currentTarget;
     button.disabled = true;
-    const { response, body } = await postJson("api/bpmn/builds", { xml, leave_out: leaveOut, clarify, without_model: withoutModel.checked });
+    const { response, body } = await postJson("api/bpmn/builds", { xml, calls, leave_out: leaveOut, clarify, without_model: withoutModel.checked });
     if (response.ok) location.hash = `#/runs/${encodeURIComponent(body.run_id)}`;
     else {
       button.disabled = false;
       fill(refused, problems(body));
     }
   };
+  // A call of another process, with the workflows it may run (the setting builder_workflows)
+  const callRow = (call, workflows) => {
+    const options = [["", "Leave out"], ...workflows.map((w) => [w.file, w.workflow_name === w.file ? w.file : `${w.workflow_name} (${w.file})`])];
+    const select = el("select", { "data-call": call.id, "aria-label": `Workflow for ${call.name || call.id}`,
+      onchange: () => { calls[call.id] = select.value || null; read(); } },
+      options.map(([value, text]) => el("option", { value, ...(value === (call.workflow ?? "") ? { selected: "" } : {}) }, text)));
+    return el("li", {}, el("strong", {}, call.name || call.id), " runs ", select,
+      call.problem ? el("div", { class: "muted small" }, `${call.problem}.`) : null);
+  };
   const read = async () => {
     const xml = box.value;
-    const { response, body } = await postJson("api/bpmn", { xml });
+    const { response, body } = await postJson("api/bpmn", { xml, calls });
     if (!response.ok) return fill(outcome, problems(body));
     if (body.workflow) {
       return fill(outcome,
@@ -3135,6 +3145,10 @@ function renderImportBpmn() {
     fill(outcome,
       list(`${body.name || "The process"}: ${body.steps.length} ${body.steps.length === 1 ? "step" : "steps"}`,
         body.steps.map((step) => [el("strong", {}, step.id), ` (${studioLib.stepType(step.type)}): ${step.description}`])),
+      body.calls.length ? [el("h4", {}, "Calls of other processes"),
+        el("ul", { class: "bpmn-calls" }, body.calls.map((call) => callRow(call, body.workflows))),
+        el("p", { class: "muted small" }, "A call can run any workflow that is switched on under ",
+          el("a", { href: "#/settings" }, "Settings → Workflow builder"), ".")] : null,
       list("The workflow will not have", body.unsupported, { class: "warnings" }),
       list("Good to know", body.warnings),
       list("Left open", body.questions),
@@ -3148,8 +3162,8 @@ function renderImportBpmn() {
           "Build without questions")),
       refused);
   };
-  box.addEventListener("input", () => fill(outcome));
-  const set = (text) => { box.value = text; read(); };
+  box.addEventListener("input", () => { calls = {}; fill(outcome); });
+  const set = (text) => { box.value = text; calls = {}; read(); };
   show(
     crumbs(["#/create?start", "New workflow"], "Import BPMN"),
     pageHead("Import BPMN", "Turn a process drawn in bpmn.io or another BPMN tool into a workflow. Its steps, their order and its branches stay as they are."),

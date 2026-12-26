@@ -92,10 +92,10 @@ async def start_build(request: Request, ctx: Ctx) -> RunAccepted:
 
 
 @router.post("/bpmn", **returns(BpmnContent), openapi_extra=body(ReadBpmnRequest))
-async def read_bpmn(request: Request) -> BpmnContent:
+async def read_bpmn(request: Request, ctx: Ctx) -> BpmnContent:
     """What a workflow built from a BPMN file will have and what it will lack."""
     file = await request_model(request, ReadBpmnRequest)
-    return await run_in_threadpool(bpmn_uc.read_bpmn, file.xml)
+    return await run_in_threadpool(bpmn_uc.read_bpmn, ctx, file.xml, file.calls)
 
 
 @router.post(
@@ -112,6 +112,7 @@ async def build_bpmn(request: Request, ctx: Ctx) -> RunAccepted:
         build.clarify,
         build.dry_run,
         build.without_model,
+        build.calls,
     )
     return RunAccepted(run_id=run_id)
 

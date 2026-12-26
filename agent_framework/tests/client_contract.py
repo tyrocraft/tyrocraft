@@ -321,6 +321,13 @@ class ClientContract:
         assert client.build_bpmn(repeated, leave_out=True, dry_run=True).run_id
         with self.raises(Invalid):
             client.read_bpmn("no xml")
+        call = '<bpmn:callActivity id="call" name="Check credit" calledElement="credit" />'
+        calling = INVOICE.replace("<bpmn:endEvent", f"{call}<bpmn:endEvent")
+        (found,) = client.read_bpmn(calling, {"call": None}).calls
+        assert (found.name, found.called, found.workflow) == ("Check credit", "credit", None)
+        assert "No workflow has the ID" in str(client.read_bpmn(calling).calls[0].problem)
+        with self.raises(Invalid, match="is not one of the workflows offered"):
+            client.build_bpmn(calling, calls={"call": "gone.json"})
 
     def test_resume(self, client: Client, project: Project) -> None:
         definition = json.loads((EXAMPLES / FILE).read_text())

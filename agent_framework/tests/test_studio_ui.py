@@ -2290,6 +2290,72 @@ def test_workflows_are_offered_to_the_builder_in_the_settings(tmp_path: Path) ->
     assert out["errors"] == []
 
 
+_BPMN_CALLS_SCRIPT = r"""
+const { chromium } = require("playwright");
+const [url, xml, shots] = process.argv.slice(1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+  page.setDefaultTimeout(20000);
+  const out = { errors: [], sent: null };
+  page.on("pageerror", (error) => out.errors.push(error.message));
+  await page.route("**/api/bpmn/builds", (route) => {
+    out.sent = route.request().postDataJSON();
+    return route.fulfill({ status: 422, json: { error: "stop here", errors: [] } });
+  });
+  await page.goto(`${url}/#/create/bpmn`);
+  await page.locator(".draft").fill(xml);
+  const reads = () => page.waitForResponse((r) => r.url().endsWith("/api/bpmn"));
+  const upload = { name: "p.bpmn", mimeType: "application/xml", buffer: Buffer.from(xml) };
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Upload" }).click();
+  await Promise.all([reads(), (await chooser).setFiles(upload)]);
+  const select = (id) => page.locator(`select[data-call="${id}"]`);
+  await select("c0").waitFor();
+  out.before = [await select("c0").inputValue(), await select("c1").inputValue()];
+  out.options = await select("c1").locator("option").allTextContents();
+  out.calls = await page.locator(".bpmn-calls").textContent();
+  if (shots) await page.screenshot({ path: `${shots}/bpmn-calls.png`, fullPage: true });
+  await Promise.all([reads(), select("c1").selectOption("fine.json")]);
+  await page.getByRole("button", { name: "Clarify and build", exact: true }).waitFor();
+  out.after = [await select("c0").inputValue(), await select("c1").inputValue()];
+  await page.getByRole("button", { name: "Build without questions" }).click();
+  await page.getByText("stop here").waitFor();
+  await browser.close();
+  process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="needs Node.js with Playwright and a Chromium")
+def test_a_workflow_is_chosen_for_a_call_in_the_bpmn_import(tmp_path: Path) -> None:
+    pytest.importorskip("mcp")
+    from agent_framework.tests.test_builder_workflows import _calls, child
+
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows" / "fine.json").write_text(json.dumps(child("fine")))
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"workflows": "workflows", "builder_workflows": ["fine.json"]}))
+    app = create_app(tmp_path / "status.json", settings_path=settings)
+    with TestClient(app), _serving(app) as url:
+        shots = os.environ.get("STUDIO_SHOTS", "")
+        done = subprocess.run(
+            ["node", "-e", _BPMN_CALLS_SCRIPT, url, _calls("fine", "Process_0x1"), shots],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["before"] == ["fine.json", ""]
+    assert out["options"] == ["Leave out", "Fine (fine.json)"]
+    assert "No workflow has the ID 'Process_0x1'." in out["calls"]
+    assert out["after"] == ["fine.json", "fine.json"]
+    assert out["sent"]["calls"] == {"c1": "fine.json"} and out["sent"]["leave_out"] is False
+    assert out["errors"] == []
+
+
 _FINISHED_SCRIPT = r"""
 const { chromium } = require("playwright");
 const { execFileSync } = require("child_process");

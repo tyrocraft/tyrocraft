@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 import pytest
 
 from agent_framework.application import bpmn as bpmn_uc
+from agent_framework.application.context import AppContext
 from agent_framework.bpmn_export import _NAMESPACES, ChangedDiagram, from_bpmn, to_bpmn
 from agent_framework.core.bpmn import BpmnError
 from agent_framework.tests.test_bpmn import INVOICE
@@ -128,6 +129,21 @@ def test_groups_loops_child_workflows_and_fallbacks() -> None:
     assert ("Start_each", "c", "") in flows(xml)
 
 
+def test_call_activities_name_the_called_workflow() -> None:
+    definition = workflow(
+        node("each", "loop", loop_config={"condition_type": "for_each", "loop_body": ["a"]}),
+        node("a", "workflow", workflow_config={"workflow": "a.json"}),
+        node("b", "workflow", workflow_config={"workflow": "gone.json"}),
+    )
+    before, xml = to_bpmn(definition), to_bpmn(definition, called={"a.json": "check_credit"})
+    assert "calledElement" not in before
+    assert xml.count("calledElement") == 1 and 'id="a" name="a" calledElement="check_credit"' in xml
+    assert from_bpmn(before) == from_bpmn(xml) == definition  # files exported earlier still open
+    with pytest.raises(ChangedDiagram):
+        from_bpmn(xml.replace('"check_credit"', '"check_debit"'))
+    assert 'calledElement="check_credit"' in to_bpmn(definition, False, {"a.json": "check_credit"})
+
+
 def test_the_diagram_alone_has_no_prompts_schemas_and_conditions() -> None:
     config = {"condition": "read.output.secret == 1", "if_true": "act"}
     definition = workflow(
@@ -141,7 +157,7 @@ def test_the_diagram_alone_has_no_prompts_schemas_and_conditions() -> None:
     assert from_bpmn(xml) is None
 
 
-def test_names_and_descriptions_can_change_the_steps_cannot() -> None:
+def test_names_and_descriptions_can_change_the_steps_cannot(tmp_path: Path) -> None:
     definition = workflow(
         node("read", name="Read", description="Reads it"), node("book", "task", "read")
     )
@@ -166,7 +182,8 @@ def test_names_and_descriptions_can_change_the_steps_cannot() -> None:
     )
     with pytest.raises(ChangedDiagram):
         from_bpmn(changed)
-    content = bpmn_uc.read_bpmn(changed)
+    context = AppContext.from_settings(tmp_path / "status.json")
+    content = bpmn_uc.read_bpmn(context, changed)
     assert content.workflow is None and content.execution_plan["subtasks"]
     assert content.warnings[0].startswith("The diagram was changed since it was exported")
 
