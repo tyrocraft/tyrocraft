@@ -1158,23 +1158,6 @@ async function renderRun(run) {
   const analytics = run.analytics;
   const baselineColumn = Boolean(analytics?.runs); // other runs to compare with
   const sum = (key) => withMemory.reduce((total, node) => total + node.memory[key], 0);
-  const summary = facts(
-    [
-      ["Workflow", run.workflow_file
-        ? el("a", { href: `#/workflows/${workflowPath(run.workflow_file)}` },
-          `${run.workflow_name || run.workflow_id} (${run.workflow_id})`)
-        : `${run.workflow_name || run.workflow_id} (${run.workflow_id})`],
-      ["Version", run.version ?? ""],
-      ["Run ID", run.run_id],
-      ["Status", [badge(window.studioLib.shownStatus(run)), dryRunBadge(run)]],
-      ["Started", time(run.started_at)],
-      ["Finished", time(run.finished_at)],
-      ["Duration", duration(run.duration_ms)],
-      ["Nodes", ACTIVE_RUN_STATUSES.includes(run.status)
-        ? `${run.nodes.length} node executions so far`
-        : `${run.nodes_executed ?? "?"} executed, ${run.nodes_failed ?? "?"} failed`],
-      withMemory.length ? ["Memory", memoryCounts(sum("used"), sum("learned"))] : null,
-    ]);
 
   // Tooltip lines for a node of the graph: its executions in this run
   const executions = {};
@@ -2603,7 +2586,7 @@ function nodeForms(definition, commit, openCards) {
       el("div", { class: "source" }, kind, editor, name ? schemaLink(name, "open") : null));
   };
 
-  const card = (node, index) => {
+  const card = (node) => {
     const type = node.node_type || "task";
     const move = (offset) => {
       const list = definition.nodes;
@@ -4105,6 +4088,7 @@ function chatPanel(run, chat, open) {
       : null;
     composer = el("div", { class: "composer" },
       approvedCalls(open),
+      responder() ? null : nameForm(),
       heldByOther ? el("p", { class: "muted" }, `Claimed by ${open.claimed_by}: only they can answer, until they release it.`) : null,
       send ? box : null,
       el("div", { class: "create-actions" },

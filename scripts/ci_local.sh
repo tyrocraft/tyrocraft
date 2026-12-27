@@ -44,6 +44,11 @@ fi
 run "ruff check"  ruff check agent_framework examples
 run "ruff format" ruff format --check agent_framework examples
 run "mypy"        mypy agent_framework
+if command -v npm >/dev/null; then
+  run "eslint"      scripts/check_js.sh
+else
+  remark "Without Node.js: the Studio's scripts weren't checked (eslint)"
+fi
 run "pytest"      pytest -q -p no:cacheprovider --no-cov -n auto --dist loadgroup -rsfE --show-capture=no
 tests="$(tail -n 1 "$logs/pytest" | tr -d '=' | xargs)"
 seed="$(grep -om1 -- '--randomly-seed=[0-9]*' "$logs/pytest")"

@@ -16,6 +16,7 @@ from agent_framework.application.project_settings import (  # noqa: E402
     load_settings,
     save_settings,
 )
+from agent_framework.core.nosql_engine import open_store  # noqa: E402
 from agent_framework.core.status_logger import WorkflowStatusLogger  # noqa: E402
 from agent_framework.studio import create_app  # noqa: E402
 from agent_framework.tests.helpers import in_browser, needs_browser  # noqa: E402
@@ -45,6 +46,13 @@ def studio(tmp_path: Path) -> Iterator[TestClient]:
     app = create_app(settings_path=tmp_path / "studio.json", llm_client=_SchemaClient())
     with TestClient(app) as client:
         yield client
+
+
+CLARIFY = "prebuilt:clarify_and_build.json"
+
+
+def _example(studio: TestClient, file: str) -> Any:
+    return studio.get(f"/api/workflows/{file}").json()["run"]["input"]
 
 
 def _asked(studio: TestClient) -> Dict[str, Any]:
@@ -236,3 +244,132 @@ def test_a_rejection_is_not_shown_as_a_failure(studio: TestClient) -> None:
             """,
         )
     assert found[:2] == ["rejected", "Rejected1"] and found[2].startswith("Rejected by Ann")
+
+
+@needs_browser
+def test_a_cancelled_run_is_resumed(studio: TestClient) -> None:
+    asked = _asked(studio)
+    run_id = asked["run_id"]
+    studio.post(f"/api/runs/{run_id}/cancel", json={"responder": "Ann"})
+    _wait_for(lambda: studio.get(f"/api/runs/{run_id}").json().get("resumable"))
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            f"""
+            await open("#/runs/{run_id}"); {NAME}
+            await page.getByRole("button", {{ name: "Resume from…" }}).click();
+            const rows = page.locator(".resume-versions tbody tr");
+            await rows.first().waitFor();
+            const plan = await rows.first().textContent();
+            await page.getByLabel("Resume from").selectOption({{ index: 1 }});
+            await page.getByRole("button", {{ name: /^Resume with version/ }}).waitFor();
+            await page.getByRole("button", {{ name: "Resume", exact: true }}).click();
+            await page.waitForURL((address) => address.hash.startsWith("#/runs/") && !address.hash.includes("{run_id}"));
+            await page.getByText("resumes run {run_id[:8]}").waitFor();
+            return plan;
+            """,
+        )
+    assert "draft_reply" in found
+
+
+@needs_browser
+def test_a_workflow_is_duplicated_edited_and_saved(studio: TestClient, tmp_path: Path) -> None:
+    with _serving(studio.app) as url:
+        in_browser(
+            url,
+            """
+            await open("#/workflows/reply_approval.json");
+            await page.getByRole("button", { name: "Duplicate" }).first().click();
+            await page.waitForURL(/#\\/create$/);
+            await page.getByLabel("Workflow name").fill("My copy");
+            await page.getByLabel("Workflow name").press("Tab");
+            await page.locator(".draft-status .status.succeeded").waitFor();
+            await page.getByRole("button", { name: "Save as…" }).click();
+            await page.getByLabel("File name").fill("copy.json");
+            await page.locator(".save").getByRole("button", { name: "Save", exact: true }).click();
+            await page.getByText("Saved as").waitFor();
+            """,
+        )
+    saved = json.loads((tmp_path / "workflows" / "copy.json").read_text())
+    assert (saved["workflow_id"], saved["workflow_name"]) == ("reply_approval_copy", "My copy")
+
+
+@needs_browser
+def test_the_conversation_goes_on_with_each_message(studio: TestClient) -> None:
+    started = studio.post("/api/runs", json={"file": CLARIFY, "input": _example(studio, CLARIFY)})
+    assert started.status_code == 202, started.text
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            f"""
+            await open("#/runs/{started.json()["run_id"]}"); {NAME}
+            const box = page.locator(".composer textarea");
+            await box.waitFor();
+            const before = await page.locator(".thread > *").count();
+            await box.fill("Every morning, please");
+            await page.locator(".composer .create-actions button").first().click();
+            await page.getByText("Every morning, please").waitFor();
+            await until(async () => await page.locator(".thread > *").count() >= before + 2);
+            return before;
+            """,
+        )
+    assert found >= 1
+
+
+@needs_browser
+def test_a_schedule_is_switched_off_and_deleted(studio: TestClient) -> None:
+    body = {"workflow_file": "single_task_summary.json", "cron": "0 9 * * 1", "input": _input()}
+    made = studio.post("/api/schedules", json=body)
+    assert made.status_code == 201, made.text
+    schedule_id = made.json()["schedule_id"]
+    with _serving(studio.app) as url:
+        in_browser(
+            url,
+            """
+            await open("#/schedules");
+            const row = page.locator("tr", { hasText: "single_task_summary.json" });
+            await row.locator("input[type=checkbox]").click();
+            await row.getByText("paused").waitFor();
+            await row.getByRole("button", { name: "Delete" }).click();
+            await row.waitFor({ state: "detached" });
+            """,
+        )
+    assert studio.get(f"/api/schedules/{schedule_id}").status_code == 404
+
+
+def _input() -> Any:
+    definition = json.loads((EXAMPLES_DIR / "single_task_summary.json").read_text())
+    return definition["workflow_input"]["examples"][0]
+
+
+@needs_browser
+def test_data_and_files_are_copied_from_the_settings(studio: TestClient, tmp_path: Path) -> None:
+    _asked(studio)
+    for folder in ("workflows/inner", "schemas", "prompts"):
+        (tmp_path / folder).mkdir()
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            """
+            await open("#/settings");
+            await page.getByLabel(/^Status store/).first().fill("new.sqlite");
+            await page.getByRole("button", { name: "Copy all data to the new store" }).click();
+            await page.getByText(/Copied \\d+ documents/).waitFor();
+
+            await page.locator("label.setting, div.setting", { hasText: /^Workflows/ }).getByRole("button", { name: "Browse…" }).click();
+            const picker = page.locator("dialog.picker");
+            await picker.locator(".picker-list").getByText("inner").waitFor();
+            await picker.getByRole("button", { name: "Choose this folder" }).click();
+            await picker.waitFor({ state: "detached" });
+            await page.getByRole("button", { name: "Discard" }).click();
+
+            await page.getByLabel(/^Project assets/).selectOption("store");
+            await page.getByRole("button", { name: "Copy the folders' files into the store" }).click();
+            await page.getByText(/Copied \\d+ workflows/).waitFor();
+            return dialogs.length;
+            """,
+        )
+    assert found == 2  # each copy asked first
+    with open_store(tmp_path / "new.sqlite") as copied:
+        assert copied.count("workflow_runs") == 1
+    assert studio.app.state.ctx.run_store().count("assets") == 2  # type: ignore[attr-defined]

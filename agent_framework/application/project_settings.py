@@ -66,63 +66,205 @@ class SettingsError(ValueError):
 OWN_MCP_SERVER = "agent-framework"
 
 
+# Each field's ``metadata`` (``help``, and ``default_text`` and ``flag`` where they can't be
+# derived) makes the settings table of ``docs/guide/studio.md``; links in ``help`` are relative
+# to that page. Pydantic reads metadata keys named as ``Field`` arguments, so don't use those.
 @dataclass
 class StudioSettings:
-    """What ``studio.json`` holds; each field up to ``api_key_env`` has a matching command-line flag."""
+    """What ``studio.json`` holds."""
 
-    store: Optional[str] = None  # --store (read at start: a change applies after a restart)
-    assets: Optional[str] = None  # --assets: "files" (the directories below; default) or "store"
-    workflows: Optional[str] = None  # --workflows
-    schemas: List[str] = field(default_factory=list)  # --schemas (searched in order)
-    prompts: List[str] = field(default_factory=list)  # --prompts (searched in order)
-    mcp: Optional[str] = None  # --mcp (added to the bundled mcp.json)
-    model_registry: Optional[str] = None  # --model-registry
-    base_url: Optional[str] = None  # --base-url
-    model: Optional[str] = None  # --model
-    api_key_env: str = "OPENAI_API_KEY"  # the variable the API key is read from, never the key
-    # Whether the Studio serves the framework's MCP server at /mcp, for MCP clients and for
-    # workflows that name the server "agent-framework": "on" (default) or "off" (no flag)
-    mcp_server: Optional[str] = None
-    # MCP servers ("crm") and tools ("crm/lookup_customer") workflows can't use, bundled ones
-    # included (no flag); names of what isn't configured have no effect
-    mcp_disabled: List[str] = field(default_factory=list)
-    # Tools with side effects ("ledger/book") that tool nodes may call without asking anyone (no
-    # flag). Only here, never in a workflow: an imported one could allow itself the call
-    unattended_tools: List[str] = field(default_factory=list)
-    # The workflows ("clarify.json", "prebuilt:<file>") that the workflow builder may use as
-    # steps, and the most it takes (no flags)
-    builder_workflows: List[str] = field(default_factory=list)
-    max_builder_workflows: Optional[int] = None  # default 100
-    # The Studio and workers store their log from this level up, or "OFF" (no flag); default INFO
-    log_level: Optional[str] = None
-    log_retention_days: Optional[int] = None  # days log records are kept (no flag); default 30
-    # Most runs a worker process executes at a time, those waiting for a person not counted
-    # (agent-framework worker --max-jobs); default no limit
-    max_jobs: Optional[int] = None
-    # Analytics on run pages (no flags): the last N finished runs, and how much a rate must
-    # move between the newest 10 runs and the rest, with how many executions, to be a trend
-    analytics_last_runs: Optional[int] = None  # default 50
-    degradation_delta: Optional[int] = None  # percentage points; default 10
-    degradation_min_executions: Optional[int] = None  # default 10
-    # The Inbox holds back a source's suggestions of one kind when, of its last N decisions in
-    # the workflow, less than this percentage was accepted (no flags)
-    hold_back_decisions: Optional[int] = None  # default 10
-    hold_back_below: Optional[int] = None  # percent; default 10
-    # Days the event log keeps the events of finished runs (no flag); default 30
-    event_retention_days: Optional[int] = None
-    # Days the checkpoints of a run that didn't succeed are kept to resume it (no flag); default 30
-    checkpoint_retention_days: Optional[int] = None
-    # Time limits of runs (no flags). The defaults apply where a workflow or task node sets
-    # none; the overrides replace what they set
-    workflow_timeout_seconds: Optional[int] = None  # default 1800
-    node_timeout_seconds: Optional[int] = None  # per attempt of a task node; default no limit
-    workflow_timeout_override_seconds: Optional[int] = None
-    node_timeout_override_seconds: Optional[int] = None
-    # Token limits of runs (no flags), likewise: per LLM request of a task node, and per run
-    default_max_tokens: Optional[int] = None  # default not sent: the server decides
-    max_tokens_override: Optional[int] = None
-    default_token_budget: Optional[int] = None  # default no limit
-    token_budget_override: Optional[int] = None
+    store: Optional[str] = field(
+        default=None,
+        metadata={"help": "The status store, as for `--store`; read only when the studio starts"},
+    )
+    assets: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": "Where your [workflows, schemas and prompts](project-assets.md) live: `files` (the directories of the next three settings) or `store` (in the status store, versioned)",
+            "default_text": "`files`",
+        },
+    )
+    workflows: Optional[str] = field(
+        default=None, metadata={"help": "Directory with your workflow definitions"}
+    )
+    schemas: List[str] = field(
+        default_factory=list,
+        metadata={"help": "Your schema directories, searched in order, before the bundled schemas"},
+    )
+    prompts: List[str] = field(
+        default_factory=list,
+        metadata={"help": "Your prompt directories, searched in order, before the bundled prompts"},
+    )
+    mcp: Optional[str] = field(
+        default=None,
+        metadata={"help": "`mcp.json` with MCP servers that runs may use, beside the bundled ones"},
+    )
+    model_registry: Optional[str] = field(
+        default=None,
+        metadata={"help": "Model registry that the workflow builder chooses models from"},
+    )
+    base_url: Optional[str] = field(
+        default=None, metadata={"help": "OpenAI-compatible endpoint for runs started in the studio"}
+    )
+    model: Optional[str] = field(
+        default=None, metadata={"help": "The default model, for task nodes that choose none"}
+    )
+    api_key_env: str = field(
+        default="OPENAI_API_KEY",
+        metadata={
+            "help": "Name of the environment variable that holds the API key; the key itself is never stored"
+        },
+    )
+    mcp_server: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": "Whether the Studio serves its [MCP server](mcp.md#mcp-server) at `/mcp`, for MCP clients and for workflows that name the server `agent-framework`: `on` or `off`",
+            "default_text": "`on`",
+        },
+    )
+    mcp_disabled: List[str] = field(
+        default_factory=list,
+        metadata={
+            "help": "[MCP servers and tools](mcp.md#mcp-tools) switched off, so workflows can't use them, bundled ones included: `crm` (a server) or `crm/lookup_customer` (a tool); names of what isn't configured have no effect"
+        },
+    )
+    unattended_tools: List[str] = field(
+        default_factory=list,
+        metadata={
+            "help": "Tools with side effects (`ledger/book`) that tool nodes call [without a question](mcp.md#mcp-tools). Set only here, never in a workflow: an imported one could allow itself the call"
+        },
+    )
+    builder_workflows: List[str] = field(
+        default_factory=list,
+        metadata={
+            "help": "Workflows (`clarify.json`, `prebuilt:<file>`) that the workflow builder may [use as steps](building-workflows.md#existing-workflows-as-steps)"
+        },
+    )
+    max_builder_workflows: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "The most workflows `builder_workflows` takes",
+            "default_text": str(MAX_BUILDER_WORKFLOWS),
+        },
+    )
+    log_level: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": "What the Studio and workers [store of their log](status-logging.md) and show on their terminal, from this level up: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` or `OFF`; a run's page shows its part",
+            "default_text": f"`{DEFAULT_LOG_LEVEL}`",
+        },
+    )
+    log_retention_days: Optional[int] = field(
+        default=None, metadata={"help": "Days log records are kept", "default_text": "30"}
+    )
+    max_jobs: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Most runs a [worker](#workflow-studio) process executes at a time, those waiting for a person not counted",
+            "default_text": "no limit",
+            "flag": "`--max-jobs` (`agent-framework worker` only)",
+        },
+    )
+    analytics_last_runs: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "[Analytics](analytics.md): the last N finished runs they cover",
+            "default_text": "50",
+        },
+    )
+    degradation_delta: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Analytics: how much a rate must move between the newest 10 runs and the rest to be a trend, in percentage points",
+            "default_text": "10",
+        },
+    )
+    degradation_min_executions: Optional[int] = field(
+        default=None,
+        metadata={"help": "Analytics: how many executions a trend needs", "default_text": "10"},
+    )
+    hold_back_decisions: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "The Inbox [holds back](analytics.md#recommendations) suggestions that people keep declining: it looks at the last N decisions on a source's suggestions of one kind in the workflow",
+            "default_text": "10",
+        },
+    )
+    hold_back_below: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "It holds them back when less than this percentage of those decisions accepted",
+            "default_text": "10",
+        },
+    )
+    event_retention_days: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Days the event log keeps the events of finished runs",
+            "default_text": "30",
+        },
+    )
+    checkpoint_retention_days: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Days a run that didn't succeed can be resumed: its checkpoints are kept that long",
+            "default_text": "30",
+        },
+    )
+    # Time limits of runs
+    workflow_timeout_seconds: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Time limit of a run, in seconds, where the workflow sets none",
+            "default_text": "1800",
+        },
+    )
+    node_timeout_seconds: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Time limit per attempt of a task node, in seconds, where the node sets none",
+            "default_text": "no limit",
+        },
+    )
+    workflow_timeout_override_seconds: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Replaces the time limit that workflows set, prebuilt workflows included, in seconds"
+        },
+    )
+    node_timeout_override_seconds: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Replaces the time limit that task nodes set, prebuilt workflows included, in seconds"
+        },
+    )
+    # Token limits of runs
+    default_max_tokens: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Token limit per LLM request of a task node, where the node sets none",
+            "default_text": "not sent: the server decides",
+        },
+    )
+    max_tokens_override: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Replaces the token limit per LLM request that task nodes set, prebuilt workflows included"
+        },
+    )
+    default_token_budget: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Token budget of a run, where the workflow sets none",
+            "default_text": "no limit",
+        },
+    )
+    token_budget_override: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Replaces the token budget that workflows set, prebuilt workflows included"
+        },
+    )
 
     @property
     def serves_mcp(self) -> bool:
