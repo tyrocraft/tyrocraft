@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import pytest
 
-from agent_framework.core import WorkflowStatusLogger, workflow_engine
+from agent_framework.core import WorkflowEngine, WorkflowStatusLogger, workflow_engine
 from agent_framework.core.checkpoints import CHECKPOINTS_COLLECTION, CheckpointStore
 from agent_framework.core.data_router import DataRouter
 from agent_framework.core.escalations import EscalationStore
@@ -437,7 +437,9 @@ def test_no_iteration_starts_once_the_token_budget_is_used_up(
     assert sorted(called) == list(range(started if limit > 1 else started + 1))
 
 
-def test_no_iteration_starts_once_the_time_is_up(tmp_path: Path, store: TinyDBEngine) -> None:
+def test_no_iteration_starts_once_the_time_is_up(
+    tmp_path: Path, store: TinyDBEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client = ItemClient(gates={"a0": "+a1"})
     engine = _engine(tmp_path, client, store)  # type: ignore[arg-type]
     loop = _loop("l", ["f", "a"], max_parallel_iterations=2)
@@ -447,10 +449,18 @@ def test_no_iteration_starts_once_the_time_is_up(tmp_path: Path, store: TinyDBEn
     def use_up_the_time(data: Dict[str, Any], context: Any) -> Dict[str, Any]:
         called.append(data["item"])
         if data["item"] == 2:
-            engine._executor._workflow_deadline = 0.0
+            [run] = running
+            run._executor._workflow_deadline = 0.0
         return {}
 
     engine.register_function("f", use_up_the_time)
+    running: List[WorkflowEngine] = []  # the run's own copy of the engine
+    initialize = WorkflowEngine._initialize_execution
+    monkeypatch.setattr(
+        WorkflowEngine,
+        "_initialize_execution",
+        lambda self, *args: (running.append(self), initialize(self, *args))[1],
+    )
 
     result = asyncio.run(engine.execute_async(workflow, {"items": list(range(9))}, run_id="r1"))
 
