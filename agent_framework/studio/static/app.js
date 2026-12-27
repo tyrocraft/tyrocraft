@@ -10,6 +10,7 @@ const liveIndicator = document.getElementById("live");
 const ACTIVE_RUN_STATUSES = ["queued", "running", "suspended"];
 const listRefreshMs = () => prefs().refreshSeconds * 1000; // lists, always (Settings)
 const RUN_REFRESH_MS = 2000; // a run's detail, while it is running
+let shownPath = null; // the address of the page on screen, without its query
 let generation = 0; // bumped on navigation: stops the previous page's refreshes
 let timer = null;
 let resume = null; // refreshes the current page (when the tab becomes visible again)
@@ -807,7 +808,7 @@ function setLive(state) {
 // A page's head: its title, a line on what it shows and its main actions
 function pageHead(title, subtitle, ...actions) {
   return el("div", { class: "page-head" },
-    el("div", { class: "page-title" }, el("h2", {}, title), subtitle ? el("p", { class: "muted" }, subtitle) : null),
+    el("div", { class: "page-title" }, el("h1", {}, title), subtitle ? el("p", { class: "muted" }, subtitle) : null),
     actions.length ? el("div", { class: "page-actions" }, actions) : null);
 }
 
@@ -916,13 +917,6 @@ function renderList(data, params) {
   const lib = window.studioLib;
   // Another choice starts with the newest runs again
   const go = () => { params.delete("show"); location.hash = `#/?${params}`; };
-  setTimeout(() => {
-    if (searchFocus === null) return;
-    const box = document.querySelector(".run-search");
-    box?.focus();
-    box?.setSelectionRange(searchFocus, searchFocus);
-    searchFocus = null;
-  });
   const hideDry = params.get("hide_dry") === "1";
   const group = lib.STATUS_GROUPS[params.get("status")] ? params.get("status") : "all";
   const runs = data.runs; // filtered by the server
@@ -960,14 +954,13 @@ function renderList(data, params) {
   const rows = runs.map((run) => runRow(run, longest));
 
   const filtered = group !== "all" || hideDry || ["workflow_id", "q", "days"].some((name) => params.get(name));
-  // Sent once typing pauses; the redraw keeps the text and the focus
+  // Sent once typing pauses; keepFocus() keeps the text and the focus
   const search = el("input", { type: "search", class: "run-search", placeholder: "Run ID, workflow or error", "aria-label": "Search runs" });
   search.value = params.get("q") || "";
   search.addEventListener("input", () => {
     clearTimeout(searching);
     searching = setTimeout(() => {
       if (search.value.trim()) params.set("q", search.value.trim()); else params.delete("q");
-      searchFocus = search.selectionStart;
       go();
     }, 300);
   });
@@ -1007,7 +1000,6 @@ function renderList(data, params) {
 }
 
 let searching = null; // the pause after typing into the search of the run list
-let searchFocus = null; // where the cursor was in it, to put it back after the redraw
 const pageSize = () => prefs().runsLimit || 50;
 
 // Analytics: KPIs of the run's workflow over its last runs (run.analytics, from
@@ -1262,7 +1254,8 @@ async function renderRun(run) {
   for (const payload of run.payloads || []) payloads[`run:${payload.kind}`] = payload;
   const captured = (run.payloads || []).length > 0 || run.nodes.some((node) => node.payloads?.length);
   const memoryColumn = withMemory.length > 0;
-  const columns = 9 + (captured ? 1 : 0) + (memoryColumn ? 1 : 0) + (baselineColumn ? 1 : 0);
+  const has = (field) => run.nodes.some((node) => node[field]); // a column that no step has a value for is left out
+  const columns = 4 + ["attempts", "model", "total_tokens", "tool_calls", "error"].filter(has).length + (captured ? 1 : 0) + (memoryColumn ? 1 : 0) + (baselineColumn ? 1 : 0);
   // The node's KPIs over the last runs, and what of this execution is above their p95
   const baselineCell = (node) => {
     const kpis = analytics.nodes[node.node_id];
@@ -1321,11 +1314,11 @@ async function renderRun(run) {
       el("td", {}, node.node_type),
       el("td", {}, badge(window.studioLib.shownStatus(node))),
       el("td", { class: marked(node, "duration_ms") ? "num above" : "num" }, duration(node.duration_ms)),
-      el("td", { class: "num" }, node.attempts ?? ""),
-      el("td", {}, node.model ?? ""),
-      el("td", { class: marked(node, "tokens") ? "num above" : "num" }, node.total_tokens ?? ""),
-      el("td", { class: "num" }, node.tool_calls ?? ""),
-      el("td", { class: "error" }, node.error ?? ""),
+      has("attempts") ? el("td", { class: "num" }, node.attempts ?? "") : null,
+      has("model") ? el("td", {}, node.model ?? "") : null,
+      has("total_tokens") ? el("td", { class: marked(node, "tokens") ? "num above" : "num" }, node.total_tokens ?? "") : null,
+      has("tool_calls") ? el("td", { class: "num" }, node.tool_calls ?? "") : null,
+      has("error") ? el("td", { class: "error" }, node.error ?? "") : null,
       memoryColumn
         ? el("td", {}, node.memory
           ? opener(expandedMemory, memoryOpen, memoryCounts(node.memory.used, node.memory.learned))
@@ -1401,7 +1394,7 @@ async function renderRun(run) {
     crumbs(["#/", "Runs"], run.workflow_file ? [`#/workflows/${workflowPath(run.workflow_file)}`, name] : name),
     el("section", { class: `run-hero ${head.tone}` },
       el("div", { class: "hero-text" },
-        el("h2", {}, head.node_id
+        el("h1", {}, head.node_id
           ? [`${head.lead} at `, el("button", { type: "button", class: "link mono", onclick: () => selectNode(head.node_id) }, head.node_id)]
           : head.title, run.status === "running" ? movingDots() : null, dryRunBadge(run)),
         el("p", { class: "hero-name" }, name),
@@ -1466,9 +1459,9 @@ async function renderRun(run) {
             el("table", {},
               el("thead", {}, el("tr", {},
                 el("th", {}, "Step"), el("th", {}, "Type"), el("th", {}, "Status"),
-                el("th", { class: "num" }, "Duration"), el("th", { class: "num" }, "Attempts"),
-                el("th", {}, "Model"), el("th", { class: "num" }, "Tokens"),
-                el("th", { class: "num" }, "Tool calls"), el("th", {}, "Error"),
+                el("th", { class: "num" }, "Duration"), has("attempts") ? el("th", { class: "num" }, "Attempts") : null,
+                has("model") ? el("th", {}, "Model") : null, has("total_tokens") ? el("th", { class: "num" }, "Tokens") : null,
+                has("tool_calls") ? el("th", { class: "num" }, "Tool calls") : null, has("error") ? el("th", {}, "Error") : null,
                 memoryColumn ? el("th", {}, "Memory") : null,
                 baselineColumn
                   ? el("th", { title: `The step over the last ${analytics.runs} runs; hover a cell for all its KPIs` }, "Baseline")
@@ -1636,7 +1629,7 @@ function workflowHead(detail, downloadMessage, section = ["#/workflows", "Workfl
     crumbs(section, name),
     el("div", { class: "page-head" },
       el("div", { class: "page-title" },
-        el("div", { class: "title-row" }, el("h2", {}, name), validity(detail.valid, detail.errors.length),
+        el("div", { class: "title-row" }, el("h1", {}, name), validity(detail.valid, detail.errors.length),
           detail.prebuilt ? badge("unset", studioLib.workflowKind(detail)) : null),
         el("p", { class: "muted page-meta" }, [definition.workflow_id, definition.version ? `v${definition.version}` : null, definition.execution_strategy,
           `${nodeCount} step${nodeCount === 1 ? "" : "s"}`].filter(Boolean).join(" · "), " · ",
@@ -2091,7 +2084,7 @@ async function workflowSections(detail) {
         el("table", {},
           el("thead", {}, el("tr", {},
             el("th", {}, "Step"), el("th", {}, "Type"), el("th", {}, "Name"),
-            el("th", {}, "Dependencies"), el("th", {}, "Model requirements"), el("th", {}, ""))),
+            el("th", {}, "Dependencies"), el("th", {}, "Model requirements"), el("th", {}, el("span", { class: "sr-only" }, "Actions")))),
           tbody),
       ]
       : null,
@@ -2186,7 +2179,7 @@ function renderSchema(schema) {
   };
   show(
     crumbs(["#/schemas", "Schemas"], schema.name),
-    el("div", { class: "page-head" }, el("div", { class: "page-title" }, el("h2", { class: "mono" }, schema.name))),
+    el("div", { class: "page-head" }, el("div", { class: "page-title" }, el("h1", { class: "mono" }, schema.name))),
     facts(
       [
         ["File", el("span", { class: "mono" }, schema.path)],
@@ -4294,6 +4287,20 @@ function buildPanel(run) {
 
 // Shows the page for the current hash and keeps it up to date: refetches its
 // data at the page's interval and redraws only when the data changed.
+// The browser's title: status first, if the page has one, else its heading's text
+function nameThePage(title) {
+  const heading = view.querySelector("h1")?.cloneNode(true);
+  for (const extra of heading?.querySelectorAll(".badge, .status, button:not(.link)") ?? []) extra.remove();
+  setTitle(title ?? heading?.textContent.trim().replace(/\s+/g, " "));
+}
+const runName = (run) => run.workflow_name || run.workflow_id;
+const runNews = { one: "run", name: runName, state: (run) => window.studioLib.word(window.studioLib.shownStatus(run)) };
+
+document.getElementById("skip").addEventListener("click", () => {
+  focusTitle(view);
+  if (!view.contains(document.activeElement)) view.focus();
+});
+
 async function route() {
   const current = ++generation;
   clearTimeout(timer);
@@ -4359,6 +4366,8 @@ async function route() {
     page = {
       url: `api/escalations/${encodeURIComponent(decodeURIComponent(escalationMatch[1]))}`,
       render: renderEscalation,
+      title: (e) => `${e.title} · Inbox`,
+      news: (old, e) => (old.status === e.status ? null : `Request ${window.studioLib.word(e.status)}`),
       // After the answer too, until its run has ended
       interval: (e) => (ACTIVE_ESCALATION_STATUSES.includes(e.status) || ACTIVE_RUN_STATUSES.includes(e.run?.status)
         ? RUN_REFRESH_MS : null),
@@ -4374,6 +4383,9 @@ async function route() {
       load: async (url) => ({ ...await fetchJson(url), finished: filter === "open" ? await finishedRuns() : [] }),
       events: "api/events",
       render: (data) => renderInbox(data, filter, severity),
+      title: (data) => (data.open_count ? `Inbox (${data.open_count})` : "Inbox"),
+      news: (old, data) => whatChanged(old.escalations, data.escalations, "escalation_id",
+        { one: "request", name: (e) => e.title, state: (e) => window.studioLib.word(e.status) }),
       interval: () => listRefreshMs(),
     };
   } else if (scheduleMatch) {
@@ -4406,6 +4418,11 @@ async function route() {
       url: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}`,
       events: `api/runs/${encodeURIComponent(decodeURIComponent(match[1]))}/events`,
       render: renderRun,
+      title: (run) => `${window.studioLib.headline(run).title} · ${runName(run)}`,
+      news: (old, run) => {
+        const [was, now] = [old, run].map((r) => window.studioLib.headline(r).title);
+        return was === now ? null : `Run: ${now}`;
+      },
       interval: (run) => (ACTIVE_RUN_STATUSES.includes(run.status) || BUILD_PENDING.includes(run.build?.status)
         ? RUN_REFRESH_MS : null),
     };
@@ -4424,11 +4441,18 @@ async function route() {
       url: `api/runs?${query}`,
       events: "api/events",
       render: (data) => renderList(data, params),
+      news: (old, data) => whatChanged(old.runs, data.runs, "run_id", runNews),
       interval: () => listRefreshMs(),
     };
   }
 
+  // A filter or tab of the same page keeps the focus; a new page starts at its title
+  const path = hash.split("?")[0];
+  const samePage = shownPath === path;
+  const firstPage = shownPath === null;
+  shownPath = path;
   let shown = null; // the fingerprint of the data on screen
+  let before = null; // that data
   const refresh = async () => {
     clearTimeout(timer);
     if (current !== generation || document.hidden) return; // resumed on visibilitychange
@@ -4439,9 +4463,16 @@ async function route() {
       help.href = helpFor(hash, data);
       const text = window.studioLib.fingerprint(data);
       if (text !== shown) {
+        const restore = keepFocus(view);
         await page.render(data);
         showSelection();
+        watchTables(view);
+        if (shown !== null || samePage) restore();
+        else if (!firstPage && (document.activeElement === document.body || document.activeElement.closest("header"))) focusTitle(view);
+        if (shown !== null) announce(page.news?.(before, data));
+        nameThePage(page.title?.(data));
         shown = text;
+        before = data;
       }
       interval = page.interval(data);
       setLive(interval === null ? null : "on");
@@ -4452,7 +4483,9 @@ async function route() {
         const home = document.querySelector(`header a[data-section="${section}"]`);
         show(crumbs([home ? home.getAttribute("href") : "#/",
           home ? home.getAttribute("aria-label") ?? [...home.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim() : "Runs"]),
+        pageHead("This page can't be shown"),
         el("p", { class: "error" }, error.message));
+        nameThePage();
         return;
       }
       interval = listRefreshMs(); // keep what is shown, retry (e.g. the server restarts)

@@ -1355,9 +1355,9 @@ const [url, run] = process.argv.slice(1);
   out.edges = {};
   out.heights = {};
   for (const hash of ["/", "/workflows", "/inbox", "/analytics", "/schedules", "/schedules/new", "/logs", "/schemas", "/settings", workflow, run]) {
-    page = await open(1400, hash, "main h2");
+    page = await open(1400, hash, "main h1");
     await page.locator("main > :nth-child(2)").waitFor({ state: "attached" });
-    out.edges[hash] = await page.evaluate(() => document.querySelector("main h2").closest("main > *").getBoundingClientRect().x);
+    out.edges[hash] = await page.evaluate(() => document.querySelector("main h1").closest("main > *").getBoundingClientRect().x);
     out.heights[hash] = await page.evaluate(() => [...document.querySelectorAll(
       "main :is(a.button, button:not(.link, .tab, .icon, .run-cta), .chip, select, input:not([type=checkbox]))")]
       .map((e) => [e.textContent || e.className, e.getBoundingClientRect().height]).filter(([, height]) => height));
@@ -1381,8 +1381,8 @@ const [url, run] = process.argv.slice(1);
   // Wide windows: what a page shows starts on its four equal columns (or a half of one), or, in the side
   // column, on an even share of it
   out.offGrid = [];
-  for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h2"],
-    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/templates", ".template"], ["/create/json", ".draft"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h2"], [run, ".side-tiles .tile"]]) {
+  for (const [hash, ready] of [["/", "td"], ["/workflows", "td"], ["/schemas", "td"], ["/logs", "td"], ["/schedules", "h1"],
+    ["/inbox", ".toolbar .chips"], ["/create?start", ".start-card"], ["/create/templates", ".template"], ["/create/json", ".draft"], ["/create/bpmn", ".draft"], ["/settings", ".settings"], ["/analytics", "h1"], [run, ".side-tiles .tile"]]) {
     for (const width of [1241, 1399, 1400, 1920]) {
       page = await open(width, hash, ready);
       out.offGrid.push(...await page.evaluate(({ hash, width }) => {
@@ -1637,7 +1637,7 @@ const [url, shots] = process.argv.slice(1);
   await cron.waitFor();
   await page.reload(); // the form has its own address
   await cron.waitFor();
-  out.edited = [await page.locator("h2").textContent(), await cron.inputValue()];
+  out.edited = [await page.locator("h1").textContent(), await cron.inputValue()];
   await cron.fill("0 8 * * *");
   await button("Save").click();
   await page.locator("td code", { hasText: "0 8 * * *" }).waitFor();
@@ -2364,7 +2364,7 @@ const [url, shots] = process.argv.slice(1);
   await page.locator(".start-card", { hasText: "Import JSON" }).click();
   await page.locator(".draft").waitFor();
   out.hash = new URL(page.url()).hash;
-  out.title = await page.locator(".page-title h2").textContent();
+  out.title = await page.locator(".page-title h1").textContent();
   out.cards = await page.locator(".start-card").count();
   if (shots) await page.screenshot({ path: `${shots}/import-json.png`, fullPage: true });
   await page.locator(".draft").fill("{");

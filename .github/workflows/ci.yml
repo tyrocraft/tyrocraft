@@ -111,6 +111,8 @@ jobs:
           npm install --global "playwright@$PLAYWRIGHT_VERSION"
           echo "NODE_PATH=$(npm root --global)" >> "$GITHUB_ENV"
           playwright install --with-deps chromium
+      - name: axe-core, for the accessibility test
+        run: scripts/check_js.sh
       - name: pytest
         run: uv run --no-sync pytest -q --no-cov -n auto --dist loadgroup -m browser
 
