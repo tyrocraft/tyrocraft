@@ -101,6 +101,7 @@ The packages and modules of `tyrocraft/`, by the first line of their docstrings 
   - `prompt_loader.py`: PromptLoader: cached prompt files and template rendering.
   - `recommendations.py`: Recommendations: what to change in a workflow, from its recorded runs.
   - `records.py`: The store's records as Pydantic models (ADR 0001, decision 5).
+  - `rejection_reasons.py`: Reasons for rejection: when people often reject at a human node for the same reason.
   - `result_aggregator.py`: ResultAggregator: the strategies of aggregator nodes.
   - `resume.py`: What a run that resumes another one reuses, also with a changed workflow (#355).
   - `run.py`: Run: one run of a workflow, from its start to its result.

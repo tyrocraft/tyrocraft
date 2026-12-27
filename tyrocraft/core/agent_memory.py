@@ -44,7 +44,7 @@ Example:
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple, cast
 
 from .agent_component import CUT_OFF_ERROR, DERIVED_FIELD_ERROR
 from .assets import content_hash
@@ -67,6 +67,8 @@ MAX_LESSON_LENGTH = 300
 EDITED_RUNS = 3
 #: The fields of a response at a human node that hold a person's reason
 REASON_FIELDS = ("reason", "note")
+#: The choice in a list of reasons that says nothing: the reason is what was typed with it
+OTHER_REASON = "Other"
 #: The same for what people write or provide
 MAX_NOTE_LENGTH = 1000
 #: A lesson in use; one from a person that waits for approval; one that did not get it
@@ -138,6 +140,16 @@ def lesson_for_upstream(
     return source[0], _truncate(f"{subject} {requirement} (node `{node_id}` takes it as input).")
 
 
+def given_reasons(response: Any, ignored: Collection[str] = ()) -> List[str]:
+    """The texts of a response's :data:`REASON_FIELDS`, except the ``ignored`` ones: one chosen
+    from a list, but not :data:`OTHER_REASON`, and what was typed."""
+    if not isinstance(response, dict):
+        return []
+    given = [response.get(name) for name in REASON_FIELDS if name not in ignored]
+    texts = [text.strip() for text in given if isinstance(text, str)]
+    return [text for text in texts if text and text.casefold() != OTHER_REASON.casefold()]
+
+
 def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional[Tuple[str, str]]:
     """The reason a person gave at a human node, for the node whose output they were shown:
     its ID and the lesson.
@@ -145,10 +157,7 @@ def lesson_from_reason(input_mapping: Dict[str, Any], response: Any) -> Optional
     None without a text in one of the :data:`REASON_FIELDS` (one that is part of what was
     shown is no reason), or if the data shown comes from several nodes or none.
     """
-    if not isinstance(response, dict):
-        return None
-    given = [response.get(name) for name in REASON_FIELDS if name not in input_mapping]
-    reason = next((text for text in given if isinstance(text, str) and text.strip()), None)
+    reason = ": ".join(given_reasons(response, ignored=input_mapping))
     read = [path.split(".")[0] for m in input_mapping.values() for path in mapping_paths(m)]
     sources = set(read) - {"workflow_input", "available"}
     return (sources.pop(), reason) if reason and len(sources) == 1 else None

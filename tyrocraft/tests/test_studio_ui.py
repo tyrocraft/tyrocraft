@@ -911,6 +911,35 @@ def test_a_recommendation_for_the_whole_workflow_links_to_no_node() -> None:
     assert '!recommendation.node_id ? el("span", { class: "muted" }, "whole workflow")' in card
 
 
+@needs_node
+def test_a_change_of_one_action_leaves_the_others_alone() -> None:
+    """A newer version of the workflow may have other actions than the one that ran."""
+    analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
+    source = (
+        "function applyChanges(" + _function(analytics, "applyChanges").split("\n}\n")[0] + "\n}"
+    )
+    actions = [{"id": "ask_boss"}, {"id": "reject", "label": "No"}]
+    definition: Dict[str, Any] = {
+        "nodes": [{"node_id": "ask", "human_config": {"actions": actions}}, {"node_id": "tool"}]
+    }
+    changes = [
+        {"node_id": node_id, "path": f"human_config.actions.{name}.response_schema", "value": 1}
+        for node_id, name in (("ask", "reject"), ("ask", "gone"), ("tool", "reject"))
+    ]
+    call = f"console.log(JSON.stringify(applyChanges({json.dumps(definition)}, {json.dumps(changes)})))"
+    done = subprocess.run(
+        ["node", "-e", f"{source}\n{call}"], capture_output=True, text=True, timeout=60, check=True
+    )
+    applied = json.loads(done.stdout)
+    ask, tool = applied["definition"]["nodes"]
+    assert tool == {"node_id": "tool"}
+    assert ask["human_config"]["actions"] == [actions[0], {**actions[1], "response_schema": 1}]
+    assert applied["problems"] == [
+        f"no human_config.actions.{name}.response_schema in this version"
+        for name in ("gone", "reject")
+    ]
+
+
 def test_workflow_analytics_kpis_sit_in_chart_columns() -> None:
     analytics = (STATIC_DIR / "analytics.js").read_text(encoding="utf-8")
     css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")

@@ -194,6 +194,12 @@
         "steps": {
           "$ref": "#/$defs/control_flow_members",
           "description": "for_each: IDs of the steps to run for each item"
+        },
+        "reasons": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "maxItems": 10,
+          "description": "approval: the most likely reasons for a rejection, a few words each; the person chooses one or types another"
         }
       },
       "additionalProperties": false

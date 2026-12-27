@@ -83,6 +83,7 @@ from .decision_limits import (
 from .decisions import RECOMMENDATION, RULES, Proposer, record_decision, source_of
 from .dependency_graph import DependencyGraph, get_child_node_ids
 from .records import Decision, Recommendation, RecommendationItem
+from .rejection_reasons import DEFAULT_REASON_CASES, DEFAULT_REASON_SHARE, reason_findings
 from .status_logger import SUCCEEDED, WorkflowStatusLogger
 
 RECOMMENDATIONS_COLLECTION = "workflow_recommendations"
@@ -756,14 +757,17 @@ def recommendations(
     limit_cases: int = DEFAULT_LIMIT_CASES,
     limit_share: float = DEFAULT_LIMIT_SHARE,
     check_share: float = DEFAULT_CHECK_SHARE,
+    reason_cases: int = DEFAULT_REASON_CASES,
+    reason_share: float = DEFAULT_REASON_SHARE,
 ) -> List[Dict[str, Any]]:
     """The workflow's recommendations from its last ``last`` counted runs (None: all),
-    or those of them started ``since`` a time. ``speed`` and ``limit`` need the workflow's
-    ``definition``.
+    or those of them started ``since`` a time. ``speed``, ``limit`` and ``reason`` need the
+    workflow's ``definition``.
 
-    ``limit`` looks at the last ``last`` decisions at each human node instead: a new limit
-    needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
-    ``check_share`` of the cases it exempts to a person."""
+    ``limit`` and ``reason`` look at the last ``last`` decisions at each human node instead. A
+    new limit needs ``limit_cases`` of them, ``limit_share`` of them approvals, and still sends
+    ``check_share`` of the cases it exempts to a person. A reason for rejection needs
+    ``reason_cases`` of them, and ``reason_share`` of all."""
     counted = last_runs(status, workflow_id, last)
     counted = [r for r in counted if r["started_at"] >= since]
     versions = {r["run_id"]: str(r.get("version")) for r in counted}
@@ -795,16 +799,20 @@ def recommendations(
         )
     if definition is not None:
         found += _speed_rules(status, definition, counted, records, delta, min_executions)
+        definition = {**definition, "workflow_id": workflow_id}
         moved = limit_findings(
             status.store,
-            {**definition, "workflow_id": workflow_id},
+            definition,
             last,
             since,
             limit_cases,
             limit_share,
             check_share,
         )
-        found += [_rec(**finding) for finding in moved]
+        reasons = reason_findings(
+            status.store, definition, last, since, reason_cases, reason_share, limit_share
+        )
+        found += [_rec(**finding) for finding in [*moved, *reasons]]
     compared = f"{min_executions} executions on each side and a difference of {_points(delta)}"
     needs = {
         "lessons": f"{compared}, by more than chance",

@@ -369,7 +369,7 @@ async function renderWorkflowAnalytics(history, workflowId, last) {
 
 // ------------------------------------------------------------ recommendations
 
-const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", limit: "Decision limit", prompt: "Prompt", schema: "Output schema" };
+const RECOMMENDATION_KINDS = { error: "Error", model: "Model", capping: "Token budget", lessons: "Lessons", change: "Change", speed: "Speed", limit: "Decision limit", reason: "Reason for rejection", prompt: "Prompt", schema: "Output schema" };
 
 // A copy of the definition with a recommendation's changes made (path from the definition,
 // or from the node named); "scale" multiplies a number, rounded up to the next hundred
@@ -384,7 +384,14 @@ function applyChanges(definition, changes) {
     }
     const keys = change.path.split(".");
     const last = keys.pop();
-    for (const key of keys) target = (target[key] ??= {});
+    // A step of another type now: it has no such settings
+    if (change.node_id && keys.length && !target[keys[0]]) target = null;
+    for (const key of target ? keys : []) {
+      // In a list such as a person's actions, the part with that ID
+      target = Array.isArray(target) ? target.find((part) => part?.id === key) : (target[key] ??= {});
+      if (!target) break;
+    }
+    if (!target) { problems.push(`no ${change.path} in this version`); continue; }
     if ("scale" in change) {
       if (typeof target[last] !== "number") { problems.push(`${change.path} is not a number to raise`); continue; }
       target[last] = Math.ceil((target[last] * change.scale) / 100) * 100;
@@ -527,7 +534,7 @@ function recommendationCard(workflowId, file, recommendation, refresh) {
     recommendation.source ? el("p", { class: "muted" }, `From ${decisionSource(recommendation.source)}, ${time(recommendation.proposed_at)}`) : null,
     recommendation.evidence?.example ? el("p", { class: "mono muted example" }, recommendation.evidence.example) : null,
     recommendation.evidence?.needs ? el("p", { class: "muted" }, `It takes at least ${recommendation.evidence.needs}: see `, el("a", { href: "#/settings/project" }, "Settings"), " → Recommendations.") : null,
-    recommendation.evidence?.exceptions?.length ? el("details", {}, el("summary", {}, `Not simply approved: ${recommendation.evidence.exceptions.length}`),
+    recommendation.evidence?.exceptions?.length ? el("details", {}, el("summary", {}, `${recommendation.kind === "reason" ? "Rejected" : "Not simply approved"}: ${recommendation.evidence.exceptions.length}`),
       el("ul", {}, recommendation.evidence.exceptions.map((e) =>
         el("li", {}, el("a", { href: `#/escalations/${encodeURIComponent(e.escalation_id)}` }, `Request in run ${e.run_id.slice(0, 8)}`))))) : null,
     el("div", { class: "recommendation-actions" },

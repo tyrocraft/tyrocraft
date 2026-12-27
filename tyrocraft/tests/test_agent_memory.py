@@ -600,6 +600,9 @@ TOPIC = {"from": "workflow_input.topic"}
     [
         ({"text": FROM_A, "topic": TOPIC}, {"reason": "Too long"}, ("a", "Too long")),
         ({"text": FROM_A}, {"note": "Too long"}, ("a", "Too long")),
+        ({"text": FROM_A}, {"reason": "Other", "note": "Too long"}, ("a", "Too long")),
+        ({"text": FROM_A}, {"reason": "Other"}, None),
+        ({"text": FROM_A}, {"reason": "Wrong", "note": "Add VAT"}, ("a", "Wrong: Add VAT")),
         ({"text": FROM_A, "b": FROM_B}, {"reason": "Too long"}, None),  # whose fault?
         ({"topic": TOPIC}, {"reason": "Too long"}, None),
         ({"reason": FROM_A}, {"reason": "Edited"}, None),  # part of the draft

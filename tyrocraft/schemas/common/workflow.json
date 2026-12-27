@@ -628,9 +628,9 @@
           "description": "Take on_timeout after waiting this long (needs on_timeout)"
         },
         "on_timeout": { "type": "string", "description": "The id of the action taken when timeout_seconds passes" },
-        "suggest_limits": {
+        "suggest_changes": {
           "type": "boolean",
-          "description": "Whether recommendations may suggest to ask this node less often, when a condition with a limit leads to it and people nearly always take the first action. Unset: yes, unless an action approves tool calls."
+          "description": "Whether recommendations may learn from what people decide here: a new limit for the condition that leads here, or a check for a frequent reason for rejection. Unset: yes, unless an action approves tool calls."
         },
         "actions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/human_action" } }
       },

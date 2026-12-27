@@ -110,6 +110,8 @@ class TestReads:
             "recommendation_limit_cases": 25,
             "recommendation_limit_share": 95,
             "recommendation_check_share": 50,
+            "recommendation_reason_cases": 5,
+            "recommendation_reason_share": 10,
         }
         context = AppContext.from_settings(store, settings_path=_settings(store, **settings))
         assert context.recommendation_options() == {
@@ -117,6 +119,8 @@ class TestReads:
             "limit_cases": 25,
             "limit_share": 0.95,
             "check_share": 0.5,
+            "reason_cases": 5,
+            "reason_share": 0.1,
         }
         assert uc.workflow_recommendations(context, "flow", 200).recommendations != []
 

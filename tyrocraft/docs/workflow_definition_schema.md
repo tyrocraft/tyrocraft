@@ -434,9 +434,9 @@ Asks a person and waits for the answer (human-in-the-loop). The run is `suspende
 - `title` (required): One line for the person's inbox
 - `message`: What to check or decide
 - `severity`: `low`, `medium` (default), `high` or `critical`
-- `suggest_limits`: whether recommendations may suggest to ask this node less often when people nearly always take its first action ([decision limits](../../docs/guide/analytics.md#decision-limits)); unset, yes unless an action has `approves`
+- `suggest_changes`: whether recommendations may learn from the decisions at this node: [limits](../../docs/guide/analytics.md#decision-limits) and [reasons for rejection](../../docs/guide/analytics.md#reasons-for-rejection); unset, yes unless an action has `approves`
 - `presentation`: how the studio's run page asks, `form` (default: the action buttons and response forms) or `chat` (a conversation). For a chat, map these into the context: `history` (a list of `{question, answer}`; the last unanswered question is shown), and optionally `progress` (0–100), `ready` (true once there is a proposal) and `proposal` (`task_name`, `task_description`). The action whose response schema requires one string is answered with the message box; the others are buttons. See the prebuilt `tyrocraft/workflows/clarify_task.json`.
-- `timeout_seconds` and `on_timeout` (together): after this long, the action `on_timeout` is taken (responder `"timeout"`). Waiting doesn't count against workflow or node timeouts.
+- `timeout_seconds` and `on_timeout` (together): after this long, the action `on_timeout` is taken (responder `"timeout"`), without a response even if its `response_schema` needs one. Waiting doesn't count against workflow or node timeouts.
 - `actions` (required, at least one, unique `id`s): each with `id`, `label`, optional `description`, `outcome` and optional `response_schema`, a schema source (`inline`, `file`, `reference`) that the person's response must satisfy
   - `approves` (with `outcome` `continue`): the IDs of [tool nodes](#tool-node) after this one whose calls the action [approves too](../../docs/guide/human-in-the-loop.md#approving-a-decision-and-its-calls-at-once), so that they don't ask again. Validation reports a node that is no tool node, or that doesn't run after the human node in the same iteration of the loops around it.
 

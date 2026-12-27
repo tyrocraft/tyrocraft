@@ -362,7 +362,7 @@ class TestSuggestion:
             _workflow("workflow_input.amount > workflow_input.limit"),
             _workflow(mapping={"amount": {"from": "workflow_input.other"}}),
             _workflow(mapping={"amount": {"from": "workflow_input.amount", "transform": "x"}}),
-            _workflow(human={"suggest_limits": False}),
+            _workflow(human={"suggest_changes": False}),
             _workflow(human={"actions": [{**ACTIONS[0], "approves": ["book"]}, *ACTIONS[1:]]}),
             _workflow(if_false="ask"),
             {"nodes": []},
@@ -375,7 +375,7 @@ class TestSuggestion:
     def test_approvals_of_tool_calls_if_chosen(self, desk: Desk) -> None:
         desk.decide(range(110, 150))
         actions = [{**ACTIONS[0], "approves": ["book"]}, *ACTIONS[1:]]
-        assert desk.suggested(_workflow(human={"actions": actions, "suggest_limits": True}))
+        assert desk.suggested(_workflow(human={"actions": actions, "suggest_changes": True}))
 
     def test_redacted_and_other_values_are_skipped(self, desk: Desk) -> None:
         for value in ("[redacted]", None, True, "150", float("inf")):

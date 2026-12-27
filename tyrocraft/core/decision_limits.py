@@ -15,7 +15,7 @@ An approval with an answer (an edit, a note) counts as none, since the run would
 nor do those where the person wasn't shown the value: the human node's ``input_mapping`` has
 to pass on what the condition compares, or an object it is in.
 
-Left out are human nodes with ``human_config.suggest_limits: false`` and, unless it is
+Left out are human nodes with ``human_config.suggest_changes: false`` and, unless it is
 ``true``, those that approve tool calls (``approves``). A finding names the limits but
 no other value: exceptions are listed by their run and escalation.
 """
@@ -173,7 +173,7 @@ def _finding(
         "share": control.get("share", check_share),
     }
     exempt = [c for c in cases if limit.asks(c.value) and not new.asks(c.value)]
-    needs = f"{min_cases} decisions, {_percent(equal_share)} of them approvals"
+    needs = f"{min_cases} decisions, {percent(equal_share)} of them approvals"
     return _moved(node["node_id"], person, limit, new, exempt, control, needs)
 
 
@@ -192,13 +192,39 @@ def _asked(node: Record, nodes: Dict[str, Record]) -> Optional[Tuple[_Limit, Rec
         return None
     [(asks_if, person)] = people.items()
     settings = person.get("human_config") or {}
-    approves = any(action.get("approves") for action in settings.get("actions", []))
     limit = _Limit.of(config.get("condition"), asks_if)
     if settings["actions"][0].get("outcome") != "continue":
         return None
-    if limit is None or not settings.get("suggest_limits", not approves):
+    if limit is None or not takes_part(person):
         return None
     return limit, person
+
+
+def takes_part(person: Record) -> bool:
+    """Whether recommendations may learn from what people decide at a human node."""
+    settings = person.get("human_config") or {}
+    approves = any(action.get("approves") for action in settings.get("actions", []))
+    return bool(settings.get("suggest_changes", not approves))
+
+
+def decisions_at(
+    store: NoSQLEngine, workflow_id: Optional[str], person: Record, last: Optional[int], since: str
+) -> List[Record]:
+    """The escalations of the last decisions that people made at a human node, newest first."""
+    query: Record = {
+        "node_id": person["node_id"],
+        "workflow_id": workflow_id,
+        "kind": "human_task",
+        "status": RESOLVED,  # by a person: a timeout makes it "expired"
+    }
+    if since:
+        query["created_at"] = {"$gte": since}
+    return store.find_latest(
+        EscalationStore(store).escalations_collection,
+        query,
+        "created_at",
+        sys.maxsize if last is None else last,
+    )
 
 
 def _cases(
@@ -213,24 +239,10 @@ def _cases(
     """What people decided at the node on the values at ``path``, of its last decisions: those
     that this conditional asked for. A run (as in a loop) speaks for a value only once, but
     each decision against it counts."""
-    query: Record = {
-        "node_id": person["node_id"],
-        "workflow_id": workflow_id,
-        "kind": "human_task",
-        "status": RESOLVED,  # by a person: a timeout makes it "expired"
-    }
-    if since:
-        query["created_at"] = {"$gte": since}
-    records = store.find_latest(
-        EscalationStore(store).escalations_collection,
-        query,
-        "created_at",
-        sys.maxsize if last is None else last,
-    )
     shown = _shown_as(person, path)
     asked = [node_id, person["node_id"]]
     cases: Dict[Tuple[Any, ...], _Case] = {}
-    for record in records:
+    for record in decisions_at(store, workflow_id, person, last, since):
         if shown is None or str(record.get(PATH)).split("/")[-2:] != asked:
             continue
         value = _number(get_value_by_path(record.get("context"), shown))
@@ -373,7 +385,7 @@ def _moved(
     detail = (
         f"{evidence['approved']} of {_counted(evidence)} between {before} and {after} got "
         f"the answer “{approve.get('label', approve['id'])}” at {person['node_id']}. With the new "
-        f"limit nobody is asked about such cases, but for {_percent(control['share'])} of them, "
+        f"limit nobody is asked about such cases, but for {percent(control['share'])} of them, "
         "picked at random, to check the limit."
     )
     names = re.compile(rf"(?<![\d.,]){re.escape(before)}(?![.,]?\d)")
@@ -408,7 +420,7 @@ def _restored(
 ) -> Record:
     before, after = _text(limit.limit), _text(earlier.limit)
     checks = [case for case in cases if case.record.get("control")]
-    share = _percent(1 - equal_share)
+    share = percent(1 - equal_share)
     needs = f"{MIN_WRONG_CHECKS} checks, and more than {share} of them, not approved"
     evidence = _evidence(person, limit, earlier, checks, needs)
     return {
@@ -435,33 +447,42 @@ def _change(node_id: str, name: str, value: Any) -> Record:
 
 
 def _evidence(person: Record, old: _Limit, new: _Limit, cases: List[_Case], needs: str) -> Record:
-    times = sorted(case.record["resolution"]["resolved_at"] for case in cases)
     return {
         "asked_node": person["node_id"],
         "limit": float(old.limit),
         "suggested": float(new.limit),
         "cases": len(cases),
         "approved": sum(case.approved for case in cases),
-        "people": len({case.record["resolution"]["responder"] for case in cases}),
-        "from": times[0],
-        "to": times[-1],
-        "exceptions": [
-            {key: case.record[key] for key in ("run_id", "escalation_id")}
-            for case in cases
-            if not case.approved
-        ],
+        **decided_by([case.record for case in cases]),
+        "exceptions": links([case.record for case in cases if not case.approved]),
         "needs": needs,
     }
 
 
+def decided_by(records: List[Record]) -> Record:
+    """How many people made the decisions, and when."""
+    times = sorted(record["resolution"]["resolved_at"] for record in records)
+    people = {record["resolution"]["responder"] for record in records}
+    return {"people": len(people), "from": times[0], "to": times[-1]}
+
+
+def links(records: List[Record]) -> List[Record]:
+    """The decisions without what was shown or answered."""
+    return [{key: record[key] for key in ("run_id", "escalation_id")} for record in records]
+
+
 def _counted(evidence: Record) -> str:
+    return f"{evidence['cases']} cases (decided by {people_and_period(evidence)})"
+
+
+def people_and_period(evidence: Record) -> str:
     people = "1 person" if evidence["people"] == 1 else f"{evidence['people']} people"
     first, latest = evidence["from"][:10], evidence["to"][:10]
     period = f"on {first}" if first == latest else f"from {first} to {latest}"
-    return f"{evidence['cases']} cases (decided by {people} {period}, UTC)"
+    return f"{people} {period}, UTC"
 
 
-def _percent(share: float) -> str:
+def percent(share: float) -> str:
     return f"{share * 100:.3g}%"
 
 
@@ -471,4 +492,12 @@ def _text(number: Decimal) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-__all__ = ["limit_findings"]
+__all__ = [
+    "decided_by",
+    "decisions_at",
+    "limit_findings",
+    "links",
+    "people_and_period",
+    "percent",
+    "takes_part",
+]

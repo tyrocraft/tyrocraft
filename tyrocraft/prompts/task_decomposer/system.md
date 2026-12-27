@@ -104,7 +104,7 @@ Most tasks need none: then leave `execution_plan.control_flow` out. Add an entry
 <!-- BEGIN GENERATED: control-flow-plan -->
 - **condition** ("if the amount is over 1,000, ..."): `branches` with `when` `"true"` and, only if something happens otherwise, `"false"`. Describe the condition so that there is a `"true"` branch.
 - **switch** ("depending on the category, ..."): one branch per value, and optionally `"default"` for all other values.
-- **approval** ("ask a manager", "after sign-off"): a person approves or rejects. List in `dependencies` the steps whose output the person must see. Never make asking a person a subtask. A rejection stops the workflow, unless a condition or switch reads the decision.
+- **approval** ("ask a manager", "after sign-off"): a person approves or rejects. List in `dependencies` the steps whose output the person must see. Never make asking a person a subtask. A rejection stops the workflow, unless a condition or switch reads the decision. Always list in `reasons` the two to six most likely reasons for a rejection, a few words each and in the task's language, such as "Receipt is missing", but no 'other': the person can always type another one.
 - **input** ("the clerk enters the address", "someone calls the customer"): a person fills in a form, or does something outside the workflow and confirms it. Name the information to enter in the description, and list in `dependencies` the steps whose output the person must see. Never make it a subtask: a model can't do it. For a yes/no decision use `approval`.
 - **for_each** ("for every invoice, ..."): `steps` run once per item of a list.
 - **merge** ("put the results together"): one object with the fields of all steps in `dependencies` (two or more), lists of the same name joined. Only to put results side by side: summarizing, comparing or rewriting them is a subtask. A single step that needs several results reads them directly, without a `merge`.
@@ -124,7 +124,7 @@ Rules:
 ```json
 "control_flow": [
   {"control_id": "check_amount", "type": "condition", "description": "The amount is over 1,000", "dependencies": ["extract_invoice"], "branches": [{"when": "true", "steps": ["manager_approval"]}]},
-  {"control_id": "manager_approval", "type": "approval", "description": "A manager approves the invoice", "dependencies": ["extract_invoice"]}
+  {"control_id": "manager_approval", "type": "approval", "description": "A manager approves the invoice", "dependencies": ["extract_invoice"], "reasons": ["Order number is missing", "Amount is wrong", "Not ordered"]}
 ]
 ```
 
