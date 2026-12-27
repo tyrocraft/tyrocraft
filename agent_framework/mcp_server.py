@@ -478,12 +478,15 @@ def build_server(client: AsyncClient, studio: Optional[str] = None) -> MCPServer
     async def validate_workflow(workflow: Dict[str, Any]) -> Dict[str, Any]:
         """Validate a workflow definition without storing or running it.
 
-        Gives ``valid``, ``errors``, ``unchecked_references`` (hook and handler
-        names only a running engine can check) and, if valid, the execution ``plan``.
+        Gives ``valid``, ``errors``, ``checks_skipped`` (what waits until those are
+        corrected), ``unchecked_references`` (hook and handler names only a running
+        engine can check) and, if valid, the execution ``plan`` and ``warnings``, such as
+        fields that a mapping reads and no schema declares.
         """
         detail = await call(client.validate_workflow, workflow)
-        keys = ("valid", "errors", "unchecked_references", "plan")
-        return {key: detail[key] for key in keys}
+        keys = ("valid", "errors", "checks_skipped", "unchecked_references", "plan")
+        found = {key: detail[key] for key in keys}
+        return {**found, "warnings": detail["run"]["warnings"]}
 
     @tool("Save a workflow", ADDS)
     async def save_workflow(file: str, workflow: Dict[str, Any]) -> Dict[str, Any]:

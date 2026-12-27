@@ -1,0 +1,8 @@
+{
+  "format_version": 1,
+  "schemathesis_version": "4.36.5",
+  "schema_location": "http://127.0.0.1:47801/openapi.json",
+  "base_url": "http://127.0.0.1:47801",
+  "created_at": "2026-12-27T01:12:40.944474+00:00",
+  "tls_verify": true
+}

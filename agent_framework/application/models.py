@@ -1100,6 +1100,10 @@ class WorkflowDescription(Model):
     definition: Optional[Object] = Field(description="None when not a JSON object")
     valid: bool
     errors: List[str]
+    checks_skipped: List[str] = Field(
+        default_factory=list,
+        description="What wasn't checked because of the errors: more may follow",
+    )
     unchecked_references: List[Reference] = Field(
         description="Hook and handler names only a running engine can check"
     )

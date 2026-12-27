@@ -270,8 +270,12 @@ def browse(ctx: "AppContext", path: Optional[str] = None, files: bool = False) -
         NotFound: No folder at ``path``
         Forbidden: The folder can't be listed
     """
-    directory = (ctx.root / Path(path or ".").expanduser()).resolve()
-    if not directory.is_dir():
+    try:
+        directory = (ctx.root / Path(path or ".").expanduser()).resolve()
+        found = directory.is_dir()
+    except (OSError, RuntimeError, ValueError):  # a name too long, no such user, a null byte
+        raise NotFound("No folder has this path") from None
+    if not found:
         raise NotFound(f"No folder at {directory}")
     folders: List[str] = []
     names: List[str] = []

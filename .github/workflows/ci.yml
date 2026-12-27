@@ -114,6 +114,20 @@ jobs:
       - name: pytest
         run: uv run --no-sync pytest -q --no-cov -n auto --dist loadgroup -m browser
 
+  api:
+    name: Generated API requests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv sync --extra dev
+      - run: scripts/fuzz_api.sh 1
+
   package:
     name: Package
     needs: changes
@@ -131,7 +145,7 @@ jobs:
   all:
     name: All checks
     if: always()
-    needs: [changes, lint, test, browser, package]
+    needs: [changes, lint, test, browser, api, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

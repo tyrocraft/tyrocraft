@@ -245,6 +245,33 @@
     return line.length > 240 ? `${line.slice(0, 239)}…` : line;
   }
 
+  // A validation error of a value by its schema ("At 'root': 'message' is a required property
+  // (schema path: required)"), for whoever fills in the form: { field: "a.b", text, original }.
+  // The message itself stays as it is: models and analytics read its form. null: another error
+  function fieldError(message) {
+    const match = /At '([^']*)': ([\s\S]*) \(schema path: ([^)]*)\)/.exec(message);
+    if (!match) return null;
+    const [, at, detail, schemaPath] = match;
+    const parts = at === "root" ? [] : at.split(".");
+    const rule = schemaPath.split(".").pop();
+    const missing = /^'(.+)' is a required property$/.exec(detail);
+    if (missing) parts.push(missing[1]);
+    const name = (parts.filter((part) => !/^\d+$/.test(part)).pop() || "input").replace(/_/g, " ");
+    const limit = /(-?[\d.]+)$/.exec(detail)?.[1];
+    const types = { string: "a text", number: "a number", integer: "a whole number", boolean: "yes or no", array: "a list", object: "a group of fields", null: "nothing" };
+    const wanted = [...detail.matchAll(/'(\w+)'/g)].map((m) => types[m[1]]).filter(Boolean);
+    const options = /is not one of (\[.*\])$/s.exec(detail)?.[1];
+    const text = missing ? `Enter ${/^[aeiou]/i.test(name) ? "an" : "a"} ${name}.`
+      : rule === "type" && wanted.length ? `This has to be ${wanted.slice(-1)[0]}.`
+      : rule === "minLength" || rule === "minItems" ? (/^('{2}|"{2}|\[\])/.test(detail) ? "This can't be empty." : "This is too short.")
+      : rule === "maxLength" || rule === "maxItems" ? "This is too long."
+      : rule === "minimum" && limit ? `This has to be at least ${limit}.`
+      : rule === "maximum" && limit ? `This can be at most ${limit}.`
+      : rule === "enum" && options ? `Choose one of: ${options.slice(1, -1).replace(/'/g, "")}.`
+      : null;
+    return { field: parts.join("."), text: text ?? detail, original: message };
+  }
+
   // The cause of a run's error: its failed node's own error, if that is what ended the run
   function runErrorCause(run) {
     const own = failedNode(run)?.error;
@@ -573,7 +600,7 @@
   const stepType = (type) => STEP_TYPES[type] || type;
 
   const api = { shownStatus, stepType, planItems, planReach, latestValue, worstFirst, logTime, logOrigin, errorLine, messageParts, cronText, workflowKind, filterWorkflows, templates, statsByWorkflow, ago, elapsed, timeoutOf, STATUS_GROUPS, statusGroup, isDryRun, trigger, filterRuns, statusCounts, unreadRuns, percentile,
-    nodeTree, timeline, currentExecutions, failedNode, prefill, schemaType, longText, fieldText, fieldValue, errorCause, runErrorCause, headline, tokens, workflowStats, fingerprint };
+    nodeTree, timeline, currentExecutions, failedNode, prefill, schemaType, longText, fieldText, fieldValue, errorCause, runErrorCause, fieldError, headline, tokens, workflowStats, fingerprint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.studioLib = api;
 })(this);

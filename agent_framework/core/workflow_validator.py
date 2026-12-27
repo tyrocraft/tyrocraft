@@ -3,6 +3,7 @@
 This module provides validation functionality for workflow definitions.
 """
 
+import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
@@ -42,6 +43,9 @@ _REMOVED_SETTINGS = (
     (("workflow_input", "validation"), "strict"),
     (("global_config",), "retry_failed_workflow"),
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class WorkflowValidator:
@@ -130,10 +134,9 @@ class WorkflowValidator:
         Example:
             >>> is_valid, errors = validator.validate(workflow_def)
         """
-        # The schema check always runs: the other checks rely on a well-formed definition
         schema_valid, schema_errors = self.validate_schema(workflow_definition)
         if not schema_valid:
-            return False, schema_errors
+            return False, [*schema_errors, *self._errors_beside_the_schema(workflow_definition)]
         checks: List[Callable[[Dict[str, Any]], Tuple[bool, List[str]]]] = [
             self.validate_node_references,
             self.validate_no_cycles,
@@ -171,6 +174,54 @@ class WorkflowValidator:
                 for error in all_errors
             ]
         return len(all_errors) == 0, all_errors
+
+    def _errors_beside_the_schema(self, workflow_definition: Any) -> List[str]:
+        """Wrong references of a definition that doesn't fit the schema, so that both can be
+        corrected at once: of the checks that only need node IDs, dependencies and mappings,
+        as far as those are well-formed. The other checks have to wait
+        (:meth:`skipped_checks`)."""
+        nodes = workflow_definition.get("nodes") if isinstance(workflow_definition, dict) else None
+        if not isinstance(nodes, list) or not all(
+            isinstance(node, dict) and isinstance(node.get("node_id"), str) for node in nodes
+        ):
+            return []
+        readable = []
+        for node in nodes:
+            mapping = node.get("input_mapping")
+            depends = node.get("dependencies")
+            readable.append(
+                {
+                    **node,
+                    "dependencies": [
+                        d
+                        for d in (depends if isinstance(depends, list) else [])
+                        if isinstance(d, str)
+                    ],
+                    "input_mapping": {
+                        name: entry
+                        for name, entry in (mapping if isinstance(mapping, dict) else {}).items()
+                        if isinstance(entry, dict)
+                    },
+                }
+            )
+        errors: List[str] = []
+        for check in (
+            self.validate_node_references,
+            self.validate_no_cycles,
+            self.validate_data_flow,
+        ):
+            try:
+                errors += check({**workflow_definition, "nodes": readable})[1]
+            except Exception as e:  # what it needs is malformed too: the schema's errors say so
+                logger.debug("Check %s skipped: %s", check.__name__, e)
+        return list(dict.fromkeys(errors))
+
+    def skipped_checks(self, workflow_definition: Any) -> List[str]:
+        """The checks that :meth:`validate` left out because the definition doesn't fit the
+        schema: more errors may follow once it does."""
+        if self.validate_schema(workflow_definition)[0]:
+            return []
+        return ["component schemas", "node configurations", "templates", "control flow"]
 
     @staticmethod
     def is_enabled(workflow_definition: Dict[str, Any], flag: str) -> bool:
@@ -225,7 +276,7 @@ class WorkflowValidator:
         """
         schema = self._get_workflow_schema()
         valid, errors = SchemaValidator.validate(workflow_definition, schema)
-        if not valid:
+        if not valid and isinstance(workflow_definition, dict):
             errors += self._removed_settings(workflow_definition)
             errors += self._mappings_without_one_source(workflow_definition)
         return valid, errors

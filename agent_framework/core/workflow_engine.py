@@ -60,6 +60,7 @@ from .escalations import EscalationStore
 from .functions import BUILTIN_FUNCTIONS, FunctionError, NodeFunction
 from .limits import RunLimits
 from .llm_client import as_sync_client, request_scope
+from .mapping_fields import field_problems, source_schemas
 from .mcp_tools import (
     ApprovalHandler,
     MCPServerConfig,
@@ -482,7 +483,8 @@ class WorkflowEngine:
         :meth:`validate`, then the checks :meth:`execute` makes before the first
         node runs: every MCP server the nodes' tools name is configured, the
         engine has an LLM client if the workflow has task nodes and an
-        escalation store if it has human nodes, and the input satisfies the
+        escalation store if it has human nodes, the workflow's schemas can be found,
+        no node reads a field that its source can't have, and the input satisfies the
         workflow's input schema. Use it to refuse a run before starting it (e.g. in
         a background thread).
 
@@ -492,6 +494,11 @@ class WorkflowEngine:
         valid, errors = self.validate(workflow_definition)
         if not valid:
             return errors
+        resolver = SchemaResolver(self._schema_loader, self._prompt_loader)
+        schemas, problems = source_schemas(workflow_definition, resolver)
+        problems += field_problems(workflow_definition, schemas)[0]
+        if problems:
+            return problems
         try:
             self._validate_tool_servers(workflow_definition)
             self._validate_escalations(workflow_definition)

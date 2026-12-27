@@ -373,3 +373,27 @@ def test_data_and_files_are_copied_from_the_settings(studio: TestClient, tmp_pat
     with open_store(tmp_path / "new.sqlite") as copied:
         assert copied.count("workflow_runs") == 1
     assert studio.app.state.ctx.run_store().count("assets") == 2  # type: ignore[attr-defined]
+
+
+@needs_browser
+def test_a_missing_input_is_marked_at_its_field(studio: TestClient) -> None:
+    with _serving(studio.app) as url:
+        found = in_browser(
+            url,
+            """
+            await open("#/workflows/single_task_summary.json");
+            const field = page.locator(".run-panel [data-field] textarea, .run-panel [data-field] input").first();
+            await field.fill("");
+            await page.locator(".run-cta").click();
+            const invalid = page.locator(".run-panel [aria-invalid=true]");
+            await invalid.first().waitFor();
+            const note = await page.locator(".run-panel .field-error").first().textContent();
+            const focused = await invalid.first().evaluate((node) => node === document.activeElement);
+            const described = await invalid.first().evaluate((node) => document.getElementById(node.getAttribute("aria-describedby")).textContent);
+            const original = await page.locator(".run-panel details li").first().textContent();
+            return { note, focused, described, original };
+            """,
+        )
+    assert found["focused"] and found["described"] == found["note"]
+    assert found["note"].startswith(("Enter ", "This can't be empty"))
+    assert "schema path" in found["original"]

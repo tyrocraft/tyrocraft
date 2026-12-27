@@ -11,7 +11,7 @@ import os
 import re
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 from urllib.parse import urlsplit
 
 from .. import __version__
@@ -389,13 +389,13 @@ class StudioSettings:
         checks += [("mcp", self.mcp, Path.is_file, "file")]
         for name, value, exists, kind in checks:
             path = self.resolve(root, value)
-            if path is not None and not exists(path):
+            if path is not None and not _holds(exists, path):
                 errors[name] = f"no {kind} at {path}"
         for name in ("schemas", "prompts"):
             missing = [
                 str(p)
                 for v in getattr(self, name)
-                if not (p := root / Path(v).expanduser()).is_dir()
+                if not _holds(Path.is_dir, p := root / Path(v).expanduser())
             ]
             if missing:
                 errors[name] = f"no directory at {', '.join(missing)}"
@@ -422,6 +422,14 @@ class StudioSettings:
             if not valid:
                 errors["base_url"] = "must be an address that starts with http:// or https://"
         return errors
+
+
+def _holds(check: Callable[[Path], bool], path: Path) -> bool:
+    """``check(path)``, False for what can't be a path (a name too long, a null byte)."""
+    try:
+        return check(path)
+    except (OSError, ValueError):
+        return False
 
 
 def load_settings(path: Path) -> StudioSettings:

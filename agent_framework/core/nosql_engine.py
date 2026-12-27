@@ -1194,8 +1194,12 @@ def store_problem(location: str, creatable: bool = False) -> Optional[str]:
     opening it creates it.
     """
     path = Path(store_file(location))
-    if str(path) == ":memory:" or path.is_file():
-        return None
+    try:
+        if str(path) == ":memory:" or path.is_file():
+            return None
+        path.parent.is_dir()
+    except (OSError, ValueError):  # a name too long, a null byte
+        return "not a path that can be used"
     if creatable and (is_sqlite_store(location) or path.suffix == ".json"):
         return None if path.parent.is_dir() else f"no directory at {path.parent}"
     return f"no file at {path}"

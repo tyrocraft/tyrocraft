@@ -165,7 +165,7 @@ function scheduleForm(workflows, defaultTimezone, schedule) {
     const { response, body: answer } = schedule
       ? await sendJson("PUT", `api/schedules/${encodeURIComponent(schedule.schedule_id)}`, body)
       : await sendJson("POST", "api/schedules", body);
-    if (response.ok) location.hash = "#/schedules"; else fill(message, ...problems(answer));
+    if (response.ok) location.hash = "#/schedules"; else showProblems(message, answer, view);
   };
   return el("div", { class: "settings" }, el("section", { class: "settings-card" },
     settingRow("Workflow", file),
