@@ -1,0 +1,44 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Found a way to harm users? Please [report it privately](https://github.com/tyrocraft/tyrocraft/security/advisories/new) instead."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: The steps, or the smallest workflow and code that show it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `tyrocraft --version` prints.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and Python version
+      placeholder: Ubuntu 24.04, Python 3.12
+  - type: input
+    id: model
+    attributes:
+      label: Model and server
+      description: If a model is involved.
+      placeholder: Qwen3-32B on vLLM 0.11
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "**Remove API keys and personal data first.** Recorded runs can contain whole inputs and outputs."
+      render: text

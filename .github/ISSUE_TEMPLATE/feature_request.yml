@@ -1,0 +1,22 @@
+name: Feature request
+description: Something you would like to do with Tyrocraft
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "Is it already planned? See the [roadmap](https://github.com/tyrocraft/tyrocraft/blob/main/docs/ROADMAP.md)."
+  - type: textarea
+    id: problem
+    attributes:
+      label: Which problem do you want to solve?
+      description: What you are trying to do, and what is in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: What could the solution look like?
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead?

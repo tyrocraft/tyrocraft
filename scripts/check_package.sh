@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Build the wheel and the source distribution into dist/, install the wheel in a clean
 # environment outside the checkout and use it, as a user would.
+# Usage: scripts/check_package.sh [wheel]   (a wheel to try instead of building one)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-rm -rf dist
-uv build -q
+if [ $# -eq 0 ]; then
+  rm -rf dist
+  uv build -q
+  set -- dist/*.whl
+fi
+wheel="$(realpath "$1")"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-wheel="$(ls "$PWD"/dist/*.whl)"
 uv venv -q "$work/venv"
 uv pip install -q -p "$work/venv" "$wheel[studio]" "mypy>=1.11,<3"
 cd "$work"

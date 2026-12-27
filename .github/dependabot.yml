@@ -16,3 +16,11 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    ignore: # new builds of the same Python; another version is a decision
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]

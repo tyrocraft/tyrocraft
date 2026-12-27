@@ -212,6 +212,8 @@ Each topic has one page; this index is generated from the pages' titles and firs
 
 | Document | About |
 |---|---|
+| [Contributing](CONTRIBUTING.md) | How to ask, report a problem, propose a change and get it merged. |
+| [Security Policy](SECURITY.md) | How to report a vulnerability, and which versions get fixes. |
 | [Development](docs/DEVELOPMENT.md) | How to set up a development environment, run the checks, add a component and keep the documentation current. |
 | [Roadmap](docs/ROADMAP.md) | Planned work and smaller ideas, each with its GitHub issue; what is implemented is documented in the guides, not here. |
 

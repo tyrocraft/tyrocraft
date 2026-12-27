@@ -43,9 +43,11 @@ from tyrocraft.core.control_flow import CONTROL_FLOW_TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "tyrocraft"
-#: The documentation: README, docs/ and the package's docs (not tests or fixtures).
+#: The documentation: the pages at the top, docs/ and the package's docs (not tests or fixtures).
 DOC_GLOBS = (
     "README.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
     "docs/**/*.md",
     "examples/README.md",
     "tyrocraft/docs/*.md",
@@ -113,7 +115,7 @@ INDEX_GROUPS = (
     ("Studio user guide", ("tyrocraft/studio/static/guide",)),
     ("Guides", ("docs/guide",)),
     ("Reference", ("tyrocraft/docs", "tyrocraft/schemas/common", "examples")),
-    ("Project", ("docs/DEVELOPMENT.md", "docs/ROADMAP.md")),
+    ("Project", ("CONTRIBUTING.md", "SECURITY.md", "docs/DEVELOPMENT.md", "docs/ROADMAP.md")),
     ("Design", ("docs", "docs/adr")),
 )
 

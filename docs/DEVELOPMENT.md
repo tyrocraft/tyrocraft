@@ -16,7 +16,8 @@ python -m tyrocraft.scripts.generate_docs --check   # generated docs current, li
 
 CI runs in two parts:
 
-- **For every pull request and every commit on `main`** ([`ci.yml`](../.github/workflows/ci.yml)): lint, types and documentation; the tests on Python 3.11 and 3.14; the tests marked `browser` in a real browser; generated requests to the API (`scripts/fuzz_api.sh`: no answer may be a 500); the built package in a clean environment. A change of documentation only skips the tests. The job *All checks* sums them up: it is the one check that branch protection requires.
+- **For every pull request and every commit on `main`** ([`ci.yml`](../.github/workflows/ci.yml)): lint, types and documentation; the tests on Python 3.11 and 3.14; their coverage; the tests marked `browser` in a real browser; generated requests to the API (`scripts/fuzz_api.sh`: no answer may be a 500); the built package in a clean environment. A change of documentation only skips the tests. The job *All checks* sums them up: it is the one check that [branch protection](#the-repositorys-settings) requires.
+  - The tests on 3.11 run in two parts, the *interfaces* (Studio, API, MCP server, command line, clients) and the *engine* (every other file). A job of its own combines their coverage and fails below `fail_under` in `pyproject.toml`.
 - **Every night** ([`nightly.yml`](../.github/workflows/nightly.yml)): what is too slow or too fickle for that: all Python versions, macOS, the lowest and the newest dependencies that `pyproject.toml` allows, and known vulnerabilities (`pip-audit`). Dependabot proposes newer versions of the packages and actions weekly.
 
 A test in a browser takes `@needs_browser` from `tyrocraft/tests/helpers.py`, the place for helpers that several test files share. It is skipped where Node.js, Playwright or Chromium is missing, except with `REQUIRE_BROWSER=1`, as in CI.
@@ -152,10 +153,26 @@ What changes for users goes into the *Unreleased* section of [`CHANGELOG.md`](..
 
 1. Take the [screenshots](#documentation), and repeat the sample of deliberate mistakes if resuming, approvals, tools or schedules changed much.
 2. Set `__version__` in `tyrocraft/__init__.py` (its only place) and rename *Unreleased* to `## X.Y.Z (date)`, with a new empty *Unreleased* above it. Merge that.
-3. Push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. [`release.yml`](../.github/workflows/release.yml) checks that tag, version and changelog agree, runs the tests, builds, tries the wheel in a clean environment (`scripts/check_package.sh`) and creates the GitHub release. With the repository variable `PUBLISH_TO_PYPI` set to `true` it also publishes to PyPI, as a trusted publisher without a stored token.
+3. Push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. [`release.yml`](../.github/workflows/release.yml) builds the package, checks that tag, version and changelog agree, runs the tests, tries the built wheel in a clean environment (`scripts/check_package.sh`) and creates the GitHub release with the same files. With the repository variable `PUBLISH_TO_PYPI` set to `true` it also publishes them to PyPI, as a trusted publisher without a stored token and with [attestations](https://docs.pypi.org/attestations/).
+4. Approve the publishing: the job *PyPI* waits for it on the page of the workflow run.
 
 A bad release is withdrawn, not replaced: *yank* it on PyPI, mark the GitHub release as a pre-release with a note, and release a fixed patch version.
 
-**PyPI, set up once.** The repository has to be public and called `tyrocraft`. On PyPI, under *Your account → Publishing*, add a pending publisher for GitHub: project `tyrocraft`, owner as in the repository's address, repository `tyrocraft`, workflow `release.yml`, environment `pypi`. On GitHub, create the environment `pypi` and set the repository variable `PUBLISH_TO_PYPI` to `true`. The first upload creates the project; until then the name is not reserved.
+**PyPI, set up once.** The repository has to be public and called `tyrocraft`. On PyPI, under *Your account → Publishing*, add a pending publisher for GitHub: project `tyrocraft`, owner as in the repository's address, repository `tyrocraft`, workflow `release.yml`, environment `pypi`. On GitHub, create the environment `pypi` ([settings](#the-repositorys-settings)) and set the repository variable `PUBLISH_TO_PYPI` to `true`. The first upload creates the project; until then the name is not reserved.
 
 **The store format.** When a change makes stored data unreadable for older versions, or needs it changed, raise `STORE_FORMAT` in `core/nosql_engine.py`, add a step to `UPGRADES`, and keep a store of the previous format in `tests/fixtures/`.
+
+## The repository's settings
+
+What GitHub has to be set to, so that it can be checked or set up again. *All checks* and the workflows rely on it.
+
+| Where | Setting |
+|---|---|
+| Rules, `main` | No deletion or force push. Changes only by pull request, with the status check *All checks* (from GitHub Actions) and the results of CodeQL. No approval is required as long as there is one maintainer: nobody can approve their own pull request |
+| Rules, tags `v*` | Only administrators create, change or delete them: pushing one starts a release |
+| Environments, `pypi` | Only for tags `v*`, and a maintainer has to approve |
+| Actions | The token may only read by default, and can't approve pull requests. Workflows of outside contributors wait for approval. Allowed are the actions of GitHub, `astral-sh/setup-uv` and `pypa/gh-action-pypi-publish`, pinned to a commit |
+| Security | CodeQL (default setup), secret scanning with push protection, Dependabot alerts and security updates, private vulnerability reporting |
+| Releases | Immutable |
+
+A new action in a workflow has to be allowed there first.
