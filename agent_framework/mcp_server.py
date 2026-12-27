@@ -630,7 +630,7 @@ def _arguments(schema: Run) -> Run:
         kept = {key: {**value, **target.get(key, {})} for key, value in rest.items()}
         schema = {**target, **kept}
     schema = {**schema, "type": "object", "properties": dict(schema.get("properties") or {})}
-    if DRY_RUN_ARGUMENT not in schema["properties"] and not any(k in schema for k in _COMBINATORS):
+    if not _declares(schema, DRY_RUN_ARGUMENT) and not any(k in schema for k in _COMBINATORS):
         # Beside these, an option that allows no other fields would refuse it
         schema["properties"][DRY_RUN_ARGUMENT] = _DRY_RUN_FIELD
     return schema
@@ -639,12 +639,13 @@ def _arguments(schema: Run) -> Run:
 def _workflow_tool(name: str, workflow: Run) -> MCPTool:
     definition = workflow["definition"]
     schema = _arguments(workflow.get("input_schema") or {})
+    own = _declares(schema, DRY_RUN_ARGUMENT)  # then it reaches the workflow, in a real run
+    hint = "" if own else f" With {DRY_RUN_ARGUMENT}: true it is only tried."
     return MCPTool(
         name=name,
         title=definition.get("workflow_name") or name,
         description=f"{definition.get('description') or 'Runs this workflow.'}\n\nReturns its "
-        "output; a run that takes longer or waits for a person returns its run_id. "
-        f"With {DRY_RUN_ARGUMENT}: true it is only tried.",
+        f"output; a run that takes longer or waits for a person returns its run_id.{hint}",
         input_schema=schema,
         annotations=ACTS,
     )

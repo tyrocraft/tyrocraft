@@ -162,7 +162,10 @@ _BY_POSITION = (
 
 
 def _positional(values: Tuple[Any, ...], options: Dict[str, Any]) -> Dict[str, Any]:
-    """Deprecated: ``options`` with the arguments after ``llm_client`` given by position."""
+    """Deprecated: ``options`` with the arguments after ``llm_client`` given by position.
+
+    One that is also given by name is refused, unless that value is the default: Python doesn't
+    say whether it was given."""
     if len(values) > len(_BY_POSITION):
         raise TypeError(f"WorkflowEngine takes at most {len(_BY_POSITION) + 1} arguments")
     given = dict(zip(_BY_POSITION, values, strict=False))

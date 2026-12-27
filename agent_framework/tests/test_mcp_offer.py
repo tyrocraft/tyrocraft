@@ -192,6 +192,12 @@ def test_the_dry_run_is_never_mistaken(folder: Path) -> None:
     flag = {"type": "boolean"}
     schemas = {
         "open": {"type": "object", "properties": text},
+        "then": {
+            "type": "object",
+            "properties": text,
+            "if": {"required": ["text"]},
+            "then": {"properties": {"_dry_run": flag}},
+        },
         "own": {
             "type": "object",
             "properties": {**text, "_dry_run": flag},
@@ -214,6 +220,11 @@ def test_the_dry_run_is_never_mistaken(folder: Path) -> None:
         assert tried.structured_content["dry_run"] is True
         refused = await client.call_tool("closed", {"text": "x", "dry_run": True})
         assert refused.is_error and "use '_dry_run'" in refused.content[0].text
+        # Only where it is one, the description promises a dry run
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        promised = {name for name in schemas if "only tried" in tools[name].description}
+        assert promised == {"open", "closed", "either"}
+        assert "_dry_run" not in tools["then"].input_schema["properties"]
         # A field of the workflow itself goes to the workflow
         own = await client.call_tool("own", {"text": "x", "_dry_run": True})
         assert own.structured_content["dry_run"] is False
